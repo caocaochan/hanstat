@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.content.Context
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.NativeReadingTimer
+import io.github.caocaochan.hanstat.readerbridge.langDefaultSpeed
 import io.github.caocaochan.hanstat.readerbridge.statsGoalProgress
 import io.github.caocaochan.hanstat.readerbridge.statsSpeedCpm
 import java.time.Instant
@@ -74,14 +75,8 @@ internal data class ReadingTrackerSettings(
         BookLanguage.Simplified, BookLanguage.Traditional -> manualChineseCpm
     }
 
-    fun fallbackSpeed(language: BookLanguage): Int = when (language) {
-        BookLanguage.Korean -> 250
-        BookLanguage.English -> 220
-        BookLanguage.German -> 200
-        BookLanguage.French -> 210
-        BookLanguage.Spanish -> 210
-        BookLanguage.Japanese, BookLanguage.Simplified, BookLanguage.Traditional -> 200
-    }
+    fun fallbackSpeed(language: BookLanguage): Int =
+        langDefaultSpeed(language.tag.substringBefore('-')).toInt().coerceAtLeast(30)
 
     /** Returns `(goalMinutes, goalChars)` active on [dayEpoch], respecting historical goal changes. */
     fun goalForDay(dayEpoch: Long): Pair<Int, Int> {

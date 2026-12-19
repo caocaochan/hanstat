@@ -343,7 +343,11 @@ fn bands_numbers(bands: &[u8]) -> String {
     parts.join(", ")
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WordList {
     /// File name shown in the window.
@@ -351,6 +355,9 @@ pub struct WordList {
     /// Where it was imported from; importing the same file again replaces it.
     pub path: PathBuf,
     pub words: Vec<String>,
+    /// Whether this list contributes to known vocabulary (can be toggled without deleting).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Stable cross-device list identifier so renames update in place without duplication.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
@@ -361,6 +368,21 @@ pub struct WordList {
     pub word_added: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub word_removed: BTreeMap<String, u64>,
+}
+
+impl Default for WordList {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            path: PathBuf::new(),
+            words: Vec::new(),
+            enabled: true,
+            id: String::new(),
+            updated_at: 0,
+            word_added: BTreeMap::new(),
+            word_removed: BTreeMap::new(),
+        }
+    }
 }
 
 /// A book marked read in the Library: the words it counts as known.
@@ -434,7 +456,7 @@ pub enum WordSource {
     Reading,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub korean: KoreanSettings,
@@ -478,9 +500,33 @@ pub struct Settings {
     /// still does (the popup can't change Anki).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
+    /// Match Korean inflected/particle-stripped dictionary forms when Kiwi is unavailable.
+    #[serde(default = "default_true")]
+    pub match_korean_forms: bool,
     /// Per-item LWW sync timestamps and removal tombstones for cross-device sync.
     #[serde(default, skip_serializing_if = "VocabSyncMeta::is_empty")]
     pub sync_meta: VocabSyncMeta,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            korean: KoreanSettings::default(),
+            langs: std::collections::BTreeMap::new(),
+            levels: Vec::new(),
+            lists: Vec::new(),
+            marked: Vec::new(),
+            hsk2021: Vec::new(),
+            hsk2: Vec::new(),
+            tocfl: Vec::new(),
+            read: Vec::new(),
+            across: Vec::new(),
+            taken_back: Vec::new(),
+            unknown: Vec::new(),
+            match_korean_forms: true,
+            sync_meta: VocabSyncMeta::default(),
+        }
+    }
 }
 
 /// The words known in a language other than Chinese (Chinese has its own
@@ -527,9 +573,11 @@ impl Settings {
     /// [`Settings::words`]): its levels, lists, + marks, books read and the
     /// words across them, less those taken back or marked not known.
     pub fn lang_knowledge(&self, lang: Lang, base: Option<&Knowledge>) -> Option<Knowledge> {
-        let Some(lw) = self.lang_words(lang) else {
+        if lang.is_zh() {
             return base.cloned();
-        };
+        }
+        let empty = LangWords::default();
+        let lw = self.lang_words(lang).unwrap_or(&empty);
         let unknown: HashSet<&str> = lw.unknown.iter().map(String::as_str).collect();
         let taken_back: HashSet<&str> = lw.taken_back.iter().map(String::as_str).collect();
         let reading = self
@@ -567,6 +615,7 @@ impl Settings {
             .chain(
                 lw.lists
                     .iter()
+                    .filter(|l| l.enabled)
                     .flat_map(|l| l.words.iter().map(String::as_str)),
             )
             .chain(lw.marked.iter().map(String::as_str))
@@ -739,6 +788,49 @@ impl Settings {
         let n = self.read.len();
         self.read.retain(|b| b.id != id);
         self.read.len() != n
+    }
+
+    /// Words the books read in `lang` teach together ([`across_books`]).
+    pub fn across_for(&self, lang: Lang) -> &[String] {
+        match lang {
+            Lang::Zh => &self.across,
+            Lang::Ko => &self.korean.across,
+            _ => self.lang_words(lang).map_or(&[], |lw| lw.across.as_slice()),
+        }
+    }
+
+    /// Replace the across-books words for `lang` ([`across_books`]).
+    /// Returns true if the stored list changed.
+    pub fn set_across(&mut self, lang: Lang, words: Vec<String>) -> bool {
+        match lang {
+            Lang::Zh => {
+                if self.across == words {
+                    return false;
+                }
+                self.across = words;
+                true
+            }
+            Lang::Ko => {
+                if self.korean.across == words {
+                    return false;
+                }
+                self.korean.across = words;
+                true
+            }
+            _ => {
+                if words.is_empty() && self.lang_words(lang).is_none() {
+                    return false;
+                }
+                let Some(lw) = self.lang_words_mut(lang) else {
+                    return false;
+                };
+                if lw.across == words {
+                    return false;
+                }
+                lw.across = words;
+                true
+            }
+        }
     }
 
     /// The graded lists in use: each with a level ticked, in
@@ -958,7 +1050,12 @@ impl Settings {
         if self.marked.iter().any(|m| eq(m)) {
             return true;
         }
-        if self.lists.iter().any(|l| l.words.iter().any(|x| eq(x))) {
+        if self
+            .lists
+            .iter()
+            .filter(|l| l.enabled)
+            .any(|l| l.words.iter().any(|x| eq(x)))
+        {
             return true;
         }
         if !self.levels.is_empty() && HSK.iter().any(|(b, x)| self.levels.contains(b) && eq(x)) {
@@ -1045,6 +1142,7 @@ impl Settings {
             .chain(
                 self.lists
                     .iter()
+                    .filter(|l| l.enabled)
                     .flat_map(|l| l.words.iter().map(|w| (WordSource::Lists, w.as_str()))),
             )
             .chain(self.marked.iter().map(|w| (WordSource::Manual, w.as_str())))
@@ -1167,7 +1265,7 @@ impl Settings {
             for w in self.learned_reading_words(Lang::Zh, fold, true) {
                 push_word(&w, true);
             }
-            for list in &self.lists {
+            for list in self.lists.iter().filter(|l| l.enabled) {
                 for w in &list.words {
                     push_word(w, true);
                 }
@@ -1203,7 +1301,7 @@ impl Settings {
             for w in self.learned_reading_words(lang, false, true) {
                 push_word(&w, true);
             }
-            for list in &lw.lists {
+            for list in lw.lists.iter().filter(|l| l.enabled) {
                 for w in &list.words {
                     push_word(w, true);
                 }
@@ -1248,6 +1346,7 @@ impl Settings {
         let mut w: Vec<String> = self
             .lists
             .iter()
+            .filter(|l| l.enabled)
             .flat_map(|l| l.words.iter())
             .cloned()
             .collect();
@@ -1258,7 +1357,11 @@ impl Settings {
 
     /// "HSK 1–3 + 2 word lists + 15 marked", "HSK 2.0 1–4", "TOCFL Novice 1–Level 2".
     pub fn label(&self) -> String {
-        let n = self.lists.iter().filter(|l| !l.words.is_empty()).count();
+        let n = self
+            .lists
+            .iter()
+            .filter(|l| l.enabled && !l.words.is_empty())
+            .count();
         let mut parts = Vec::new();
         if !self.levels.is_empty() {
             parts.push(bands_label(&self.levels));
@@ -2247,5 +2350,38 @@ mod tests {
                 .unwrap()
                 .contains("langs")
         );
+    }
+
+    #[test]
+    fn set_across_and_non_zh_read_books_without_lang_entry() {
+        let mut s = Settings::default();
+        // Setting empty across for a language with no LangWords entry should not create one.
+        assert!(!s.set_across(Lang::Ja, Vec::new()));
+        assert!(s.lang_words(Lang::Ja).is_none());
+
+        // Read book in Japanese counts in lang_knowledge even before any LangWords entry exists.
+        let mut rb = ReadBook {
+            id: "ja1".into(),
+            words: vec!["猫".into()],
+            ..Default::default()
+        };
+        rb.set_lang(Lang::Ja);
+        s.set_read(rb);
+        let k = s.lang_knowledge(Lang::Ja, None).unwrap();
+        assert!(k.word("猫").is_known());
+
+        // Across words work for Chinese, Korean, and extra languages (Japanese).
+        assert!(s.set_across(Lang::Zh, vec!["宝剑".into()]));
+        assert!(!s.set_across(Lang::Zh, vec!["宝剑".into()]));
+        assert_eq!(s.across_for(Lang::Zh), &["宝剑"]);
+
+        assert!(s.set_across(Lang::Ko, vec!["사과".into()]));
+        assert_eq!(s.across_for(Lang::Ko), &["사과"]);
+
+        assert!(s.set_across(Lang::Ja, vec!["森".into()]));
+        assert_eq!(s.across_for(Lang::Ja), &["森"]);
+        let k2 = s.lang_knowledge(Lang::Ja, None).unwrap();
+        assert!(k2.word("猫").is_known());
+        assert!(k2.word("森").is_known());
     }
 }

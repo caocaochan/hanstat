@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -101,6 +103,7 @@ private enum class AnalysisWordFilter(val label: String) {
     All("All"),
     Unknown("Unknown"),
     Known("Known"),
+    Listed("Listed"),
     AnkiMature("Mature"),
     AnkiYoung("Young"),
     AnkiLearning("Learning"),
@@ -111,6 +114,8 @@ private enum class AnalysisExportKind(val label: String, val mime: String, val e
     OverviewPng("Book overview card (.png)", "image/png", "overview.png"),
     StudyTsv("Study list (.tsv)", "text/tab-separated-values", "study.tsv"),
     WordsCsv("Words (.csv)", "text/csv", "words.csv"),
+    SavedWordsCsv("Saved words (.csv)", "text/csv", "saved-words.csv"),
+    MasterSavedWordsCsv("Master word list (.csv)", "text/csv", "master-saved-words.csv"),
     CharsCsv("Characters (.csv)", "text/csv", "characters.csv"),
     UnknownTxt("Unknown words (.txt)", "text/plain", "unknown.txt"),
     ReportJson("Full report (.json)", "application/json", "report.json"),
@@ -141,11 +146,13 @@ internal fun BookAnalysisScreen(
     names: Set<String>,
     onKnown: (PreviewWord, Boolean) -> Unit,
     onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
+    onOpenReaderAtChapter: ((Int) -> Unit)? = null,
+    onOpenAudioExports: (() -> Unit)? = null,
     onAddNames: (Set<String>) -> Unit,
 ) {
     val imported = book.imported
     if (imported != null) {
-        RealBookAnalysisScreen(book, imported, offlineLibrary, onSelectSession)
+        RealBookAnalysisScreen(book, imported, offlineLibrary, onSelectSession, onOpenReaderAtChapter, onOpenAudioExports)
     } else {
         SampleBookAnalysisScreen(book, known, names, onKnown, onAddNames)
     }
@@ -158,6 +165,8 @@ private fun RealBookAnalysisScreen(
     imported: ImportedBook,
     offlineLibrary: OfflineLibraryModel,
     onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
+    onOpenReaderAtChapter: ((Int) -> Unit)? = null,
+    onOpenAudioExports: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -171,7 +180,11 @@ private fun RealBookAnalysisScreen(
     var wordFilter by rememberSaveable { mutableStateOf(AnalysisWordFilter.All) }
     var excluded by rememberSaveable(imported.id) { mutableStateOf(savedOverrides.excludedSections.toIntArray()) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
+    var inlineLookupWord by remember { mutableStateOf<String?>(null) }
     var exportOpen by rememberSaveable { mutableStateOf(false) }
+    var pngPreviewOpen by rememberSaveable { mutableStateOf(false) }
+    var pngMode by rememberSaveable { mutableStateOf(BookReportMode.Personal) }
+    var pngTheme by rememberSaveable { mutableStateOf(BookReportTheme.Dark) }
     var pendingExport by remember { mutableStateOf<AnalysisExportKind?>(null) }
     var override by rememberSaveable(imported.id) {
         mutableStateOf(savedOverrides.languageOverride?.let { name -> BookLanguage.entries.firstOrNull { it.name == name } })
@@ -311,7 +324,12 @@ private fun RealBookAnalysisScreen(
                         val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
                         val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: ts.fallbackSpeed(repLang)).coerceAtLeast(30)
                         val bmp = withContext(Dispatchers.Default) {
-                            renderBookOverviewImage(book, rep, cpm, p)
+                            val bars = io.github.caocaochan.hanstat.readerbridge.computeBookLevelBars(
+                                rep.lang,
+                                rep.words,
+                                rep.characters,
+                            )
+                            renderBookOverviewImage(book, rep, cpm, p, pngMode, pngTheme, bars)
                         }
                         try {
                             writePng(context.contentResolver, uri, bmp)
@@ -326,6 +344,20 @@ private fun RealBookAnalysisScreen(
                             } ?: throw IOException("Could not write to the selected file.")
                         }
                         "Exported EPUB copy."
+                    } else if (kind == AnalysisExportKind.SavedWordsCsv) {
+                        val csv = offlineLibrary.exportSavedWordsCsv(imported.id)
+                            ?: throw IOException("No saved words in this book yet.")
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                        } ?: throw IOException("Could not write to the selected file.")
+                        "Exported saved words CSV."
+                    } else if (kind == AnalysisExportKind.MasterSavedWordsCsv) {
+                        val csv = offlineLibrary.exportSavedWordsCsv(null)
+                            ?: throw IOException("No saved words across your library yet.")
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                        } ?: throw IOException("Could not write to the selected file.")
+                        "Exported master saved words CSV."
                     } else {
                         val content = when (kind) {
                             AnalysisExportKind.StudyTsv -> activeSession.studyListTsv(matcher, excl)
@@ -333,7 +365,7 @@ private fun RealBookAnalysisScreen(
                             AnalysisExportKind.CharsCsv -> activeSession.charactersCsv(matcher, excl)
                             AnalysisExportKind.UnknownTxt -> activeSession.unknownWordsTxt(matcher, excl)
                             AnalysisExportKind.ReportJson -> activeSession.fullReportJson(book.title, matcher, excl)
-                            AnalysisExportKind.OverviewPng, AnalysisExportKind.EpubCopy -> ""
+                            AnalysisExportKind.OverviewPng, AnalysisExportKind.EpubCopy, AnalysisExportKind.SavedWordsCsv, AnalysisExportKind.MasterSavedWordsCsv -> ""
                         }
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             out.write(content.toByteArray(Charsets.UTF_8))
@@ -372,6 +404,21 @@ private fun RealBookAnalysisScreen(
 
     val term = query.trim()
     val current = report
+    val levelBars by produceState(
+        emptyList<io.github.caocaochan.hanstat.readerbridge.BookLevelBar>(),
+        current?.lang,
+        current?.words?.size,
+        current?.characters?.size,
+    ) {
+        val rep = current
+        value = if (rep == null) emptyList() else withContext(Dispatchers.Default) {
+            io.github.caocaochan.hanstat.readerbridge.computeBookLevelBars(
+                rep.lang,
+                rep.words,
+                rep.characters,
+            )
+        }
+    }
     val indexedChars = remember(current?.characters, current?.totalCharacters) {
         val rep = current ?: return@remember emptyList<QuadCharRow>()
         val totalChars = rep.totalCharacters.toDouble().coerceAtLeast(1.0)
@@ -411,6 +458,7 @@ private fun RealBookAnalysisScreen(
                 AnalysisWordFilter.All -> true
                 AnalysisWordFilter.Unknown -> st == WordKnowledgeStatus.UNKNOWN || st == WordKnowledgeStatus.ANKI_NEW || st == WordKnowledgeStatus.ANKI_LEARNING
                 AnalysisWordFilter.Known -> st == WordKnowledgeStatus.KNOWN_LISTED || st == WordKnowledgeStatus.ANKI_YOUNG || st == WordKnowledgeStatus.ANKI_MATURE
+                AnalysisWordFilter.Listed -> st == WordKnowledgeStatus.KNOWN_LISTED
                 AnalysisWordFilter.AnkiMature -> st == WordKnowledgeStatus.ANKI_MATURE
                 AnalysisWordFilter.AnkiYoung -> st == WordKnowledgeStatus.ANKI_YOUNG
                 AnalysisWordFilter.AnkiLearning -> st == WordKnowledgeStatus.ANKI_LEARNING
@@ -495,7 +543,16 @@ private fun RealBookAnalysisScreen(
                     val totalW = current.totalWords.toInt()
                     val knownOcc = current.knownWordOccurrences.toInt()
                     val covPct = if (totalW > 0) (knownOcc.toFloat() / totalW) * 100f else 0f
-                    val (bandLabel, bandIdx) = difficultyBandForCoverage(covPct)
+                    val styleInfo = remember(imported.id, offlineLibrary.statsVersion) {
+                        offlineLibrary.loadBookStyleRatingInfos()[imported.id]
+                    }
+                    val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
+                    val effBand = effectiveDifficultyBand(covPct, styleInfo?.styleOffset ?: 0.0, styleW)
+                    val (bandLabel, bandIdx) = if (effBand != null) {
+                        effBand.label to effBand.ordinal
+                    } else {
+                        difficultyBandForCoverage(covPct)
+                    }
                     val bandColor = when (bandIdx) {
                         0 -> p.green
                         1 -> p.teal
@@ -510,25 +567,35 @@ private fun RealBookAnalysisScreen(
                     } else {
                         reportLang.label
                     }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections",
-                            Modifier.weight(1f),
-                            color = p.muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(bandColor.copy(alpha = 0.16f))
-                                .border(1.dp, bandColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(bandLabel, style = MaterialTheme.typography.labelSmall, color = bandColor)
+                            Text(
+                                "${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections",
+                                Modifier.weight(1f),
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(bandColor.copy(alpha = 0.16f))
+                                    .border(1.dp, bandColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(bandLabel, style = MaterialTheme.typography.labelSmall, color = bandColor)
+                            }
+                        }
+                        if (styleInfo != null) {
+                            val sign = if (styleInfo.styleOffset >= 0.0) "+" else ""
+                            Text(
+                                "AI Writing Style: ${"%.2f".format(styleInfo.score)} / 9 · style offset ${sign}${"%.1f".format(styleInfo.styleOffset)} pts (weight ${"%.1f".format(styleW)}×)",
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 }
@@ -604,6 +671,33 @@ private fun RealBookAnalysisScreen(
                 if (current.coverageMilestones.isNotEmpty()) {
                     item { CoverageMilestonesCard(current.coverageMilestones) }
                 }
+                if (current.words.isNotEmpty() && current.totalWords > 0u) {
+                    item { CumulativeCoverageCurveCard(current.words, current.totalWords.toLong()) }
+                }
+                item {
+                    val ab = current.ankiBreakdown
+                    val matureOcc = ab.matureOcc.toLong()
+                    val youngOcc = ab.youngOcc.toLong()
+                    val listedOcc = (current.knownWordOccurrences.toLong() - matureOcc - youngOcc).coerceAtLeast(0L)
+                    val learningOcc = ab.learningOcc.toLong()
+                    val newOcc = ab.newOcc.toLong()
+                    val unknownOcc = (current.totalWords.toLong() - matureOcc - youngOcc - listedOcc - learningOcc - newOcc).coerceAtLeast(0L)
+                    if (current.totalWords > 0u) {
+                        RunningKnownBreakdownCard(
+                            matureOcc = matureOcc,
+                            youngOcc = youngOcc,
+                            listedOcc = listedOcc,
+                            learningOcc = learningOcc,
+                            newOcc = newOcc,
+                            unknownOcc = unknownOcc,
+                        )
+                    }
+                }
+                if (levelBars.isNotEmpty()) {
+                    items(levelBars, key = { it.title }) { bar ->
+                        BookLevelStackedBarCard(bar)
+                    }
+                }
                 europeanReadability?.let { readMetrics ->
                     item { EuropeanReadabilityCard(readMetrics) }
                 }
@@ -623,7 +717,7 @@ private fun RealBookAnalysisScreen(
                     item { AnkiBreakdownCard(current.ankiBreakdown) }
                 }
                 if (current.wordLengthCounts.sum() > 0u) {
-                    item { WordLengthCard(current.wordLengthCounts, current.uniqueWords) }
+                    item { WordLengthCard(current.wordLengthTokens, current.wordLengthCounts, current.totalWords) }
                 }
                 if (isKorean && current.grammar.isNotEmpty()) {
                     item {
@@ -686,11 +780,19 @@ private fun RealBookAnalysisScreen(
                 if (matches.isEmpty()) item { Text("No matching characters", color = p.muted) }
                 items(matches, key = { it.char }) { row ->
                     val cp = row.char.codePointAt(0)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val charSt = offlineLibrary.wordStatus(row.char, reportLang)
+                    val charKnown = charSt == WordKnowledgeStatus.KNOWN_LISTED ||
+                        charSt == WordKnowledgeStatus.ANKI_YOUNG ||
+                        charSt == WordKnowledgeStatus.ANKI_MATURE
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(row.char, style = MaterialTheme.typography.titleMedium)
                                 Text("U+%04X".format(cp), color = p.muted, style = MaterialTheme.typography.labelSmall)
+                                StatusBadge(
+                                    if (charKnown) "Known" else "Unknown",
+                                    accent = if (charKnown) p.tealText else p.red,
+                                )
                             }
                             Text(
                                 "#${row.rank} · ${"%.2f%%".format(row.pct)} · cum ${"%.1f%%".format(row.cumPct)}",
@@ -739,7 +841,12 @@ private fun RealBookAnalysisScreen(
                             else -> Unit
                         }
                     }.joinToString(" · ")
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { inlineLookupWord = row.word },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(row.word, style = MaterialTheme.typography.titleMedium)
                             Text(subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
@@ -761,14 +868,23 @@ private fun RealBookAnalysisScreen(
                 item { SectionHeading("Include in analysis") }
                 items(current.sections, key = { it.spine.toInt() }) { section ->
                     val spine = section.spine.toInt()
-                    AnalysisCheckRow(
-                        title = section.title,
-                        detail = "${formatCount(section.characters.toInt())} characters · ${formatCount(section.words.toInt())} words",
-                        checked = spine !in excluded,
-                    ) { checked ->
-                        val next = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
-                        excluded = next
-                        persistOverrides(nextExcluded = next)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            AnalysisCheckRow(
+                                title = section.title,
+                                detail = "${formatCount(section.characters.toInt())} characters · ${formatCount(section.words.toInt())} words",
+                                checked = spine !in excluded,
+                            ) { checked ->
+                                val next = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
+                                excluded = next
+                                persistOverrides(nextExcluded = next)
+                            }
+                        }
+                        if (onOpenReaderAtChapter != null) {
+                            TextButton(onClick = { onOpenReaderAtChapter(spine) }) {
+                                Text("Read", color = p.accentText)
+                            }
+                        }
                     }
                 }
             }
@@ -1027,6 +1143,113 @@ private fun RealBookAnalysisScreen(
         }
     }
 
+    inlineLookupWord?.let { lookupWord ->
+        val lookupLang = report?.let { BookLanguage.fromTag(it.lang) } ?: book.language
+        var groups by remember(lookupWord, lookupLang) { mutableStateOf<List<DictionaryLookupGroup>?>(null) }
+        androidx.compose.runtime.LaunchedEffect(lookupWord, lookupLang) {
+            groups = withContext(Dispatchers.IO) {
+                offlineLibrary.lookupWord(lookupWord, lookupLang)
+            }
+        }
+        ModalBottomSheet(onDismissRequest = { inlineLookupWord = null }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val st = offlineLibrary.wordStatus(lookupWord, lookupLang)
+                val knownNow = st == WordKnowledgeStatus.KNOWN_LISTED ||
+                    st == WordKnowledgeStatus.ANKI_YOUNG ||
+                    st == WordKnowledgeStatus.ANKI_MATURE
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(lookupWord, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { offlineLibrary.setWordKnown(lookupWord, lookupLang, !knownNow) }) {
+                        Text(if (knownNow) "✓ Known" else "Mark known")
+                    }
+                    TextButton(onClick = { inlineLookupWord = null }) { Text("Close") }
+                }
+                val loaded = groups
+                when {
+                    loaded == null -> Text("Looking up…", color = p.muted)
+                    loaded.isEmpty() -> Text("No dictionary entries found for “$lookupWord”.", color = p.muted)
+                    else -> {
+                        for (g in loaded.take(4)) {
+                            if (g.readings.isNotEmpty()) {
+                                Text(g.readings.joinToString(" · "), color = p.accentText, style = MaterialTheme.typography.titleSmall)
+                            }
+                            for (e in g.senses) {
+                                Text(e.dictionaryTitle, style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                val plain = e.glosses.joinToString("\n")
+                                if (plain.isNotBlank()) {
+                                    Text(plain.take(600), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pngPreviewOpen && current != null) {
+        val rep = current
+        val previewBmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, rep, pngMode, pngTheme) {
+            value = withContext(Dispatchers.Default) {
+                val repLang = BookLanguage.fromTag(rep.lang)
+                val ts = offlineLibrary.trackerSettings
+                val manualCpm = ts.manualCpm(repLang)
+                val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
+                val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: ts.fallbackSpeed(repLang)).coerceAtLeast(30)
+                val bars = io.github.caocaochan.hanstat.readerbridge.computeBookLevelBars(rep.lang, rep.words, rep.characters)
+                renderBookOverviewImage(book, rep, cpm, p, pngMode, pngTheme, bars).asImageBitmap()
+            }
+        }
+        ModalBottomSheet(onDismissRequest = { pngPreviewOpen = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SectionHeading("Book report card preview", "Close") { pngPreviewOpen = false }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BookReportMode.entries.forEach { m ->
+                        FilterChip(selected = pngMode == m, onClick = { pngMode = m }, label = { Text(m.label) })
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BookReportTheme.entries.forEach { t ->
+                        FilterChip(selected = pngTheme == t, onClick = { pngTheme = t }, label = { Text(t.label) })
+                    }
+                }
+                val bmp = previewBmp
+                if (bmp != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = bmp,
+                        contentDescription = "Book report preview",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, p.border, RoundedCornerShape(12.dp)),
+                    )
+                } else {
+                    Text("Rendering preview…", color = p.muted)
+                }
+                Button(
+                    onClick = {
+                        pngPreviewOpen = false
+                        launchExport(AnalysisExportKind.OverviewPng)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Save PNG…") }
+            }
+        }
+    }
+
     if (exportOpen) {
         ModalBottomSheet(onDismissRequest = { exportOpen = false }) {
             Column(
@@ -1034,14 +1257,27 @@ private fun RealBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SectionHeading("Export book analysis", "Close") { exportOpen = false }
-                ActionRow("Book overview card (.png)", "Shareable card with cover, coverage, milestones, and breakdown", Glyph.Export) {
-                    launchExport(AnalysisExportKind.OverviewPng)
+                ActionRow("Book overview card (.png)", "Preview & customize General/Personal mode + 4 themes", Glyph.Export) {
+                    exportOpen = false
+                    pngPreviewOpen = true
                 }
                 ActionRow("Unknown study list (.tsv)", "Frequency-ranked unknown words for Anki or study", Glyph.Export) {
                     launchExport(AnalysisExportKind.StudyTsv)
                 }
                 ActionRow("Words (.csv)", "All words with rank, count, %, cumulative %, status, levels", Glyph.Export) {
                     launchExport(AnalysisExportKind.WordsCsv)
+                }
+                ActionRow("Saved words (.csv)", "Words saved from the lookup popup in this book", Glyph.Export) {
+                    launchExport(AnalysisExportKind.SavedWordsCsv)
+                }
+                ActionRow("Master word list (.csv)", "All saved words across every book in your library", Glyph.Books) {
+                    launchExport(AnalysisExportKind.MasterSavedWordsCsv)
+                }
+                if (onOpenAudioExports != null) {
+                    ActionRow("Audio package (.hbook) & Audiobook", "Export synced .hbook bundle or MP3/Opus + subtitles", Glyph.Play) {
+                        exportOpen = false
+                        onOpenAudioExports()
+                    }
                 }
                 ActionRow("Characters (.csv)", "All characters with Unicode codepoint, count, %, cumulative %", Glyph.Export) {
                     launchExport(AnalysisExportKind.CharsCsv)
@@ -1321,7 +1557,7 @@ private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("Coverage milestones", style = MaterialTheme.typography.titleSmall)
-        Text("Most frequent unknown words needed to reach each target", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        Text("Top book words and unknown words remaining to reach each target", color = p.muted, style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             milestones.forEach { m ->
                 Column(
@@ -1336,6 +1572,13 @@ private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
                         style = MaterialTheme.typography.bodySmall,
                         color = if (m.alreadyReached) p.green else p.text,
                     )
+                    if (m.totalBookWords > 0u) {
+                        Text(
+                            "top ${formatCount(m.totalBookWords.toInt())}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.muted,
+                        )
+                    }
                 }
             }
         }
@@ -1382,10 +1625,12 @@ private fun AnkiBreakdownCard(anki: AnkiBreakdown) {
 }
 
 @Composable
-private fun WordLengthCard(counts: List<UInt>, uniqueWords: UInt) {
+private fun WordLengthCard(tokens: List<UInt>, uniqueCounts: List<UInt>, totalWords: UInt) {
     val p = LocalYedu.current
-    val labels = listOf("1-char", "2-char", "3-char", "4+ chars")
-    val total = uniqueWords.toFloat().coerceAtLeast(1f)
+    val labels = listOf("1 ch", "2 ch", "3 ch", "4 ch", "5+ ch")
+    val useTokens = tokens.size >= 5 && tokens.any { it > 0u }
+    val primary = if (useTokens) tokens else uniqueCounts
+    val denom = (if (useTokens) totalWords else uniqueCounts.sum()).toFloat().coerceAtLeast(1f)
     Column(
         Modifier
             .fillMaxWidth()
@@ -1397,12 +1642,17 @@ private fun WordLengthCard(counts: List<UInt>, uniqueWords: UInt) {
     ) {
         Text("Word length distribution", style = MaterialTheme.typography.titleSmall)
         labels.forEachIndexed { idx, label ->
-            val n = counts.getOrNull(idx)?.toInt() ?: 0
-            val frac = (n / total).coerceIn(0f, 1f)
+            val n = primary.getOrNull(idx)?.toInt() ?: 0
+            val uniq = uniqueCounts.getOrNull(idx)?.toInt() ?: 0
+            val frac = (n / denom).coerceIn(0f, 1f)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(label, Modifier.padding(end = 2.dp), style = MaterialTheme.typography.labelSmall, color = p.muted)
                 ProgressLine(frac, p.accent, Modifier.weight(1f))
-                Text("${formatCount(n)} (${(frac * 100f).roundToInt()}%)", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                Text(
+                    if (useTokens) "${(frac * 100f).roundToInt()}% · ${formatCount(uniq)} uniq" else "${formatCount(n)} (${(frac * 100f).roundToInt()}%)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.muted,
+                )
             }
         }
     }
@@ -1423,6 +1673,7 @@ private fun SampleBookAnalysisScreen(
     var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
     var unselectedNames by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
+    var inlineLookupWord by remember { mutableStateOf<String?>(null) }
     var override by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
     var segmenter by rememberSaveable { mutableStateOf("Auto") }
     var encoding by rememberSaveable { mutableStateOf("Auto") }
@@ -1696,4 +1947,159 @@ internal fun String.countOccurrences(token: String): Int {
         found = indexOf(token, found + token.length)
     }
     return count
+}
+
+@Composable
+private fun CumulativeCoverageCurveCard(
+    words: List<io.github.caocaochan.hanstat.readerbridge.AnalyzedWordRow>,
+    totalWords: Long,
+) {
+    val p = LocalYedu.current
+    val pts = remember(words, totalWords) {
+        val n = words.size
+        if (n == 0 || totalWords <= 0L) return@remember emptyList<Pair<Float, Float>>()
+        val step = (n / 80).coerceAtLeast(1)
+        val out = ArrayList<Pair<Float, Float>>(84)
+        var acc = 0L
+        out.add(0f to 0f)
+        for (i in 0 until n) {
+            acc += words[i].count.toLong()
+            if ((i + 1) % step == 0 || i == n - 1) {
+                out.add(((i + 1).toFloat() / n.toFloat()) to (acc.toFloat() / totalWords.toFloat()))
+            }
+        }
+        out
+    }
+    if (pts.size < 2) return
+    YeduCard(verticalSpacing = 8.dp) {
+        Text("Cumulative word coverage", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Share of running words covered by the most frequent unique words (95% & 98% lines shown).",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        androidx.compose.foundation.Canvas(
+            Modifier.fillMaxWidth().height(130.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val padT = 8.dp.toPx()
+            val padB = 10.dp.toPx()
+            val plotH = (h - padT - padB).coerceAtLeast(1f)
+            for (pct in listOf(0.5f, 0.8f, 0.95f, 0.98f)) {
+                val y = padT + (1f - pct) * plotH
+                drawLine(
+                    color = if (pct >= 0.95f) p.teal.copy(alpha = 0.45f) else p.border.copy(alpha = 0.45f),
+                    start = androidx.compose.ui.geometry.Offset(0f, y),
+                    end = androidx.compose.ui.geometry.Offset(w, y),
+                    strokeWidth = if (pct >= 0.95f) 1.5f else 1f,
+                )
+            }
+            val path = androidx.compose.ui.graphics.Path()
+            pts.forEachIndexed { idx, (xF, yF) ->
+                val x = xF * w
+                val y = padT + (1f - yF.coerceIn(0f, 1f)) * plotH
+                if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path = path,
+                color = p.accent,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx()),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RunningKnownBreakdownCard(
+    matureOcc: Long,
+    youngOcc: Long,
+    listedOcc: Long,
+    learningOcc: Long,
+    newOcc: Long,
+    unknownOcc: Long,
+) {
+    val p = LocalYedu.current
+    val total = (matureOcc + youngOcc + listedOcc + learningOcc + newOcc + unknownOcc).coerceAtLeast(1L)
+    val segs = listOf(
+        Triple("Mature", matureOcc, p.green),
+        Triple("Young", youngOcc, p.teal),
+        Triple("Listed", listedOcc, p.accent),
+        Triple("Learning", learningOcc, p.yellow),
+        Triple("New", newOcc, p.peach),
+        Triple("Unknown", unknownOcc, p.red.copy(alpha = 0.72f)),
+    ).filter { it.second > 0L }
+    if (segs.isEmpty()) return
+    YeduCard(verticalSpacing = 8.dp) {
+        Text("Running words breakdown", style = MaterialTheme.typography.titleSmall)
+        Row(
+            Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)),
+        ) {
+            segs.forEach { (_, count, col) ->
+                val weight = (count.toFloat() / total.toFloat()).coerceAtLeast(0.005f)
+                Box(Modifier.weight(weight).fillMaxSize().background(col))
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            segs.forEach { (lbl, count, col) ->
+                val pct = (count.toDouble() / total.toDouble()) * 100.0
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(col))
+                    Text(
+                        "$lbl ${"%.1f%%".format(pct)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookLevelStackedBarCard(bar: io.github.caocaochan.hanstat.readerbridge.BookLevelBar) {
+    val p = LocalYedu.current
+    val total = bar.segments.sumOf { it.count.toLong() }.coerceAtLeast(1L)
+    val palette = listOf(
+        p.green,
+        p.teal,
+        p.accent,
+        p.yellow,
+        p.peach,
+        p.red,
+        p.accentText,
+        p.muted.copy(alpha = 0.55f),
+        p.border,
+    )
+    YeduCard(verticalSpacing = 8.dp) {
+        Text(bar.title, style = MaterialTheme.typography.titleSmall)
+        if (bar.note.isNotBlank()) {
+            Text(bar.note, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Row(
+            Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)),
+        ) {
+            bar.segments.forEachIndexed { idx, seg ->
+                val weight = (seg.count.toDouble() / total.toDouble()).toFloat().coerceAtLeast(0.005f)
+                val col = if (seg.label == "Other" || seg.label == "Unlisted") p.muted.copy(alpha = 0.45f)
+                else palette[idx % palette.size]
+                Box(Modifier.weight(weight).fillMaxSize().background(col))
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            bar.segments.forEachIndexed { idx, seg ->
+                val pct = (seg.count.toDouble() / total.toDouble()) * 100.0
+                val col = if (seg.label == "Other" || seg.label == "Unlisted") p.muted.copy(alpha = 0.45f)
+                else palette[idx % palette.size]
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(col))
+                    Text(
+                        "${seg.label} ${"%.1f%%".format(pct)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.muted,
+                    )
+                }
+            }
+        }
+    }
 }

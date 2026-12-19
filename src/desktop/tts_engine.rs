@@ -97,6 +97,7 @@ pub fn load_saved_local_voices() -> Vec<SavedLocalVoice> {
 pub enum TtsSource {
     Azure,
     Local,
+    System,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,6 +277,7 @@ pub struct TtsConfig {
     pub local_parallel: usize,
     pub local_seed: u32,
     pub saved_local_voices: Vec<SavedLocalVoice>,
+    pub system_voice: String,
     pub playback_speed: f32,
     pub pause_for_popup: bool,
     pub has_azure_key: bool,
@@ -309,6 +311,7 @@ impl Default for TtsConfig {
             local_parallel: 4,
             local_seed: 0,
             saved_local_voices: Vec::new(),
+            system_voice: String::new(),
             playback_speed: 1.0,
             pause_for_popup: true,
             has_azure_key: false,
@@ -428,13 +431,13 @@ impl TtsConfig {
             .and_then(|s| s.get("playback"))
             .or_else(|| val.and_then(|v| v.get("playback")))
             .and_then(Value::as_f64)
-            .map(|f| (f as f32).clamp(0.5, 2.0))
+            .map(|f| (f as f32).clamp(0.5, 2.5))
             .unwrap_or(1.0);
         let azure_rate = slot_val
             .and_then(|s| s.get("rate"))
             .or_else(|| val.and_then(|v| v.get("rate")))
             .and_then(Value::as_i64)
-            .map(|r| (r as i32).clamp(-30, 50))
+            .map(|r| (r as i32).clamp(-50, 100))
             .unwrap_or(0);
         let pause_for_popup = slot_val
             .and_then(|s| s.get("pause_for_popup"))
@@ -457,10 +460,18 @@ impl TtsConfig {
             .map(|s| s.to_ascii_lowercase());
         let source = match saved_source.as_deref() {
             Some("local") => TtsSource::Local,
+            Some("system") => TtsSource::System,
             Some("azure") => TtsSource::Azure,
             _ if !has_azure_key && local_models_ready => TtsSource::Local,
+            _ if !has_azure_key => TtsSource::System,
             _ => TtsSource::Azure,
         };
+        let system_voice = slot_val
+            .and_then(|s| s.get("system_voice"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
         let local_obj = slot_val
             .and_then(|s| s.get("local"))
             .or_else(|| val.and_then(|v| v.get("local")));
@@ -550,6 +561,7 @@ impl TtsConfig {
             local_parallel,
             local_seed,
             saved_local_voices,
+            system_voice,
             playback_speed,
             pause_for_popup,
             has_azure_key,
@@ -601,6 +613,11 @@ impl TtsConfig {
     /// and advanced local parameters into `%LOCALAPPDATA%\hanstat\reader.json` under `"tts"`
     /// (preserving all other `reader.json` fields and other language profiles).
     pub fn save(&self) {
+        self.save_from_sync();
+        crate::sync_backend::touch_sync_settings(&["tts_prefs"]);
+    }
+
+    pub fn save_from_sync(&self) {
         let p = hanstat::models::app_dir().join("reader.json");
         let mut reader_root = hanstat::saver::read(&p)
             .ok()
@@ -617,12 +634,17 @@ impl TtsConfig {
             let src_str = match self.source {
                 TtsSource::Azure => "Azure",
                 TtsSource::Local => "Local",
+                TtsSource::System => "System",
             };
             let slot_entry = tts_obj
                 .entry(self.active_slot.key())
                 .or_insert_with(|| Value::Object(Default::default()));
             if let Some(obj) = slot_entry.as_object_mut() {
                 obj.insert("source".to_owned(), Value::String(src_str.to_owned()));
+                obj.insert(
+                    "system_voice".to_owned(),
+                    Value::String(self.system_voice.clone()),
+                );
                 obj.insert(
                     "voice".to_owned(),
                     Value::String(self.active_azure_voice().to_owned()),
@@ -913,20 +935,37 @@ pub enum PlaybackScope {
 }
 
 /// Shared playback state polled cleanly by the UI ticker.
+pub type JumpRequest = Arc<Mutex<Option<(usize, Option<usize>)>>>;
+
 pub struct TtsController {
     pub config: TtsConfig,
     pub playing: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
     pub stop_flag: Arc<AtomicBool>,
     pub skip_req: Arc<AtomicIsize>,
+    pub restart_req: Arc<AtomicBool>,
+    pub jump_req: JumpRequest,
     pub active_para: Arc<AtomicUsize>,
     pub active_sentence: ActiveSentence,
+    pub sentence_index: Arc<AtomicUsize>,
+    pub total_sentences: Arc<AtomicUsize>,
+    pub current_sentence_text: Arc<Mutex<String>>,
+    pub chapter_finished: Arc<AtomicBool>,
+    pub sleep_timer: Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
     pub completed_sentences: Arc<Mutex<Vec<(u64, f64)>>>,
     pub speed_bits: Arc<AtomicU32>,
     pub error: Arc<Mutex<Option<String>>>,
     pub active_source_label: Arc<Mutex<Option<String>>>,
     pub paused_by_popup: bool,
+    pub paused_by_goal_sound: bool,
+    pub active_book_id: String,
     pub batch: Option<BatchGenProgress>,
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 impl TtsController {
@@ -941,13 +980,24 @@ impl TtsController {
             paused: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(false)),
             skip_req: Arc::new(AtomicIsize::new(0)),
+            restart_req: Arc::new(AtomicBool::new(false)),
+            jump_req: Arc::new(Mutex::new(None)),
             active_para: Arc::new(AtomicUsize::new(usize::MAX)),
             active_sentence: Arc::new(Mutex::new(None)),
+            sentence_index: Arc::new(AtomicUsize::new(0)),
+            total_sentences: Arc::new(AtomicUsize::new(0)),
+            current_sentence_text: Arc::new(Mutex::new(String::new())),
+            chapter_finished: Arc::new(AtomicBool::new(false)),
+            sleep_timer: Arc::new(Mutex::new(
+                hanstat_reading_core::audio::SleepTimerState::default(),
+            )),
             completed_sentences: Arc::new(Mutex::new(Vec::new())),
             speed_bits: Arc::new(AtomicU32::new(speed_bits)),
             error: Arc::new(Mutex::new(None)),
             active_source_label: Arc::new(Mutex::new(None)),
             paused_by_popup: false,
+            paused_by_goal_sound: false,
+            active_book_id: String::new(),
             batch: None,
         }
     }
@@ -960,23 +1010,9 @@ impl TtsController {
 
     #[allow(dead_code)]
     pub fn new() -> Self {
-        let config = TtsConfig::load();
-        let speed_bits = config.playback_speed.to_bits();
-        Self {
-            config,
-            playing: Arc::new(AtomicBool::new(false)),
-            paused: Arc::new(AtomicBool::new(false)),
-            stop_flag: Arc::new(AtomicBool::new(false)),
-            skip_req: Arc::new(AtomicIsize::new(0)),
-            active_para: Arc::new(AtomicUsize::new(usize::MAX)),
-            active_sentence: Arc::new(Mutex::new(None)),
-            completed_sentences: Arc::new(Mutex::new(Vec::new())),
-            speed_bits: Arc::new(AtomicU32::new(speed_bits)),
-            error: Arc::new(Mutex::new(None)),
-            active_source_label: Arc::new(Mutex::new(None)),
-            paused_by_popup: false,
-            batch: None,
-        }
+        let mut s = Self::new_deferred();
+        s.apply_loaded_config(TtsConfig::load());
+        s
     }
 
     pub fn is_playing(&self) -> bool {
@@ -996,12 +1032,79 @@ impl TtsController {
             let next = !self.paused.load(Ordering::Relaxed);
             self.paused.store(next, Ordering::SeqCst);
             self.paused_by_popup = false;
+            self.paused_by_goal_sound = false;
+        }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.is_active() {
+            self.paused.store(paused, Ordering::SeqCst);
+            self.paused_by_popup = false;
+            self.paused_by_goal_sound = false;
         }
     }
 
     pub fn step_sentence(&self, delta: isize) {
         if self.is_active() {
             self.skip_req.store(delta, Ordering::SeqCst);
+        }
+    }
+
+    pub fn restart_sentence(&self) {
+        if self.is_active() {
+            self.restart_req.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Jump live Read Aloud playback directly to the sentence containing `(para_idx, byte_offset)`.
+    pub fn jump_to_sentence(&self, para_idx: usize, byte_offset: Option<usize>) {
+        if self.is_active()
+            && let Ok(mut g) = self.jump_req.lock()
+        {
+            *g = Some((para_idx, byte_offset));
+        }
+    }
+
+    pub fn set_sleep_timer(&self, preset: hanstat_reading_core::audio::SleepTimerPreset) {
+        if let Ok(mut g) = self.sleep_timer.lock() {
+            *g = hanstat_reading_core::audio::SleepTimerState::arm(preset, now_unix_ms());
+        }
+    }
+
+    pub fn sleep_timer_state(&self) -> hanstat_reading_core::audio::SleepTimerState {
+        self.sleep_timer.lock().map(|g| *g).unwrap_or_default()
+    }
+
+    pub fn sleep_timer_badge(&self) -> Option<String> {
+        self.sleep_timer_state().badge_label(now_unix_ms())
+    }
+
+    pub fn sentence_progress(&self) -> (usize, usize, String) {
+        let idx = self.sentence_index.load(Ordering::Relaxed);
+        let total = self.total_sentences.load(Ordering::Relaxed);
+        let text = self
+            .current_sentence_text
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        (idx, total, text)
+    }
+
+    pub fn take_chapter_finished(&self) -> bool {
+        self.chapter_finished.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn set_goal_sound_pause(&mut self, active: bool) {
+        if !self.is_active() {
+            self.paused_by_goal_sound = false;
+            return;
+        }
+        if active && !self.paused.load(Ordering::Relaxed) {
+            self.paused.store(true, Ordering::SeqCst);
+            self.paused_by_goal_sound = true;
+        } else if !active && self.paused_by_goal_sound {
+            self.paused.store(false, Ordering::SeqCst);
+            self.paused_by_goal_sound = false;
         }
     }
 
@@ -1046,7 +1149,7 @@ impl TtsController {
     }
 
     pub fn set_speed(&mut self, speed: f32) {
-        let s = speed.clamp(0.5, 2.0);
+        let s = speed.clamp(0.5, 2.5);
         self.config.playback_speed = s;
         self.speed_bits.store(s.to_bits(), Ordering::Relaxed);
         self.config.save();
@@ -1057,10 +1160,21 @@ impl TtsController {
         self.playing.store(false, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
         self.skip_req.store(0, Ordering::SeqCst);
+        self.restart_req.store(false, Ordering::SeqCst);
+        self.chapter_finished.store(false, Ordering::SeqCst);
         self.paused_by_popup = false;
+        self.paused_by_goal_sound = false;
         self.active_para.store(usize::MAX, Ordering::SeqCst);
+        self.sentence_index.store(0, Ordering::SeqCst);
+        self.total_sentences.store(0, Ordering::SeqCst);
+        if let Ok(mut g) = self.jump_req.lock() {
+            *g = None;
+        }
         if let Ok(mut g) = self.active_sentence.lock() {
             *g = None;
+        }
+        if let Ok(mut g) = self.current_sentence_text.lock() {
+            g.clear();
         }
     }
 
@@ -1125,9 +1239,11 @@ impl TtsController {
     ) {
         self.stop();
         self.clear_error();
+        self.active_book_id = book_id.clone();
         let start_para = match scope {
             PlaybackScope::From(p) | PlaybackScope::Only(p) => p,
         };
+        let is_single_scope = matches!(scope, PlaybackScope::Only(_));
 
         let slot = match lang {
             Lang::Ko => VoiceLangSlot::Korean,
@@ -1143,6 +1259,10 @@ impl TtsController {
         let prefer_native = cfg.prefer_duchinese_audio;
         let source = cfg.source;
 
+        let book_cache_probe = book_audio_cache_dir(&book_id);
+        let book_profile =
+            hanstat_reading_core::audio::resolve_active_profile(&book_cache_probe, None);
+
         // Check for native human narration first:
         // 1. EPUB 3 Media Overlays / SMIL (Slow Chinese, etc.)
         // 2. DuChinese cached chapter audio (`cache/duchinese/audio/` + `.crd`)
@@ -1152,12 +1272,28 @@ impl TtsController {
         if let Ok(mut g) = self.active_source_label.lock() {
             *g = if use_native {
                 native_label.map(str::to_owned)
+            } else if let Some(ref prof) = book_profile {
+                Some(prof.label())
+            } else if source == TtsSource::System {
+                let vname = if cfg.system_voice.is_empty() {
+                    "System TTS".to_owned()
+                } else {
+                    format!("System · {}", cfg.system_voice)
+                };
+                Some(vname)
             } else {
                 None
             };
         }
 
-        if !use_native && source == TtsSource::Local && !hanstat::tts_core::local::downloaded() {
+        // Only require local models / Azure key up-front if the book doesn't already
+        // have a cached imported voice profile (`.hbook` offline playback works with zero keys!).
+        let has_cached_profile = book_profile.is_some();
+        if !use_native
+            && !has_cached_profile
+            && source == TtsSource::Local
+            && !hanstat::tts_core::local::downloaded()
+        {
             if let Ok(mut g) = self.error.lock() {
                 *g = Some(
                     "Local Qwen3-TTS models are not downloaded yet (download them in Settings → Storage & models)."
@@ -1170,14 +1306,19 @@ impl TtsController {
         let azure_key = if !use_native && source == TtsSource::Azure {
             match AZURE_SLOT.load() {
                 Ok(Some(k)) => Some(k),
+                Ok(None) if has_cached_profile => None,
                 Ok(None) => {
                     if let Ok(mut g) = self.error.lock() {
                         *g = Some(
-                            "No Azure Speech key configured yet. Add your key in Settings → Read aloud."
+                            "No Azure Speech key configured yet. Add your key in Settings → Read aloud, or switch to System TTS."
                                 .to_owned(),
                         );
                     }
                     return;
+                }
+                Err(e) if has_cached_profile => {
+                    let _ = e;
+                    None
                 }
                 Err(e) => {
                     if let Ok(mut g) = self.error.lock() {
@@ -1194,15 +1335,28 @@ impl TtsController {
         let paused = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let skip_req = Arc::new(AtomicIsize::new(0));
+        let restart_req = Arc::new(AtomicBool::new(false));
+        let jump_req: JumpRequest = Arc::new(Mutex::new(None));
         let active_para = Arc::new(AtomicUsize::new(start_para));
         let active_sentence = Arc::new(Mutex::new(None));
+        let sentence_index = Arc::new(AtomicUsize::new(0));
+        let total_sentences = Arc::new(AtomicUsize::new(0));
+        let current_sentence_text = Arc::new(Mutex::new(String::new()));
+        let chapter_finished = Arc::new(AtomicBool::new(false));
 
         self.playing = playing.clone();
         self.paused = paused.clone();
         self.stop_flag = stop_flag.clone();
         self.skip_req = skip_req.clone();
+        self.restart_req = restart_req.clone();
+        self.jump_req = jump_req.clone();
         self.active_para = active_para.clone();
         self.active_sentence = active_sentence.clone();
+        self.sentence_index = sentence_index.clone();
+        self.total_sentences = total_sentences.clone();
+        self.current_sentence_text = current_sentence_text.clone();
+        self.chapter_finished = chapter_finished.clone();
+        let sleep_timer = self.sleep_timer.clone();
         let speed_bits = self.speed_bits.clone();
         let err_slot = self.error.clone();
         let completed_sentences = self.completed_sentences.clone();
@@ -1223,6 +1377,7 @@ impl TtsController {
                 flat_sents.push((p_idx, range, sent));
             }
         }
+        total_sentences.store(flat_sents.len(), Ordering::Relaxed);
         let start_sent_idx = flat_sents
             .iter()
             .position(|(p, _, _)| *p >= start_para)
@@ -1231,6 +1386,19 @@ impl TtsController {
         std::thread::Builder::new()
             .name("yedu-tts-worker".into())
             .spawn(move || {
+                let mark_chapter_end = || {
+                    if !is_single_scope && !stop_flag.load(Ordering::Relaxed) {
+                        let eoc = sleep_timer.lock().is_ok_and(|g| g.is_end_of_chapter());
+                        if eoc {
+                            if let Ok(mut g) = sleep_timer.lock() {
+                                *g = hanstat_reading_core::audio::SleepTimerState::default();
+                            }
+                        } else {
+                            chapter_finished.store(true, Ordering::SeqCst);
+                        }
+                    }
+                };
+
                 if use_native {
                     match resolve_native_track(
                         &book_id,
@@ -1248,12 +1416,13 @@ impl TtsController {
                         PlaybackScope::From(_) => Ok(track),
                     }) {
                         Ok(Some(track)) if !track.cues.is_empty() => {
+                            total_sentences.store(track.cues.len(), Ordering::Relaxed);
                             let start_ci = track
                                 .cues
                                 .iter()
                                 .position(|c| c.para_idx >= start_para)
                                 .unwrap_or(0);
-                            if let Err(e) = play_native_track_blocking(
+                            let nat_res = play_native_track_blocking(
                                 &track,
                                 start_ci,
                                 &paragraphs,
@@ -1261,13 +1430,27 @@ impl TtsController {
                                 &stop_flag,
                                 &paused,
                                 &skip_req,
+                                &restart_req,
+                                &jump_req,
                                 &speed_bits,
+                                &sleep_timer,
                                 &active_para,
                                 &active_sentence,
+                                &sentence_index,
+                                &current_sentence_text,
                                 &completed_sentences,
-                            ) && let Ok(mut g) = err_slot.lock()
-                            {
-                                *g = Some(e);
+                            );
+                            match nat_res {
+                                Ok(reached_end) => {
+                                    if reached_end {
+                                        mark_chapter_end();
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Ok(mut g) = err_slot.lock() {
+                                        *g = Some(e);
+                                    }
+                                }
                             }
                             playing.store(false, Ordering::SeqCst);
                             active_para.store(usize::MAX, Ordering::SeqCst);
@@ -1296,74 +1479,190 @@ impl TtsController {
 
                 let local_s = (source == TtsSource::Local).then(|| cfg.local_settings(lang));
                 let key_prefix = local_s.as_ref().map(|s| s.key_text()).unwrap_or_default();
-                let azure_agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(Duration::from_secs(25)))
-                    .http_status_as_error(false)
-                    .build()
-                    .into();
                 let key = azure_key.unwrap_or_default();
                 let region = cfg.region.clone();
                 let voice = cfg.active_azure_voice().to_owned();
                 let rate_pct = cfg.azure_rate;
+                let sys_voice = cfg.system_voice.clone();
+
+                // Synthesize / load a single sentence (checking per-book preferred profile first!).
+                let resolve_one = {
+                    let book_cache = book_cache.clone();
+                    let book_profile = book_profile.clone();
+                    let local_s = local_s.clone();
+                    let key_prefix = key_prefix.clone();
+                    let key = key.clone();
+                    let region = region.clone();
+                    let voice = voice.clone();
+                    let sys_voice = sys_voice.clone();
+                    Arc::new(move |trimmed: &str| -> Result<(Vec<f32>, u32), String> {
+                        // 1. Check per-book selected / imported voice profile clip on disk first.
+                        if let Some(ref prof) = book_profile
+                            && let Some(decoded) =
+                                try_decode_profile_clip(&book_cache, prof, trimmed)
+                        {
+                            return Ok(decoded);
+                        }
+                        // 2. Fall back to active configured TTS engine.
+                        match source {
+                            TtsSource::System => hanstat::tts_core::system::synth_pcm(
+                                trimmed,
+                                (!sys_voice.is_empty()).then_some(sys_voice.as_str()),
+                                lang,
+                                traditional,
+                            ),
+                            TtsSource::Local => {
+                                let ls = local_s.as_ref().ok_or("Local TTS not configured")?;
+                                let opus_path = local_clip_path(&book_cache, &key_prefix, trimmed);
+                                let cached_bytes = std::fs::read(&opus_path)
+                                    .ok()
+                                    .filter(|b| !b.is_empty())
+                                    .or_else(|| {
+                                        let legacy = legacy_local_clip_path(
+                                            &book_cache,
+                                            &key_prefix,
+                                            trimmed,
+                                        )?;
+                                        let b = std::fs::read(&legacy)
+                                            .ok()
+                                            .filter(|b| !b.is_empty())?;
+                                        let _ = std::fs::write(&opus_path, &b);
+                                        save_local_speech_profile(&book_cache, ls);
+                                        Some(b)
+                                    });
+                                if let Some(bytes) = cached_bytes {
+                                    let mut out = Vec::new();
+                                    hanstat::tts_core::opus::decode_into(&bytes, &mut out)
+                                        .map(|r| (out, r))
+                                } else if hanstat::tts_core::local::downloaded() {
+                                    match hanstat::tts_core::local::make_chunk(
+                                        std::slice::from_ref(&trimmed.to_owned()),
+                                        &[0],
+                                        None,
+                                        ls,
+                                    ) {
+                                        Ok(mut clips) => {
+                                            let pcm = clips.pop().unwrap_or_default();
+                                            if let Ok(encoded) =
+                                                hanstat::tts_core::opus::encode(&pcm)
+                                            {
+                                                let _ = std::fs::write(&opus_path, encoded);
+                                                save_local_speech_profile(&book_cache, ls);
+                                            }
+                                            let f32s: Vec<f32> =
+                                                pcm.iter().map(|&s| s as f32 / 32768.0).collect();
+                                            Ok((f32s, hanstat::tts_core::opus::RATE))
+                                        }
+                                        Err(e) => Err(e.to_string()),
+                                    }
+                                } else {
+                                    Err("Clip not cached and local TTS models are not downloaded."
+                                        .to_owned())
+                                }
+                            }
+                            TtsSource::Azure => {
+                                if key.is_empty() {
+                                    return Err(
+                                        "Clip not cached and no Azure Speech key configured."
+                                            .to_owned(),
+                                    );
+                                }
+                                let azure_agent: ureq::Agent = ureq::Agent::config_builder()
+                                    .timeout_global(Some(Duration::from_secs(25)))
+                                    .http_status_as_error(false)
+                                    .build()
+                                    .into();
+                                fetch_or_cache_mp3(
+                                    &azure_agent,
+                                    &book_cache,
+                                    &region,
+                                    &key,
+                                    &voice,
+                                    rate_pct,
+                                    trimmed,
+                                )
+                                .and_then(decode_mp3_mono)
+                            }
+                        }
+                    })
+                };
+
+                // 2-sentence background prefetch queue for Azure / System TTS.
+                type PrefetchMap =
+                    Arc<Mutex<std::collections::HashMap<usize, Result<(Vec<f32>, u32), String>>>>;
+                let prefetch_cache: PrefetchMap =
+                    Arc::new(Mutex::new(std::collections::HashMap::new()));
+                let prefetch_inflight: Arc<Mutex<std::collections::HashSet<usize>>> =
+                    Arc::new(Mutex::new(std::collections::HashSet::new()));
+                let schedule_prefetch = |target_idx: usize| {
+                    if source == TtsSource::Local || target_idx >= flat_sents.len() {
+                        return;
+                    }
+                    if prefetch_cache
+                        .lock()
+                        .is_ok_and(|g| g.contains_key(&target_idx))
+                    {
+                        return;
+                    }
+                    if let Ok(mut inf) = prefetch_inflight.lock()
+                        && !inf.insert(target_idx)
+                    {
+                        return;
+                    }
+                    let text_c = flat_sents[target_idx].2.clone();
+                    let resolver = resolve_one.clone();
+                    let cache_c = prefetch_cache.clone();
+                    let inf_c = prefetch_inflight.clone();
+                    let stop_c = stop_flag.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("yedu-tts-prefetch".into())
+                        .spawn(move || {
+                            if !stop_c.load(Ordering::Relaxed) {
+                                let res = resolver(&text_c);
+                                if let Ok(mut g) = cache_c.lock() {
+                                    g.insert(target_idx, res);
+                                }
+                            }
+                            if let Ok(mut inf) = inf_c.lock() {
+                                inf.remove(&target_idx);
+                            }
+                        });
+                };
+
+                // Persistent output stream kept open across sentences for gapless transitions.
+                let mut persistent_player = PersistentSentencePlayer::new(
+                    stop_flag.clone(),
+                    paused.clone(),
+                    skip_req.clone(),
+                    restart_req.clone(),
+                );
 
                 let mut si = start_sent_idx;
+                let mut reached_chapter_end = false;
                 while si < flat_sents.len() {
                     if stop_flag.load(Ordering::Relaxed) {
                         break;
                     }
                     let (p_idx, ref range, ref trimmed) = flat_sents[si];
                     active_para.store(p_idx, Ordering::Relaxed);
+                    sentence_index.store(si, Ordering::Relaxed);
                     if let Ok(mut g) = active_sentence.lock() {
                         *g = Some((p_idx, range.clone()));
                     }
+                    if let Ok(mut g) = current_sentence_text.lock() {
+                        *g = trimmed.clone();
+                    }
 
-                    let decoded = if let Some(ref ls) = local_s {
-                        let opus_path = local_clip_path(&book_cache, &key_prefix, trimmed);
-                        let cached_bytes = std::fs::read(&opus_path)
-                            .ok()
-                            .filter(|b| !b.is_empty())
-                            .or_else(|| {
-                                let legacy =
-                                    legacy_local_clip_path(&book_cache, &key_prefix, trimmed)?;
-                                let b = std::fs::read(&legacy).ok().filter(|b| !b.is_empty())?;
-                                let _ = std::fs::write(&opus_path, &b);
-                                save_local_speech_profile(&book_cache, ls);
-                                Some(b)
-                            });
-                        if let Some(bytes) = cached_bytes {
-                            let mut out = Vec::new();
-                            hanstat::tts_core::opus::decode_into(&bytes, &mut out).map(|r| (out, r))
-                        } else {
-                            match hanstat::tts_core::local::make_chunk(
-                                std::slice::from_ref(trimmed),
-                                &[0],
-                                None,
-                                ls,
-                            ) {
-                                Ok(mut clips) => {
-                                    let pcm = clips.pop().unwrap_or_default();
-                                    if let Ok(encoded) = hanstat::tts_core::opus::encode(&pcm) {
-                                        let _ = std::fs::write(&opus_path, encoded);
-                                        save_local_speech_profile(&book_cache, ls);
-                                    }
-                                    let f32s: Vec<f32> =
-                                        pcm.iter().map(|&s| s as f32 / 32768.0).collect();
-                                    Ok((f32s, hanstat::tts_core::opus::RATE))
-                                }
-                                Err(e) => Err(e.to_string()),
-                            }
-                        }
+                    // Kick off 2-sentence lookahead prefetch while current sentence prepares/plays.
+                    schedule_prefetch(si + 1);
+                    schedule_prefetch(si + 2);
+
+                    let decoded = if let Some(prefetched) =
+                        prefetch_cache.lock().ok().and_then(|mut g| g.remove(&si))
+                    {
+                        prefetched
                     } else {
-                        fetch_or_cache_mp3(
-                            &azure_agent,
-                            &book_cache,
-                            &region,
-                            &key,
-                            &voice,
-                            rate_pct,
-                            trimmed,
-                        )
-                        .and_then(decode_mp3_mono)
+                        resolve_one(trimmed)
                     };
 
                     if stop_flag.load(Ordering::Relaxed) {
@@ -1371,13 +1670,12 @@ impl TtsController {
                     }
                     let played_dur = match decoded {
                         Ok((samples, rate)) => {
-                            if let Err(e) = play_samples_blocking(
+                            if let Err(e) = persistent_player.play_sentence(
                                 &samples,
                                 rate,
-                                &stop_flag,
-                                &paused,
-                                &skip_req,
                                 &speed_bits,
+                                &sleep_timer,
+                                &jump_req,
                             ) {
                                 if let Ok(mut g) = err_slot.lock() {
                                     *g = Some(e);
@@ -1385,7 +1683,7 @@ impl TtsController {
                                 break;
                             }
                             let spd = f64::from(
-                                f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0),
+                                f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5),
                             );
                             (samples.len() as f64 / f64::from(rate.max(1))) / spd
                         }
@@ -1396,6 +1694,25 @@ impl TtsController {
                             break;
                         }
                     };
+
+                    // Handle sentence-level click-to-jump.
+                    if let Some((jp_para, jp_off)) = jump_req.lock().ok().and_then(|mut g| g.take())
+                        && let Some(target_si) = flat_sents
+                            .iter()
+                            .position(|(p, r, _)| {
+                                *p == jp_para
+                                    && jp_off.is_none_or(|off| r.contains(&off) || r.start >= off)
+                            })
+                            .or_else(|| flat_sents.iter().position(|(p, _, _)| *p >= jp_para))
+                    {
+                        si = target_si;
+                        continue;
+                    }
+
+                    // Handle "Restart current sentence".
+                    if restart_req.swap(false, Ordering::SeqCst) {
+                        continue;
+                    }
 
                     let delta = skip_req.swap(0, Ordering::SeqCst);
                     if delta == 0 && !stop_flag.load(Ordering::Relaxed) {
@@ -1414,6 +1731,13 @@ impl TtsController {
                     } else {
                         si += 1;
                     }
+                    if si >= flat_sents.len() {
+                        reached_chapter_end = true;
+                    }
+                }
+                drop(persistent_player);
+                if reached_chapter_end {
+                    mark_chapter_end();
                 }
                 playing.store(false, Ordering::SeqCst);
                 active_para.store(usize::MAX, Ordering::SeqCst);
@@ -1423,6 +1747,58 @@ impl TtsController {
             })
             .ok();
     }
+}
+
+fn try_decode_profile_clip(
+    dir: &std::path::Path,
+    speech: &hanstat_reading_core::audio::Speech,
+    text: &str,
+) -> Option<(Vec<f32>, u32)> {
+    let ext = speech.ext();
+    let canonical = dir.join(format!("{:016x}.{ext}", speech.key(text)));
+    let bytes = std::fs::read(&canonical)
+        .ok()
+        .filter(|b| !b.is_empty())
+        .or_else(|| {
+            let legacy = dir.join(format!("{:016x}.{ext}", speech.legacy_key(text)));
+            std::fs::read(&legacy).ok().filter(|b| !b.is_empty())
+        })?;
+    if speech.local.is_some() {
+        let mut out = Vec::new();
+        hanstat::tts_core::opus::decode_into(&bytes, &mut out)
+            .ok()
+            .map(|r| (out, r))
+    } else {
+        decode_mp3_mono(bytes).ok()
+    }
+}
+
+pub fn cached_azure_voices_path(region: &str) -> PathBuf {
+    let clean: String = region
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let suffix = if clean.is_empty() { "default" } else { &clean };
+    hanstat::models::cache_dir().join(format!("azure_voices_{suffix}.json"))
+}
+
+pub fn load_cached_azure_voices(region: &str, lang: Lang) -> Vec<(String, String)> {
+    let path = cached_azure_voices_path(region);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(all) = serde_json::from_str::<Vec<hanstat::tts_core::azure::Voice>>(&raw) else {
+        return Vec::new();
+    };
+    hanstat::tts_core::azure::available_voices_for(all, lang)
+        .into_iter()
+        .map(|v| {
+            let lbl = v.label();
+            (v.short_name, lbl)
+        })
+        .collect()
 }
 
 pub fn fetch_azure_voices_blocking(
@@ -1435,6 +1811,14 @@ pub fn fetch_azure_voices_blocking(
     let all = hanstat::tts_core::azure::Azure::new(region, &key)
         .voices()
         .map_err(|e| e.to_string())?;
+    // Persist full region voice catalog to disk so Settings can restore it offline uncapped.
+    let cache_path = cached_azure_voices_path(region);
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec(&all) {
+        let _ = std::fs::write(&cache_path, json);
+    }
     let filtered = hanstat::tts_core::azure::available_voices_for(all, lang);
     Ok(filtered
         .into_iter()
@@ -1443,6 +1827,160 @@ pub fn fetch_azure_voices_blocking(
             (v.short_name, lbl)
         })
         .collect())
+}
+
+/// Summary of cached audio for a single book (for Desktop's per-book Audio Dashboard).
+#[derive(Clone, Debug, Default)]
+pub struct BookAudioProfileItem {
+    pub profile_id: String,
+    pub label: String,
+    #[allow(dead_code)]
+    pub is_local: bool,
+    pub ext: String,
+    pub cached_clips: usize,
+    pub total_sentences: usize,
+    pub preferred: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BookAudioDashboardInfo {
+    pub book_id: String,
+    pub book_title: String,
+    pub total_sentences: usize,
+    pub cached_files: usize,
+    pub total_bytes: u64,
+    pub profiles: Vec<BookAudioProfileItem>,
+}
+
+pub fn scan_book_audio_dashboard_blocking(
+    book_id: &str,
+    book_title: &str,
+    book_path: &std::path::Path,
+) -> Result<BookAudioDashboardInfo, String> {
+    let dir = book_audio_cache_dir(book_id);
+    let epub = hanstat_reading_core::epub::Epub::open(
+        book_path,
+        hanstat_reading_core::extract::EncodingChoice::Auto,
+        hanstat_reading_core::extract::LanguageChoice::Auto,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut sentences = Vec::new();
+    let mut sheets = hanstat_reading_core::tree::SheetCache::default();
+    for href in &epub.spine {
+        let ch = hanstat_reading_core::tree::build(&epub, href, &mut sheets);
+        for range in hanstat_reading_core::audio::sentences_from_chapter(&ch) {
+            sentences.push(hanstat_reading_core::audio::sentence_text(
+                &ch.chars, &range,
+            ));
+        }
+    }
+    let mut cached_files = 0usize;
+    let mut total_bytes = 0u64;
+    let mut clip_set = std::collections::HashSet::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            if let Ok(meta) = ent.metadata()
+                && meta.is_file()
+                && meta.len() > 0
+            {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if hanstat_reading_core::audio::is_clip_filename(&name) {
+                    cached_files += 1;
+                    total_bytes += meta.len();
+                    clip_set.insert(name);
+                }
+            }
+        }
+    }
+    let native_dir = dir.join("native");
+    if let Ok(rd) = std::fs::read_dir(&native_dir) {
+        for ent in rd.flatten() {
+            if let Ok(meta) = ent.metadata()
+                && meta.is_file()
+            {
+                total_bytes += meta.len();
+            }
+        }
+    }
+    let preferred =
+        hanstat_reading_core::audio::resolve_active_profile(&dir, None).map(|s| s.profile_id());
+    let (loaded, _) = hanstat_reading_core::audio::load_profiles(&dir);
+    let mut profiles = Vec::new();
+    for speech in loaded {
+        let pid = speech.profile_id();
+        let ext = speech.ext().to_owned();
+        let hits = sentences
+            .iter()
+            .filter(|s| {
+                clip_set.contains(&format!("{:016x}.{ext}", speech.key(s)))
+                    || clip_set.contains(&format!("{:016x}.{ext}", speech.legacy_key(s)))
+            })
+            .count();
+        profiles.push(BookAudioProfileItem {
+            preferred: preferred.as_deref() == Some(pid.as_str()),
+            profile_id: pid,
+            label: speech.label(),
+            is_local: speech.local.is_some(),
+            ext,
+            cached_clips: hits,
+            total_sentences: sentences.len(),
+        });
+    }
+    Ok(BookAudioDashboardInfo {
+        book_id: book_id.to_owned(),
+        book_title: book_title.to_owned(),
+        total_sentences: sentences.len(),
+        cached_files,
+        total_bytes,
+        profiles,
+    })
+}
+
+pub fn set_book_preferred_profile(book_id: &str, profile_id: &str) -> Result<(), String> {
+    let dir = book_audio_cache_dir(book_id);
+    let (loaded, _) = hanstat_reading_core::audio::load_profiles(&dir);
+    let speech = loaded
+        .into_iter()
+        .find(|s| s.profile_id() == profile_id)
+        .ok_or_else(|| "Voice profile not found for this book".to_owned())?;
+    hanstat_reading_core::audio::save_speech_profile(&dir, &speech, false, true)
+        .map_err(|e| e.to_string())
+}
+
+pub fn clear_book_audio_with_tombstone(book_id: &str) -> Result<(), String> {
+    let dir = book_audio_cache_dir(book_id);
+    let now = now_unix_ms();
+    let mut tb = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+    let mut recorded = false;
+    if dir.exists() {
+        for sub in ["", "native", "profiles"] {
+            let sub_dir = if sub.is_empty() {
+                dir.clone()
+            } else {
+                dir.join(sub)
+            };
+            if let Ok(rd) = std::fs::read_dir(&sub_dir) {
+                for ent in rd.flatten() {
+                    if ent.metadata().is_ok_and(|m| m.is_file()) {
+                        let name = ent.file_name().to_string_lossy().to_string();
+                        let rel = if sub.is_empty() {
+                            name
+                        } else {
+                            format!("{sub}/{name}")
+                        };
+                        tb.record_audio_deleted(book_id, &rel, now);
+                        recorded = true;
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    if !recorded {
+        tb.record_audio_deleted(book_id, "*", now);
+    }
+    let _ = tb.save();
+    Ok(())
 }
 
 /// Fixed short sentence spoken when auditioning voices on selection.
@@ -1460,6 +1998,11 @@ pub enum VoicePreviewTarget {
         region: String,
         voice: String,
         rate_pct: i32,
+    },
+    System {
+        voice: String,
+        lang: Lang,
+        traditional: bool,
     },
 }
 
@@ -1544,6 +2087,19 @@ pub fn voice_preview_request_for_config(cfg: &TtsConfig) -> VoicePreviewRequest 
                 },
             }
         }
+        TtsSource::System => {
+            let slot = cfg.active_slot;
+            let voice = cfg.system_voice.clone();
+            VoicePreviewRequest {
+                id: format!("system:{}:{voice}", slot.key()),
+                sentence: voice_preview_sentence(slot),
+                target: VoicePreviewTarget::System {
+                    voice,
+                    lang: slot.lang(),
+                    traditional: slot == VoiceLangSlot::Traditional,
+                },
+            }
+        }
     }
 }
 
@@ -1555,6 +2111,13 @@ fn voice_preview_cache_path_in(dir: &std::path::Path, req: &VoicePreviewRequest)
         } => {
             let h = azure_clip_hash(voice, *rate_pct, req.sentence);
             dir.join(format!("{h:016x}.mp3"))
+        }
+        VoicePreviewTarget::System { voice, .. } => {
+            let h = hanstat_reading_core::xxh64::xxh64(
+                format!("sys|{}|{}", voice, req.sentence).as_bytes(),
+                0,
+            );
+            dir.join(format!("{h:016x}.wav"))
         }
     }
 }
@@ -1602,6 +2165,7 @@ fn prepare_voice_preview_in(
                 hanstat::tts_core::opus::decode_into(&bytes, &mut out).map(|r| (out, r))
             }
             VoicePreviewTarget::Azure { .. } => decode_mp3_mono(bytes),
+            VoicePreviewTarget::System { .. } => hanstat::tts_core::system::decode_wav_mono(&bytes),
         };
     }
 
@@ -1633,6 +2197,20 @@ fn prepare_voice_preview_in(
             let bytes = synthesize_azure_mp3(&agent, region, &key, voice, *rate_pct, req.sentence)?;
             write_preview_cache_atomic(&path, &bytes);
             decode_mp3_mono(bytes)
+        }
+        VoicePreviewTarget::System {
+            voice,
+            lang,
+            traditional,
+        } => {
+            let wav = hanstat::tts_core::system::synth_wav(
+                req.sentence,
+                (!voice.is_empty()).then_some(voice.as_str()),
+                *lang,
+                *traditional,
+            )?;
+            write_preview_cache_atomic(&path, &wav);
+            hanstat::tts_core::system::decode_wav_mono(&wav)
         }
     }
 }
@@ -1786,7 +2364,18 @@ pub fn save_designed_voice_blocking(
 }
 
 pub fn delete_designed_voice_blocking(id: &str) -> Result<(), String> {
-    hanstat::tts_core::local::VoiceStore::default().delete_voice(id)
+    let res = hanstat::tts_core::local::VoiceStore::default().delete_voice(id);
+    if res.is_ok() {
+        let mut tb = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        tb.record_voice_deleted(
+            id,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+        );
+        let _ = tb.save();
+    }
+    res
 }
 
 /// Sanitize a saved voice display name into a portable `.voice` filename.
@@ -2490,6 +3079,7 @@ fn build_typed_output_stream(
     .map_err(|e| format!("Audio stream failed: {e}"))
 }
 
+#[allow(dead_code)]
 fn play_samples_blocking(
     samples: &[f32],
     src_rate: u32,
@@ -2518,38 +3108,38 @@ fn play_samples_blocking_with_start(
         return Ok(());
     }
 
-    // Pitch-preserving WSOLA time-stretch once; resampling happens per output device
-    // so mid-clip Bluetooth disconnects can seamlessly resume on a new sample rate.
-    let speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0);
-    let stretched = hanstat::tts_core::audio::stretch_owned(samples.to_vec(), src_rate, speed);
-    if stretched.is_empty() {
-        return Ok(());
-    }
-
-    let mut resume_idx = 0usize;
-    for attempt in 0..3 {
-        if stop.load(Ordering::Relaxed)
-            || skip_req.load(Ordering::Relaxed) != 0
-            || resume_idx >= stretched.len()
-        {
+    // Pitch-preserving WSOLA time-stretch; supports live mid-clip speed adjustments
+    // and Bluetooth output device switches by resuming from the proportional source offset.
+    let mut src_resume_idx = 0usize;
+    let mut device_retries = 0u32;
+    while !stop.load(Ordering::Relaxed)
+        && skip_req.load(Ordering::Relaxed) == 0
+        && src_resume_idx < samples.len()
+    {
+        let applied_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5);
+        let stretched = hanstat::tts_core::audio::stretch_owned(
+            samples[src_resume_idx..].to_vec(),
+            src_rate,
+            applied_speed,
+        );
+        if stretched.is_empty() {
             return Ok(());
         }
 
         let (device, supported) = match select_output_device() {
-            Ok(pair) => pair,
-            Err(_) if attempt < 2 => {
-                // Give Windows/macOS a moment to finish switching default output devices
+            Ok(pair) => {
+                device_retries = 0;
+                pair
+            }
+            Err(_) if device_retries < 2 => {
+                device_retries += 1;
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
             Err(e) => return Err(e),
         };
         let out_rate = supported.sample_rate();
-        let ready = hanstat::tts_core::audio::resample_owned(
-            stretched[resume_idx..].to_vec(),
-            src_rate,
-            out_rate,
-        );
+        let ready = hanstat::tts_core::audio::resample_owned(stretched, src_rate, out_rate);
         if ready.is_empty() {
             return Ok(());
         }
@@ -2571,7 +3161,8 @@ fn play_samples_blocking_with_start(
             skip_req.clone(),
         ) {
             Ok(s) => s,
-            Err(_) if attempt < 2 => {
+            Err(_) if device_retries < 2 => {
+                device_retries += 1;
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
@@ -2579,7 +3170,8 @@ fn play_samples_blocking_with_start(
         };
 
         if let Err(e) = stream.play() {
-            if attempt < 2 {
+            if device_retries < 2 {
+                device_retries += 1;
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
@@ -2591,15 +3183,22 @@ fn play_samples_blocking_with_start(
             cb();
         }
 
+        let mut speed_changed = false;
         while !finished.load(Ordering::Relaxed)
             && !stream_lost.load(Ordering::Relaxed)
             && !stop.load(Ordering::Relaxed)
             && skip_req.load(Ordering::Relaxed) == 0
         {
+            let live_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5);
+            if (live_speed - applied_speed).abs() > 0.01 {
+                speed_changed = true;
+                break;
+            }
             std::thread::sleep(Duration::from_millis(25));
         }
 
         if drain_tail
+            && !speed_changed
             && finished.load(Ordering::Relaxed)
             && !stream_lost.load(Ordering::Relaxed)
             && !stop.load(Ordering::Relaxed)
@@ -2616,7 +3215,7 @@ fn play_samples_blocking_with_start(
             }
         }
 
-        if !stream_lost.load(Ordering::Relaxed)
+        if (!stream_lost.load(Ordering::Relaxed) && !speed_changed)
             || finished.load(Ordering::Relaxed)
             || stop.load(Ordering::Relaxed)
             || skip_req.load(Ordering::Relaxed) != 0
@@ -2624,14 +3223,19 @@ fn play_samples_blocking_with_start(
             return Ok(());
         }
 
-        // Device disappeared mid-clip (e.g. Bluetooth headphones disconnected):
-        // drop the dead stream, advance `resume_idx`, and retry on the new output device.
         drop(stream);
         let played = pos.lock().map(|g| *g).unwrap_or(0).min(ready_len);
-        let remaining = stretched.len().saturating_sub(resume_idx);
-        let advance = ((played as f64 / ready_len.max(1) as f64) * remaining as f64) as usize;
-        resume_idx = (resume_idx + advance).min(stretched.len());
-        std::thread::sleep(Duration::from_millis(300));
+        let remaining_src = samples.len().saturating_sub(src_resume_idx);
+        let advance =
+            ((played as f64 / ready_len.max(1) as f64) * remaining_src as f64).round() as usize;
+        src_resume_idx = (src_resume_idx + advance).min(samples.len());
+        if stream_lost.load(Ordering::Relaxed) {
+            device_retries += 1;
+            if device_retries >= 3 {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
     Ok(())
 }
@@ -2670,6 +3274,231 @@ impl NativeTrack {
     }
 }
 
+/// Persistent `cpal` output stream kept open across consecutive TTS sentences
+/// for gapless transitions, live speed changes, and smooth sleep-timer fade-out.
+struct PersistentSentencePlayer {
+    stream: Option<cpal::Stream>,
+    out_rate: u32,
+    buf: Arc<Mutex<(Arc<Vec<f32>>, usize)>>,
+    finished: Arc<AtomicBool>,
+    stream_lost: Arc<AtomicBool>,
+    gain_bits: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    skip_req: Arc<AtomicIsize>,
+    restart_req: Arc<AtomicBool>,
+}
+
+impl PersistentSentencePlayer {
+    fn new(
+        stop: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        skip_req: Arc<AtomicIsize>,
+        restart_req: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            stream: None,
+            out_rate: 0,
+            buf: Arc::new(Mutex::new((Arc::new(Vec::new()), 0))),
+            finished: Arc::new(AtomicBool::new(true)),
+            stream_lost: Arc::new(AtomicBool::new(false)),
+            gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            stop,
+            paused,
+            skip_req,
+            restart_req,
+        }
+    }
+
+    fn ensure_stream(&mut self) -> Result<u32, String> {
+        if self.stream.is_some() && !self.stream_lost.load(Ordering::Relaxed) {
+            return Ok(self.out_rate);
+        }
+        self.stream = None;
+        self.stream_lost.store(false, Ordering::SeqCst);
+        let (device, supported) = select_output_device()?;
+        let out_rate = supported.sample_rate();
+        let format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        let channels = config.channels.max(1) as usize;
+        let err_cb = {
+            let lost = self.stream_lost.clone();
+            move |_e: cpal::Error| {
+                lost.store(true, Ordering::SeqCst);
+            }
+        };
+        macro_rules! build {
+            ($t:ty) => {{
+                let buf_c = self.buf.clone();
+                let fin_c = self.finished.clone();
+                let gain_c = self.gain_bits.clone();
+                let stop_c = self.stop.clone();
+                let paused_c = self.paused.clone();
+                let skip_c = self.skip_req.clone();
+                let restart_c = self.restart_req.clone();
+                device.build_output_stream::<$t, _, _>(
+                    config,
+                    move |out: &mut [$t], _| {
+                        let silence = <$t as cpal::Sample>::from_sample(0.0f32);
+                        if stop_c.load(Ordering::Relaxed)
+                            || skip_c.load(Ordering::Relaxed) != 0
+                            || restart_c.load(Ordering::Relaxed)
+                        {
+                            out.fill(silence);
+                            fin_c.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        if paused_c.load(Ordering::Relaxed) {
+                            out.fill(silence);
+                            return;
+                        }
+                        let gain = f32::from_bits(gain_c.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+                        let Ok(mut g) = buf_c.lock() else {
+                            out.fill(silence);
+                            return;
+                        };
+                        let (ref data, ref mut p) = *g;
+                        for frame in out.chunks_mut(channels) {
+                            if *p >= data.len() {
+                                frame.fill(silence);
+                                fin_c.store(true, Ordering::Relaxed);
+                            } else {
+                                let sample = <$t as cpal::Sample>::from_sample(data[*p] * gain);
+                                frame.fill(sample);
+                                *p += 1;
+                            }
+                        }
+                    },
+                    err_cb,
+                    None,
+                )
+            }};
+        }
+        use cpal::SampleFormat as F;
+        let stream = match format {
+            F::F32 => build!(f32),
+            F::F64 => build!(f64),
+            F::I16 => build!(i16),
+            F::U16 => build!(u16),
+            F::I32 => build!(i32),
+            F::U32 => build!(u32),
+            F::I8 => build!(i8),
+            F::U8 => build!(u8),
+            other => return Err(format!("Unsupported audio output format: {other}")),
+        }
+        .map_err(|e| format!("Audio stream failed: {e}"))?;
+        stream
+            .play()
+            .map_err(|e| format!("Audio play failed: {e}"))?;
+        self.out_rate = out_rate;
+        self.stream = Some(stream);
+        Ok(out_rate)
+    }
+
+    fn play_sentence(
+        &mut self,
+        samples: &[f32],
+        src_rate: u32,
+        speed_bits: &Arc<AtomicU32>,
+        sleep_timer: &Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
+        jump_req: &JumpRequest,
+    ) -> Result<(), String> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let mut src_resume_idx = 0usize;
+        let mut device_retries = 0u32;
+        while !self.stop.load(Ordering::Relaxed)
+            && self.skip_req.load(Ordering::Relaxed) == 0
+            && !self.restart_req.load(Ordering::Relaxed)
+            && jump_req.lock().is_ok_and(|g| g.is_none())
+            && src_resume_idx < samples.len()
+        {
+            let applied_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5);
+            let stretched = hanstat::tts_core::audio::stretch_owned(
+                samples[src_resume_idx..].to_vec(),
+                src_rate,
+                applied_speed,
+            );
+            if stretched.is_empty() {
+                return Ok(());
+            }
+            let out_rate = match self.ensure_stream() {
+                Ok(r) => {
+                    device_retries = 0;
+                    r
+                }
+                Err(_) if device_retries < 2 => {
+                    device_retries += 1;
+                    std::thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let ready = hanstat::tts_core::audio::resample_owned(stretched, src_rate, out_rate);
+            if ready.is_empty() {
+                return Ok(());
+            }
+            let ready_len = ready.len();
+            if let Ok(mut g) = self.buf.lock() {
+                *g = (Arc::new(ready), 0);
+            }
+            self.finished.store(false, Ordering::SeqCst);
+
+            let mut speed_changed = false;
+            while !self.finished.load(Ordering::Relaxed)
+                && !self.stream_lost.load(Ordering::Relaxed)
+                && !self.stop.load(Ordering::Relaxed)
+                && self.skip_req.load(Ordering::Relaxed) == 0
+                && !self.restart_req.load(Ordering::Relaxed)
+                && jump_req.lock().is_ok_and(|g| g.is_none())
+            {
+                let now = now_unix_ms();
+                if let Ok(mut st) = sleep_timer.lock() {
+                    if st.is_expired(now) {
+                        self.gain_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+                        self.paused.store(true, Ordering::SeqCst);
+                        *st = hanstat_reading_core::audio::SleepTimerState::default();
+                    } else {
+                        self.gain_bits
+                            .store(st.fade_gain(now).to_bits(), Ordering::Relaxed);
+                    }
+                }
+                let live_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5);
+                if (live_speed - applied_speed).abs() > 0.01 {
+                    speed_changed = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+
+            if (!self.stream_lost.load(Ordering::Relaxed) && !speed_changed)
+                || self.finished.load(Ordering::Relaxed)
+                || self.stop.load(Ordering::Relaxed)
+                || self.skip_req.load(Ordering::Relaxed) != 0
+                || self.restart_req.load(Ordering::Relaxed)
+                || jump_req.lock().is_ok_and(|g| g.is_some())
+            {
+                return Ok(());
+            }
+            let played = self.buf.lock().map(|g| g.1).unwrap_or(0).min(ready_len);
+            let remaining_src = samples.len().saturating_sub(src_resume_idx);
+            let advance =
+                ((played as f64 / ready_len.max(1) as f64) * remaining_src as f64).round() as usize;
+            src_resume_idx = (src_resume_idx + advance).min(samples.len());
+            if self.stream_lost.load(Ordering::Relaxed) {
+                self.stream = None;
+                device_retries += 1;
+                if device_retries >= 3 {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_continuous_output_stream(
     device: &cpal::Device,
@@ -2680,6 +3509,7 @@ fn build_continuous_output_stream(
     stream_lost: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    sleep_gain_bits: Arc<AtomicU32>,
 ) -> Result<cpal::Stream, String> {
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
@@ -2699,6 +3529,7 @@ fn build_continuous_output_stream(
             let fin_c = finished.clone();
             let stop_c = stop.clone();
             let paused_c = paused.clone();
+            let sleep_gain_c = sleep_gain_bits.clone();
             let mut gain = 0.0f32;
             let fade_step = 1.0f32 / (0.015 * out_rate).max(1.0);
             device.build_output_stream::<$t, _, _>(
@@ -2711,6 +3542,8 @@ fn build_continuous_output_stream(
                         return;
                     }
                     let is_paused = paused_c.load(Ordering::Relaxed);
+                    let sleep_gain =
+                        f32::from_bits(sleep_gain_c.load(Ordering::Relaxed)).clamp(0.0, 1.0);
                     let start_p = pos_c.load(Ordering::Acquire);
                     let mut p = start_p;
                     for frame in out.chunks_mut(channels) {
@@ -2727,7 +3560,8 @@ fn build_continuous_output_stream(
                             frame.fill(silence);
                             fin_c.store(true, Ordering::Relaxed);
                         } else {
-                            let sample = <$t as cpal::Sample>::from_sample(data_c[p] * gain);
+                            let sample =
+                                <$t as cpal::Sample>::from_sample(data_c[p] * gain * sleep_gain);
                             frame.fill(sample);
                             p += 1;
                         }
@@ -2787,7 +3621,7 @@ fn push_completed_native_cue(
         .unwrap_or("");
     let chars = crate::reader_state::count_counted_chars(clip_text, lang);
     let samples = cue.end_sample.saturating_sub(cue.start_sample);
-    let audio_secs = (samples as f64 / f64::from(rate.max(1))) / f64::from(speed.clamp(0.6, 2.0));
+    let audio_secs = (samples as f64 / f64::from(rate.max(1))) / f64::from(speed.clamp(0.5, 2.5));
     if chars > 0
         && audio_secs > 0.05
         && let Ok(mut g) = completed_sentences.lock()
@@ -2808,35 +3642,58 @@ fn play_native_track_blocking(
     stop: &Arc<AtomicBool>,
     paused: &Arc<AtomicBool>,
     skip_req: &Arc<AtomicIsize>,
+    restart_req: &Arc<AtomicBool>,
+    jump_req: &JumpRequest,
     speed_bits: &Arc<AtomicU32>,
+    sleep_timer: &Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
     active_para: &Arc<AtomicUsize>,
     active_sentence: &ActiveSentence,
+    sentence_index: &Arc<AtomicUsize>,
+    current_sentence_text: &Arc<Mutex<String>>,
     completed_sentences: &Arc<Mutex<Vec<(u64, f64)>>>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if track.pcm.is_empty() || track.cues.is_empty() || track.rate == 0 {
-        return Ok(());
+        return Ok(false);
     }
 
     let mut cur_cue = start_cue_idx.min(track.cues.len() - 1);
     let mut resume_src = track.cues[cur_cue].start_sample.min(track.pcm.len());
     let mut last_reported_cue: Option<usize> = None;
+    let sleep_gain_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
 
     let set_active = |ci: usize| {
         let cue = &track.cues[ci];
         active_para.store(cue.para_idx, Ordering::Relaxed);
+        sentence_index.store(ci, Ordering::Relaxed);
         if let Ok(mut g) = active_sentence.lock() {
             *g = (!cue.range.is_empty()).then(|| (cue.para_idx, cue.range.clone()));
+        }
+        if let Ok(mut g) = current_sentence_text.lock() {
+            *g = paragraphs
+                .get(cue.para_idx)
+                .map(|p| {
+                    if !cue.range.is_empty()
+                        && cue.range.end <= p.len()
+                        && p.is_char_boundary(cue.range.start)
+                        && p.is_char_boundary(cue.range.end)
+                    {
+                        p[cue.range.clone()].trim().to_owned()
+                    } else {
+                        p.trim().to_owned()
+                    }
+                })
+                .unwrap_or_default();
         }
     };
     set_active(cur_cue);
 
     let mut device_retries = 0u32;
     while !stop.load(Ordering::Relaxed) && resume_src < track.pcm.len() {
-        let applied_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0);
+        let applied_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5);
         let stretched =
             hanstat::tts_core::audio::stretch_owned(track.pcm.clone(), track.rate, applied_speed);
         if stretched.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
 
         let (device, supported) = match select_output_device() {
@@ -2854,7 +3711,7 @@ fn play_native_track_blocking(
         let out_rate = supported.sample_rate();
         let ready = hanstat::tts_core::audio::resample_owned(stretched, track.rate, out_rate);
         if ready.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let ready_len = ready.len();
         let src_len = track.pcm.len().max(1);
@@ -2884,6 +3741,7 @@ fn play_native_track_blocking(
             stream_lost.clone(),
             stop.clone(),
             paused.clone(),
+            sleep_gain_bits.clone(),
         ) {
             Ok(s) => s,
             Err(_) if device_retries < 2 => {
@@ -2907,6 +3765,43 @@ fn play_native_track_blocking(
             && !finished.load(Ordering::Relaxed)
             && !stream_lost.load(Ordering::Relaxed)
         {
+            let now = now_unix_ms();
+            if let Ok(mut st) = sleep_timer.lock() {
+                if st.is_expired(now) {
+                    sleep_gain_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+                    paused.store(true, Ordering::SeqCst);
+                    *st = hanstat_reading_core::audio::SleepTimerState::default();
+                } else {
+                    sleep_gain_bits.store(st.fade_gain(now).to_bits(), Ordering::Relaxed);
+                }
+            }
+
+            if let Some((jp_para, jp_off)) = jump_req.lock().ok().and_then(|mut g| g.take())
+                && let Some(target) = track
+                    .cues
+                    .iter()
+                    .position(|c| {
+                        c.para_idx == jp_para
+                            && jp_off
+                                .is_none_or(|off| c.range.contains(&off) || c.range.start >= off)
+                    })
+                    .or_else(|| track.cues.iter().position(|c| c.para_idx >= jp_para))
+            {
+                cur_cue = target;
+                let target_out = src_to_out(track.cues[cur_cue].start_sample);
+                pos.store(target_out, Ordering::SeqCst);
+                finished.store(target_out >= ready_len, Ordering::SeqCst);
+                set_active(cur_cue);
+                continue;
+            }
+
+            if restart_req.swap(false, Ordering::SeqCst) {
+                let target_out = src_to_out(track.cues[cur_cue].start_sample);
+                pos.store(target_out, Ordering::SeqCst);
+                finished.store(target_out >= ready_len, Ordering::SeqCst);
+                continue;
+            }
+
             let delta = skip_req.swap(0, Ordering::SeqCst);
             if delta != 0 {
                 let target = if delta < 0 {
@@ -2915,7 +3810,7 @@ fn play_native_track_blocking(
                     cur_cue.saturating_add(delta as usize)
                 };
                 if target >= track.cues.len() {
-                    return Ok(());
+                    return Ok(true);
                 }
                 cur_cue = target;
                 let target_out = src_to_out(track.cues[cur_cue].start_sample);
@@ -2929,7 +3824,7 @@ fn play_native_track_blocking(
             let cur_src = out_to_src(cur_out);
 
             // Live playback speed adjustment: rebuild stretched buffer at current position.
-            let live_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.6, 2.0);
+            let live_speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.5);
             if (live_speed - applied_speed).abs() > 0.005 {
                 resume_src = cur_src;
                 need_rebuild = true;
@@ -2966,7 +3861,7 @@ fn play_native_track_blocking(
         }
 
         if stop.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(false);
         }
 
         if finished.load(Ordering::Relaxed) && !stream_lost.load(Ordering::Relaxed) {
@@ -2988,7 +3883,7 @@ fn play_native_track_blocking(
             {
                 std::thread::sleep(Duration::from_millis(15));
             }
-            return Ok(());
+            return Ok(true);
         }
 
         if need_rebuild {
@@ -3008,7 +3903,7 @@ fn play_native_track_blocking(
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    Ok(())
+    Ok(false)
 }
 
 /// Extract DuChinese lesson id from an EPUB spine entry (`OEBPS/l1442.xhtml` -> `"1442"`).
@@ -3106,32 +4001,7 @@ fn has_native_audio(book_id: &str, chapter_idx: usize, native: Option<&NativeAud
     native_audio_label(book_id, chapter_idx, native).is_some()
 }
 
-/// Find the quietest sample index in `[approx - 50ms, approx]` so random-access
-/// jumps land in the pause just before a sentence's first syllable rather than
-/// cutting into the syllable itself.
-fn quiet_cut_before(pcm: &[f32], approx: usize, rate: u32) -> usize {
-    let hi = approx.min(pcm.len());
-    let lookback = ((rate as usize) * 50 / 1000).max(1);
-    let win = ((rate as usize) * 4 / 1000).max(16);
-    let lo = hi.saturating_sub(lookback);
-    if hi.saturating_sub(lo) <= win {
-        return hi;
-    }
-    let mut best_i = hi;
-    let mut best_e = f32::INFINITY;
-    let step = (win / 2).max(1);
-    let mut p = lo;
-    while p + win <= hi {
-        let e: f32 = pcm[p..p + win].iter().map(|s| s * s).sum();
-        // Prefer the latest quiet point (closest to speech onset) on near-ties.
-        if e <= best_e {
-            best_e = e;
-            best_i = p + win / 2;
-        }
-        p += step;
-    }
-    best_i.min(hi)
-}
+use hanstat_reading_core::audio::quiet_cut_before;
 
 fn strip_ws(s: &str) -> Vec<char> {
     s.chars().filter(|c| !c.is_whitespace()).collect()
@@ -3546,7 +4416,39 @@ pub fn resolve_card_tts_audio(
         hanstat::models::cache_dir().join("tts").join("anki-words")
     };
 
+    let synth_system_fallback = || -> Result<Option<CardAudioClip>, String> {
+        let h = hanstat_reading_core::xxh64::xxh64(
+            format!("sys|{}|{clean}", tts_cfg.system_voice).as_bytes(),
+            0,
+        );
+        let file = cache_dir.join(format!("sys_{h:016x}.opus"));
+        if let Ok(bytes) = std::fs::read(&file)
+            && !bytes.is_empty()
+        {
+            return Ok(Some(CardAudioClip {
+                media_name: format!("hanstat_sys_{h:016x}.opus"),
+                bytes,
+            }));
+        }
+        let Ok((pcm, rate)) = hanstat::tts_core::system::synth_pcm(
+            clean,
+            (!tts_cfg.system_voice.is_empty()).then_some(tts_cfg.system_voice.as_str()),
+            want_slot.lang(),
+            want_slot == VoiceLangSlot::Traditional,
+        ) else {
+            return Ok(None);
+        };
+        let encoded = encode_card_clip_opus(&pcm, rate)?;
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let _ = std::fs::write(&file, &encoded);
+        Ok(Some(CardAudioClip {
+            media_name: format!("hanstat_sys_{h:016x}.opus"),
+            bytes: encoded,
+        }))
+    };
+
     match tts_cfg.source {
+        TtsSource::System => synth_system_fallback(),
         TtsSource::Azure => {
             let voice = tts_cfg.active_azure_voice();
             let rate = tts_cfg.azure_rate;
@@ -3573,7 +4475,7 @@ pub fn resolve_card_tts_audio(
                 }
             }
             let Some(key) = AZURE_SLOT.load()? else {
-                return Ok(None);
+                return synth_system_fallback();
             };
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(20)))

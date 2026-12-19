@@ -549,11 +549,14 @@ internal data class LanSyncTombstones(
     val deletedAudio: Map<String, Map<String, Long>> = emptyMap(),
     /** Book replacement/rekey map: oldBookId -> (newId, at). */
     val rekeyedBooks: Map<String, LanRekeyTombstone> = emptyMap(),
+    /** Deleted synced assets: "<kind>/<lowercase_name>" -> Unix ms. */
+    val deletedAssets: Map<String, Long> = emptyMap(),
 ) {
     val isEmpty: Boolean
         get() = deletedBooks.isEmpty() && bookResets.isEmpty() && statsResetAt == 0L &&
             deletedSavedItems.isEmpty() && deletedVoices.isEmpty() && unmarkedRead.isEmpty() &&
-            deletedSessions.isEmpty() && deletedAudio.isEmpty() && rekeyedBooks.isEmpty()
+            deletedSessions.isEmpty() && deletedAudio.isEmpty() && rekeyedBooks.isEmpty() &&
+            deletedAssets.isEmpty()
 
     fun mergedWith(other: LanSyncTombstones): LanSyncTombstones {
         if (other.isEmpty) return this
@@ -584,6 +587,11 @@ internal data class LanSyncTombstones(
         val files = deletedAudio[bookId] ?: return false
         val delTs = maxOf(files["*"] ?: 0L, files[relPath] ?: 0L)
         return delTs > 0L && delTs > mtimeMs
+    }
+
+    fun isAssetDeleted(kind: String, name: String): Boolean {
+        val key = "${kind.trim().lowercase()}/${name.trim().lowercase()}"
+        return (deletedAssets[key] ?: 0L) > 0L
     }
 
     fun resolveRekeyTarget(bookId: String): String? {
@@ -664,6 +672,11 @@ internal data class LanSyncTombstones(
                 rekeyedBooks.forEach { (oldId, rk) -> if (rk.at > 0L) put(oldId, rk.json()) }
             })
         }
+        if (deletedAssets.isNotEmpty()) {
+            put("deleted_assets", JSONObject().apply {
+                deletedAssets.forEach { (k, ts) -> if (ts > 0L) put(k, ts) }
+            })
+        }
     }
 }
 
@@ -736,6 +749,8 @@ internal data class LanFormFactorLayoutSettings(
     val lineSpacingHundredths: Int = 155,
     val paragraphSpacingHundredths: Int? = null,
     val continuousScroll: Boolean = false,
+    val vertical: Boolean = false,
+    val sansDefault: Boolean = false,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("font_size", fontSize)
@@ -744,6 +759,8 @@ internal data class LanFormFactorLayoutSettings(
         .put("line_spacing_hundredths", lineSpacingHundredths)
         .put("paragraph_spacing_hundredths", paragraphSpacingHundredths ?: JSONObject.NULL)
         .put("continuous_scroll", continuousScroll)
+        .put("vertical", vertical)
+        .put("sans_default", sansDefault)
 }
 
 internal data class LanPeerSyncPrefs(
@@ -776,7 +793,11 @@ internal data class LanPeerSyncPrefs(
     val readerPrefs: Boolean = true,
     val readingSpeeds: Boolean = true,
     val savedWords: Boolean = true,
-    // --- New v3 Opt-IN categories (Decision D4: default false) ---
+    // --- New v4 Default-ON categories ---
+    val ttsPrefs: Boolean = true,
+    val bookStyleRatings: Boolean = true,
+    val userDictOverrides: Boolean = true,
+    // --- New v3/v4 Opt-IN categories (default false) ---
     val syncLayoutAcrossFormFactors: Boolean = false,
     val mascotSound: Boolean = false,
     val columnLayout: Boolean = false,
@@ -784,27 +805,38 @@ internal data class LanPeerSyncPrefs(
     val customFonts: Boolean = false,
     val vnBackgrounds: Boolean = false,
     val dictBundles: Boolean = false,
+    val appAppearance: Boolean = false,
 ) {
     /**
-     * Decision D2 migration from config version < 3 to v3:
+     * Decision D2 migration from config version < 4:
      * strictly preserves ALL existing toggles untouched and auto-enables ONLY
-     * brand-new v3 Default-ON categories (keeping Opt-IN categories false).
+     * brand-new Default-ON categories (keeping Opt-IN categories false).
      */
     fun migrateToV3(fromVersion: Int): LanPeerSyncPrefs {
-        if (fromVersion >= 3) return this
-        return copy(
-            readingPlan = true,
-            analysisOverrides = true,
-            hiddenRecent = true,
-            goalHistory = true,
-            customThemes = true,
-            catalogues = true,
-            ankiSettings = true,
-            popupSettings = true,
-            readerPrefs = true,
-            readingSpeeds = true,
-            savedWords = true,
-        )
+        var next = this
+        if (fromVersion < 3) {
+            next = next.copy(
+                readingPlan = true,
+                analysisOverrides = true,
+                hiddenRecent = true,
+                goalHistory = true,
+                customThemes = true,
+                catalogues = true,
+                ankiSettings = true,
+                popupSettings = true,
+                readerPrefs = true,
+                readingSpeeds = true,
+                savedWords = true,
+            )
+        }
+        if (fromVersion < 4) {
+            next = next.copy(
+                ttsPrefs = true,
+                bookStyleRatings = true,
+                userDictOverrides = true,
+            )
+        }
+        return next
     }
 
     fun settingsChoice(): LanSettingsChoice = LanSettingsChoice(
@@ -834,6 +866,10 @@ internal data class LanPeerSyncPrefs(
         columnLayout = columnLayout,
         shortcuts = shortcuts,
         dictManifest = dictBundles,
+        ttsPrefs = ttsPrefs,
+        bookStyleRatings = bookStyleRatings,
+        userDictOverrides = userDictOverrides,
+        appAppearance = appAppearance && !BuildConfig.EREADER_BUILD,
     )
 
     fun json(): JSONObject = JSONObject()
@@ -865,6 +901,9 @@ internal data class LanPeerSyncPrefs(
         .put("reader_prefs", readerPrefs)
         .put("reading_speeds", readingSpeeds)
         .put("saved_words", savedWords)
+        .put("tts_prefs", ttsPrefs)
+        .put("book_style_ratings", bookStyleRatings)
+        .put("user_dict_overrides", userDictOverrides)
         .put("sync_layout_across_form_factors", syncLayoutAcrossFormFactors)
         .put("mascot_sound", mascotSound)
         .put("column_layout", columnLayout)
@@ -872,6 +911,7 @@ internal data class LanPeerSyncPrefs(
         .put("custom_fonts", customFonts)
         .put("vn_backgrounds", vnBackgrounds)
         .put("dict_bundles", dictBundles)
+        .put("app_appearance", appAppearance)
 
     companion object {
         fun fromJson(obj: JSONObject?): LanPeerSyncPrefs {
@@ -905,6 +945,9 @@ internal data class LanPeerSyncPrefs(
                 readerPrefs = obj.optBoolean("reader_prefs", true),
                 readingSpeeds = obj.optBoolean("reading_speeds", true),
                 savedWords = obj.optBoolean("saved_words", true),
+                ttsPrefs = obj.optBoolean("tts_prefs", true),
+                bookStyleRatings = obj.optBoolean("book_style_ratings", true),
+                userDictOverrides = obj.optBoolean("user_dict_overrides", true),
                 syncLayoutAcrossFormFactors = obj.optBoolean("sync_layout_across_form_factors", false),
                 mascotSound = obj.optBoolean("mascot_sound", false),
                 columnLayout = obj.optBoolean("column_layout", false),
@@ -912,6 +955,7 @@ internal data class LanPeerSyncPrefs(
                 customFonts = obj.optBoolean("custom_fonts", false),
                 vnBackgrounds = obj.optBoolean("vn_backgrounds", false),
                 dictBundles = obj.optBoolean("dict_bundles", false),
+                appAppearance = obj.optBoolean("app_appearance", false),
             )
         }
     }
@@ -957,6 +1001,11 @@ internal data class LanPortableSettings(
     val columnLayoutJson: JSONObject? = null,
     val shortcutsJson: JSONObject? = null,
     val dictManifestJson: JSONObject? = null,
+    // --- New v4 categories ---
+    val ttsPrefsJson: JSONObject? = null,
+    val bookStyleRatingsJson: JSONObject? = null,
+    val userDictOverridesJson: JSONObject? = null,
+    val appAppearanceJson: JSONObject? = null,
 ) {
     val any
         get() = direction != null || typography != null || theme != null ||
@@ -967,7 +1016,9 @@ internal data class LanPortableSettings(
             goalHistoryJson != null || customThemesJson != null || cataloguesJson != null ||
             ankiConfigJson != null || popupSettingsJson != null || readerPrefsJson != null ||
             readingSpeedsJson != null || savedWordsJson != null || mascotSoundJson != null ||
-            columnLayoutJson != null || shortcutsJson != null || dictManifestJson != null
+            columnLayoutJson != null || shortcutsJson != null || dictManifestJson != null ||
+            ttsPrefsJson != null || bookStyleRatingsJson != null || userDictOverridesJson != null ||
+            appAppearanceJson != null
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
@@ -1007,6 +1058,10 @@ internal data class LanPortableSettings(
             columnLayoutJson?.let { put("column_layout", it) }
             shortcutsJson?.let { put("shortcuts", it) }
             dictManifestJson?.let { put("dict_manifest", it) }
+            ttsPrefsJson?.let { put("tts_prefs", it) }
+            bookStyleRatingsJson?.let { put("book_style_ratings", it) }
+            userDictOverridesJson?.let { put("user_dict_overrides", it) }
+            appAppearanceJson?.let { put("app_appearance", it) }
         }
 }
 
@@ -1037,13 +1092,18 @@ internal data class LanSettingsChoice(
     val columnLayout: Boolean = false,
     val shortcuts: Boolean = false,
     val dictManifest: Boolean = false,
+    val ttsPrefs: Boolean = false,
+    val bookStyleRatings: Boolean = false,
+    val userDictOverrides: Boolean = false,
+    val appAppearance: Boolean = false,
 ) {
     val any
         get() = direction || typography || theme || dictOrder || dictEnabled ||
             vocabulary || tracker || customColumns || skipHapax || lastingtales || studiedLanguages ||
             readingPlan || analysisOverrides || hiddenRecent || goalHistory || customThemes ||
             catalogues || ankiSettings || popupSettings || readerPrefs || readingSpeeds ||
-            savedWords || mascotSound || columnLayout || shortcuts || dictManifest
+            savedWords || mascotSound || columnLayout || shortcuts || dictManifest ||
+            ttsPrefs || bookStyleRatings || userDictOverrides || appAppearance
     val count
         get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
             (if (dictOrder || dictEnabled) 1 else 0) + (if (vocabulary) 1 else 0) +
@@ -1054,7 +1114,8 @@ internal data class LanSettingsChoice(
             (if (catalogues) 1 else 0) + (if (ankiSettings) 1 else 0) + (if (popupSettings) 1 else 0) +
             (if (readerPrefs) 1 else 0) + (if (readingSpeeds) 1 else 0) + (if (savedWords) 1 else 0) +
             (if (mascotSound) 1 else 0) + (if (columnLayout) 1 else 0) + (if (shortcuts) 1 else 0) +
-            (if (dictManifest) 1 else 0)
+            (if (dictManifest) 1 else 0) + (if (ttsPrefs) 1 else 0) + (if (bookStyleRatings) 1 else 0) +
+            (if (userDictOverrides) 1 else 0) + (if (appAppearance) 1 else 0)
 
     fun within(allowed: LanSettingsChoice) =
         (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
@@ -1069,7 +1130,10 @@ internal data class LanSettingsChoice(
             (!readerPrefs || allowed.readerPrefs) && (!readingSpeeds || allowed.readingSpeeds) &&
             (!savedWords || allowed.savedWords) && (!mascotSound || allowed.mascotSound) &&
             (!columnLayout || allowed.columnLayout) && (!shortcuts || allowed.shortcuts) &&
-            (!dictManifest || allowed.dictManifest)
+            (!dictManifest || allowed.dictManifest) && (!ttsPrefs || allowed.ttsPrefs) &&
+            (!bookStyleRatings || allowed.bookStyleRatings) &&
+            (!userDictOverrides || allowed.userDictOverrides) &&
+            (!appAppearance || allowed.appAppearance)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction)
@@ -1098,6 +1162,10 @@ internal data class LanSettingsChoice(
         .put("column_layout", columnLayout)
         .put("shortcuts", shortcuts)
         .put("dict_manifest", dictManifest)
+        .put("tts_prefs", ttsPrefs)
+        .put("book_style_ratings", bookStyleRatings)
+        .put("user_dict_overrides", userDictOverrides)
+        .put("app_appearance", appAppearance)
 }
 
 internal const val MaxLanAssets = 128
@@ -1379,9 +1447,21 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
             if (at > 0L) rekeyedBooks[oldId] = LanRekeyTombstone(newId, at)
         }
     }
+    val deletedAssets = LinkedHashMap<String, Long>()
+    optJSONObject("deleted_assets")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            if (deletedAssets.size >= MaxLanTombstones) throw IOException("Too many asset deletion tombstones.")
+            val k = keys.next().trim().lowercase()
+            val ts = obj.optLong(k, 0L)
+            if (k.isNotEmpty() && k.length <= 220 && '/' in k && k.none(Char::isISOControl) && ts > 0L) {
+                deletedAssets[k] = ts
+            }
+        }
+    }
     return LanSyncTombstones(
         deletedBooks, bookResets, statsResetAt, deletedSaved, deletedVoices, unmarkedRead,
-        deletedSessions, deletedAudio, rekeyedBooks,
+        deletedSessions, deletedAudio, rekeyedBooks, deletedAssets,
     )
 }
 
@@ -1485,6 +1565,10 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         columnLayout = proposal.uploadSettings.columnLayoutJson != null,
         shortcuts = proposal.uploadSettings.shortcutsJson != null,
         dictManifest = proposal.uploadSettings.dictManifestJson != null,
+        ttsPrefs = proposal.uploadSettings.ttsPrefsJson != null,
+        bookStyleRatings = proposal.uploadSettings.bookStyleRatingsJson != null,
+        userDictOverrides = proposal.uploadSettings.userDictOverridesJson != null,
+        appAppearance = proposal.uploadSettings.appAppearanceJson != null,
     )
     val downloadSessions = optBoolean("download_sessions")
     val uploadSessions = optBoolean("upload_sessions")
@@ -1628,6 +1712,10 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     columnLayout = optBoolean("column_layout"),
     shortcuts = optBoolean("shortcuts"),
     dictManifest = optBoolean("dict_manifest"),
+    ttsPrefs = optBoolean("tts_prefs"),
+    bookStyleRatings = optBoolean("book_style_ratings"),
+    userDictOverrides = optBoolean("user_dict_overrides"),
+    appAppearance = optBoolean("app_appearance"),
 )
 
 internal fun JSONObject.readPortableSettings(): LanPortableSettings {
@@ -1920,6 +2008,8 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
                     lineSpacingHundredths = lo.optInt("line_spacing_hundredths", 155).coerceIn(100, 300),
                     paragraphSpacingHundredths = ps?.coerceIn(0, 300),
                     continuousScroll = lo.optBoolean("continuous_scroll", false),
+                    vertical = lo.optBoolean("vertical", false),
+                    sansDefault = lo.optBoolean("sans_default", false),
                 )
             }
         }
@@ -1953,6 +2043,10 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         columnLayoutJson = optJSONObject("column_layout"),
         shortcutsJson = optJSONObject("shortcuts"),
         dictManifestJson = optJSONObject("dict_manifest"),
+        ttsPrefsJson = optJSONObject("tts_prefs"),
+        bookStyleRatingsJson = optJSONObject("book_style_ratings"),
+        userDictOverridesJson = optJSONObject("user_dict_overrides"),
+        appAppearanceJson = optJSONObject("app_appearance"),
     )
 }
 

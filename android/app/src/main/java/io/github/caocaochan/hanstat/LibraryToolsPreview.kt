@@ -66,26 +66,86 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal enum class ShelfColumnCategory(val label: String) {
+    Core("Core"),
+    Vocabulary("Vocabulary & Coverage"),
+    ReadingProgress("Reading Progress"),
+}
+
 internal enum class ShelfSort(val label: String) {
     Recent("Recently opened"),
     Title("Title"),
+    Language("Language"),
     Coverage("Coverage"),
+    Difficulty("Difficulty"),
+    WritingStyle("Writing style"),
     Progress("Reading progress"),
     Characters("Characters"),
+    Words("Words"),
+    UniqueWords("Unique words"),
+    UniqueChars("Unique characters"),
+    Words98("Words for 98%"),
+    KnownUnique("Known unique words"),
     UnknownWords("Unknown words"),
+    UnknownDensity("Unknown / 1k chars"),
+    KnownChars("Known unique chars"),
+    EstTime("Est. reading time"),
+    TimeLeft("Time left"),
     TimeRead("Time read"),
+    CharsRead("Characters read"),
+    TimeListened("Time listened"),
+    Speed("Reading speed"),
+    Sessions("Sessions"),
+    DaysRead("Days read"),
+    FirstRead("First read"),
+    LastRead("Last read"),
+    Finished("Finished"),
+    DateRead("Date read"),
+    Analysed("Analysed"),
+    Series("Series"),
+    Format("Format"),
+    Segmenter("Segmenter"),
+    Sections("Sections"),
+    ReadStatus("Read status"),
 }
 
-internal enum class ShelfColumn(val label: String) {
-    Language("Language"),
-    Format("Format"),
-    Progress("Progress"),
-    Coverage("Coverage"),
-    Characters("Characters"),
-    UniqueWords("Unique words"),
-    UnknownWords("Unknown words"),
-    TimeRead("Time read"),
-    Series("Series"),
+internal enum class ShelfColumn(val label: String, val category: ShelfColumnCategory) {
+    // Core (11 + Title)
+    Title("Book", ShelfColumnCategory.Core),
+    Language("Language", ShelfColumnCategory.Core),
+    Characters("Characters", ShelfColumnCategory.Core),
+    Words("Words", ShelfColumnCategory.Core),
+    UniqueWords("Unique words", ShelfColumnCategory.Core),
+    UniqueChars("Unique characters", ShelfColumnCategory.Core),
+    EstTime("Est. reading time", ShelfColumnCategory.Core),
+    Series("Series", ShelfColumnCategory.Core),
+    Format("Format", ShelfColumnCategory.Core),
+    Sections("Sections", ShelfColumnCategory.Core),
+    Segmenter("Segmenter", ShelfColumnCategory.Core),
+    Analysed("Analysed", ShelfColumnCategory.Core),
+    // Vocabulary & Coverage (8)
+    Coverage("Known %", ShelfColumnCategory.Vocabulary),
+    Difficulty("Difficulty", ShelfColumnCategory.Vocabulary),
+    WritingStyle("Writing style", ShelfColumnCategory.Vocabulary),
+    Words98("Words for 98%", ShelfColumnCategory.Vocabulary),
+    KnownUnique("Known unique words", ShelfColumnCategory.Vocabulary),
+    UnknownWords("Unknown words", ShelfColumnCategory.Vocabulary),
+    UnknownDensity("Unknown / 1k chars", ShelfColumnCategory.Vocabulary),
+    KnownChars("Known unique chars", ShelfColumnCategory.Vocabulary),
+    // Reading Progress (13)
+    ReadStatus("Read", ShelfColumnCategory.ReadingProgress),
+    Progress("Progress", ShelfColumnCategory.ReadingProgress),
+    TimeLeft("Time left", ShelfColumnCategory.ReadingProgress),
+    TimeRead("Time read", ShelfColumnCategory.ReadingProgress),
+    CharsRead("Characters read", ShelfColumnCategory.ReadingProgress),
+    TimeListened("Time listened", ShelfColumnCategory.ReadingProgress),
+    Speed("Reading speed", ShelfColumnCategory.ReadingProgress),
+    Sessions("Sessions", ShelfColumnCategory.ReadingProgress),
+    DaysRead("Days read", ShelfColumnCategory.ReadingProgress),
+    FirstRead("First read", ShelfColumnCategory.ReadingProgress),
+    LastRead("Last read", ShelfColumnCategory.ReadingProgress),
+    Finished("Finished", ShelfColumnCategory.ReadingProgress),
+    DateRead("Date read", ShelfColumnCategory.ReadingProgress),
 }
 
 internal enum class LibraryTool(val title: String) {
@@ -186,9 +246,17 @@ internal fun ShelfToolsPreview(
                 )
             }
         }
-        SectionHeading("Shelf columns")
-        ShelfColumn.entries.forEach { column ->
-            AnalysisCheckRow(column.label, null, column in columns) { enabled -> onColumns(column, enabled) }
+        SectionHeading("Shelf columns (${columns.size} / ${ShelfColumn.entries.size})")
+        ShelfColumnCategory.entries.forEach { cat ->
+            Text(
+                cat.label,
+                color = p.muted,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            ShelfColumn.entries.filter { it.category == cat }.forEach { column ->
+                AnalysisCheckRow(column.label, null, column in columns) { enabled -> onColumns(column, enabled) }
+            }
         }
         HorizontalDivider()
         SectionHeading("Custom columns")
@@ -374,6 +442,8 @@ internal fun CollectionPreview(
             .sortedByDescending { it.finished ?: it.started }
     }
     val booksById = remember(books) { books.associateBy { it.id } }
+    val collectionStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
+    val collectionStyleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
 
     LazyColumn(
         contentPadding = PaddingValues(22.dp),
@@ -403,6 +473,69 @@ internal fun CollectionPreview(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Metric(formatCompactCount(s.running.toLong()), "Total words", Modifier.weight(1f))
                             Metric(formatCount(s.vocab.toInt()), "Unique words", Modifier.weight(1f))
+                        }
+                        val cpm = (offlineLibrary.trackerSettings.manualCpm(lang).takeIf { it > 0 }
+                            ?: offlineLibrary.measuredCpmByLang[lang.dictCode]
+                            ?: offlineLibrary.trackerSettings.fallbackSpeed(lang)).coerceAtLeast(30)
+                        val estTotalSecs = ((s.charsTotal.toDouble() / cpm.toDouble()) * 60.0).roundToInt()
+                        val longestBookEntry = importedInLang.mapNotNull { b ->
+                            offlineLibrary.shelfSummaries[b.id]?.let { b to it }
+                        }.maxByOrNull { it.second.totalCharacters }
+                        val readCharsTotal = importedInLang.sumOf { b ->
+                            val len = offlineLibrary.shelfSummaries[b.id]?.totalCharacters?.toLong() ?: 0L
+                            if (b.read) len else (len * (booksById[b.id]?.progress ?: 0)) / 100L
+                        }
+                        val colReadPct = if (s.charsTotal > 0uL) (readCharsTotal.toDouble() * 100.0 / s.charsTotal.toDouble()) else 0.0
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Metric(formatReadingDuration(estTotalSecs), "Est. reading time", Modifier.weight(1f))
+                            Metric("%.1f%%".format(colReadPct), "Collection read", Modifier.weight(1f), p.tealText)
+                        }
+                        longestBookEntry?.let { (lb, ls) ->
+                            Text(
+                                "Longest book: ${lb.title} (${formatCompactCount(ls.totalCharacters.toLong())} ${chars.lowercase()})",
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                        val styleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
+                        val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
+                        val diffCounts = remember(importedInLang, offlineLibrary.shelfSummaries, styleRatings, styleW) {
+                            val counts = IntArray(BookDifficultyBand.entries.size)
+                            importedInLang.forEach { b ->
+                                val cov = offlineLibrary.shelfSummaries[b.id]?.coveragePercent
+                                val band = effectiveDifficultyBand(cov, styleRatings[b.id]?.styleOffset ?: 0.0, styleW)
+                                if (band != null) counts[band.ordinal]++
+                            }
+                            counts
+                        }
+                        val totalDiff = diffCounts.sum()
+                        if (totalDiff > 0) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("5-band difficulty (style-adjusted)", style = MaterialTheme.typography.titleSmall)
+                                Row(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))) {
+                                    BookDifficultyBand.entries.forEach { band ->
+                                        val c = diffCounts[band.ordinal]
+                                        if (c > 0) {
+                                            androidx.compose.foundation.layout.Box(
+                                                Modifier
+                                                    .weight(c.toFloat() / totalDiff.toFloat())
+                                                    .height(12.dp)
+                                                    .background(difficultyBandColor(band)),
+                                            )
+                                        }
+                                    }
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    BookDifficultyBand.entries.forEach { band ->
+                                        val c = diffCounts[band.ordinal]
+                                        if (c > 0) {
+                                            Text("${band.label}: $c", style = MaterialTheme.typography.labelSmall, color = difficultyBandColor(band))
+                                        }
+                                    }
+                                }
+                            }
                         }
                         val uniquePct = if (s.vocab > 0uL) s.knownWords.toDouble() * 100.0 / s.vocab.toDouble() else 0.0
                         Text(
@@ -484,14 +617,9 @@ internal fun CollectionPreview(
                 }
             }
             val longest = lengths.first().second.totalCharacters.toFloat()
-            items(lengths.take(if (showAllLengths) lengths.size else 15), key = { "len/${it.first.id}" }) { (b, s) ->
-                val colour = when {
-                    s.coveragePercent >= 98f -> p.green
-                    s.coveragePercent >= 95f -> p.teal
-                    s.coveragePercent >= 90f -> p.yellow
-                    s.coveragePercent >= 80f -> p.peach
-                    else -> p.red
-                }
+            items(lengths.take(if (showAllLengths) lengths.size else 20), key = { "len/${it.first.id}" }) { (b, s) ->
+                val band = effectiveDifficultyBand(s.coveragePercent, collectionStyleRatings[b.id]?.styleOffset ?: 0.0, collectionStyleW)
+                val colour = if (band != null) difficultyBandColor(band) else p.muted
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(b.title, Modifier.width(110.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     ProgressLine(s.totalCharacters.toFloat() / longest, colour, Modifier.weight(1f))
@@ -504,7 +632,7 @@ internal fun CollectionPreview(
                 }
             }
             item(key = "lengths/scatter") { LengthDifficultyChart(lengths, lang) { b -> books.firstOrNull { it.id == b }?.let(onOpenBook) } }
-            if (lengths.size > 15) {
+            if (lengths.size > 20) {
                 item(key = "lengths/more") {
                     TextButton(onClick = { showAllLengths = !showAllLengths }) {
                         Text(if (showAllLengths) "Show fewer" else "Show all ${lengths.size}")
@@ -663,6 +791,8 @@ internal fun ReadingPathPreview(
     known: Set<String>,
     series: Map<String, String>,
     onOpenBook: (LibraryBook) -> Unit,
+    onOpenReader: ((LibraryBook) -> Unit)? = null,
+    onMarkRead: ((ImportedBook) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -673,6 +803,7 @@ internal fun ReadingPathPreview(
         } ?: BookLanguage.Simplified
     }
     var group by rememberSaveable { mutableStateOf(defaultLang.groupLabel) }
+    var duChineseFilter by rememberSaveable { mutableStateOf(0) } // 0 = All, 1 = Hide DuChinese, 2 = Only DuChinese
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var expandedBook by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportBook by rememberSaveable { mutableStateOf<String?>(null) }
@@ -699,15 +830,37 @@ internal fun ReadingPathPreview(
     val vocabVersion = offlineLibrary.vocabVersion
     val analyzing = offlineLibrary.analysisProgress
 
+    val hasDuChineseInLang = remember(allUnreadInLang, offlineLibrary.catalogueEditions) {
+        val dcIds = offlineLibrary.catalogueEditions.entries
+            .filter { it.key.startsWith("duchinese:") }
+            .mapTo(HashSet()) { it.value.bookId }
+        allUnreadInLang.any { it.id in dcIds || it.title.contains("DuChinese", ignoreCase = true) }
+    }
+    val dcFilteredExcluded = remember(allUnreadInLang, duChineseFilter, offlineLibrary.catalogueEditions) {
+        if (duChineseFilter == 0) emptySet()
+        else {
+            val dcIds = offlineLibrary.catalogueEditions.entries
+                .filter { it.key.startsWith("duchinese:") }
+                .mapTo(HashSet()) { it.value.bookId }
+            allUnreadInLang.filter { b ->
+                val isDc = b.id in dcIds || b.title.contains("DuChinese", ignoreCase = true)
+                if (duChineseFilter == 1) isDc else !isDc
+            }.mapTo(HashSet()) { it.id }
+        }
+    }
+    val effectivePlan = remember(plan, lang, dcFilteredExcluded) {
+        if (dcFilteredExcluded.isEmpty()) plan
+        else plan.withExcluded(lang, plan.excluded(lang) + dcFilteredExcluded)
+    }
     val realPath by produceState<ReadingPathResult?>(
-        null, unreadImported, lang, plan, vocabVersion,
+        null, unreadImported, lang, effectivePlan, vocabVersion,
     ) {
         value = if (unreadImported.isEmpty()) {
             null
         } else {
             offlineLibrary.computeReadingPathFor(
                 language = lang,
-                plan = plan,
+                plan = effectivePlan,
             )
         }
     }
@@ -771,6 +924,17 @@ internal fun ReadingPathPreview(
                     },
                     activeLangCodes = activeLangCodes,
                 )
+                if (hasDuChineseInLang) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "All books", 1 to "Hide DuChinese", 2 to "Only DuChinese").forEach { (code, lbl) ->
+                            FilterChip(
+                                selected = duChineseFilter == code,
+                                onClick = { duChineseFilter = code },
+                                label = { Text(lbl) },
+                            )
+                        }
+                    }
+                }
                 AnalysisChoices(
                     "Plan",
                     listOf("Learn while reading", "Study before each book"),
@@ -999,6 +1163,13 @@ internal fun ReadingPathPreview(
                             series[book.id],
                         ).joinToString(" · ")
                     }
+                    val styleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
+                    val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
+                    val stepBand = effectiveDifficultyBand(
+                        step.afterCoveragePercent,
+                        styleRatings[book.id]?.styleOffset ?: 0.0,
+                        styleW,
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -1025,6 +1196,29 @@ internal fun ReadingPathPreview(
                             GlyphButton(Glyph.Close, "Exclude ${book.title} from path") {
                                 offlineLibrary.updateReadingPathPlan {
                                     it.withExcluded(lang, it.excluded(lang) + book.id)
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (stepBand != null) {
+                                StatusBadge(stepBand.label, accent = difficultyBandColor(stepBand))
+                            }
+                            if (onOpenReader != null) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { onOpenReader(book) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) { Text("Read") }
+                            }
+                            book.imported?.let { imp ->
+                                if (onMarkRead != null) {
+                                    TextButton(
+                                        onClick = { onMarkRead(imp) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) { Text("Mark read") }
                                 }
                             }
                         }
@@ -1198,6 +1392,36 @@ internal fun BookAudioScreen(
 
     var pendingAudiobookExt by rememberSaveable { mutableStateOf("mp3") }
     var pendingAudiobookSpines by remember { mutableStateOf<Set<Int>?>(null) }
+    var pendingBundleIncludeSrt by rememberSaveable { mutableStateOf(true) }
+    var pendingBundleIncludeVtt by rememberSaveable { mutableStateOf(false) }
+    var pendingBundleAudioFmt by rememberSaveable { mutableStateOf("mp3") }
+    val audiobookBundlePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri: Uri? ->
+        val book = selectedBook ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        val fmt = pendingBundleAudioFmt
+        val incSrt = pendingBundleIncludeSrt
+        val incVtt = pendingBundleIncludeVtt
+        val spines = pendingAudiobookSpines
+        busyLabel = "Exporting audiobook bundle (.zip)…"
+        status = null
+        scope.launch {
+            val res = offlineLibrary.exportAudiobookBundleUri(book, uri, fmt, incSrt, incVtt, spines)
+            busyLabel = null
+            res.fold(
+                onSuccess = { info ->
+                    statusFailed = false
+                    val dur = formatReadingDuration((info.durationMs / 1000uL).toInt())
+                    status = "Exported audiobook + subtitles bundle (${info.chapters} ch, ${formatCount(info.cues.toInt())} cues, $dur)."
+                },
+                onFailure = { err ->
+                    statusFailed = true
+                    status = err.localizedMessage ?: "Failed to export audiobook bundle."
+                },
+            )
+        }
+    }
     val audiobookPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri: Uri? ->
@@ -1484,9 +1708,30 @@ internal fun BookAudioScreen(
                         color = p.muted,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    val abScan by produceState<io.github.caocaochan.hanstat.readerbridge.AudiobookScanInfo?>(
+                        null,
+                        selectedBook.id,
+                        audioVersion,
+                    ) {
+                        value = offlineLibrary.scanAudiobookSources(selectedBook)
+                    }
+                    abScan?.voices?.takeIf { it.isNotEmpty() }?.let { detected ->
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            detected.forEach { v ->
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { pendingBundleAudioFmt = v.format },
+                                    label = { Text("${v.label} · ${v.chaptersWithAudio} ch (${v.format.uppercase()})") },
+                                )
+                            }
+                        }
+                    }
                     var showExportChapterPicker by rememberSaveable(selectedBook.id) { mutableStateOf(false) }
                     var exportSpines by remember(selectedBook.id) {
                         mutableStateOf((0 until selectedBook.chapterCount).toSet())
+                    }
+                    val chaptersWithAudio = remember(abScan) {
+                        abScan?.chapters?.filter { it.ready || it.partial }?.map { it.spine.toInt() }?.toSet().orEmpty()
                     }
                     TextButton(onClick = { showExportChapterPicker = !showExportChapterPicker }) {
                         Text(
@@ -1507,18 +1752,65 @@ internal fun BookAudioScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { exportSpines = (0 until selectedBook.chapterCount).toSet() }) { Text("All") }
                                 TextButton(onClick = { exportSpines = emptySet() }) { Text("None") }
+                                if (chaptersWithAudio.isNotEmpty()) {
+                                    TextButton(onClick = { exportSpines = chaptersWithAudio }) {
+                                        Text("With audio (${chaptersWithAudio.size})")
+                                    }
+                                }
                             }
                             (0 until selectedBook.chapterCount).forEach { spine ->
                                 val title = selectedBook.chapterTitle(spine)
-                                AnalysisCheckRow(title, null, spine in exportSpines) { checked ->
+                                val chStatus = abScan?.chapters?.getOrNull(spine)
+                                val badge = when {
+                                    chStatus == null -> null
+                                    chStatus.ready -> "Ready (${chStatus.bestCachedSentences}/${chStatus.totalSentences})"
+                                    chStatus.partial -> "Partial (${chStatus.bestCachedSentences}/${chStatus.totalSentences})"
+                                    else -> "No audio"
+                                }
+                                AnalysisCheckRow(title, badge, spine in exportSpines) { checked ->
                                     exportSpines = if (checked) exportSpines + spine else exportSpines - spine
                                 }
                             }
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            selected = pendingBundleAudioFmt == "mp3",
+                            onClick = { pendingBundleAudioFmt = "mp3" },
+                            label = { Text("MP3") },
+                        )
+                        FilterChip(
+                            selected = pendingBundleAudioFmt == "opus",
+                            onClick = { pendingBundleAudioFmt = "opus" },
+                            label = { Text("Opus") },
+                        )
+                        FilterChip(
+                            selected = pendingBundleIncludeSrt,
+                            onClick = { pendingBundleIncludeSrt = !pendingBundleIncludeSrt },
+                            label = { Text("+ .srt") },
+                        )
+                        FilterChip(
+                            selected = pendingBundleIncludeVtt,
+                            onClick = { pendingBundleIncludeVtt = !pendingBundleIncludeVtt },
+                            label = { Text("+ .vtt") },
+                        )
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val safeStem = selectedBook.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trimEnd('.').take(36).ifBlank { "audiobook" }
                         val canExportChapters = busyLabel == null && genJob == null && exportSpines.isNotEmpty()
+                        Button(
+                            enabled = canExportChapters,
+                            onClick = {
+                                status = null
+                                pendingAudiobookSpines = exportSpines
+                                try {
+                                    audiobookBundlePicker.launch("$safeStem-audiobook.zip")
+                                } catch (_: ActivityNotFoundException) {
+                                    statusFailed = true
+                                    status = "No Android file picker is available."
+                                }
+                            },
+                        ) { Text("Export audio + subtitles (.zip)") }
                         fun launchAudiobook(ext: String) {
                             status = null
                             pendingAudiobookExt = ext

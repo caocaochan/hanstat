@@ -154,6 +154,22 @@ pub fn theme_custom_from_paper_ink_json(paper: String, ink: String) -> String {
     serde_json::to_string(&spec).unwrap_or_default()
 }
 
+/// Shared grammatical gender RGB colour (`0xRRGGBB`) for `"m"`, `"f"`, `"n"`, `"mf"`.
+/// Returns `None` when the active theme palette should be used (`palette == "theme"`).
+#[uniffi::export]
+pub fn theme_gender_color_rgb(gender: String, palette: String, dark: bool) -> Option<u32> {
+    theme::gender_color_rgb(&gender, &palette, dark)
+}
+
+/// Shared default fallback reading speed (units/min) for a BCP-47 language tag (`"zh"`, `"ko"`, `"ja"`, `"en"`, `"de"`, `"fr"`, `"es"`).
+#[uniffi::export]
+pub fn lang_default_speed(lang_tag: String) -> f32 {
+    hanstat_reading_core::lang::Lang::from_code(&lang_tag)
+        .unwrap_or(hanstat_reading_core::lang::Lang::Zh)
+        .spec()
+        .default_speed
+}
+
 // ---------------------------------------------------------------------------
 // Mascot
 // ---------------------------------------------------------------------------
@@ -250,6 +266,11 @@ pub fn mascot_is_french(design: u8) -> bool {
 #[uniffi::export]
 pub fn mascot_is_female(design: u8) -> bool {
     mascot::is_female(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_musical(design: u8) -> bool {
+    mascot::is_musical_design(design)
 }
 
 #[uniffi::export]

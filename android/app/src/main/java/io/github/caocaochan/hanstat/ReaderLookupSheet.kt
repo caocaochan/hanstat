@@ -215,9 +215,13 @@ internal fun ReaderLookupSheet(
     /** Look up glossary text or an explicit Yomitan cross-reference with full line context and bilingual fallback. */
     onNestedLookup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val savedThemes: List<SavedReaderTheme> = remember(ctx, popupSettings.popupThemeId) {
+        if (popupSettings.popupThemeId.startsWith("saved:")) ReaderThemeStore(ctx).all() else emptyList()
+    }
     val readerPalette = LocalYedu.current
-    val palette = remember(popupSettings.popupThemeId, readerPalette, appPalette) {
-        popupSettings.resolvePalette(readerPalette, appPalette)
+    val palette = remember(popupSettings.popupThemeId, readerPalette, appPalette, savedThemes) {
+        popupSettings.resolvePalette(readerPalette, appPalette, savedThemes)
     }
     val root = remember(visible, selectedText, language) { LookupFrame(selectedText, language) }
     val nestedStack = remember(root) { mutableStateListOf<LookupFrame>() }
@@ -1102,7 +1106,19 @@ private fun LookupTerm(
                     }
                     LookupText(coloredWord, onLookup, modifier, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleMedium)
                 } else {
-                    val headwordColor = if (popupSettings.genderColorsWord && genderCol != null) genderCol else palette.text
+                    val pitchHeadwordColor = if (!BuildConfig.EREADER_BUILD && language == BookLanguage.Japanese && popupSettings.pitchColorsWord && group.pitch.isNotEmpty()) {
+                        val pr = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
+                        val c0 = jaPitchContour(pr, group.pitch.first().coerceIn(0, 255).toUByte())
+                        val kind = when {
+                            c0.downstep == 0.toUByte() -> "heiban"
+                            c0.downstep == 1.toUByte() -> "atamadaka"
+                            c0.patternName == "尾高" -> "odaka"
+                            else -> "nakadaka"
+                        }
+                        popupSettings.pitchColor(kind, palette)
+                    } else null
+                    val headwordColor = pitchHeadwordColor
+                        ?: if (popupSettings.genderColorsWord && genderCol != null) genderCol else palette.text
                     LookupText(AnnotatedString(group.term), onLookup, modifier, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleMedium, color = headwordColor)
                 }
                 val distinctReadings = group.readings.filterNot { it.equals(group.term, ignoreCase = true) }
@@ -1155,9 +1171,9 @@ private fun LookupTerm(
         if (group.trace.isNotEmpty()) {
             Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
         }
-        if (language == BookLanguage.Japanese && popupSettings.showPitchAccent && group.pitch.isNotEmpty()) {
+        if (language == BookLanguage.Japanese && (popupSettings.pitchLine || popupSettings.pitchColors || popupSettings.showPitchAccent) && group.pitch.isNotEmpty()) {
             val pitchReading = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
-            PitchAccentBadgeRow(pitchReading, group.pitch, palette)
+            PitchAccentBadgeRow(pitchReading, group.pitch, palette, popupSettings)
         }
         if (badgeLine.isNotEmpty() || frequencyBadges.isNotEmpty()) {
             FlowRow(
@@ -1400,6 +1416,7 @@ private fun PitchAccentBadgeRow(
     reading: String,
     positions: List<Int>,
     palette: YeduPalette,
+    popupSettings: PopupSettings = PopupSettings(),
 ) {
     val contours = remember(reading, positions) {
         positions.distinct().take(4).map { pos ->
@@ -1413,12 +1430,15 @@ private fun PitchAccentBadgeRow(
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         contours.forEach { contour ->
+            val kind = when {
+                contour.downstep == 0.toUByte() -> "heiban"
+                contour.downstep == 1.toUByte() -> "atamadaka"
+                contour.patternName == "尾高" -> "odaka"
+                else -> "nakadaka"
+            }
             val accentColor = when {
-                BuildConfig.EREADER_BUILD -> palette.text
-                contour.downstep == 0.toUByte() -> palette.accent
-                contour.downstep == 1.toUByte() -> palette.red
-                contour.patternName == "尾高" -> palette.green
-                else -> palette.peach
+                BuildConfig.EREADER_BUILD || !popupSettings.pitchColors -> palette.muted
+                else -> popupSettings.pitchColor(kind, palette)
             }
             val shape = RoundedCornerShape(6.dp)
             Row(
@@ -1441,9 +1461,10 @@ private fun PitchAccentBadgeRow(
                             Text(
                                 text = mora,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = palette.text,
+                                color = if (!BuildConfig.EREADER_BUILD && popupSettings.pitchColors) accentColor else palette.text,
                                 modifier = Modifier
                                     .drawBehind {
+                                        if (!popupSettings.pitchLine) return@drawBehind
                                         val stroke = 1.5.dp.toPx()
                                         if (isHigh) {
                                             drawLine(

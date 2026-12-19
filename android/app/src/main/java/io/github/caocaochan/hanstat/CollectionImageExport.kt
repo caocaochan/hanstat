@@ -247,27 +247,111 @@ internal fun renderCollectionImage(
     return bitmap
 }
 
+internal enum class BookReportMode(val label: String) {
+    Personal("Personal"),
+    General("General (shareable)"),
+}
+
+internal enum class BookReportTheme(val label: String) {
+    Light("Light"),
+    Dark("Dark"),
+    WarmPaper("Warm paper"),
+    Ink("Ink"),
+}
+
+private fun bookReportColors(theme: BookReportTheme?, fallback: YeduPalette): YeduPalette = when (theme) {
+    null -> fallback
+    BookReportTheme.Light -> fallback.copy(
+        dark = false,
+        base = androidx.compose.ui.graphics.Color(0xFFFFFFFF),
+        mantle = androidx.compose.ui.graphics.Color(0xFFF3F4F6),
+        surface = androidx.compose.ui.graphics.Color(0xFFE5E7EB),
+        text = androidx.compose.ui.graphics.Color(0xFF1F2937),
+        muted = androidx.compose.ui.graphics.Color(0xFF6B7280),
+        accent = androidx.compose.ui.graphics.Color(0xFF7C3AED),
+        teal = androidx.compose.ui.graphics.Color(0xFF0D9488),
+        green = androidx.compose.ui.graphics.Color(0xFF16A34A),
+        yellow = androidx.compose.ui.graphics.Color(0xFFD97706),
+        peach = androidx.compose.ui.graphics.Color(0xFFEA580C),
+        red = androidx.compose.ui.graphics.Color(0xFFDC2626),
+        border = androidx.compose.ui.graphics.Color(0xFFD1D5DB),
+    )
+    BookReportTheme.Dark -> fallback.copy(
+        dark = true,
+        base = androidx.compose.ui.graphics.Color(0xFF1E1E2E),
+        mantle = androidx.compose.ui.graphics.Color(0xFF181825),
+        surface = androidx.compose.ui.graphics.Color(0xFF313244),
+        text = androidx.compose.ui.graphics.Color(0xFFCDD6F4),
+        muted = androidx.compose.ui.graphics.Color(0xFFA6ADC8),
+        accent = androidx.compose.ui.graphics.Color(0xFFCBA6F7),
+        teal = androidx.compose.ui.graphics.Color(0xFF94E2D5),
+        green = androidx.compose.ui.graphics.Color(0xFFA6E3A1),
+        yellow = androidx.compose.ui.graphics.Color(0xFFF9E2AF),
+        peach = androidx.compose.ui.graphics.Color(0xFFFAB387),
+        red = androidx.compose.ui.graphics.Color(0xFFF38BA8),
+        border = androidx.compose.ui.graphics.Color(0xFF45475A),
+    )
+    BookReportTheme.WarmPaper -> fallback.copy(
+        dark = false,
+        base = androidx.compose.ui.graphics.Color(0xFFFDF6E3),
+        mantle = androidx.compose.ui.graphics.Color(0xFFF5ECD5),
+        surface = androidx.compose.ui.graphics.Color(0xFFEEE2C6),
+        text = androidx.compose.ui.graphics.Color(0xFF3B3228),
+        muted = androidx.compose.ui.graphics.Color(0xFF7A6A58),
+        accent = androidx.compose.ui.graphics.Color(0xFFB45309),
+        teal = androidx.compose.ui.graphics.Color(0xFF2A9D8F),
+        green = androidx.compose.ui.graphics.Color(0xFF4D7C0F),
+        yellow = androidx.compose.ui.graphics.Color(0xFFCA8A04),
+        peach = androidx.compose.ui.graphics.Color(0xFFD97706),
+        red = androidx.compose.ui.graphics.Color(0xFFB91C1C),
+        border = androidx.compose.ui.graphics.Color(0xFFD8CBB0),
+    )
+    BookReportTheme.Ink -> fallback.copy(
+        dark = true,
+        base = androidx.compose.ui.graphics.Color(0xFF141923),
+        mantle = androidx.compose.ui.graphics.Color(0xFF0D1117),
+        surface = androidx.compose.ui.graphics.Color(0xFF212836),
+        text = androidx.compose.ui.graphics.Color(0xFFE6EDF3),
+        muted = androidx.compose.ui.graphics.Color(0xFF8B949E),
+        accent = androidx.compose.ui.graphics.Color(0xFF58A6FF),
+        teal = androidx.compose.ui.graphics.Color(0xFF3FB950),
+        green = androidx.compose.ui.graphics.Color(0xFF56D364),
+        yellow = androidx.compose.ui.graphics.Color(0xFFD29922),
+        peach = androidx.compose.ui.graphics.Color(0xFFF0883E),
+        red = androidx.compose.ui.graphics.Color(0xFFF85149),
+        border = androidx.compose.ui.graphics.Color(0xFF30363D),
+    )
+}
+
 /** Renders a shareable Book Overview PNG card matching the Book Analysis Overview screen. */
 internal fun renderBookOverviewImage(
     book: LibraryBook,
     report: BookAnalysisReport,
     cpm: Int,
-    colors: YeduPalette,
+    baseColors: YeduPalette,
+    mode: BookReportMode = BookReportMode.Personal,
+    themePreset: BookReportTheme? = null,
+    levelBars: List<io.github.caocaochan.hanstat.readerbridge.BookLevelBar> = emptyList(),
 ): Bitmap {
+    val colors = bookReportColors(themePreset, baseColors)
+    val personal = mode == BookReportMode.Personal
     val width = 1024
     val margin = 52
     val bodyWidth = width - 2 * margin
-    val hasMilestones = report.coverageMilestones.isNotEmpty()
+    val hasMilestones = personal && report.coverageMilestones.isNotEmpty()
     val anki = report.ankiBreakdown
     val ankiTotal = anki.matureUnique + anki.youngUnique + anki.learningUnique + anki.newUnique
-    val hasAnki = ankiTotal > 0u
+    val hasAnki = personal && ankiTotal > 0u
+    val hasCurve = report.words.size >= 4 && report.totalWords > 0u
     val hasLengths = report.wordLengthCounts.sum() > 0u
 
-    var height = 560
+    var height = if (personal) 560 else 436
     if (hasMilestones) height += 150
+    if (hasCurve) height += 196
     if (hasAnki) height += 126
-    if (hasLengths) height += 186
-    height += 48
+    height += levelBars.size * 126
+    if (hasLengths) height += 215
+    height += 54
 
     val bitmap = createBitmap(width, height)
     val canvas = Canvas(bitmap)
@@ -298,49 +382,56 @@ internal fun renderBookOverviewImage(
     val totalW = report.totalWords.toInt().coerceAtLeast(1)
     val knownOcc = report.knownWordOccurrences.toInt()
     val covPct = (knownOcc.toFloat() / totalW) * 100f
-    val (bandLabel, bandIdx) = difficultyBandForCoverage(covPct)
-    val bandColor = when (bandIdx) {
-        0 -> colors.green
-        1 -> colors.teal
-        2 -> colors.yellow
-        3 -> colors.peach
-        else -> colors.red
+    if (personal) {
+        val (bandLabel, bandIdx) = difficultyBandForCoverage(covPct)
+        val bandColor = when (bandIdx) {
+            0 -> colors.green
+            1 -> colors.teal
+            2 -> colors.yellow
+            3 -> colors.peach
+            else -> colors.red
+        }
+        paint.textSize = 22f
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val pillW = paint.measureText(bandLabel) + 34f
+        deco.color = bandColor.copy(alpha = 0.2f).toArgb()
+        canvas.drawRoundRect(titleLeft.toFloat(), 150f, titleLeft + pillW, 192f, 12f, 12f, deco)
+        paint.color = bandColor.toArgb()
+        drawImageLabel(canvas, bandLabel, paint, titleLeft + 17, 156, pillW.toInt())
+    } else {
+        paint.textSize = 21f
+        paint.color = colors.accent.toArgb()
+        drawImageLabel(canvas, "General Book Report", paint, titleLeft, 156, titleWidth)
     }
-    paint.textSize = 22f
-    paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    val pillW = paint.measureText(bandLabel) + 34f
-    deco.color = bandColor.copy(alpha = 0.2f).toArgb()
-    canvas.drawRoundRect(titleLeft.toFloat(), 150f, titleLeft + pillW, 192f, 12f, 12f, deco)
-    paint.color = bandColor.toArgb()
-    drawImageLabel(canvas, bandLabel, paint, titleLeft + 17, 156, pillW.toInt())
 
-    // Coverage progress bar card
     var y = 228
-    deco.color = colors.base.toArgb()
-    canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 104).toFloat(), 16f, 16f, deco)
-    paint.color = colors.text.toArgb()
-    paint.textSize = 28f
-    paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    drawImageLabel(canvas, "${"%.1f%%".format(covPct)} word coverage", paint, margin + 22, y + 16, bodyWidth - 44)
-    paint.color = colors.muted.toArgb()
-    paint.textSize = 21f
-    paint.typeface = Typeface.SANS_SERIF
-    drawImageLabel(
-        canvas,
-        "${formatCount(report.knownUniqueWords.toInt())} of ${formatCount(report.uniqueWords.toInt())} unique words known",
-        paint,
-        margin + 22,
-        y + 52,
-        bodyWidth - 44,
-    )
-    deco.color = colors.surface.toArgb()
-    canvas.drawRoundRect((margin + 22).toFloat(), (y + 84).toFloat(), (width - margin - 22).toFloat(), (y + 94).toFloat(), 5f, 5f, deco)
-    deco.color = colors.teal.toArgb()
-    val fillW = (bodyWidth - 44) * (covPct / 100f).coerceIn(0f, 1f)
-    canvas.drawRoundRect((margin + 22).toFloat(), (y + 84).toFloat(), margin + 22f + fillW, (y + 94).toFloat(), 5f, 5f, deco)
+    if (personal) {
+        deco.color = colors.base.toArgb()
+        canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 104).toFloat(), 16f, 16f, deco)
+        paint.color = colors.text.toArgb()
+        paint.textSize = 28f
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        drawImageLabel(canvas, "${"%.1f%%".format(covPct)} word coverage", paint, margin + 22, y + 16, bodyWidth - 44)
+        paint.color = colors.muted.toArgb()
+        paint.textSize = 21f
+        paint.typeface = Typeface.SANS_SERIF
+        drawImageLabel(
+            canvas,
+            "${formatCount(report.knownUniqueWords.toInt())} of ${formatCount(report.uniqueWords.toInt())} unique words known",
+            paint,
+            margin + 22,
+            y + 52,
+            bodyWidth - 44,
+        )
+        deco.color = colors.surface.toArgb()
+        canvas.drawRoundRect((margin + 22).toFloat(), (y + 84).toFloat(), (width - margin - 22).toFloat(), (y + 94).toFloat(), 5f, 5f, deco)
+        deco.color = colors.teal.toArgb()
+        val fillW = (bodyWidth - 44) * (covPct / 100f).coerceIn(0f, 1f)
+        canvas.drawRoundRect((margin + 22).toFloat(), (y + 84).toFloat(), margin + 22f + fillW, (y + 94).toFloat(), 5f, 5f, deco)
+        y += 124
+    }
 
     // 3x2 metrics grid
-    y += 124
     val estSeconds = ((report.totalCharacters.toDouble() / cpm.coerceAtLeast(30).toDouble()) * 60.0).roundToInt()
     val rows = listOf(
         listOf(
@@ -351,7 +442,8 @@ internal fun renderBookOverviewImage(
         listOf(
             formatCount(report.totalWords.toInt()) to "Total words",
             formatCount(report.uniqueWords.toInt()) to "Unique words",
-            formatCount(report.knownUniqueWords.toInt()) to "Known unique",
+            if (personal) formatCount(report.knownUniqueWords.toInt()) to "Known unique"
+            else "${report.sections.size}" to "Sections",
         ),
     )
     deco.color = colors.base.toArgb()
@@ -361,7 +453,7 @@ internal fun renderBookOverviewImage(
         val rowY = y + 16 + rIdx * 82
         row.forEachIndexed { cIdx, (v, label) ->
             val left = margin + 22 + cIdx * cellW
-            paint.color = if (rIdx == 1 && cIdx == 2) colors.teal.toArgb() else colors.text.toArgb()
+            paint.color = if (personal && rIdx == 1 && cIdx == 2) colors.teal.toArgb() else colors.text.toArgb()
             paint.textSize = 31f
             paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             drawImageLabel(canvas, v, paint, left, rowY, cellW - 28)
@@ -399,6 +491,48 @@ internal fun renderBookOverviewImage(
         y += 150
     }
 
+    if (hasCurve) {
+        deco.color = colors.base.toArgb()
+        canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 176).toFloat(), 16f, 16f, deco)
+        paint.color = colors.text.toArgb()
+        paint.textSize = 24f
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        drawImageLabel(canvas, "Cumulative coverage curve", paint, margin + 22, y + 14, bodyWidth - 44)
+        val plotL = (margin + 22).toFloat()
+        val plotR = (width - margin - 22).toFloat()
+        val plotT = (y + 52).toFloat()
+        val plotB = (y + 158).toFloat()
+        val plotW = plotR - plotL
+        val plotH = plotB - plotT
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.border.toArgb()
+            strokeWidth = 1.5f
+        }
+        for (pct in listOf(0.5f, 0.8f, 0.95f)) {
+            val gy = plotT + (1f - pct) * plotH
+            canvas.drawLine(plotL, gy, plotR, gy, gridPaint)
+        }
+        val curvePath = android.graphics.Path()
+        val step = (report.words.size / 80).coerceAtLeast(1)
+        var acc = 0L
+        curvePath.moveTo(plotL, plotB)
+        for (i in report.words.indices) {
+            acc += report.words[i].count.toLong()
+            if ((i + 1) % step == 0 || i == report.words.lastIndex) {
+                val xf = (i + 1).toFloat() / report.words.size.toFloat()
+                val yf = (acc.toFloat() / report.totalWords.toFloat()).coerceIn(0f, 1f)
+                curvePath.lineTo(plotL + xf * plotW, plotT + (1f - yf) * plotH)
+            }
+        }
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.accent.toArgb()
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+        canvas.drawPath(curvePath, linePaint)
+        y += 196
+    }
+
     if (hasAnki) {
         deco.color = colors.base.toArgb()
         canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 106).toFloat(), 16f, 16f, deco)
@@ -432,20 +566,58 @@ internal fun renderBookOverviewImage(
         y += 126
     }
 
+    val segPalette = intArrayOf(
+        colors.green.toArgb(),
+        colors.teal.toArgb(),
+        colors.accent.toArgb(),
+        colors.yellow.toArgb(),
+        colors.peach.toArgb(),
+        colors.red.toArgb(),
+        colors.border.toArgb(),
+    )
+    for (bar in levelBars) {
+        deco.color = colors.base.toArgb()
+        canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 106).toFloat(), 16f, 16f, deco)
+        paint.color = colors.text.toArgb()
+        paint.textSize = 23f
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        drawImageLabel(canvas, bar.title, paint, margin + 22, y + 14, bodyWidth - 44)
+        val tot = bar.segments.sumOf { it.count.toLong() }.toDouble().coerceAtLeast(1.0)
+        var sx = (margin + 22).toFloat()
+        val barW = (bodyWidth - 44).toFloat()
+        bar.segments.forEachIndexed { idx, seg ->
+            val w = (barW * (seg.count.toDouble() / tot)).toFloat()
+            deco.color = if (seg.label == "Other" || seg.label == "Unlisted") colors.border.toArgb()
+            else segPalette[idx % segPalette.size]
+            canvas.drawRect(sx, (y + 52).toFloat(), sx + w, (y + 64).toFloat(), deco)
+            sx += w
+        }
+        paint.color = colors.muted.toArgb()
+        paint.textSize = 18f
+        paint.typeface = Typeface.SANS_SERIF
+        val legend = bar.segments.take(6).joinToString(" · ") {
+            "${it.label} ${"%.0f%%".format(it.count.toDouble() * 100.0 / tot)}"
+        }
+        drawImageLabel(canvas, legend, paint, margin + 22, y + 72, bodyWidth - 44)
+        y += 126
+    }
+
     if (hasLengths) {
         deco.color = colors.base.toArgb()
-        canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 168).toFloat(), 16f, 16f, deco)
+        canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 195).toFloat(), 16f, 16f, deco)
         paint.color = colors.text.toArgb()
         paint.textSize = 24f
         paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         drawImageLabel(canvas, "Word length distribution", paint, margin + 22, y + 16, bodyWidth - 44)
-        val labels = listOf("1-char", "2-char", "3-char", "4+ chars")
-        val tot = report.uniqueWords.toFloat().coerceAtLeast(1f)
+        val labels = listOf("1 ch", "2 ch", "3 ch", "4 ch", "5+ ch")
+        val useTokens = report.wordLengthTokens.size >= 5 && report.wordLengthTokens.any { it > 0u }
+        val primary = if (useTokens) report.wordLengthTokens else report.wordLengthCounts
+        val tot = (if (useTokens) report.totalWords else report.uniqueWords).toFloat().coerceAtLeast(1f)
         paint.typeface = Typeface.SANS_SERIF
         paint.textSize = 20f
         labels.forEachIndexed { idx, lbl ->
             val rowY = y + 54 + idx * 27
-            val cnt = report.wordLengthCounts.getOrNull(idx)?.toInt() ?: 0
+            val cnt = primary.getOrNull(idx)?.toInt() ?: 0
             val frac = (cnt / tot).coerceIn(0f, 1f)
             paint.color = colors.muted.toArgb()
             drawImageLabel(canvas, lbl, paint, margin + 22, rowY, 100)
@@ -457,12 +629,12 @@ internal fun renderBookOverviewImage(
             canvas.drawRoundRect(trackL, rowY + 8f, trackL + (trackR - trackL) * frac, rowY + 18f, 5f, 5f, deco)
             drawImageLabel(canvas, "${formatCount(cnt)} (${(frac * 100f).roundToInt()}%)", paint, (trackR + 14f).toInt(), rowY, 150)
         }
-        y += 186
+        y += 213
     }
 
     paint.color = colors.muted.toArgb()
     paint.textSize = 20f
     paint.typeface = Typeface.SANS_SERIF
-    drawImageLabel(canvas, "夜读 · Book overview", paint, margin, y + 8, bodyWidth)
+    drawImageLabel(canvas, "夜读 · ${if (personal) "Book overview" else "General book report"}", paint, margin, y + 8, bodyWidth)
     return bitmap
 }

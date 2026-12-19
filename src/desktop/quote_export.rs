@@ -264,12 +264,12 @@ fn wrap_text_with<F: Fn(&str) -> f32>(
 }
 
 #[derive(Clone, Copy)]
-enum QuoteBodyFont {
+enum QuoteBodyFont<'a> {
     Ref(&'static FontRef<'static>),
-    Arc(&'static FontArc),
+    Arc(&'a FontArc),
 }
 
-impl QuoteBodyFont {
+impl<'a> QuoteBodyFont<'a> {
     fn measure(self, scale_px: f32, text: &str) -> f32 {
         match self {
             Self::Ref(f) => measure_text(f, scale_px, text),
@@ -356,12 +356,54 @@ impl QuoteBodyFont {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuoteOptions {
     pub vertical: bool,
     pub author: String,
     pub date: String,
     pub use_sans: bool,
+    /// Optional explicit font file path for the quote body (independent of title font).
+    pub quote_font_path: Option<std::path::PathBuf>,
+    /// Optional explicit font file path for the book title / attribution.
+    pub title_font_path: Option<std::path::PathBuf>,
+    pub show_chapter: bool,
+    pub show_date: bool,
+    pub show_seal: bool,
+}
+
+impl Default for QuoteOptions {
+    fn default() -> Self {
+        Self {
+            vertical: false,
+            author: String::new(),
+            date: String::new(),
+            use_sans: false,
+            quote_font_path: None,
+            title_font_path: None,
+            show_chapter: true,
+            show_date: true,
+            show_seal: true,
+        }
+    }
+}
+
+fn load_font_arc_cached(path: &Path) -> Option<FontArc> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, Option<FontArc>>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock()
+        && let Some(cached) = guard.get(path)
+    {
+        return cached.clone();
+    }
+    let loaded = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| FontArc::try_from_vec(bytes).ok());
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(path.to_path_buf(), loaded.clone());
+    }
+    loaded
 }
 
 fn vertical_punct(ch: char, lang: hanstat_reading_core::typeset::ScriptLang) -> Option<char> {
@@ -377,6 +419,18 @@ pub fn render_quote_card_rgba(
     opts: &QuoteOptions,
     rth: &ReaderTheme,
 ) -> RgbaImage {
+    render_quote_card_rgba_ex(quote, book_title, chapter_label, aspect, opts, rth).0
+}
+
+/// Render a quote card and also report whether the text still overflowed at the minimum font size.
+pub fn render_quote_card_rgba_ex(
+    quote: &str,
+    book_title: &str,
+    chapter_label: &str,
+    aspect: QuoteAspect,
+    opts: &QuoteOptions,
+    rth: &ReaderTheme,
+) -> (RgbaImage, bool) {
     let (w, h) = aspect.dims();
     let mut img = RgbaImage::from_pixel(w, h, hex_rgba(rth.desk, 255));
 
@@ -433,7 +487,17 @@ pub fn render_quote_card_rgba(
     );
 
     let wk = wenkai();
-    let body_font = if opts.use_sans {
+    let custom_body_arc = opts
+        .quote_font_path
+        .as_deref()
+        .and_then(load_font_arc_cached);
+    let custom_title_arc = opts
+        .title_font_path
+        .as_deref()
+        .and_then(load_font_arc_cached);
+    let body_font = if let Some(ref f) = custom_body_arc {
+        QuoteBodyFont::Arc(f)
+    } else if opts.use_sans {
         if quote.is_ascii() {
             QuoteBodyFont::Ref(inter_reg())
         } else if let Some(sans) = cjk_sans() {
@@ -444,27 +508,21 @@ pub fn render_quote_card_rgba(
     } else {
         QuoteBodyFont::Ref(wk)
     };
+    let title_font = if let Some(ref f) = custom_title_arc {
+        QuoteBodyFont::Arc(f)
+    } else {
+        QuoteBodyFont::Ref(wk)
+    };
     let ink = hex_rgba(rth.ink, 255);
     let text_margin = pad as f32 + 64.0;
 
     if opts.vertical {
-        // Traditional right-to-left, top-to-bottom literary columns
-        let q_len = quote.chars().count();
-        let font_px: f32 = if q_len < 45 {
-            42.0
-        } else if q_len < 110 {
-            34.0
-        } else {
-            27.0
-        };
-        let char_step = font_px * 1.18;
-        let col_step = font_px * 1.62;
+        // Traditional right-to-left, top-to-bottom literary columns with binary-search auto-sizing
+        // and proportional sideways Latin advances.
         let top_y = pad as f32 + 78.0;
         let bot_y = h as f32 - pad as f32 - 74.0;
-        let chars_per_col = (((bot_y - top_y) / char_step).floor() as usize).max(5);
-
-        // Kinsoku-respecting vertical columns using shared `split_vertical_ranges`
-        // + UAX #50 rotation for `R`/`Tr` fallback glyphs (`ー`, `―`, `〜`, Latin).
+        let col_avail_h = (bot_y - top_y).max(160.0);
+        let avail_w = (w as f32 - pad as f32 * 2.0 - 220.0).max(120.0);
         let q_lang = if quote.chars().any(hanstat_reading_core::hangul::is_hangul) {
             hanstat_reading_core::typeset::ScriptLang::Ko
         } else if quote.chars().any(hanstat_reading_core::chars::is_kana) {
@@ -472,35 +530,79 @@ pub fn render_quote_card_rgba(
         } else {
             hanstat_reading_core::typeset::ScriptLang::ZhHans
         };
-        let mut cols: Vec<Vec<(char, bool)>> = Vec::new();
-        for para in quote.lines() {
-            let chars: Vec<char> = para.chars().collect();
-            if chars.is_empty() {
-                continue;
-            }
-            let runs = hanstat_reading_core::typeset::vertical_runs(&chars);
-            let mut sideways = vec![false; chars.len()];
-            for (r, kind) in runs {
-                if kind == hanstat_reading_core::typeset::VerticalRun::Sideways {
-                    for slot in &mut sideways[r] {
-                        *slot = true;
+
+        type VertLayout = (Vec<Vec<(char, bool, f32)>>, usize);
+        let layout_vert = |fpx: f32| -> VertLayout {
+            let char_step = fpx * 1.18;
+            let col_step = fpx * 1.62;
+            let max_cols = ((avail_w / col_step).floor() as usize).max(2);
+            let mut cols: Vec<Vec<(char, bool, f32)>> = Vec::new();
+            for para in quote.lines() {
+                let chars: Vec<char> = para.chars().collect();
+                if chars.is_empty() {
+                    continue;
+                }
+                let runs = hanstat_reading_core::typeset::vertical_runs(&chars);
+                let mut sideways = vec![false; chars.len()];
+                for (r, kind) in runs {
+                    if kind == hanstat_reading_core::typeset::VerticalRun::Sideways {
+                        for slot in &mut sideways[r] {
+                            *slot = true;
+                        }
                     }
                 }
+                let mut cur_col: Vec<(char, bool, f32)> = Vec::new();
+                let mut cur_y = 0.0_f32;
+                for i in 0..chars.len() {
+                    let ch = chars[i];
+                    let is_sw = sideways[i];
+                    // Proportional advance along the vertical column for sideways Latin glyphs.
+                    let step = if is_sw {
+                        body_font
+                            .measure(fpx, &ch.to_string())
+                            .clamp(fpx * 0.34, fpx * 1.05)
+                    } else {
+                        char_step
+                    };
+                    if !cur_col.is_empty() && cur_y + step > col_avail_h {
+                        cols.push(std::mem::take(&mut cur_col));
+                        cur_y = 0.0;
+                    }
+                    cur_col.push((ch, is_sw, step));
+                    cur_y += step;
+                }
+                if !cur_col.is_empty() {
+                    cols.push(cur_col);
+                }
             }
-            for range in crate::typography::split_vertical_ranges(&chars, chars_per_col) {
-                let col = range.map(|i| (chars[i], sideways[i])).collect();
-                cols.push(col);
+            (cols, max_cols)
+        };
+
+        // Binary-search largest font size in 18..=46 px that fits without truncating columns.
+        let mut lo = 18.0_f32;
+        let mut hi = 46.0_f32;
+        for _ in 0..9 {
+            let mid = (lo + hi) * 0.5;
+            let (cols, max_cols) = layout_vert(mid);
+            if cols.len() <= max_cols {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-        let max_cols = (((w as f32 - pad as f32 * 2.0 - 220.0) / col_step).floor() as usize).max(2);
+        let font_px = lo.round();
+        let col_step = font_px * 1.62;
+        let (mut cols, max_cols) = layout_vert(font_px);
+        let overflowed = cols.len() > max_cols;
         cols.truncate(max_cols);
 
         let right_start = w as f32 - text_margin - font_px;
         for (ci, col) in cols.iter().enumerate() {
             let cx = right_start - ci as f32 * col_step;
-            for (ri, &(ch, is_sideways)) in col.iter().enumerate() {
-                let y = top_y + (ri as f32 + 1.0) * char_step;
-                let cy = y - font_px * 0.38;
+            let mut cursor_y = top_y;
+            for &(ch, is_sideways, step) in col.iter() {
+                let y = cursor_y + step;
+                let cy = cursor_y + step * 0.5;
                 if is_sideways {
                     body_font.draw_rotated_cw(&mut img, font_px, cx + font_px * 0.5, cy, ch, ink);
                 } else if let Some(pf) =
@@ -518,6 +620,7 @@ pub fn render_quote_card_rgba(
                     let x = cx + ((font_px - cw) * 0.5).max(0.0);
                     body_font.draw(&mut img, font_px, x, y, &s, ink);
                 }
+                cursor_y += step;
             }
         }
 
@@ -540,9 +643,8 @@ pub fn render_quote_card_rgba(
         for (i, ch) in meta_str.chars().take(24).enumerate() {
             let mapped = vertical_punct(ch, q_lang).unwrap_or(ch);
             let s = mapped.to_string();
-            draw_text(
+            title_font.draw(
                 &mut img,
-                wk,
                 meta_px,
                 attr_x,
                 top_y + 18.0 + i as f32 * (meta_px * 1.15),
@@ -550,11 +652,12 @@ pub fn render_quote_card_rgba(
                 hex_rgba(rth.text, 235),
             );
         }
-        let sub_line = if !opts.date.trim().is_empty() {
-            opts.date.trim().to_owned()
-        } else {
-            chapter_label.to_owned()
-        };
+        let sub_line = hanstat_reading_core::quote::format_meta_line(
+            None,
+            opts.show_chapter.then_some(chapter_label),
+            opts.show_date.then_some(opts.date.as_str()),
+        )
+        .unwrap_or_default();
         if !sub_line.is_empty() {
             draw_text(
                 &mut img,
@@ -567,67 +670,53 @@ pub fn render_quote_card_rgba(
             );
         }
         // Seal stamp bottom-left
-        stroke_rect(
-            &mut img,
-            attr_x as i32,
-            (bot_y - 26.0) as i32,
-            48,
-            28,
-            2,
-            accent_col,
-        );
-        draw_text(
-            &mut img,
-            wk,
-            18.0,
-            attr_x + 6.0,
-            bot_y - 5.0,
-            "夜读",
-            accent_col,
-        );
-        return img;
+        if opts.show_seal {
+            stroke_rect(
+                &mut img,
+                attr_x as i32,
+                (bot_y - 26.0) as i32,
+                48,
+                28,
+                2,
+                accent_col,
+            );
+            draw_text(
+                &mut img,
+                wk,
+                18.0,
+                attr_x + 6.0,
+                bot_y - 5.0,
+                "夜读",
+                accent_col,
+            );
+        }
+        return (img, overflowed);
     }
 
-    // Horizontal layout
+    // Horizontal layout with binary-search auto-sizing
     let max_text_w = (w as f32) - text_margin * 2.0;
-    let q_len = quote.chars().count();
-    let mut font_px: f32 = match aspect {
-        QuoteAspect::Horizontal => {
-            if q_len < 45 {
-                46.0
-            } else if q_len < 110 {
-                38.0
-            } else {
-                31.0
-            }
-        }
-        QuoteAspect::Square => {
-            if q_len < 50 {
-                50.0
-            } else if q_len < 130 {
-                40.0
-            } else {
-                32.0
-            }
-        }
-        QuoteAspect::Vertical => {
-            if q_len < 60 {
-                44.0
-            } else if q_len < 150 {
-                36.0
-            } else {
-                29.0
-            }
-        }
+    let avail_h = (h as f32 - pad as f32 * 2.0 - 240.0).max(160.0);
+    let max_px: f32 = match aspect {
+        QuoteAspect::Square => 50.0,
+        QuoteAspect::Horizontal => 46.0,
+        QuoteAspect::Vertical => 44.0,
     };
-
-    let mut lines = body_font.wrap(font_px, quote, max_text_w);
-    let max_lines = ((h as f32 - pad as f32 * 2.0 - 250.0) / (font_px * 1.65)).max(4.0) as usize;
-    if lines.len() > max_lines {
-        font_px = (font_px * 0.82).max(22.0);
-        lines = body_font.wrap(font_px, quote, max_text_w);
-        lines.truncate(max_lines + 2);
+    let mut lo = 18.0_f32;
+    let mut hi = max_px;
+    for _ in 0..9 {
+        let mid = (lo + hi) * 0.5;
+        let wrapped = body_font.wrap(mid, quote, max_text_w);
+        if wrapped.len() as f32 * (mid * 1.65) <= avail_h {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
     }
+    let font_px = lo.round();
+    let mut lines = body_font.wrap(font_px, quote, max_text_w);
+    let max_lines = (avail_h / (font_px * 1.65)).floor().max(2.0) as usize;
+    let overflowed = lines.len() > max_lines;
+    lines.truncate(max_lines);
 
     // Opening quotation mark ornament
     let line_h = font_px * 1.65;
@@ -666,21 +755,21 @@ pub fn render_quote_card_rgba(
     } else {
         format!("《{book_title}》 · {}", opts.author.trim())
     };
-    draw_text(
+    title_font.draw(
         &mut img,
-        wk,
         25.0,
         text_margin,
         footer_y as f32 + 38.0,
         &title_str,
         hex_rgba(rth.text, 240),
     );
-    if let Some(meta) =
-        hanstat_reading_core::quote::format_meta_line(None, Some(chapter_label), Some(&opts.date))
-    {
-        draw_text(
+    if let Some(meta) = hanstat_reading_core::quote::format_meta_line(
+        None,
+        opts.show_chapter.then_some(chapter_label),
+        opts.show_date.then_some(opts.date.as_str()),
+    ) {
+        title_font.draw(
             &mut img,
-            wk,
             19.0,
             text_margin,
             footer_y as f32 + 68.0,
@@ -690,20 +779,39 @@ pub fn render_quote_card_rgba(
     }
 
     // Subtle 夜读 colophon seal bottom-right
-    let seal = "夜读";
-    let seal_w = measure_text(wk, 22.0, seal);
-    let seal_x = (w as f32) - text_margin - seal_w;
-    draw_text(
-        &mut img,
-        wk,
-        22.0,
-        seal_x,
-        footer_y as f32 + 52.0,
-        seal,
-        hex_rgba(rth.accent, 180),
-    );
+    if opts.show_seal {
+        let seal = "夜读";
+        let seal_w = measure_text(wk, 22.0, seal);
+        let seal_x = (w as f32) - text_margin - seal_w;
+        draw_text(
+            &mut img,
+            wk,
+            22.0,
+            seal_x,
+            footer_y as f32 + 52.0,
+            seal,
+            hex_rgba(rth.accent, 180),
+        );
+    }
 
-    img
+    (img, overflowed)
+}
+
+/// Encode a literary quote card directly into PNG bytes (for clipboard copy or sharing).
+pub fn encode_quote_card_png_bytes(
+    quote: &str,
+    book_title: &str,
+    chapter_label: &str,
+    aspect: QuoteAspect,
+    opts: &QuoteOptions,
+    rth: &ReaderTheme,
+) -> Result<Vec<u8>, String> {
+    let img = render_quote_card_rgba(quote, book_title, chapter_label, aspect, opts, rth);
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
+    Ok(cursor.into_inner())
 }
 
 /// Convert an RGBA image into a GPUI `RenderImage` (BGRA byte order).

@@ -12,7 +12,7 @@ use crate::components::{
     segmented_track, text_input, tip, toggle_switch, two_step_danger_button,
 };
 use crate::icons::{Icon, icon};
-use crate::quote_export::{QuoteAspect, render_quote_card_rgba, rgba_to_render_image};
+use crate::quote_export::{QuoteAspect, rgba_to_render_image};
 use crate::sync_backend::{first_lan_ipv4, is_dropbox_connected, lan_ipv4_interfaces};
 use crate::theme::{READER_THEMES, ReaderThemeGpui, YeduTheme, resolve_reader_theme, with_alpha};
 use gpui::{
@@ -730,7 +730,7 @@ pub fn render_quote_modal(
 
     // Render crisp preview image (cached per state key)
     let key = format!(
-        "{}|{:?}|{}|{}|{}|{}|{}|{}",
+        "{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
         app.quote_theme_id,
         aspect,
         quote_text,
@@ -738,10 +738,23 @@ pub fn render_quote_modal(
         opts.vertical,
         opts.use_sans,
         opts.author,
-        opts.date
+        opts.date,
+        app.quote_font_name,
+        app.quote_title_font_name,
+        opts.show_chapter,
+        opts.show_date,
+        opts.show_seal,
     );
     if app.quote_preview_key != key || app.quote_preview.is_none() {
-        let rgba = render_quote_card_rgba(&quote_text, &book_title, &ch_label, aspect, &opts, &rth);
+        let (rgba, overflowed) = crate::quote_export::render_quote_card_rgba_ex(
+            &quote_text,
+            &book_title,
+            &ch_label,
+            aspect,
+            &opts,
+            &rth,
+        );
+        app.quote_overflow = overflowed;
         let thumb = image::DynamicImage::ImageRgba8(rgba)
             .thumbnail(420, 420)
             .to_rgba8();
@@ -765,7 +778,31 @@ pub fn render_quote_modal(
         div()
     };
 
-    let mut swatches = div().flex().flex_wrap().gap(px(6.0));
+    let reader_th_id = app.reader_theme_id.clone();
+    let mut swatches = div().flex().flex_wrap().gap(px(6.0)).child(
+        div()
+            .id("qtheme-follow")
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded(px(7.0))
+            .bg(th.surface0)
+            .border_2()
+            .border_color(if app.quote_theme_id == reader_th_id {
+                th.mauve
+            } else {
+                th.hairline
+            })
+            .cursor(CursorStyle::PointingHand)
+            .text_size(gpui::rems(11.0 / 16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.quote_theme_id = this.reader_theme_id.clone();
+                this.save_quote_prefs();
+                cx.notify();
+            }))
+            .child("Reader page"),
+    );
     for (i, t) in READER_THEMES.iter().enumerate() {
         let active = app.quote_theme_id == t.id;
         let id_str = t.id;
@@ -784,6 +821,7 @@ pub fn render_quote_modal(
                 .text_color(t.ink())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.quote_theme_id = id_str.to_owned();
+                    this.save_quote_prefs();
                     cx.notify();
                 }))
                 .child(t.name),
@@ -808,11 +846,36 @@ pub fn render_quote_modal(
                 .text_color(rt.ink())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.quote_theme_id = cid.clone();
+                    this.save_quote_prefs();
                     cx.notify();
                 }))
                 .child(ct.name.clone()),
         );
     }
+
+    let font_names: Vec<String> = app
+        .reader_fonts
+        .iter()
+        .filter(|f| !f.paths.is_empty())
+        .map(|f| f.name.clone())
+        .collect();
+    let q_font_label = app
+        .quote_font_name
+        .as_deref()
+        .unwrap_or(if app.quote_use_sans {
+            "Sans"
+        } else {
+            "WenKai (Default)"
+        })
+        .to_owned();
+    let t_font_label = app
+        .quote_title_font_name
+        .as_deref()
+        .unwrap_or("WenKai (Default)")
+        .to_owned();
+    let font_names_q = font_names.clone();
+    let font_names_t = font_names;
+    let is_overflow = app.quote_overflow;
 
     modal_frame(
         880.0,
@@ -875,6 +938,7 @@ pub fn render_quote_modal(
                                                 .flex_1()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.quote_aspect = QuoteAspect::Square;
+                                                    this.save_quote_prefs();
                                                     cx.notify();
                                                 })),
                                             )
@@ -888,6 +952,7 @@ pub fn render_quote_modal(
                                                 .flex_1()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.quote_aspect = QuoteAspect::Horizontal;
+                                                    this.save_quote_prefs();
                                                     cx.notify();
                                                 })),
                                             )
@@ -901,6 +966,79 @@ pub fn render_quote_modal(
                                                 .flex_1()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.quote_aspect = QuoteAspect::Vertical;
+                                                    this.save_quote_prefs();
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .when(is_overflow, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(7.0))
+                                        .rounded(px(8.0))
+                                        .bg(with_alpha(th.peach, 0.16))
+                                        .border_1()
+                                        .border_color(with_alpha(th.peach, 0.40))
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .text_color(th.peach_ink)
+                                        .child("This excerpt is long and was trimmed to fit — try Vertical aspect or shorten the quote."),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(kicker("WRITING DIRECTION", th.muted))
+                                    .child(
+                                        segmented_track(th)
+                                            .child(
+                                                segmented_item(
+                                                    "qd-follow",
+                                                    "Follow reader",
+                                                    app.quote_direction_follow,
+                                                    th,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quote_direction_follow = true;
+                                                    this.quote_vertical = this.reader_layout
+                                                        == crate::app::ReaderLayoutMode::Vertical;
+                                                    this.save_quote_prefs();
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "qd-hz",
+                                                    "Horizontal",
+                                                    !app.quote_direction_follow
+                                                        && !app.quote_vertical,
+                                                    th,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quote_direction_follow = false;
+                                                    this.quote_vertical = false;
+                                                    this.save_quote_prefs();
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "qd-vt",
+                                                    "Vertical 竖排",
+                                                    !app.quote_direction_follow
+                                                        && app.quote_vertical,
+                                                    th,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quote_direction_follow = false;
+                                                    this.quote_vertical = true;
+                                                    this.save_quote_prefs();
                                                     cx.notify();
                                                 })),
                                             ),
@@ -919,74 +1057,169 @@ pub fn render_quote_modal(
                                             .flex()
                                             .flex_col()
                                             .gap(px(5.0))
-                                            .child(kicker("WRITING DIRECTION", th.muted))
+                                            .child(kicker("QUOTE FONT", th.muted))
                                             .child(
-                                                segmented_track(th)
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(5.0))
                                                     .child(
-                                                        segmented_item(
-                                                            "qd-hz",
-                                                            "Horizontal",
-                                                            !app.quote_vertical,
+                                                        button(
+                                                            "qf-cycle",
+                                                            q_font_label,
+                                                            None,
+                                                            ButtonVariant::Secondary,
+                                                            false,
                                                             th,
                                                         )
                                                         .flex_1()
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.quote_vertical = false;
-                                                            cx.notify();
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        segmented_item(
-                                                            "qd-vt",
-                                                            "Vertical 竖排",
-                                                            app.quote_vertical,
-                                                            th,
-                                                        )
-                                                        .flex_1()
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.quote_vertical = true;
-                                                            cx.notify();
-                                                        })),
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if font_names_q.is_empty() {
+                                                                    this.quote_use_sans =
+                                                                        !this.quote_use_sans;
+                                                                } else {
+                                                                    let next = match &this
+                                                                        .quote_font_name
+                                                                    {
+                                                                        None => Some(
+                                                                            font_names_q[0].clone(),
+                                                                        ),
+                                                                        Some(cur) => {
+                                                                            let idx = font_names_q
+                                                                                .iter()
+                                                                                .position(|n| {
+                                                                                    n == cur
+                                                                                });
+                                                                            idx.and_then(|i| {
+                                                                                font_names_q
+                                                                                    .get(i + 1)
+                                                                                    .cloned()
+                                                                            })
+                                                                        }
+                                                                    };
+                                                                    this.quote_font_name = next;
+                                                                }
+                                                                this.save_quote_prefs();
+                                                                cx.notify();
+                                                            },
+                                                        )),
                                                     ),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
-                                            .min_w(th.sz(140.0))
+                                            .min_w(th.sz(170.0))
                                             .flex()
                                             .flex_col()
                                             .gap(px(5.0))
-                                            .child(kicker("FONT", th.muted))
+                                            .child(kicker("BOOK TITLE FONT", th.muted))
                                             .child(
-                                                segmented_track(th)
-                                                    .child(
-                                                        segmented_item(
-                                                            "qf-wk",
-                                                            "WenKai",
-                                                            !app.quote_use_sans,
-                                                            th,
-                                                        )
-                                                        .flex_1()
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.quote_use_sans = false;
-                                                            cx.notify();
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        segmented_item(
-                                                            "qf-sn",
-                                                            "Sans",
-                                                            app.quote_use_sans,
-                                                            th,
-                                                        )
-                                                        .flex_1()
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.quote_use_sans = true;
-                                                            cx.notify();
-                                                        })),
-                                                    ),
+                                                button(
+                                                    "qtf-cycle",
+                                                    t_font_label,
+                                                    None,
+                                                    ButtonVariant::Secondary,
+                                                    false,
+                                                    th,
+                                                )
+                                                .w_full()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !font_names_t.is_empty() {
+                                                        let next = match &this.quote_title_font_name
+                                                        {
+                                                            None => Some(font_names_t[0].clone()),
+                                                            Some(cur) => {
+                                                                let idx = font_names_t
+                                                                    .iter()
+                                                                    .position(|n| n == cur);
+                                                                idx.and_then(|i| {
+                                                                    font_names_t.get(i + 1).cloned()
+                                                                })
+                                                            }
+                                                        };
+                                                        this.quote_title_font_name = next;
+                                                        this.save_quote_prefs();
+                                                        cx.notify();
+                                                    }
+                                                })),
                                             ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .child(
+                                        button(
+                                            "q-tog-ch",
+                                            if app.quote_show_chapter {
+                                                "Chapter ✓"
+                                            } else {
+                                                "Chapter"
+                                            },
+                                            None,
+                                            if app.quote_show_chapter {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Secondary
+                                            },
+                                            false,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.quote_show_chapter = !this.quote_show_chapter;
+                                            this.save_quote_prefs();
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            "q-tog-dt",
+                                            if app.quote_show_date {
+                                                "Date ✓"
+                                            } else {
+                                                "Date"
+                                            },
+                                            None,
+                                            if app.quote_show_date {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Secondary
+                                            },
+                                            false,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.quote_show_date = !this.quote_show_date;
+                                            this.save_quote_prefs();
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            "q-tog-seal",
+                                            if app.quote_show_seal {
+                                                "夜读 Seal ✓"
+                                            } else {
+                                                "夜读 Seal"
+                                            },
+                                            None,
+                                            if app.quote_show_seal {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Secondary
+                                            },
+                                            false,
+                                            th,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.quote_show_seal = !this.quote_show_seal;
+                                            this.save_quote_prefs();
+                                            cx.notify();
+                                        })),
                                     ),
                             )
                             .child(
@@ -1062,6 +1295,21 @@ pub fn render_quote_modal(
                                 .on_click(cx.listener(
                                     |this, _, win, cx| {
                                         this.close_active_modal(Some(win), cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "q-copy-img",
+                                    "Copy image",
+                                    Some(Icon::Copy),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.copy_quote_card_to_clipboard(cx);
                                     },
                                 )),
                             )
@@ -1244,7 +1492,6 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     let id2 = peer.id.clone();
                     let id3 = peer.id.clone();
                     let id4 = peer.id.clone();
-                    let id5 = peer.id.clone();
                     let id_lt = peer.id.clone();
 
                     peers_card = peers_card.child(
@@ -1477,35 +1724,141 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                             .flex_wrap()
                                             .gap(px(5.0))
                                             .child(
-                                                pref_chip(
-                                                    "pp-st",
-                                                    "Settings",
-                                                    "Sync reader theme, typography, layout, dictionaries, Anki templates, columns & goals",
-                                                    prefs.theme && prefs.typography,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut np = prefs;
-                                                    let next = !(np.theme && np.typography);
-                                                    np.theme = next;
-                                                    np.typography = next;
-                                                    np.direction = next;
-                                                    np.dict_order = next;
-                                                    np.dict_enabled = next;
-                                                    np.tracker = next;
-                                                    np.custom_columns = next;
-                                                    np.skip_hapax = next;
-                                                    np.shelf = next;
-                                                    np.custom_themes = next;
-                                                    np.anki_settings = next;
-                                                    np.popup_settings = next;
-                                                    np.reader_prefs = next;
-                                                    np.reading_speeds = next;
-                                                    np.goal_history = next;
-                                                    np.hidden_recent = next;
-                                                    np.analysis_overrides = next;
-                                                    np.catalogues = next;
-                                                    this.update_lan_peer_prefs(id5.clone(), np, cx);
-                                                })),
+                                                pref_chip("pp-th", "Theme", "Sync reader colour theme & custom themes", prefs.theme && prefs.custom_themes)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            let next = !(np.theme && np.custom_themes);
+                                                            np.theme = next;
+                                                            np.custom_themes = next;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-ty", "Typography", "Sync font family, size & spacing", prefs.typography && prefs.direction)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            let next = !(np.typography && np.direction);
+                                                            np.typography = next;
+                                                            np.direction = next;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-rpf", "Reader prefs", "Sync highlights, furigana, VN settings & fonts", prefs.reader_prefs)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            np.reader_prefs = !np.reader_prefs;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-pop", "Popup & Dicts", "Sync popup display, dict order & enabled state", prefs.popup_settings && prefs.dict_order && prefs.dict_enabled)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            let next = !(np.popup_settings && np.dict_order && np.dict_enabled);
+                                                            np.popup_settings = next;
+                                                            np.dict_order = next;
+                                                            np.dict_enabled = next;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-ak", "Anki config", "Sync Anki templates, decks & scan rules", prefs.anki_settings)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            np.anki_settings = !np.anki_settings;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-tr", "Goals & Speeds", "Sync daily goals, history, speeds & tracker", prefs.tracker && prefs.goal_history && prefs.reading_speeds)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            let next = !(np.tracker && np.goal_history && np.reading_speeds);
+                                                            np.tracker = next;
+                                                            np.goal_history = next;
+                                                            np.reading_speeds = next;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-cc", "Columns & Shelf", "Sync custom columns, shelf metadata, catalogues & overrides", prefs.custom_columns && prefs.shelf)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            let next = !(np.custom_columns && np.shelf);
+                                                            np.custom_columns = next;
+                                                            np.shelf = next;
+                                                            np.hidden_recent = next;
+                                                            np.analysis_overrides = next;
+                                                            np.catalogues = next;
+                                                            np.skip_hapax = next;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-sl", "Languages", "Sync studied language selection", prefs.studied_languages)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            np.studied_languages = !np.studied_languages;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-tp", "TTS prefs", "Sync portable Azure voices, speeds & rates (no keys)", prefs.tts_prefs)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            np.tts_prefs = !np.tts_prefs;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-bsr", "Style ratings", "Sync cached AI writing-style difficulty ratings", prefs.book_style_ratings)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            np.book_style_ratings = !np.book_style_ratings;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
+                                            )
+                                            .child(
+                                                pref_chip("pp-udo", "User dict", "Sync custom segmentation word overrides", prefs.user_dict_overrides)
+                                                    .on_click({
+                                                        let id = peer.id.clone();
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            let mut np = prefs;
+                                                            np.user_dict_overrides = !np.user_dict_overrides;
+                                                            this.update_lan_peer_prefs(id.clone(), np, cx);
+                                                        })
+                                                    }),
                                             )
                                             .child(
                                                 pref_chip(
@@ -1531,6 +1884,22 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                             .flex()
                                             .flex_wrap()
                                             .gap(px(5.0))
+                                            .child(
+                                                pref_chip(
+                                                    "pp-aa",
+                                                    "App theme",
+                                                    "Optional (off by default): sync app UI theme, seasonal toggle & mascot schedule",
+                                                    prefs.app_appearance,
+                                                )
+                                                .on_click({
+                                                    let id_aa = peer.id.clone();
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        let mut np = prefs;
+                                                        np.app_appearance = !np.app_appearance;
+                                                        this.update_lan_peer_prefs(id_aa.clone(), np, cx);
+                                                    })
+                                                }),
+                                            )
                                             .child(
                                                 pref_chip(
                                                     "pp-ms",
@@ -2152,35 +2521,108 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 .flex_wrap()
                                                 .gap(px(6.0))
                                                 .child(
-                                                    dbx_chip(
-                                                        "dbx-p-st",
-                                                        "Settings",
-                                                        "Sync reader theme, typography, layout, dictionaries, Anki templates, columns & goals",
-                                                        dprefs.theme && dprefs.typography,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let mut np = dprefs;
-                                                        let next = !(np.theme && np.typography);
-                                                        np.theme = next;
-                                                        np.typography = next;
-                                                        np.direction = next;
-                                                        np.dict_order = next;
-                                                        np.dict_enabled = next;
-                                                        np.tracker = next;
-                                                        np.custom_columns = next;
-                                                        np.skip_hapax = next;
-                                                        np.shelf = next;
-                                                        np.custom_themes = next;
-                                                        np.anki_settings = next;
-                                                        np.popup_settings = next;
-                                                        np.reader_prefs = next;
-                                                        np.reading_speeds = next;
-                                                        np.goal_history = next;
-                                                        np.hidden_recent = next;
-                                                        np.analysis_overrides = next;
-                                                        np.catalogues = next;
-                                                        this.update_dropbox_prefs(np, cx);
-                                                    })),
+                                                    dbx_chip("dbx-p-th", "Theme", "Sync reader colour theme & custom themes", dprefs.theme && dprefs.custom_themes)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            let next = !(np.theme && np.custom_themes);
+                                                            np.theme = next;
+                                                            np.custom_themes = next;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-ty", "Typography", "Sync font family, size & spacing", dprefs.typography && dprefs.direction)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            let next = !(np.typography && np.direction);
+                                                            np.typography = next;
+                                                            np.direction = next;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-rpf", "Reader prefs", "Sync highlights, furigana, VN settings & fonts", dprefs.reader_prefs)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.reader_prefs = !np.reader_prefs;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-pop", "Popup & Dicts", "Sync popup display, dict order & enabled state", dprefs.popup_settings && dprefs.dict_order && dprefs.dict_enabled)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            let next = !(np.popup_settings && np.dict_order && np.dict_enabled);
+                                                            np.popup_settings = next;
+                                                            np.dict_order = next;
+                                                            np.dict_enabled = next;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-ak", "Anki config", "Sync Anki templates, decks & scan rules", dprefs.anki_settings)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.anki_settings = !np.anki_settings;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-tr", "Goals & Speeds", "Sync daily goals, history, speeds & tracker", dprefs.tracker && dprefs.goal_history && dprefs.reading_speeds)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            let next = !(np.tracker && np.goal_history && np.reading_speeds);
+                                                            np.tracker = next;
+                                                            np.goal_history = next;
+                                                            np.reading_speeds = next;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-cc", "Columns & Shelf", "Sync custom columns, shelf metadata, catalogues & overrides", dprefs.custom_columns && dprefs.shelf)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            let next = !(np.custom_columns && np.shelf);
+                                                            np.custom_columns = next;
+                                                            np.shelf = next;
+                                                            np.hidden_recent = next;
+                                                            np.analysis_overrides = next;
+                                                            np.catalogues = next;
+                                                            np.skip_hapax = next;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-sl", "Languages", "Sync studied language selection", dprefs.studied_languages)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.studied_languages = !np.studied_languages;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-tp", "TTS prefs", "Sync portable Azure voices, speeds & rates (no keys)", dprefs.tts_prefs)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.tts_prefs = !np.tts_prefs;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-bsr", "Style ratings", "Sync cached AI writing-style difficulty ratings", dprefs.book_style_ratings)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.book_style_ratings = !np.book_style_ratings;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    dbx_chip("dbx-p-udo", "User dict", "Sync custom segmentation word overrides", dprefs.user_dict_overrides)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut np = dprefs;
+                                                            np.user_dict_overrides = !np.user_dict_overrides;
+                                                            this.update_dropbox_prefs(np, cx);
+                                                        })),
                                                 )
                                                 .child(
                                                     dbx_chip(
@@ -2203,6 +2645,19 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                 .flex()
                                                 .flex_wrap()
                                                 .gap(px(6.0))
+                                                .child(
+                                                    dbx_chip(
+                                                        "dbx-p-aa",
+                                                        "App theme",
+                                                        "Optional (off by default): sync app UI theme, seasonal toggle & mascot schedule",
+                                                        dprefs.app_appearance,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let mut np = dprefs;
+                                                        np.app_appearance = !np.app_appearance;
+                                                        this.update_dropbox_prefs(np, cx);
+                                                    })),
+                                                )
                                                 .child(
                                                     dbx_chip(
                                                         "dbx-p-ms",
@@ -5054,7 +5509,7 @@ pub fn render_custom_theme_modal(
         inp.render_with_theme(th, window, cx).into_any_element()
     });
 
-    let slots: [(&str, usize); 15] = [
+    let slots: [(&str, usize); 17] = [
         ("Page", 0),
         ("Desk", 1),
         ("Bar / Popover", 2),
@@ -5070,7 +5525,91 @@ pub fn render_custom_theme_modal(
         ("Learning word", 12),
         ("Young word", 13),
         ("Mature word", 14),
+        ("Alert / Red", 15),
+        ("Search active (Orange)", 16),
     ];
+
+    let active_rgb =
+        crate::theme::parse_hex_u32(app.custom_theme_slot_hex(active_slot)).unwrap_or(0x888888);
+    let cur_r = ((active_rgb >> 16) & 0xff) as u8;
+    let cur_g = ((active_rgb >> 8) & 0xff) as u8;
+    let cur_b = (active_rgb & 0xff) as u8;
+    let rgb_slider_row = |ch_idx: usize, label: &'static str, val: u8, bar_col: gpui::Hsla| {
+        let mut ticks = div().flex_1().flex().items_center().gap(px(2.0));
+        for step in 0..=16u8 {
+            let v = if step == 16 { 255u8 } else { step * 16 };
+            let active = val >= v;
+            ticks = ticks.child(
+                div()
+                    .id((
+                        gpui::SharedString::from(format!("ct-rgb-{ch_idx}")),
+                        step as usize,
+                    ))
+                    .flex_1()
+                    .h(px(14.0))
+                    .rounded(px(2.0))
+                    .bg(if active {
+                        bar_col
+                    } else {
+                        with_alpha(th.surface1, 0.65)
+                    })
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cur = crate::theme::parse_hex_u32(
+                            this.custom_theme_slot_hex(this.custom_theme_active_slot),
+                        )
+                        .unwrap_or(0x888888);
+                        let mut r = ((cur >> 16) & 0xff) as u8;
+                        let mut g = ((cur >> 8) & 0xff) as u8;
+                        let mut b = (cur & 0xff) as u8;
+                        match ch_idx {
+                            0 => r = v,
+                            1 => g = v,
+                            _ => b = v,
+                        }
+                        let hx = format!("#{r:02x}{g:02x}{b:02x}");
+                        this.set_custom_theme_slot_hex(this.custom_theme_active_slot, hx.clone());
+                        this.custom_theme_hex_input.update(cx, |inp, cx| {
+                            inp.value = hx;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(16.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(th.muted)
+                    .child(label),
+            )
+            .child(ticks)
+            .child(
+                div()
+                    .w(px(30.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
+                    .text_color(th.subtext1)
+                    .child(format!("{val:3}")),
+            )
+    };
+    let rgb_box = div()
+        .p(px(10.0))
+        .rounded(px(8.0))
+        .bg(th.mantle)
+        .border_1()
+        .border_color(th.hairline)
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(rgb_slider_row(0, "R", cur_r, th.red))
+        .child(rgb_slider_row(1, "G", cur_g, th.green))
+        .child(rgb_slider_row(2, "B", cur_b, th.blue));
 
     let mut slot_grid = div().flex().flex_wrap().gap(px(6.0));
     for (label, idx) in slots {
@@ -5177,9 +5716,9 @@ pub fn render_custom_theme_modal(
         );
     }
 
-    // Start-from preset row
+    // Start-from preset row (all 19 built-in themes)
     let mut base_row = div().flex().flex_wrap().gap(px(5.0));
-    for (bi, t) in READER_THEMES.iter().take(8).enumerate() {
+    for (bi, t) in READER_THEMES.iter().enumerate() {
         base_row = base_row.child(
             button(
                 ("ct-base", bi),
@@ -5368,6 +5907,14 @@ pub fn render_custom_theme_modal(
                                         th.muted,
                                     ))
                                     .child(slot_grid),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(kicker("RGB CHANNEL SLIDERS (ACTIVE SLOT)", th.muted))
+                                    .child(rgb_box),
                             )
                             .child(
                                 div()

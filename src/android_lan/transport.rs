@@ -144,6 +144,7 @@ impl Pairing {
         shelf: BTreeMap<String, PathBuf>,
         books_dir: PathBuf,
         audio_dir: PathBuf,
+        assets: Vec<LocalAssetOffer>,
         repaint: crate::Repaint,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((ip, lan::DEFAULT_PAIRING_PORT))
@@ -239,7 +240,7 @@ impl Pairing {
                             shelf,
                             books_dir,
                             audio_dir,
-                            assets: Vec::new(),
+                            assets,
                             assets_dir: crate::models::app_dir(),
                             grant,
                         },
@@ -798,6 +799,26 @@ pub fn exchange(
             .dict_manifest
             .then_some(proposal.upload_settings.dict_manifest)
             .flatten(),
+        tts_prefs: plan
+            .upload_settings
+            .tts_prefs
+            .then_some(proposal.upload_settings.tts_prefs)
+            .flatten(),
+        book_style_ratings: plan
+            .upload_settings
+            .book_style_ratings
+            .then_some(proposal.upload_settings.book_style_ratings)
+            .flatten(),
+        user_dict_overrides: plan
+            .upload_settings
+            .user_dict_overrides
+            .then_some(proposal.upload_settings.user_dict_overrides)
+            .flatten(),
+        app_appearance: plan
+            .upload_settings
+            .app_appearance
+            .then_some(proposal.upload_settings.app_appearance)
+            .flatten(),
         updated_at: proposal.upload_settings.updated_at,
     };
     let incoming_sessions = if plan.upload_sessions {
@@ -971,6 +992,26 @@ pub fn install_dict_bundle_zip(
     Ok(true)
 }
 
+/// Replace `dest` with `tmp` safely on both Unix and Windows (where `std::fs::rename`
+/// fails with `AlreadyExists` if `dest` already exists).
+pub fn atomic_replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {
+    match std::fs::rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            #[cfg(windows)]
+            {
+                if dest.exists() {
+                    let _ = std::fs::remove_file(dest);
+                    if std::fs::rename(tmp, dest).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
 fn receive_asset_file<R: Read>(
     stream: &mut R,
     asset: &lan::AssetOffer,
@@ -1017,7 +1058,8 @@ fn receive_asset_file<R: Read>(
         let mut out = File::create(&tmp)?;
         copy_exact(stream, &mut out, asset.bytes)?;
         out.flush()?;
-        std::fs::rename(&tmp, &dest)?;
+        drop(out);
+        atomic_replace_file(&tmp, &dest)?;
         Ok(())
     })();
     if res.is_err() {
@@ -1431,6 +1473,7 @@ mod tests {
             BTreeMap::from([(desktop_id.clone(), desktop_book)]),
             books_dir.clone(),
             audio_dir.clone(),
+            Vec::new(),
             crate::noop_repaint(),
         )
         .unwrap();
@@ -1795,6 +1838,7 @@ mod tests {
             BTreeMap::new(),
             books_dir.clone(),
             dir.path().join("audio"),
+            Vec::new(),
             crate::noop_repaint(),
         )
         .unwrap();

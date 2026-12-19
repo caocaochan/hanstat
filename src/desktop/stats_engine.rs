@@ -111,8 +111,12 @@ pub struct BookOverviewPrecomputed {
     pub curve_pts: Vec<(f32, f32)>,
     /// Running-word counts for `[Mature, Young, Listed, Learning, New, NotInAnki]`.
     pub status_counts: Option<[u64; 6]>,
-    /// `(pct, words_needed)` for `[80, 90, 95, 98, 99]`.
+    /// `(pct, words_needed)` for `[80, 90, 95, 98, 99]` (top book words).
     pub milestones: [(u32, u64); 5],
+    /// `(pct, unknown_words_needed)` for `[80, 90, 95, 98, 99]` beyond currently known words.
+    pub unknown_milestones: Option<[(u32, u64); 5]>,
+    /// Unique word counts by character length: `[1, 2, 3, 4, 5+]`.
+    pub word_length_unique: [u64; 5],
     pub section_char_counts: Vec<usize>,
     /// Japanese: running words by JLPT level, `[not listed, N5, N4, N3, N2, N1]`.
     pub jlpt: Option<[u64; 6]>,
@@ -144,8 +148,13 @@ impl BookOverviewPrecomputed {
         let mut milestones = [(80u32, 0u64), (90, 0), (95, 0), (98, 0), (99, 0)];
         let mut m_idx = 0usize;
 
-        for (i, &(_, c)) in report.word_freq.iter().enumerate() {
-            acc += c as u64;
+        let mut word_length_unique = [0u64; 5];
+        for (i, (w, c)) in report.word_freq.iter().enumerate() {
+            let char_len = w.chars().count();
+            if char_len > 0 {
+                word_length_unique[(char_len - 1).min(4)] += 1;
+            }
+            acc += *c as u64;
             let words_so_far = (i + 1) as u64;
             while m_idx < 5 && acc >= target_counts[m_idx] {
                 milestones[m_idx] = (targets[m_idx], words_so_far);
@@ -159,6 +168,43 @@ impl BookOverviewPrecomputed {
             milestones[m_idx] = (targets[m_idx], report.word_freq.len() as u64);
             m_idx += 1;
         }
+
+        let unknown_milestones = report.anki.as_ref().map(|cov| {
+            let mut known_occ = 0u64;
+            let mut unknown_counts: Vec<u64> = Vec::new();
+            for ((_, count), &st) in report.word_freq.iter().zip(&cov.word_status) {
+                let c = *count as u64;
+                if matches!(
+                    st,
+                    hanstat::anki::Status::Mature
+                        | hanstat::anki::Status::Young
+                        | hanstat::anki::Status::Listed
+                ) {
+                    known_occ += c;
+                } else {
+                    unknown_counts.push(c);
+                }
+            }
+            unknown_counts.sort_unstable_by(|a, b| b.cmp(a));
+            let mut out = [(80u32, 0u64), (90, 0), (95, 0), (98, 0), (99, 0)];
+            for (idx, (&pct, &goal)) in targets.iter().zip(&target_counts).enumerate() {
+                if known_occ >= goal {
+                    out[idx] = (pct, 0);
+                    continue;
+                }
+                let mut cur = known_occ;
+                let mut needed = 0u64;
+                for &c in &unknown_counts {
+                    cur += c;
+                    needed += 1;
+                    if cur >= goal {
+                        break;
+                    }
+                }
+                out[idx] = (pct, needed);
+            }
+            out
+        });
 
         let status_counts = report.anki.as_ref().map(|cov| {
             let mut counts = [0u64; 6];
@@ -238,6 +284,8 @@ impl BookOverviewPrecomputed {
             curve_pts,
             status_counts,
             milestones,
+            unknown_milestones,
+            word_length_unique,
             section_char_counts,
             jlpt,
             jlpt_approx,
@@ -376,10 +424,7 @@ pub fn load_combined_knowledge(
     let mut anki_words = 0usize;
     let mut source_parts: Vec<String> = Vec::new();
 
-    // Anki decks are Chinese or Korean until Japanese Anki support (J5).
-    if !lang.is_ja()
-        && anki_settings.enabled
-        && anki_settings.has_selection()
+    if anki_settings.enabled
         && let Some(col_path) = &anki_settings.collection
         && col_path.is_file()
         && let Ok(col) = Collection::open(col_path)
@@ -387,6 +432,8 @@ pub fn load_combined_knowledge(
         let seg_words = user_words_for(lang, known_settings);
         let seg_kind = if lang.is_ko() {
             SegmenterKind::Kiwi
+        } else if lang.is_ja() {
+            SegmenterKind::Sudachi
         } else if lang.is_latin() {
             SegmenterKind::European
         } else if segment::model_for(SegmenterKind::Ltp).is_some_and(|m| m.is_cached()) {
@@ -575,10 +622,17 @@ pub fn compute_library_stats_and_plan(
     let mut plan_books_input: Vec<(String, Profile, Option<profile::Positions>)> = Vec::new();
     let mut plan_id_title: Vec<(String, String)> = Vec::new();
     let mut read_meetings: Vec<Vec<(String, u32)>> = Vec::new();
+    let mut seen_read_ids: HashSet<String> = HashSet::new();
     let mut entry_by_id: HashMap<String, Entry> = HashMap::new();
     for (entry, prof) in loaded_profiles {
         if marked_read.contains(&entry.id) {
-            read_meetings.push(prof.words);
+            seen_read_ids.insert(entry.id.clone());
+            if known_settings
+                .read_book(&entry.id)
+                .is_none_or(|rb| !rb.no_words)
+            {
+                read_meetings.push(prof.words);
+            }
             continue;
         }
         if left_out.contains(&entry.id) {
@@ -589,6 +643,16 @@ pub fn compute_library_stats_and_plan(
         plan_id_title.push((entry.id.clone(), entry.title.clone()));
         entry_by_id.insert(entry.id.clone(), entry.clone());
         plan_books_input.push((entry.title, prof, pos));
+    }
+    // Also include read books in `lang` whose frozen profiles were kept after
+    // removal from the Library, so their word meetings still count on the path.
+    for rb in &known_settings.read {
+        if rb.lang() != lang || rb.no_words || seen_read_ids.contains(&rb.id) {
+            continue;
+        }
+        if let Some(prof) = crate::store::load_or_freeze_read_profile(&hist_path, &rb.id) {
+            read_meetings.push(prof.words);
+        }
     }
 
     let mut computed_plan = ComputedPlan {
@@ -902,7 +966,7 @@ pub fn analyze_book_full(
 
     let mut all_names_vec: Vec<String> = user_words;
     all_names_vec.extend(report.auto_names.iter().cloned());
-    if zh || lang.is_ja() {
+    if zh || lang.is_ja() || lang.is_ko() {
         all_names_vec.extend(
             suggestions
                 .iter()
@@ -1116,7 +1180,7 @@ pub fn rebuild_book_report(
 
     let mut all_names_vec: Vec<String> = user_words;
     all_names_vec.extend(report.auto_names.iter().cloned());
-    if zh || lang.is_ja() {
+    if zh || lang.is_ja() || lang.is_ko() {
         all_names_vec.extend(
             suggestions
                 .iter()

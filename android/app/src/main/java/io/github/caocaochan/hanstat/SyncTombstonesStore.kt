@@ -127,6 +127,13 @@ internal class SyncTombstonesStore(context: Context) {
     fun recordReadUnmarked(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
         mutate("read_unmarked", arg1 = bookId, tsMs = nowMs)
 
+    /** A synced asset (font, vn_bg, dict, voice, goal_sound) deleted on this device. */
+    fun recordAssetDeleted(
+        kind: String,
+        name: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): LocalSyncTombstones = mutate("asset_deleted", arg1 = kind, arg2 = name, tsMs = nowMs)
+
     fun mergeRemote(incoming: LanSyncTombstones): TombstoneMergeResult = synchronized(storeLock) {
         val prev = loadUnlocked()
         if (incoming.isEmpty) return TombstoneMergeResult(prev, prev, false)

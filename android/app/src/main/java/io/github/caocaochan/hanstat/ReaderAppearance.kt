@@ -82,6 +82,31 @@ internal enum class KoreanParagraphIndent(val title: String, val shortTitle: Str
     EveryParagraph("Every paragraph", "Every"),
 }
 
+internal enum class JapaneseFuriganaMode(val prefValue: String, val title: String, val shortTitle: String) {
+    UnknownOnly("unknown", "Unknown words", "Unknown"),
+    AllKanji("all", "All kanji", "All kanji"),
+    Off("off", "Off", "Off"),
+    ;
+    companion object {
+        fun fromPref(raw: String?): JapaneseFuriganaMode = when (raw?.trim()?.lowercase()) {
+            "all", "all_kanji" -> AllKanji
+            "off", "none" -> Off
+            else -> UnknownOnly
+        }
+    }
+}
+
+internal enum class LatinHyphenationMode(val code: Int, val title: String) {
+    Auto(0, "Auto"),
+    Manual(1, "Manual"),
+    Off(2, "Off"),
+    ;
+    companion object {
+        fun fromCode(code: Int): LatinHyphenationMode =
+            entries.firstOrNull { it.code == code } ?: Auto
+    }
+}
+
 internal data class ReaderLayout(
     val fontSize: Float = 22f,
     val vertical: Boolean = false,
@@ -107,6 +132,14 @@ internal data class ReaderLayout(
     val maxLineWidthDp: Int = 0,
     /** First-class full-screen Visual Novel mode. */
     val visualNovel: Boolean = false,
+    /** Generated Japanese furigana mode (synced via `"ja_furigana"`). */
+    val furiganaMode: JapaneseFuriganaMode = JapaneseFuriganaMode.UnknownOnly,
+    /** Latin hyphenation mode (`0=Auto`, `1=Manual`, `2=Off`). */
+    val latinHyphenation: LatinHyphenationMode = LatinHyphenationMode.Auto,
+    /** Optical margin alignment / hanging punctuation for Latin books. */
+    val latinOpticalMargins: Boolean = true,
+    /** Force 2-page spread even below the 720 dp automatic threshold. */
+    val forceSpread: Boolean = false,
 ) {
     val effectiveLineSpacing: Float get() = lineSpacing.coerceIn(1.2f, 2.6f)
     val bookDefaultParagraphSpacing: Boolean get() = paragraphSpacing < 0f
@@ -123,7 +156,8 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             it.font.name, it.spacing.name, it.margins.name, it.continuousScroll,
             it.squeezePunct, it.latinGap, it.koBreaks.name, it.koIndent.name,
             it.lineSpacing, it.paragraphSpacing, it.marginH, it.marginV, it.maxLineWidthDp,
-            it.visualNovel,
+            it.visualNovel, it.furiganaMode.name, it.latinHyphenation.code,
+            it.latinOpticalMargins, it.forceSpread,
         )
     },
     restore = {
@@ -143,6 +177,10 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             marginV = it.getOrNull(15) as? Int ?: margins.vertical,
             maxLineWidthDp = it.getOrNull(16) as? Int ?: 0,
             visualNovel = it.getOrNull(17) as? Boolean ?: false,
+            furiganaMode = (it.getOrNull(18) as? String)?.let { n -> JapaneseFuriganaMode.entries.firstOrNull { e -> e.name == n } } ?: JapaneseFuriganaMode.UnknownOnly,
+            latinHyphenation = LatinHyphenationMode.fromCode(it.getOrNull(19) as? Int ?: 0),
+            latinOpticalMargins = it.getOrNull(20) as? Boolean ?: true,
+            forceSpread = it.getOrNull(21) as? Boolean ?: false,
         )
     },
 )
@@ -459,6 +497,14 @@ internal class ReaderDefaultsStore(context: Context) {
                 marginV = marginV,
                 maxLineWidthDp = maxLineW,
                 visualNovel = preferences.getBoolean("default_visual_novel", false),
+                furiganaMode = JapaneseFuriganaMode.fromPref(preferences.getString("ja_furigana", null)),
+                latinHyphenation = LatinHyphenationMode.fromCode(
+                    if (preferences.contains("default_latin_hyphenation_mode")) {
+                        preferences.getInt("default_latin_hyphenation_mode", 0)
+                    } else if (preferences.getBoolean("default_latin_hyphenation", true)) 0 else 2
+                ),
+                latinOpticalMargins = preferences.getBoolean("default_latin_optical_margins", true),
+                forceSpread = preferences.getBoolean("default_force_spread", false),
             ),
             enumValue("default_theme", ReaderTheme.entries, defaults.theme),
             paper,
@@ -527,7 +573,13 @@ internal class ReaderDefaultsStore(context: Context) {
             putString("default_ko_indent", layout.koIndent.name)
             putInt("default_max_line_width", layout.effectiveMaxLineWidthDp)
             putBoolean("default_visual_novel", layout.visualNovel)
+            putString("ja_furigana", layout.furiganaMode.prefValue)
+            putInt("default_latin_hyphenation_mode", layout.latinHyphenation.code)
+            putBoolean("default_latin_hyphenation", layout.latinHyphenation != LatinHyphenationMode.Off)
+            putBoolean("default_latin_optical_margins", layout.latinOpticalMargins)
+            putBoolean("default_force_spread", layout.forceSpread)
         }
+        touchSyncTs("reader_prefs")
     }
 
     fun saveTheme(display: ReaderDisplay) {
@@ -612,6 +664,12 @@ internal class ReaderDisplayStore(context: Context, id: String) {
                 marginV = marginV,
                 maxLineWidthDp = maxLineW,
                 visualNovel = preferences.getBoolean("visual_novel", defaults.layout.visualNovel),
+                furiganaMode = defaults.layout.furiganaMode,
+                latinHyphenation = LatinHyphenationMode.fromCode(
+                    preferences.getInt("latin_hyphenation_mode", defaults.layout.latinHyphenation.code)
+                ),
+                latinOpticalMargins = preferences.getBoolean("latin_optical_margins", defaults.layout.latinOpticalMargins),
+                forceSpread = preferences.getBoolean("force_spread", defaults.layout.forceSpread),
             ),
             enumValue("theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("paper", defaults.paper) ?: defaults.paper,
@@ -679,6 +737,9 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putBoolean("latin_gap", display.layout.latinGap)
             putString("ko_breaks", display.layout.koBreaks.name)
             putString("ko_indent", display.layout.koIndent.name)
+            putInt("latin_hyphenation_mode", display.layout.latinHyphenation.code)
+            putBoolean("latin_optical_margins", display.layout.latinOpticalMargins)
+            putBoolean("force_spread", display.layout.forceSpread)
             putString("theme", display.theme.name)
             putString("paper", display.paper)
             putString("ink", display.ink)
@@ -751,6 +812,7 @@ internal data class SavedReaderTheme(
 /** Presets are device-local. A book keeps its copied colours if a preset is removed. */
 internal class ReaderThemeStore(context: Context) {
     private val preferences = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+    private val syncMetaPrefs = context.applicationContext.getSharedPreferences("custom_themes_sync_meta", Context.MODE_PRIVATE)
 
     fun all(): List<SavedReaderTheme> {
         val raw = preferences.getString("custom_themes", null) ?: return emptyList()
@@ -774,7 +836,7 @@ internal class ReaderThemeStore(context: Context) {
         }
     }
 
-    fun save(theme: SavedReaderTheme): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
+    fun save(theme: SavedReaderTheme, recordSyncMeta: Boolean = true): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
         val themes = all().toMutableList()
         val paperHex = theme.paper.trim()
         val inkHex = theme.ink.trim()
@@ -789,10 +851,30 @@ internal class ReaderThemeStore(context: Context) {
         )
         val at = themes.indexOfFirst { it.name.equals(clean.name, ignoreCase = true) }
         if (at == -1) themes.add(clean) else themes[at] = clean
+        if (recordSyncMeta) {
+            val sid = syncMetaPrefs.getString("id:${clean.name}", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "android-${clean.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+            val deleted = runCatching { JSONObject(syncMetaPrefs.getString("deleted", "{}") ?: "{}") }.getOrDefault(JSONObject())
+            deleted.remove(sid)
+            syncMetaPrefs.edit {
+                putString("id:${clean.name}", sid)
+                putLong("ts:$sid", System.currentTimeMillis())
+                putString("deleted", deleted.toString())
+            }
+        }
         store(themes)
     }
 
-    fun remove(name: String): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
+    fun remove(name: String, recordSyncMeta: Boolean = true): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
+        if (recordSyncMeta) {
+            val sid = syncMetaPrefs.getString("id:$name", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "android-${name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+            val deleted = runCatching { JSONObject(syncMetaPrefs.getString("deleted", "{}") ?: "{}") }.getOrDefault(JSONObject())
+            deleted.put(sid, System.currentTimeMillis())
+            syncMetaPrefs.edit { putString("deleted", deleted.toString()) }
+        }
         store(all().filterNot { it.name.equals(name, ignoreCase = true) })
     }
 
@@ -1073,7 +1155,43 @@ internal fun ReadingAppearancePanel(
         { onLayout(layout.copy(spread = it)) },
         enabled = !layout.vertical && !layout.continuousScroll && !layout.visualNovel,
     )
+    if (layout.spread && !layout.vertical && !layout.continuousScroll && !layout.visualNovel) {
+        ReaderSwitch(
+            "Force 2-page spread on narrow screens",
+            layout.forceSpread,
+            { onLayout(layout.copy(forceSpread = it)) },
+        )
+    }
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
+    if ((language == BookLanguage.Japanese || language == null) && layout.showRuby) {
+        Text("Japanese furigana (generated)", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            JapaneseFuriganaMode.entries.forEach { opt ->
+                FilterChip(
+                    selected = layout.furiganaMode == opt,
+                    onClick = { onLayout(layout.copy(furiganaMode = opt)) },
+                    label = { Text(opt.title) },
+                )
+            }
+        }
+    }
+    if (language?.isLatin == true || language == null) {
+        Text("Latin hyphenation", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LatinHyphenationMode.entries.forEach { opt ->
+                FilterChip(
+                    selected = layout.latinHyphenation == opt,
+                    onClick = { onLayout(layout.copy(latinHyphenation = opt)) },
+                    label = { Text(opt.title) },
+                )
+            }
+        }
+        ReaderSwitch(
+            "Optical margins (hanging punctuation)",
+            layout.latinOpticalMargins,
+            { onLayout(layout.copy(latinOpticalMargins = it)) },
+        )
+    }
     ReaderSwitch(
         if (language == BookLanguage.Korean) "Bracket and middle-dot spacing" else "Squeeze marks side by side",
         layout.squeezePunct,

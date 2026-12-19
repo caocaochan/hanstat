@@ -368,6 +368,29 @@ internal class YomitanDictionaryStore(
         return results
     }
 
+    /** Context-aware lookup at [utf16Offset] inside full [paragraph] (Latin, Japanese Sudachi, Korean Kiwi). */
+    fun lookupInParagraphContext(
+        paragraph: String,
+        utf16Offset: Int,
+        language: BookLanguage,
+        matcher: VocabMatcher? = null,
+    ): List<DictionaryLookupGroup> {
+        if (paragraph.isEmpty()) return emptyList()
+        val cacheKey = "ctx:${language.dictCode}@$utf16Offset:$paragraph"
+        synchronized(lookupCache) {
+            lookupCache.get(cacheKey)?.let { return it }
+        }
+        val raw = openEngine().lookupInParagraphContext(
+            paragraph,
+            utf16Offset.coerceAtLeast(0).toUInt(),
+            language.dictCode,
+            matcher,
+        )
+        val results = raw.map { it.toModel() }
+        synchronized(lookupCache) { lookupCache.put(cacheKey, results) }
+        return results
+    }
+
     /** Context-aware EN/DE/FR lookup at [utf16Offset] inside [paragraph] (separable verbs, compounds, MWEs). */
     fun lookupLatinInContext(
         paragraph: String,

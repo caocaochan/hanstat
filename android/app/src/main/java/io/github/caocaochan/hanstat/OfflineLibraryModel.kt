@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import kotlinx.coroutines.sync.withLock
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -48,9 +49,12 @@ import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsvV2
 import io.github.caocaochan.hanstat.readerbridge.setPreferJieba
 import io.github.caocaochan.hanstat.readerbridge.statsMergeBookSessions
 import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
+import io.github.caocaochan.hanstat.readerbridge.syncMergeBookStyleRatingsJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCataloguesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomThemesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeGoalHistoryJson
+import io.github.caocaochan.hanstat.readerbridge.syncMergeHiddenRecentJson
+import io.github.caocaochan.hanstat.readerbridge.syncMergeUserDictOverridesJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -261,6 +265,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var bookSeconds by mutableStateOf<Map<String, Int>>(emptyMap())
         private set
     var analysisProgress by mutableStateOf<String?>(null)
+    var batchReanalysing by mutableStateOf(false)
+    private var batchReanalyseJob: kotlinx.coroutines.Job? = null
         private set
     var ltpState by mutableStateOf<LtpModelState>(LtpModelState.Missing)
         private set
@@ -338,6 +344,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             "layout:mobile", "layout:ereader", "layout:desktop",
             "reading_plan", "anki_config", "popup_settings", "reader_prefs", "reading_speeds",
             "mascot_sound", "column_layout", "shortcuts", "dict_manifest",
+            "tts_prefs", "app_appearance",
         )
         return buildMap {
             for (k in keys) {
@@ -558,7 +565,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         snapshot: AnkiCardSnapshot,
         hapax: Boolean = skipHapax,
     ): VocabMatcher {
-        val next = VocabMatcher(vocab.toSnapshotInput(snapshot, skipHapax = hapax))
+        val effectiveSnap = if (anki.config.enabled) snapshot else AnkiCardSnapshot()
+        val next = VocabMatcher(vocab.toSnapshotInput(effectiveSnap, skipHapax = hapax))
         synchronized(vocabLock) {
             matcherInstance = next
             analysisCacheKey = null
@@ -624,11 +632,36 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun updateReadingPathPlan(transform: (ReadingPathPlanPrefs) -> ReadingPathPlanPrefs) {
-        val next = transform(readingPathPlan)
-        if (next == readingPathPlan) return
+        val prev = readingPathPlan
+        val next = transform(prev)
+        if (next == prev) return
+        val ruleChanged = next.minMeetings != prev.minMeetings || next.retentionPercent != prev.retentionPercent
         readingPathPlan = next
+        if (ruleChanged) {
+            shelfPrefs = shelfPrefs.copy(
+                readMinCount = next.minMeetings.coerceIn(1, 999),
+                readPercent = next.retentionPercent.coerceIn(1, 100),
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             libraryMetaStore.saveReadingPathPlan(next)
+            if (ruleChanged) {
+                libraryMetaStore.saveReadRule(next.minMeetings, next.retentionPercent)
+            }
+            touchSyncSettingTs("reading_plan")
+        }
+        if (ruleChanged) {
+            viewModelScope.launch {
+                reconcileReadBooksWithRule(
+                    percent = next.retentionPercent,
+                    minCount = next.minMeetings,
+                    reselectBooks = true,
+                    notifySync = true,
+                )
+            }
+        } else {
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -878,14 +911,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val path = profileFileFor(book).path
         return withContext(Dispatchers.Default) {
             runCatching {
-                previewMarkRead(path, matcher, percent.coerceIn(10, 100).toUByte(), minCount.coerceIn(1, 50).toUInt())
+                previewMarkRead(path, matcher, percent.coerceIn(1, 100).toUByte(), minCount.coerceIn(1, 999).toUInt())
             }.getOrNull()
         }
     }
 
     suspend fun previewMarkBookReadFull(book: ImportedBook, percent: Int, minCount: Int): MarkReadFullPreview? {
-        val cleanPercent = percent.coerceIn(10, 100)
-        val cleanMin = minCount.coerceIn(1, 50)
+        val cleanPercent = percent.coerceIn(1, 100)
+        val cleanMin = minCount.coerceIn(1, 999)
         val matcher = matcherInstance ?: return null
         val base = previewMarkBookRead(book, cleanPercent, cleanMin) ?: return null
         val lang = book.language.dictCode
@@ -944,8 +977,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private suspend fun saveReadMark(
         book: ImportedBook, percent: Int, minCount: Int, started: Long?, finished: Long?, noWords: Boolean,
     ) {
-        val cleanPercent = percent.coerceIn(10, 100)
-        val cleanMin = minCount.coerceIn(1, 50)
+        val cleanPercent = percent.coerceIn(1, 100)
+        val cleanMin = minCount.coerceIn(1, 999)
         val previous = vocabulary.readBooks.firstOrNull { it.bookId == book.id }
         // After any earlier unmarking (here or synced), so sync keeps this mark.
         val synced = withContext(Dispatchers.IO) { tombstonesStore.load().synced }
@@ -1135,10 +1168,72 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    private fun readProfilePathsFor(language: BookLanguage): List<String> = books
-        .filter { it.language.dictCode == language.dictCode && it.read }
-        .map { profileFileFor(it).path }
-        .filter { File(it).isFile }
+    private suspend fun reconcileReadBooksWithRule(
+        percent: Int,
+        minCount: Int,
+        reselectBooks: Boolean,
+        notifySync: Boolean,
+    ) {
+        val cleanPercent = percent.coerceIn(1, 100)
+        val cleanMin = minCount.coerceIn(1, 999)
+        readMarkMutex.withLock {
+            val snap = anki.snapshot
+            val currentBooks = withContext(Dispatchers.Main) { books }
+            val currentMatcher = matcherInstance
+            val result = withContext(Dispatchers.IO) {
+                val booksById = currentBooks.associateBy { it.id }
+                val synced = tombstonesStore.load().synced
+                val reselect: ((ReadBookRecord) -> List<String>?)? = if (reselectBooks && currentMatcher != null) {
+                    { rb ->
+                        val book = booksById[rb.bookId]
+                        val path = book?.let { profileFileFor(it).takeIf(File::isFile)?.path }
+                        if (path != null) {
+                            runCatching {
+                                previewMarkRead(path, currentMatcher, cleanPercent.toUByte(), cleanMin.toUInt()).selectedWords
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                    }
+                } else {
+                    null
+                }
+                val updated = vocabStore.reapplyReadRule(
+                    percent = cleanPercent,
+                    minCount = cleanMin,
+                    reselectWords = reselect,
+                    across = readAcross(booksById, cleanMin),
+                    markTimeFor = { rb, nowMs ->
+                        synced.readMarkAtMs(
+                            rb.bookId,
+                            maxOf(nowMs, ((rb.markedAt / 1000L) + 1L) * 1000L),
+                        )
+                    },
+                ) ?: return@withContext null
+                val nextMatcher = rebuildMatcher(updated, snap)
+                val nextSummaries = loadCachedSummariesInternal(currentBooks, nextMatcher)
+                updated to nextSummaries
+            } ?: return@withLock
+            withContext(Dispatchers.Main) {
+                vocabulary = result.first
+                shelfSummaries = result.second
+                vocabVersion++
+                lookupsVersion++
+            }
+            if (notifySync) {
+                lan.notifyLocalChange()
+                dropbox.notifyLocalChange()
+            }
+        }
+    }
+
+    private fun readProfilePathsFor(language: BookLanguage): List<String> {
+        val noWordsIds = vocabulary.readBooks.filter { it.noWords }.mapTo(hashSetOf()) { it.bookId }
+        return books
+            .filter { it.language.dictCode == language.dictCode && it.read && it.id !in noWordsIds }
+            .map { profileFileFor(it).path }
+            .filter { File(it).isFile }
+    }
 
     private fun ReadingPathPlanPrefs.toNativeOptions(language: BookLanguage): ReadingPathOptions = ReadingPathOptions(
         studyBeforeBook = studyBeforeBook,
@@ -1148,8 +1243,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         lookahead = lookahead.coerceIn(0f, 5f),
         incidentalLearning = incidentalLearning,
         keepSeries = keepSeries,
-        minCount = minMeetings.coerceIn(1, 50).toUInt(),
-        readPercent = retentionPercent.coerceIn(10, 100).toUByte(),
+        minCount = minMeetings.coerceIn(1, 999).toUInt(),
+        readPercent = retentionPercent.coerceIn(1, 100).toUByte(),
         manualOrder = manualOrder(language),
         readProfilePaths = readProfilePathsFor(language),
     )
@@ -1199,6 +1294,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val next = transform(readAloudConfig)
         readAloudConfig = next
         ReadAloudEngine.updateConfig(next)
+        touchSyncSettingTs("tts_prefs")
         viewModelScope.launch(Dispatchers.IO) {
             audioStore.saveConfig(next)
             val cached = audioStore.cachedAzureVoices(next.azureRegion)
@@ -1697,6 +1793,75 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
         }
 
+    suspend fun scanAudiobookSources(
+        book: ImportedBook,
+    ): io.github.caocaochan.hanstat.readerbridge.AudiobookScanInfo? = withContext(Dispatchers.IO) {
+        val cfg = readAloudConfig
+        runCatching {
+            book.open().use { reader ->
+                audioStore.scanAudiobookSources(
+                    reader = reader,
+                    bookId = book.id,
+                    fallbackAzureVoice = cfg.voiceFor(book.language).takeIf { it.isNotBlank() },
+                    fallbackAzureRate = cfg.rateFor(book.language),
+                )
+            }
+        }.getOrNull()
+    }
+
+    /** Export combined audiobook + synchronized subtitles (.srt / .vtt) in a single ZIP bundle. */
+    suspend fun exportAudiobookBundleUri(
+        book: ImportedBook,
+        uri: Uri,
+        audioFormat: String,
+        includeSrt: Boolean,
+        includeVtt: Boolean,
+        selectedSpines: Set<Int>? = null,
+    ): Result<io.github.caocaochan.hanstat.readerbridge.AudiobookExportResult> =
+        withContext(Dispatchers.IO) {
+            val ext = audioFormat.lowercase()
+            val stamp = System.nanoTime()
+            val tmpAudio = File(appContext.cacheDir, "ab_bundle_$stamp.$ext")
+            val tmpSrt = if (includeSrt) File(appContext.cacheDir, "ab_bundle_$stamp.srt") else null
+            val tmpVtt = if (includeVtt) File(appContext.cacheDir, "ab_bundle_$stamp.vtt") else null
+            try {
+                val cfg = readAloudConfig
+                val res = audioStore.exportAudiobook(
+                    book = book,
+                    destMp3 = if (ext == "mp3") tmpAudio else null,
+                    destOpus = if (ext == "opus") tmpAudio else null,
+                    destSrt = tmpSrt,
+                    destVtt = tmpVtt,
+                    selectedSpines = selectedSpines,
+                    fallbackAzureVoice = cfg.voiceFor(book.language).takeIf { it.isNotBlank() },
+                    fallbackAzureRate = cfg.rateFor(book.language),
+                )
+                val safeStem = book.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trimEnd('.').take(40).ifBlank { "audiobook" }
+                val out = resolver.openOutputStream(uri)
+                    ?: throw IOException("Could not write to the chosen destination.")
+                java.util.zip.ZipOutputStream(out).use { zos ->
+                    fun addEntry(name: String, file: File?) {
+                        if (file == null || !file.isFile || file.length() == 0L) return
+                        zos.putNextEntry(java.util.zip.ZipEntry(name))
+                        file.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                    addEntry("$safeStem.$ext", tmpAudio)
+                    addEntry("$safeStem.srt", tmpSrt)
+                    addEntry("$safeStem.vtt", tmpVtt)
+                }
+                Result.success(res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IOException(bookError(e), e))
+            } finally {
+                tmpAudio.delete()
+                tmpSrt?.delete()
+                tmpVtt?.delete()
+            }
+        }
+
     suspend fun exportAudiobookUri(
         book: ImportedBook,
         uri: Uri,
@@ -2178,6 +2343,35 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         ensureBookProfile(book)
     }
 
+    fun reanalyzeBooks(targets: List<ImportedBook>) {
+        if (targets.isEmpty()) return
+        batchReanalyseJob?.cancel()
+        batchReanalysing = true
+        batchReanalyseJob = viewModelScope.launch {
+            try {
+                targets.forEachIndexed { idx, book ->
+                    analysisProgress = "Reanalysing ${idx + 1} of ${targets.size}: ${book.title}"
+                    runCatching { reanalyzeBook(book) }
+                }
+            } finally {
+                batchReanalysing = false
+                analysisProgress = null
+                refreshShelfSummariesAsync()
+            }
+        }
+    }
+
+    fun reanalyzeAllBooks() {
+        reanalyzeBooks(books)
+    }
+
+    fun stopBatchReanalysis() {
+        batchReanalyseJob?.cancel()
+        batchReanalyseJob = null
+        batchReanalysing = false
+        analysisProgress = null
+    }
+
     fun setWordKnown(word: String, language: BookLanguage, known: Boolean) {
         viewModelScope.launch {
             val snap = anki.snapshot
@@ -2358,7 +2552,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (next == prev) return
         trackerSettings = next
         trackerStore.save(next)
-        touchSyncSettingTs("tracker")
+        val speedsChanged = next.manualChineseCpm != prev.manualChineseCpm ||
+            next.manualKoreanCpm != prev.manualKoreanCpm ||
+            next.manualJapaneseCpm != prev.manualJapaneseCpm ||
+            next.manualEnglishWpm != prev.manualEnglishWpm ||
+            next.manualGermanWpm != prev.manualGermanWpm ||
+            next.manualFrenchWpm != prev.manualFrenchWpm ||
+            next.manualSpanishWpm != prev.manualSpanishWpm
+        if (speedsChanged) {
+            touchSyncSettingTs("tracker", "reading_speeds")
+        } else {
+            touchSyncSettingTs("tracker")
+        }
         lan.notifyLocalChange()
         dropbox.notifyLocalChange()
         viewModelScope.launch {
@@ -2393,8 +2598,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (next == prev) return
         val infoChanged = next.showCounts != prev.showCounts || next.showLookups != prev.showLookups
         val freqSortChanged = next.freqSortDictId != prev.freqSortDictId
+        val collapsedChanged = next.collapsedDictIds != prev.collapsedDictIds
         popupSettings = next
         popupStore.save(next)
+        if (collapsedChanged) {
+            val added = next.collapsedDictIds - prev.collapsedDictIds
+            val removed = prev.collapsedDictIds - next.collapsedDictIds
+            viewModelScope.launch(Dispatchers.IO) {
+                for (id in added) runCatching { dictStore.setCollapsed(id, true) }
+                for (id in removed) runCatching { dictStore.setCollapsed(id, false) }
+            }
+        }
         if (freqSortChanged) {
             val id = next.freqSortDictId?.takeIf { wanted ->
                 dictionaries.any { it.id == wanted }
@@ -2608,6 +2822,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated
             vocabVersion++
             refreshShelfSummariesAsync()
+            reconcileReadBooksWithRule(
+                percent = shelfPrefs.readPercent,
+                minCount = shelfPrefs.readMinCount,
+                reselectBooks = false,
+                notifySync = false,
+            )
         }
     }
 
@@ -2621,6 +2841,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun updateAnkiConfig(transform: (AnkiDroidConfig) -> AnkiDroidConfig) {
         val next = transform(anki.config)
         anki = anki.copy(config = next, error = null)
+        touchSyncSettingTs("anki_config")
         viewModelScope.launch(Dispatchers.IO) { ankiStore.saveConfig(next) }
     }
 
@@ -2728,6 +2949,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         forceDuplicate: Boolean = false,
     ): AnkiAddResult {
         val state = ensureFreshAnkiState()
+        if (!state.config.enabled) {
+            return AnkiAddResult.Failed("AnkiDroid integration is disabled in Settings → Anki.")
+        }
         if (state.connection != AnkiConnectionState.Ready) {
             return AnkiAddResult.Failed(
                 if (state.connection == AnkiConnectionState.PermissionNeeded) {
@@ -2742,13 +2966,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             ?: return AnkiAddResult.Failed(
                 "Set up your ${effectiveLanguage.groupLabel} deck and note type in Settings → Anki → New cards first.",
             )
-        val finalFields = withContext(Dispatchers.IO) {
+        val (finalFields, audioWarning) = withContext(Dispatchers.IO) {
             attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, effectiveLanguage)
         }
         val result = withContext(Dispatchers.IO) {
             ankiStore.addNoteFields(dest.profile, dest.model, finalFields, forceDuplicate = forceDuplicate)
         }
         if (result is AnkiAddResult.Added) {
+            if (!audioWarning.isNullOrBlank()) {
+                anki = anki.copy(statusMessage = "Card added ($audioWarning)")
+            }
             val clean = headword.trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() }
             if (clean.isNotEmpty()) {
                 val updatedSnap = anki.snapshot.copy(newWords = (anki.snapshot.newWords + clean).distinct())
@@ -2769,6 +2996,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         language: BookLanguage,
     ): AnkiAddResult {
         val state = ensureFreshAnkiState()
+        if (!state.config.enabled) {
+            return AnkiAddResult.Failed("AnkiDroid integration is disabled in Settings → Anki.")
+        }
         if (state.connection != AnkiConnectionState.Ready) {
             return AnkiAddResult.Failed(
                 if (state.connection == AnkiConnectionState.PermissionNeeded) {
@@ -2786,53 +3016,136 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return addAnkiNoteFields(language, fields, cardContext.word, cardContext)
     }
 
+    private fun synthesizeSystemTtsToFile(text: String, language: BookLanguage, dest: File): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        var engine: android.speech.tts.TextToSpeech? = null
+        val utteranceId = "yedu_${System.nanoTime()}"
+        val locale = when (language) {
+            BookLanguage.Simplified -> java.util.Locale.SIMPLIFIED_CHINESE
+            BookLanguage.Traditional -> java.util.Locale.TRADITIONAL_CHINESE
+            BookLanguage.Korean -> java.util.Locale.KOREA
+            BookLanguage.Japanese -> java.util.Locale.JAPAN
+            BookLanguage.English -> java.util.Locale.US
+            BookLanguage.German -> java.util.Locale.GERMANY
+            BookLanguage.French -> java.util.Locale.FRANCE
+            BookLanguage.Spanish -> java.util.Locale("es", "ES")
+        }
+        try {
+            engine = android.speech.tts.TextToSpeech(appContext) { status ->
+                if (status != android.speech.tts.TextToSpeech.SUCCESS) {
+                    latch.countDown()
+                    return@TextToSpeech
+                }
+                val tts = engine ?: return@TextToSpeech
+                tts.language = locale
+                tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(id: String?) = Unit
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId) {
+                            ok = dest.isFile && dest.length() > 64L
+                            latch.countDown()
+                        }
+                    }
+                    @Deprecated("Deprecated in Android API")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId) latch.countDown()
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId) latch.countDown()
+                    }
+                })
+                val res = tts.synthesizeToFile(text, null, dest, utteranceId)
+                if (res != android.speech.tts.TextToSpeech.SUCCESS) latch.countDown()
+            }
+            latch.await(8, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+            ok = false
+        } finally {
+            runCatching { engine?.shutdown() }
+        }
+        return ok
+    }
+
     private fun attachAnkiAudioIfNeeded(
         profile: AnkiCardProfile,
         model: AnkiModelInfo,
         fields: List<String>,
         ctx: AnkiCardContext?,
         language: BookLanguage,
-    ): List<String> {
-        if (ctx == null) return fields
+    ): Pair<List<String>, String?> {
+        if (ctx == null) return fields to null
         val (needsWord, needsSentence) = profileNeedsAnkiAudio(profile, model)
-        if (!needsWord && !needsSentence) return fields
+        if (!needsWord && !needsSentence) return fields to null
         val cfg = readAloudConfig
         val voice = cfg.voiceFor(language)
         val rate = cfg.rateFor(language)
         val dir = File(appContext.cacheDir, "anki-audio").apply { mkdirs() }
+        val wordCacheDir = File(appContext.filesDir, "word-audio-cache").apply { mkdirs() }
         var wordTag = ""
         var sentenceTag = ""
-        if (needsWord && cfg.hasAzure && ctx.word.isNotBlank()) {
-            val dest = File(dir, "yedu_word_${ctx.word.hashCode().toUInt().toString(16)}.mp3")
-            runCatching {
-                audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, ctx.word, dest)
-                ankiStore.addMediaFile(dest, "yedu_${ctx.word.take(24)}")?.let { wordTag = it }
+        val missing = mutableListOf<String>()
+        if (needsWord && ctx.word.isNotBlank()) {
+            val hashHex = "${language.dictCode}_${voice}_${rate}_${ctx.word}".hashCode().toUInt().toString(16)
+            val cachedMp3 = File(wordCacheDir, "w_$hashHex.mp3")
+            val cachedWav = File(wordCacheDir, "w_$hashHex.wav")
+            var clip: File? = when {
+                cachedMp3.isFile && cachedMp3.length() > 64L -> cachedMp3
+                cachedWav.isFile && cachedWav.length() > 64L -> cachedWav
+                else -> null
             }
-            dest.delete()
+            if (clip == null && cfg.hasAzure) {
+                runCatching {
+                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, ctx.word, cachedMp3)
+                    if (cachedMp3.isFile && cachedMp3.length() > 64L) clip = cachedMp3
+                }
+            }
+            if (clip == null) {
+                if (synthesizeSystemTtsToFile(ctx.word, language, cachedWav)) {
+                    clip = cachedWav
+                }
+            }
+            val ready = clip
+            if (ready != null) {
+                ankiStore.addMediaFile(ready, "yedu_${ctx.word.take(24)}")?.let { wordTag = it }
+            }
+            if (wordTag.isEmpty()) missing.add("word audio unavailable")
         }
         val sentenceText = ctx.cloze.full.trim()
         if (needsSentence && sentenceText.isNotBlank()) {
             val hashHex = sentenceText.hashCode().toUInt().toString(16)
-            val dest = File(dir, "yedu_sent_$hashHex.mp3")
+            var extractedFile: File? = null
+            val fallbackMp3 = File(dir, "yedu_sent_$hashHex.mp3")
+            val fallbackWav = File(dir, "yedu_sent_$hashHex.wav")
             runCatching {
                 val matchedBook = ctx.bookId?.let { id -> books.firstOrNull { it.id == id } }
-                val fromBook = matchedBook != null && audioStore.findOrExtractSentenceAudio(
-                    book = matchedBook,
-                    spine = ctx.chapterSpine,
-                    sentenceText = sentenceText,
-                    destFile = dest,
-                    config = cfg,
-                )
-                if (fromBook && dest.isFile && dest.length() > 64L) {
-                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                extractedFile = if (matchedBook != null) {
+                    audioStore.findOrExtractSentenceAudio(
+                        book = matchedBook,
+                        spine = ctx.chapterSpine,
+                        sentenceText = sentenceText,
+                        destDir = dir,
+                        baseName = "yedu_sent_$hashHex",
+                        config = cfg,
+                    )
+                } else null
+                val clipFile = extractedFile
+                if (clipFile != null && clipFile.isFile && clipFile.length() > 64L) {
+                    ankiStore.addMediaFile(clipFile, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 } else if (cfg.hasAzure) {
-                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, dest)
-                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, fallbackMp3)
+                    ankiStore.addMediaFile(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                } else if (synthesizeSystemTtsToFile(sentenceText, language, fallbackWav)) {
+                    ankiStore.addMediaFile(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 }
             }
-            dest.delete()
+            extractedFile?.delete()
+            fallbackMp3.delete()
+            fallbackWav.delete()
+            if (sentenceTag.isEmpty()) missing.add("sentence audio unavailable")
         }
-        return applyAnkiAudioTags(profile, model, fields, ctx, wordTag, sentenceTag)
+        val warn = missing.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        return applyAnkiAudioTags(profile, model, fields, ctx, wordTag, sentenceTag) to warn
     }
 
     suspend fun addAnkiNote(frontWord: String, meaning: String, sentence: String): AnkiAddResult {
@@ -3088,10 +3401,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun removeDictionary(id: String) {
         viewModelScope.launch {
             dictionaries = withContext(Dispatchers.IO) {
+                val targetTitle = dictStore.list().firstOrNull { it.id == id }?.title?.trim().orEmpty()
                 dictStore.remove(id)
+                if (targetTitle.isNotEmpty()) {
+                    val slug = DictBundleSyncHelper.dictBundleSlug(targetTitle)
+                    tombstonesStore.recordAssetDeleted("dict", slug)
+                }
                 dictStore.list()
             }
-            touchSyncSettingTs("dict_order", "dict_enabled")
+            touchSyncSettingTs("dict_order", "dict_enabled", "dict_manifest")
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         }
@@ -3226,6 +3544,174 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /** Sequentially install every available dictionary update. */
+    fun updateAllDictionaries() {
+        if (installingDefaultDictId != null) return
+        val targets = dictionaries.mapNotNull { d ->
+            val upd = dictUpdates[d.id]
+            if (upd != null && upd.downloadUrl.isNotBlank()) d to upd else null
+        }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            var updated = 0
+            for ((idx, pair) in targets.withIndex()) {
+                val (dict, upd) = pair
+                installingDefaultDictId = dict.id
+                defaultDictProgress = 0f
+                dictUpdateStatus = "Updating ${idx + 1} of ${targets.size}: ${dict.title}…"
+                runCatching {
+                    val updatedList = withContext(Dispatchers.IO) {
+                        val temp = File.createTempFile("yedu-dict-upd-", ".zip", appContext.cacheDir)
+                        try {
+                            downloadHttpsToFile(upd.downloadUrl, temp) { p ->
+                                viewModelScope.launch(Dispatchers.Main) { defaultDictProgress = p }
+                            }
+                            dictStore.updateZipFile(temp, dict.id)
+                            dictStore.list()
+                        } finally {
+                            temp.delete()
+                        }
+                    }
+                    dictionaries = updatedList
+                    dictUpdates = dictUpdates - dict.id
+                    updated++
+                }.onFailure { err ->
+                    defaultDictError = "Failed updating ${dict.title}: ${err.localizedMessage ?: "error"}"
+                }
+            }
+            installingDefaultDictId = null
+            defaultDictProgress = null
+            dictUpdateStatus = "Updated $updated of ${targets.size} dictionaries."
+        }
+    }
+
+    /**
+     * Batch-import dictionaries from a Yomitan Collection `.json` export.
+     * Skips dictionaries already installed by title and downloads each missing archive.
+     */
+    fun importDictionaryCollection(uri: Uri) {
+        if (installingDefaultDictId != null) return
+        viewModelScope.launch {
+            defaultDictError = null
+            dictUpdateStatus = "Reading Yomitan collection…"
+            val entries = withContext(Dispatchers.IO) {
+                val raw = resolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val root = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return@withContext emptyList()
+                val arr = root.optJSONArray("dictionaries") ?: return@withContext emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val title = o.optString("title").trim()
+                        val dl = o.optString("downloadUrl").trim()
+                            .ifEmpty { o.optString("download_url").trim() }
+                        val idxUrl = o.optString("indexUrl").trim()
+                            .ifEmpty { o.optString("index_url").trim() }
+                        if (dl.startsWith("https://") || idxUrl.startsWith("https://")) {
+                            add(Triple(title, dl, idxUrl))
+                        }
+                    }
+                }
+            }
+            val installedTitles = dictionaries.map { it.title.trim().lowercase() }.toSet()
+            val missing = entries.filter { (title, _, _) -> title.isEmpty() || title.lowercase() !in installedTitles }
+            if (missing.isEmpty()) {
+                dictUpdateStatus = if (entries.isEmpty()) {
+                    "No downloadable dictionaries found in this collection file."
+                } else {
+                    "All ${entries.size} dictionaries in this collection are already installed."
+                }
+                return@launch
+            }
+            var imported = 0
+            for ((idx, item) in missing.withIndex()) {
+                val (title, directUrl, indexUrl) = item
+                val label = title.ifEmpty { "dictionary ${idx + 1}" }
+                installingDefaultDictId = "collection_$idx"
+                defaultDictProgress = 0f
+                dictUpdateStatus = "Importing ${idx + 1} of ${missing.size}: $label…"
+                runCatching {
+                    val updatedList = withContext(Dispatchers.IO) {
+                        var url = directUrl
+                        if (url.isEmpty() && indexUrl.startsWith("https://")) {
+                            val idxTemp = File.createTempFile("yedu-idx-", ".json", appContext.cacheDir)
+                            try {
+                                downloadHttpsToFile(indexUrl, idxTemp) {}
+                                val idxJson = org.json.JSONObject(idxTemp.readText(Charsets.UTF_8))
+                                url = idxJson.optString("downloadUrl").trim()
+                            } finally {
+                                idxTemp.delete()
+                            }
+                        }
+                        if (!url.startsWith("https://")) throw IOException("No HTTPS downloadUrl for $label")
+                        val temp = File.createTempFile("yedu-col-", ".zip", appContext.cacheDir)
+                        try {
+                            downloadHttpsToFile(url, temp) { p ->
+                                viewModelScope.launch(Dispatchers.Main) { defaultDictProgress = p }
+                            }
+                            dictStore.importZipFile(temp)
+                            dictStore.list()
+                        } finally {
+                            temp.delete()
+                        }
+                    }
+                    dictionaries = updatedList
+                    imported++
+                }.onFailure { err ->
+                    defaultDictError = "Skipped $label: ${err.localizedMessage ?: "download failed"}"
+                }
+            }
+            installingDefaultDictId = null
+            defaultDictProgress = null
+            dictUpdateStatus = "Imported $imported of ${missing.size} missing dictionaries from collection."
+        }
+    }
+
+    private fun downloadHttpsToFile(url: String, dest: File, onProgress: (Float) -> Unit) {
+        var currentUrl = url
+        var redirects = 0
+        var conn: java.net.HttpURLConnection
+        while (true) {
+            if (!currentUrl.startsWith("https://")) throw IOException("Refused non-HTTPS URL.")
+            conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Yedu-Android")
+            }
+            val code = conn.responseCode
+            if (code in 301..308 && redirects < 6) {
+                val next = conn.getHeaderField("Location") ?: throw IOException("Redirect without Location.")
+                conn.disconnect()
+                currentUrl = java.net.URL(java.net.URL(currentUrl), next).toString()
+                redirects++
+                continue
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                throw IOException("HTTP $code")
+            }
+            break
+        }
+        try {
+            val total = conn.contentLengthLong
+            var done = 0L
+            conn.inputStream.use { input ->
+                dest.outputStream().buffered(64 * 1024).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (total > 0L) onProgress((done.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun installDefaultDictionary(spec: DefaultDictionarySpec) {
         if (installingDefaultDictId != null) return
         installingDefaultDictId = spec.id
@@ -3322,7 +3808,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     ): List<DictionaryLookupGroup> =
         withContext(Dispatchers.IO) {
             dictStore.setBookLanguage(language.dictCode)
-            dictStore.lookupLatinInContext(paragraph, utf16Offset, language)
+            dictStore.lookupInParagraphContext(paragraph, utf16Offset, language, matcherInstance)
         }
 
     suspend fun lookupInPopup(
@@ -3485,6 +3971,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val nowMs = System.currentTimeMillis()
         viewModelScope.launch {
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
+                // Save a pre-reset stats backup before clearing local reading statistics.
+                runCatching {
+                    val dbFile = appContext.getDatabasePath("reading_stats.db")
+                    if (dbFile.isFile) {
+                        val backupDir = File(appContext.filesDir, "backups").apply { mkdirs() }
+                        val dest = File(backupDir, "reading_stats-before-reset-$nowMs.db")
+                        dbFile.copyTo(dest, overwrite = true)
+                    }
+                }
                 stats.resetAllStats()
                 tombstonesStore.recordStatsReset(nowMs)
                 Triple(
@@ -3519,6 +4014,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun loadDailyTotalsForLang(langCode: String, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
         withContext(Dispatchers.IO) { stats.dailyTotalsForLang(langCode, startEpoch, endEpoch) }
+
+    suspend fun loadTodaySummaryForLang(
+        langCode: String?,
+        todayEpoch: Long,
+        goalListening: Boolean,
+    ): TodayReadingSummary = withContext(Dispatchers.IO) {
+        stats.todaySummaryForLang(langCode, todayEpoch, goalListening)
+    }
 
     fun readBooksWithLengths(): List<ReadBookRecord> = vocabulary.readBooks.map { b ->
         if (b.han > 0) b else b.copy(han = shelfSummaries[b.bookId]?.totalCharacters?.toLong() ?: 0L)
@@ -3890,14 +4393,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
             }
-            // 2b. Apply cleared-audio tombstones.
+            // 2b. Apply cleared-audio tombstones (both wildcard "*" and per-file relPath).
             for ((bookId, files) in merged.synced.deletedAudio) {
                 val wildTs = files["*"] ?: 0L
+                val localAudio = audioStore.collectBookAudioFiles(bookId)
+                if (localAudio.isEmpty()) continue
                 if (wildTs > 0L) {
-                    val localAudio = audioStore.collectBookAudioFiles(bookId)
                     val newestMtime = localAudio.values.maxOfOrNull { it.lastModified() } ?: 0L
-                    if (localAudio.isNotEmpty() && wildTs > newestMtime) {
+                    if (wildTs > newestMtime) {
                         audioStore.clearBookAudio(bookId)
+                        continue
+                    }
+                }
+                for ((rel, file) in localAudio) {
+                    val delTs = maxOf(wildTs, files[rel] ?: 0L)
+                    if (delTs > 0L && delTs > file.lastModified()) {
+                        runCatching { file.delete() }
                     }
                 }
             }
@@ -3981,6 +4492,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         // Read marks taken away on another device (also of books no longer in the library).
         pruneUnmarkedReadBooks(merged.synced)
+        // Prune local synced assets deleted on another device.
+        if (merged.synced.deletedAssets.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                pruneDeletedAssetsLocally(merged.synced)
+            }
+        }
         return RemoteTombstoneOutcome(
             tombstones = merged,
             booksDeleted = deletedBooks.size,
@@ -4132,6 +4649,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     paragraphSpacingHundredths = if (current.layout.bookDefaultParagraphSpacing) null
                     else (current.layout.effectiveParagraphSpacing * 100f).roundToInt(),
                     continuousScroll = current.layout.continuousScroll,
+                    vertical = current.layout.vertical,
+                    sansDefault = current.layout.font == ReaderFont.Sans,
                 ),
             )
         } else emptyMap()
@@ -4143,20 +4662,38 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             libraryMetaStore.exportAnalysisOverridesSyncJson()
         } else null
         val hiddenRecentJson = if (choice.hiddenRecent) {
+            val marksPrefs = appContext.getSharedPreferences("hidden_recent_marks", Context.MODE_PRIVATE)
+            val stored = runCatching { JSONObject(marksPrefs.getString("marks", "{}") ?: "{}") }.getOrDefault(JSONObject())
             val hr = hiddenRecentIds
-            if (hr.isNotEmpty()) {
-                org.json.JSONObject().put(
-                    "books",
-                    org.json.JSONObject().apply {
-                        hr.forEach { bid ->
-                            if (bid.length == 64) put(bid, org.json.JSONObject().put("value", true).put("at", 1L))
-                        }
-                    },
-                )
-            } else null
+            val nowMs = System.currentTimeMillis().coerceAtLeast(1L)
+            val booksObj = JSONObject()
+            for (bid in hr) {
+                if (bid.length != 64) continue
+                val prev = stored.optJSONObject(bid)
+                val at = if (prev != null && prev.optBoolean("value", false)) {
+                    prev.optLong("at", nowMs).coerceAtLeast(1L)
+                } else {
+                    nowMs
+                }
+                booksObj.put(bid, JSONObject().put("value", true).put("at", at))
+            }
+            val prevKeys = stored.keys()
+            while (prevKeys.hasNext()) {
+                val bid = prevKeys.next()
+                if (bid.length != 64 || bid in hr) continue
+                val prev = stored.optJSONObject(bid) ?: continue
+                val at = if (prev.optBoolean("value", false)) nowMs else prev.optLong("at", nowMs).coerceAtLeast(1L)
+                booksObj.put(bid, JSONObject().put("value", false).put("at", at))
+            }
+            marksPrefs.edit().putString("marks", booksObj.toString()).apply()
+            if (booksObj.length() > 0) JSONObject().put("books", booksObj) else null
         } else null
         val popupSettingsJson = if (choice.popupSettings) {
             val p = popupSettings
+            val installedDicts = dictStore.list()
+            val idToTitle = installedDicts.associate { it.id to it.title }
+            val freqSortTitle = p.freqSortDictId?.let { idToTitle[it] }?.takeIf { it.isNotBlank() }
+            val collapsedTitles = p.collapsedDictIds.mapNotNull { idToTitle[it] }.filter { it.isNotBlank() }.sorted()
             JSONObject()
                 .put("show_counts", p.showCounts)
                 .put("show_lookups", p.showLookups)
@@ -4167,9 +4704,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 .put("show_kanji", p.showKanji)
                 .put("harmonic_freq", p.harmonicFreq)
                 .put("tone_colors", p.toneColors)
+                .put("tone_colors_word", p.toneColorsWord)
                 .put("gender_colors", p.genderColors)
+                .put("gender_colors_word", p.genderColorsWord)
+                .put("gender_palette", when (p.genderPalette) { 1 -> "pastel"; 2 -> "bright"; else -> "theme" })
                 .put("popup_theme_id", p.popupThemeId)
                 .apply {
+                    p.customToneColors?.takeIf { it.size == 4 }?.let { cols ->
+                        put("tone_rgb", JSONArray(cols.map { String.format("#%06x", it and 0xFFFFFF) }))
+                    }
+                    if (freqSortTitle != null) put("freq_sort_dict", freqSortTitle)
+                    if (collapsedTitles.isNotEmpty()) put("collapsed_dicts", JSONArray(collapsedTitles))
                     val ts = syncTs["popup_settings"] ?: 0L
                     if (ts > 0L) put("updated_at", ts)
                 }
@@ -4184,6 +4729,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val columnLayoutJson = if (choice.columnLayout) exportColumnLayoutSyncJson(syncTs["column_layout"] ?: 0L) else null
         val shortcutsJson = if (choice.shortcuts) exportShortcutsSyncJson(syncTs["shortcuts"] ?: 0L) else null
         val dictManifestJson = if (choice.dictManifest) exportDictManifestSyncJson(syncTs["dict_manifest"] ?: 0L) else null
+        val ttsPrefsJson = if (choice.ttsPrefs) exportTtsPrefsSyncJson(syncTs["tts_prefs"] ?: 0L) else null
+        val bookStyleRatingsJson = if (choice.bookStyleRatings) exportBookStyleRatingsSyncJson() else null
+        val userDictOverridesJson = if (choice.userDictOverrides) exportUserDictOverridesSyncJson() else null
+        val appAppearanceJson = if (choice.appAppearance && !BuildConfig.EREADER_BUILD) {
+            exportAppAppearanceSyncJson(syncTs["app_appearance"] ?: 0L)
+        } else null
         return LanPortableSettings(
             direction = direction,
             typography = typography,
@@ -4213,6 +4764,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             columnLayoutJson = columnLayoutJson,
             shortcutsJson = shortcutsJson,
             dictManifestJson = dictManifestJson,
+            ttsPrefsJson = ttsPrefsJson,
+            bookStyleRatingsJson = bookStyleRatingsJson,
+            userDictOverridesJson = userDictOverridesJson,
+            appAppearanceJson = appAppearanceJson,
         )
     }
 
@@ -4458,13 +5013,34 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var appliedReadingPlan = false
         if (choice.readingPlan && incoming.readingPlanJson != null) {
             val localPlanTs = syncSettingsTs.getLong("reading_plan", 0L)
+            val prevPlan = withContext(Dispatchers.Main) { readingPathPlan }
             val changed = withContext(Dispatchers.IO) {
                 libraryMetaStore.mergeReadingPlanSyncJson(incoming.readingPlanJson, localPlanTs)
             }
             if (changed) {
                 val planTs = incoming.readingPlanJson.optLong("settings_updated_at", 0L)
                 if (planTs > 0L) adoptSyncSettingTs("reading_plan", planTs)
-                withContext(Dispatchers.Main) { vocabVersion++ }
+                val nextPlan = withContext(Dispatchers.IO) {
+                    val p = libraryMetaStore.loadReadingPathPlan()
+                    libraryMetaStore.saveReadRule(p.minMeetings, p.retentionPercent)
+                    p
+                }
+                val ruleChanged = nextPlan.minMeetings != prevPlan.minMeetings ||
+                    nextPlan.retentionPercent != prevPlan.retentionPercent
+                withContext(Dispatchers.Main) {
+                    readingPathPlan = nextPlan
+                    shelfPrefs = shelfPrefs.copy(
+                        readMinCount = nextPlan.minMeetings.coerceIn(1, 999),
+                        readPercent = nextPlan.retentionPercent.coerceIn(1, 100),
+                    )
+                    vocabVersion++
+                }
+                reconcileReadBooksWithRule(
+                    percent = nextPlan.retentionPercent,
+                    minCount = nextPlan.minMeetings,
+                    reselectBooks = ruleChanged,
+                    notifySync = false,
+                )
             }
             appliedReadingPlan = true
         }
@@ -4480,13 +5056,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         var appliedHiddenRecent = false
         if (choice.hiddenRecent && incoming.hiddenRecentJson != null) {
-            val booksObj = incoming.hiddenRecentJson.optJSONObject("books")
-            if (booksObj != null) {
+            val marksPrefs = appContext.getSharedPreferences("hidden_recent_marks", Context.MODE_PRIVATE)
+            val localBooks = runCatching { JSONObject(marksPrefs.getString("marks", "{}") ?: "{}") }.getOrDefault(JSONObject())
+            val localWrap = JSONObject().put("books", localBooks)
+            val mergedRes = runCatching {
+                syncMergeHiddenRecentJson(localWrap.toString(), incoming.hiddenRecentJson.toString())
+            }.getOrNull()
+            val mergedBooks = if (mergedRes != null) {
+                JSONObject(mergedRes.json).optJSONObject("books")
+            } else {
+                incoming.hiddenRecentJson.optJSONObject("books")
+            }
+            if (mergedBooks != null) {
+                marksPrefs.edit().putString("marks", mergedBooks.toString()).apply()
                 val next = hiddenRecentIds.toMutableSet()
-                val keys = booksObj.keys()
+                val keys = mergedBooks.keys()
                 while (keys.hasNext()) {
                     val bid = keys.next()
-                    val mark = booksObj.optJSONObject(bid) ?: continue
+                    val mark = mergedBooks.optJSONObject(bid) ?: continue
                     if (mark.optBoolean("value", false)) next.add(bid) else next.remove(bid)
                 }
                 if (next != hiddenRecentIds) {
@@ -4502,6 +5089,37 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val pTs = maxOf(incTs["popup_settings"] ?: 0L, pObj.optLong("updated_at", 0L))
             if (shouldApplyScalarSetting("popup_settings", pTs)) {
                 val cur = popupSettings
+                val installedDicts = withContext(Dispatchers.IO) { dictStore.list() }
+                val titleToId = installedDicts.associate { it.title to it.id }
+                val parsedToneRgb = pObj.optJSONArray("tone_rgb")?.takeIf { it.length() == 4 }?.let { arr ->
+                    val cols = (0 until 4).mapNotNull { idx ->
+                        val hex = arr.optString(idx).trim()
+                        if (hex.startsWith("#") && hex.length == 7) {
+                            hex.substring(1).toIntOrNull(16)?.let { 0xFF000000.toInt() or it }
+                        } else null
+                    }
+                    cols.takeIf { it.size == 4 }
+                } ?: cur.customToneColors
+                val parsedGenderPalette = when (pObj.optString("gender_palette", "").lowercase()) {
+                    "pastel" -> 1
+                    "bright" -> 2
+                    "theme" -> 0
+                    else -> cur.genderPalette
+                }
+                val parsedFreqSortId = if (pObj.has("freq_sort_dict")) {
+                    val title = if (pObj.isNull("freq_sort_dict")) "" else pObj.optString("freq_sort_dict", "").trim()
+                    if (title.isEmpty()) null else titleToId[title] ?: cur.freqSortDictId
+                } else cur.freqSortDictId
+                val parsedCollapsedIds = if (pObj.has("collapsed_dicts")) {
+                    val arr = pObj.optJSONArray("collapsed_dicts")
+                    if (arr != null) {
+                        buildSet {
+                            for (i in 0 until arr.length()) {
+                                titleToId[arr.optString(i)]?.let(::add)
+                            }
+                        }
+                    } else cur.collapsedDictIds
+                } else cur.collapsedDictIds
                 val next = cur.copy(
                     showCounts = pObj.optBoolean("show_counts", cur.showCounts),
                     showLookups = pObj.optBoolean("show_lookups", cur.showLookups),
@@ -4512,8 +5130,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     showKanji = pObj.optBoolean("show_kanji", cur.showKanji),
                     harmonicFreq = pObj.optBoolean("harmonic_freq", cur.harmonicFreq),
                     toneColors = pObj.optBoolean("tone_colors", cur.toneColors),
+                    toneColorsWord = pObj.optBoolean("tone_colors_word", cur.toneColorsWord),
+                    customToneColors = parsedToneRgb,
                     genderColors = pObj.optBoolean("gender_colors", cur.genderColors),
+                    genderColorsWord = pObj.optBoolean("gender_colors_word", cur.genderColorsWord),
+                    genderPalette = parsedGenderPalette,
                     popupThemeId = pObj.optString("popup_theme_id", cur.popupThemeId),
+                    freqSortDictId = parsedFreqSortId,
+                    collapsedDictIds = parsedCollapsedIds,
                 )
                 if (next != cur) {
                     popupStore.save(next)
@@ -4600,13 +5224,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (shouldApplyScalarSetting("reading_speeds", rsTs)) {
                 val updatedTracker = withContext(Dispatchers.IO) { applyReadingSpeedsSyncJson(incoming.readingSpeedsJson) }
                 if (updatedTracker != null) {
-                    val updatedVocab = withContext(Dispatchers.IO) { vocabStore.load() }
+                    val (updatedVocab, updatedShelf) = withContext(Dispatchers.IO) {
+                        vocabStore.load() to libraryMetaStore.loadPreferences()
+                    }
                     withContext(Dispatchers.Main) {
                         trackerSettings = updatedTracker
                         vocabulary = updatedVocab
+                        shelfPrefs = updatedShelf
                         vocabVersion++
                         statsVersion++
                     }
+                    reconcileReadBooksWithRule(
+                        percent = updatedShelf.readPercent,
+                        minCount = updatedShelf.readMinCount,
+                        reselectBooks = false,
+                        notifySync = false,
+                    )
                 }
                 adoptSyncSettingTs("reading_speeds", rsTs)
                 appliedReadingSpeeds = true
@@ -4641,6 +5274,42 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 withContext(Dispatchers.IO) { applyShortcutsSyncJson(incoming.shortcutsJson) }
                 adoptSyncSettingTs("shortcuts", scTs)
                 appliedShortcuts = true
+            }
+        }
+        var appliedTtsPrefs = false
+        if (choice.ttsPrefs && incoming.ttsPrefsJson != null) {
+            val tTs = maxOf(incTs["tts_prefs"] ?: 0L, incoming.ttsPrefsJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("tts_prefs", tTs)) {
+                val nextCfg = withContext(Dispatchers.IO) { applyTtsPrefsSyncJson(incoming.ttsPrefsJson) }
+                if (nextCfg != null) {
+                    withContext(Dispatchers.Main) {
+                        readAloudConfig = nextCfg
+                        ReadAloudEngine.updateConfig(nextCfg)
+                    }
+                }
+                adoptSyncSettingTs("tts_prefs", tTs)
+                appliedTtsPrefs = true
+            }
+        }
+        var appliedBookStyleRatings = false
+        if (choice.bookStyleRatings && incoming.bookStyleRatingsJson != null) {
+            val changed = withContext(Dispatchers.IO) { mergeBookStyleRatingsSyncJson(incoming.bookStyleRatingsJson) }
+            if (changed) displayChanged = true
+            appliedBookStyleRatings = true
+        }
+        var appliedUserDictOverrides = false
+        if (choice.userDictOverrides && incoming.userDictOverridesJson != null) {
+            withContext(Dispatchers.IO) { mergeUserDictOverridesSyncJson(incoming.userDictOverridesJson) }
+            appliedUserDictOverrides = true
+        }
+        var appliedAppAppearance = false
+        if (!BuildConfig.EREADER_BUILD && choice.appAppearance && incoming.appAppearanceJson != null) {
+            val aaTs = maxOf(incTs["app_appearance"] ?: 0L, incoming.appAppearanceJson.optLong("updated_at", 0L))
+            if (shouldApplyScalarSetting("app_appearance", aaTs)) {
+                val changed = withContext(Dispatchers.IO) { applyAppAppearanceSyncJson(incoming.appAppearanceJson) }
+                if (changed) displayChanged = true
+                adoptSyncSettingTs("app_appearance", aaTs)
+                appliedAppAppearance = true
             }
         }
         // Adopt ONLY explicit remote timestamps (never fallbackTs!).
@@ -4679,6 +5348,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             mascotSound = appliedMascotSound,
             columnLayout = appliedColumnLayout,
             shortcuts = appliedShortcuts,
+            ttsPrefs = appliedTtsPrefs,
+            bookStyleRatings = appliedBookStyleRatings,
+            userDictOverrides = appliedUserDictOverrides,
+            appAppearance = appliedAppAppearance,
         )
         if (displayChanged) {
             withContext(Dispatchers.Main) { settingsVersion++ }
@@ -4688,7 +5361,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     private fun exportGoalHistorySyncJson(): JSONObject? {
         val hist = trackerSettings.goalHistory
-        if (hist.isEmpty()) return null
+        val finishedObj = JSONObject()
+        val finishedPrefs = appContext.getSharedPreferences("book_finished_dates", Context.MODE_PRIVATE)
+        for ((bid, raw) in finishedPrefs.all) {
+            val day = (raw as? Long) ?: (raw as? Int)?.toLong() ?: continue
+            if (bid.length == 64 && day > 0L) {
+                finishedObj.put(bid, JSONObject().put("day", day).put("updated_at", finishedPrefs.getLong("${bid}_at", 1L)))
+            }
+        }
+        if (hist.isEmpty() && finishedObj.length() == 0) return null
         val arr = JSONArray()
         for (entry in hist) {
             arr.put(
@@ -4699,7 +5380,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     .put("updated_at", 1L),
             )
         }
-        return JSONObject().put("goals", arr)
+        return JSONObject()
+            .put("goals", arr)
+            .apply { if (finishedObj.length() > 0) put("book_finished", finishedObj) }
     }
 
     private fun mergeGoalHistorySyncJson(incoming: JSONObject): Boolean {
@@ -4708,34 +5391,66 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             ?: return false
         if (!res.changed) return false
         val merged = JSONObject(res.json)
-        val arr = merged.optJSONArray("goals") ?: return false
-        val entries = buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                add(
-                    GoalHistoryEntry(
-                        fromDay = o.optLong("from_day", 0L),
-                        minutes = o.optInt("minutes", 0).coerceIn(0, 600),
-                        chars = o.optInt("chars", 0).coerceIn(0, 200_000),
-                    ),
-                )
+        var anyChanged = false
+        val arr = merged.optJSONArray("goals")
+        if (arr != null) {
+            val entries = buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        GoalHistoryEntry(
+                            fromDay = o.optLong("from_day", 0L),
+                            minutes = o.optInt("minutes", 0).coerceIn(0, 600),
+                            chars = o.optInt("chars", 0).coerceIn(0, 200_000),
+                        ),
+                    )
+                }
+            }.sortedBy { it.fromDay }
+            val cur = trackerStore.load()
+            if (entries != cur.goalHistory) {
+                trackerStore.save(cur.copy(goalHistory = entries))
+                anyChanged = true
             }
-        }.sortedBy { it.fromDay }
-        val cur = trackerStore.load()
-        if (entries == cur.goalHistory) return false
-        trackerStore.save(cur.copy(goalHistory = entries))
-        return true
+        }
+        val finishedObj = merged.optJSONObject("book_finished")
+        if (finishedObj != null && finishedObj.length() > 0) {
+            val finishedPrefs = appContext.getSharedPreferences("book_finished_dates", Context.MODE_PRIVATE)
+            val ed = finishedPrefs.edit()
+            val keys = finishedObj.keys()
+            while (keys.hasNext()) {
+                val bid = keys.next()
+                val mark = finishedObj.optJSONObject(bid) ?: continue
+                val day = mark.optLong("day", 0L)
+                val at = mark.optLong("updated_at", 1L)
+                if (bid.length == 64 && day > 0L) {
+                    ed.putLong(bid, day).putLong("${bid}_at", at)
+                    anyChanged = true
+                }
+            }
+            ed.apply()
+        }
+        return anyChanged
     }
 
     private fun exportCustomThemesSyncJson(): JSONObject? {
         val themes = ReaderThemeStore(appContext).all()
-        if (themes.isEmpty()) return null
+        val metaPrefs = appContext.getSharedPreferences("custom_themes_sync_meta", Context.MODE_PRIVATE)
+        val deletedObj = runCatching { JSONObject(metaPrefs.getString("deleted", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        if (themes.isEmpty() && deletedObj.length() == 0) return null
         val arr = JSONArray()
         for (t in themes) {
             val c = t.colors
+            val stableId = metaPrefs.getString("id:${t.name}", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "android-${t.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+            val updatedAt = metaPrefs.getLong("ts:$stableId", 0L).coerceAtLeast(1L)
+            val wordsArr = JSONArray(
+                listOf(c.wordUnseen, c.wordNew, c.wordLearning, c.wordYoung, c.wordMature)
+                    .filter { it.isNotBlank() },
+            )
             arr.put(
                 JSONObject()
-                    .put("id", "android-${t.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}")
+                    .put("id", stableId)
                     .put("name", t.name)
                     .put("dark", hexIsDark(t.paper))
                     .put("page", c.page)
@@ -4750,10 +5465,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     .put("cyan", c.cyan)
                     .put("red", c.red)
                     .put("orange", c.orange)
-                    .put("updated_at", 1L),
+                    .put("words", wordsArr)
+                    .put("updated_at", updatedAt),
             )
         }
-        return JSONObject().put("themes", arr)
+        return JSONObject()
+            .put("themes", arr)
+            .apply { if (deletedObj.length() > 0) put("deleted", deletedObj) }
     }
 
     private fun mergeCustomThemesSyncJson(incoming: JSONObject): Boolean {
@@ -4762,33 +5480,68 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             ?: return false
         if (!res.changed) return false
         val merged = JSONObject(res.json)
-        val arr = merged.optJSONArray("themes") ?: return false
-        val themeStore = ReaderThemeStore(appContext)
-        var changed = false
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val name = o.optString("name").trim().ifBlank { o.optString("id").trim() }
-            val page = o.optString("page").trim()
-            val ink = o.optString("ink").trim()
-            if (name.isEmpty() || parsePageColor(page) == null || parsePageColor(ink) == null) continue
-            val base = CustomReaderColors.fromPaperInk(page, ink)
-            val colors = CustomReaderColors(
-                page = page,
-                desk = o.optString("desk").takeIf { parsePageColor(it) != null } ?: base.desk,
-                bar = o.optString("bar").takeIf { parsePageColor(it) != null } ?: base.bar,
-                ink = ink,
-                text = o.optString("text").takeIf { parsePageColor(it) != null } ?: base.text,
-                subtle = o.optString("subtle").takeIf { parsePageColor(it) != null } ?: base.subtle,
-                muted = o.optString("muted").takeIf { parsePageColor(it) != null } ?: base.muted,
-                accent = o.optString("accent").takeIf { parsePageColor(it) != null } ?: base.accent,
-                yellow = o.optString("yellow").takeIf { parsePageColor(it) != null } ?: base.yellow,
-                cyan = o.optString("cyan").takeIf { parsePageColor(it) != null } ?: base.cyan,
-                red = o.optString("red").takeIf { parsePageColor(it) != null } ?: base.red,
-                orange = o.optString("orange").takeIf { parsePageColor(it) != null } ?: base.orange,
-            )
-            themeStore.save(SavedReaderTheme(name = name, paper = page, ink = ink, colors = colors))
-            changed = true
+        val metaPrefs = appContext.getSharedPreferences("custom_themes_sync_meta", Context.MODE_PRIVATE)
+        val metaEd = metaPrefs.edit()
+        val deletedObj = merged.optJSONObject("deleted")
+        if (deletedObj != null) {
+            metaEd.putString("deleted", deletedObj.toString())
         }
+        val themeStore = ReaderThemeStore(appContext)
+        val mergedNames = hashSetOf<String>()
+        val arr = merged.optJSONArray("themes")
+        var changed = false
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val stableId = o.optString("id").trim()
+                val name = o.optString("name").trim().ifBlank { stableId }
+                val page = o.optString("page").trim()
+                val ink = o.optString("ink").trim()
+                if (name.isEmpty() || parsePageColor(page) == null || parsePageColor(ink) == null) continue
+                mergedNames.add(name)
+                val base = CustomReaderColors.fromPaperInk(page, ink)
+                val wordsArr = o.optJSONArray("words")
+                fun wordAt(idx: Int, fallback: String): String =
+                    wordsArr?.optString(idx)?.takeIf { parsePageColor(it) != null } ?: fallback
+                val colors = CustomReaderColors(
+                    page = page,
+                    desk = o.optString("desk").takeIf { parsePageColor(it) != null } ?: base.desk,
+                    bar = o.optString("bar").takeIf { parsePageColor(it) != null } ?: base.bar,
+                    ink = ink,
+                    text = o.optString("text").takeIf { parsePageColor(it) != null } ?: base.text,
+                    subtle = o.optString("subtle").takeIf { parsePageColor(it) != null } ?: base.subtle,
+                    muted = o.optString("muted").takeIf { parsePageColor(it) != null } ?: base.muted,
+                    accent = o.optString("accent").takeIf { parsePageColor(it) != null } ?: base.accent,
+                    yellow = o.optString("yellow").takeIf { parsePageColor(it) != null } ?: base.yellow,
+                    cyan = o.optString("cyan").takeIf { parsePageColor(it) != null } ?: base.cyan,
+                    red = o.optString("red").takeIf { parsePageColor(it) != null } ?: base.red,
+                    orange = o.optString("orange").takeIf { parsePageColor(it) != null } ?: base.orange,
+                    wordUnseen = wordAt(0, base.wordUnseen),
+                    wordNew = wordAt(1, base.wordNew),
+                    wordLearning = wordAt(2, base.wordLearning),
+                    wordYoung = wordAt(3, base.wordYoung),
+                    wordMature = wordAt(4, base.wordMature),
+                )
+                if (stableId.isNotEmpty()) {
+                    metaEd.putString("id:$name", stableId)
+                    metaEd.putLong("ts:$stableId", o.optLong("updated_at", 1L).coerceAtLeast(1L))
+                }
+                themeStore.save(SavedReaderTheme(name = name, paper = page, ink = ink, colors = colors), recordSyncMeta = false)
+                changed = true
+            }
+        }
+        // Remove local themes that were deleted by a tombstone in `merged`.
+        if (deletedObj != null && deletedObj.length() > 0) {
+            for (existing in themeStore.all()) {
+                val sid = metaPrefs.getString("id:${existing.name}", null)
+                    ?: "android-${existing.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+                if (deletedObj.has(sid) && existing.name !in mergedNames) {
+                    themeStore.remove(existing.name, recordSyncMeta = false)
+                    changed = true
+                }
+            }
+        }
+        metaEd.apply()
         return changed
     }
 
@@ -4879,10 +5632,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     .put("fields", JSONArray(nt.fields)),
             )
         }
-        if (profiles.length() == 0 && scanDecks.length() == 0 && scanTypes.length() == 0) return null
+        if (profiles.length() == 0 && scanDecks.length() == 0 && scanTypes.length() == 0 && updatedAt == 0L) return null
         return JSONObject()
             .put("scan_decks", scanDecks)
             .put("scan_note_types", scanTypes)
+            .put("include_suspended", cfg.includeSuspended)
+            .put("match_across_scripts", vocabStore.load().matchScriptVariants)
+            .put("mature_by_stability", cfg.matureByStability)
+            .put("mature_stability_days", cfg.matureStabilityDays)
             .put("profiles", profiles)
             .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
     }
@@ -4954,6 +5711,54 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 changed = true
             }
         }
+        val scanTypesArr = incoming.optJSONArray("scan_note_types")
+        if (scanTypesArr != null && scanTypesArr.length() > 0) {
+            val resolvedTypes = buildList {
+                for (i in 0 until scanTypesArr.length()) {
+                    val o = scanTypesArr.optJSONObject(i) ?: continue
+                    val ntName = o.optString("note_type", "").trim()
+                    if (ntName.isEmpty()) continue
+                    val fArr = o.optJSONArray("fields")
+                    val fList = if (fArr != null) {
+                        (0 until fArr.length()).map { fArr.optString(it).trim() }.filter { it.isNotEmpty() }
+                    } else emptyList()
+                    val matchedModel = modelsByName[ntName]
+                    val existing = cur.scanNoteTypes.firstOrNull { it.name == ntName }
+                    add(
+                        AnkiScanNoteType(
+                            id = matchedModel?.id ?: existing?.id ?: -1L,
+                            name = ntName,
+                            fields = fList.ifEmpty { existing?.fields ?: emptyList() },
+                        ),
+                    )
+                }
+            }
+            if (resolvedTypes.isNotEmpty() && resolvedTypes != next.scanNoteTypes) {
+                next = next.copy(scanNoteTypes = resolvedTypes)
+                changed = true
+            }
+        }
+        if (incoming.has("include_suspended")) {
+            val incSusp = incoming.optBoolean("include_suspended", next.includeSuspended)
+            if (next.includeSuspended != incSusp) {
+                next = next.copy(includeSuspended = incSusp)
+                changed = true
+            }
+        }
+        if (incoming.has("mature_by_stability")) {
+            val mbs = incoming.optBoolean("mature_by_stability", next.matureByStability)
+            if (next.matureByStability != mbs) {
+                next = next.copy(matureByStability = mbs)
+                changed = true
+            }
+        }
+        if (incoming.has("mature_stability_days")) {
+            val msd = incoming.optInt("mature_stability_days", next.matureStabilityDays).coerceIn(1, 365)
+            if (next.matureStabilityDays != msd) {
+                next = next.copy(matureStabilityDays = msd)
+                changed = true
+            }
+        }
         if (!changed) return null
         ankiStore.saveConfig(next)
         return next
@@ -4980,10 +5785,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             VocabularyHighlightMode.Unknown -> "Unknown"
             VocabularyHighlightMode.Anki -> "Anki"
         }
-        val vnJson = JSONObject()
-            .put("style", rPrefs.getString("vn_style", VnStyle.Wisteria.name))
-            .put("background", rPrefs.getString("vn_background", "").orEmpty())
-            .toString()
+        // Preserve any extra Desktop VN fields (`book_backgrounds`, `gate_positions`, etc.)
+        // stored alongside Android's live `vn_style`/`vn_background` so round-tripping never wipes them.
+        val vnObj = runCatching {
+            JSONObject(rPrefs.getString("vn_settings_json_full", "{}") ?: "{}")
+        }.getOrDefault(JSONObject())
+        vnObj.put("style", rPrefs.getString("vn_style", VnStyle.Wisteria.name))
+        vnObj.put("background", rPrefs.getString("vn_background", "").orEmpty())
+        val vnJson = vnObj.toString()
         val langFonts = JSONObject()
         ReaderTypefaces.init(appContext)
         for ((wireKey, slot, lang) in listOf(
@@ -5076,6 +5885,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (vnRaw.startsWith("{")) {
             runCatching {
                 val vn = JSONObject(vnRaw)
+                editor.putString("vn_settings_json_full", vnRaw)
                 val bg = vn.optString("background", "").trim()
                 if (bg.isNotEmpty()) {
                     editor.putString("vn_background", bg)
@@ -5088,6 +5898,40 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     changed = true
                 }
             }
+        }
+        val langFontsObj = incoming.optJSONObject("lang_fonts")
+        if (langFontsObj != null && langFontsObj.length() > 0) {
+            ReaderTypefaces.init(appContext)
+            val installedFonts = runCatching { ReaderFontStore(appContext).scan() }.getOrDefault(emptyList())
+            for ((wireKey, slot, lang) in listOf(
+                Triple("serif", ReaderFontSlot.Serif, BookLanguage.Simplified),
+                Triple("sans", ReaderFontSlot.Sans, BookLanguage.Simplified),
+                Triple("kai", ReaderFontSlot.Kai, BookLanguage.Simplified),
+                Triple("ko_serif", ReaderFontSlot.Serif, BookLanguage.Korean),
+                Triple("ko_sans", ReaderFontSlot.Sans, BookLanguage.Korean),
+                Triple("ja_serif", ReaderFontSlot.Serif, BookLanguage.Japanese),
+                Triple("ja_sans", ReaderFontSlot.Sans, BookLanguage.Japanese),
+                Triple("ja_kai", ReaderFontSlot.Kai, BookLanguage.Japanese),
+                Triple("latin_serif", ReaderFontSlot.Serif, BookLanguage.English),
+                Triple("latin_sans", ReaderFontSlot.Sans, BookLanguage.English),
+            )) {
+                val fam = langFontsObj.optString(wireKey, "").trim()
+                if (fam.isNotEmpty()) {
+                    val matched = installedFonts.firstOrNull { it.name.equals(fam, ignoreCase = true) }
+                    if (matched != null && ReaderTypefaces.chosen(slot, lang)?.family != matched.name) {
+                        ReaderTypefaces.choose(appContext, slot, lang, ChosenFont(matched.info.name, matched.info.faces))
+                        changed = true
+                    }
+                }
+            }
+        }
+        if (incoming.has("latin_hyphenation")) {
+            editor.putBoolean("default_latin_hyphenation", incoming.optBoolean("latin_hyphenation", true))
+            changed = true
+        }
+        if (incoming.has("latin_optical_margins")) {
+            editor.putBoolean("default_latin_optical_margins", incoming.optBoolean("latin_optical_margins", true))
+            changed = true
         }
         editor.apply()
 
@@ -5131,8 +5975,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (t.manualFrenchWpm > 0) speeds.put("fr", t.manualFrenchWpm)
         if (t.manualSpanishWpm > 0) speeds.put("es", t.manualSpanishWpm)
         val shelfPrefs = libraryMetaStore.loadPreferences()
+        val styleWeightH = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
+            .getInt("style_weight_hundredths", 100)
         return JSONObject()
             .put("speeds", speeds)
+            .put("style_weight_hundredths", styleWeightH)
             .put("match_script_variants", vocabulary.matchScriptVariants)
             .put("read_mark_percent", shelfPrefs.readPercent)
             .put("read_mark_min_count", shelfPrefs.readMinCount)
@@ -5168,9 +6015,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 changed = true
             }
         }
+        if (incoming.has("style_weight_hundredths")) {
+            val sw = incoming.optInt("style_weight_hundredths", 100).coerceIn(0, 300)
+            val sp = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
+            if (sp.getInt("style_weight_hundredths", 100) != sw) {
+                sp.edit().putInt("style_weight_hundredths", sw).apply()
+                changed = true
+            }
+        }
         val pct = incoming.optInt("read_mark_percent", 0)
         val minC = incoming.optInt("read_mark_min_count", 0)
-        if (pct in 10..100 && minC in 1..50) {
+        if (pct in 1..100 && minC in 1..999) {
             val sp = libraryMetaStore.loadPreferences()
             if (sp.readPercent != pct || sp.readMinCount != minC) {
                 libraryMetaStore.saveReadRule(minC, pct)
@@ -5245,13 +6100,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         if (obj.length() == 0) return null
         return JSONObject()
-            .put("reader_shortcuts", obj)
-            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+            .put("android_reader_shortcuts", obj)
+            .apply {
+                if (updatedAt > 0L) {
+                    put("android_updated_at", updatedAt)
+                    put("updated_at", updatedAt)
+                }
+            }
     }
 
     private fun applyShortcutsSyncJson(incoming: JSONObject) {
         val rPrefs = appContext.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
-        val obj = incoming.optJSONObject("reader_shortcuts") ?: return
+        val obj = incoming.optJSONObject("android_reader_shortcuts")
+            ?: incoming.optJSONObject("reader_shortcuts")
+            ?: return
         val cur = loadReaderKeymap(rPrefs).toMutableMap()
         var changed = false
         for (cmd in ReaderCommand.entries) {
@@ -5287,6 +6149,214 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return JSONObject()
             .put("entries", arr)
             .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun pruneDeletedAssetsLocally(tombstones: LanSyncTombstones) {
+        if (tombstones.deletedAssets.isEmpty()) return
+        for ((key, ts) in tombstones.deletedAssets) {
+            if (ts <= 0L) continue
+            val slash = key.indexOf('/')
+            if (slash <= 0 || slash >= key.length - 1) continue
+            val kind = key.substring(0, slash)
+            val nameLower = key.substring(slash + 1)
+            when (kind) {
+                "font" -> {
+                    File(appContext.filesDir, "fonts").listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.equals(nameLower, ignoreCase = true)) f.delete()
+                    }
+                }
+                "vn_bg" -> {
+                    File(appContext.filesDir, "vn-backgrounds").listFiles()?.forEach { f ->
+                        if (f.isFile && f.name.equals(nameLower, ignoreCase = true)) f.delete()
+                    }
+                }
+                "goal_sound" -> {
+                    if (nameLower == "goal-sound.opus") GoalClipStore(appContext).file.delete()
+                }
+                "dict" -> {
+                    val dictRoot = File(appContext.filesDir, "dictionaries")
+                    val localBundles = DictBundleSyncHelper.collectLocalBundles(dictRoot)
+                    localBundles[nameLower]?.let { dir -> dir.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    private fun exportTtsPrefsSyncJson(updatedAt: Long): JSONObject {
+        val cfg = readAloudConfig
+        fun slot(voice: String, speed: Float, rate: Int): JSONObject = JSONObject()
+            .put("azure_voice", voice)
+            .put("playback_speed_hundredths", (speed * 100f).roundToInt().coerceIn(50, 250))
+            .put("azure_rate", rate.coerceIn(-50, 100))
+        val slots = JSONObject()
+            .put("zh-hans", slot(cfg.voiceZhSimp, cfg.playbackSpeed, cfg.azureRate))
+            .put("zh-hant", slot(cfg.voiceZhTrad, cfg.playbackSpeed, cfg.azureRate))
+            .put("ko", slot(cfg.voiceKo, cfg.playbackSpeedKo, cfg.azureRateKo))
+            .put("ja", slot(cfg.voiceJa, cfg.playbackSpeed, cfg.azureRate))
+            .put("en", slot(cfg.voiceEn, cfg.playbackSpeed, cfg.azureRate))
+            .put("de", slot(cfg.voiceDe, cfg.playbackSpeed, cfg.azureRate))
+            .put("fr", slot(cfg.voiceFr, cfg.playbackSpeed, cfg.azureRate))
+            .put("es", slot(cfg.voiceEs, cfg.playbackSpeed, cfg.azureRate))
+        return JSONObject()
+            .put("slots", slots)
+            .put("pause_for_popup", cfg.pauseOnLookup)
+            .put("prefer_duchinese_audio", cfg.preferNativeAudio)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyTtsPrefsSyncJson(incoming: JSONObject): ReadAloudConfig? {
+        val cur = audioStore.loadConfig()
+        val slots = incoming.optJSONObject("slots")
+        fun voiceFor(key: String, fallback: String): String =
+            slots?.optJSONObject(key)?.optString("azure_voice", "")?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+        val zhSlot = slots?.optJSONObject("zh-hans")
+        val koSlot = slots?.optJSONObject("ko")
+        val next = cur.copy(
+            voiceZhSimp = voiceFor("zh-hans", cur.voiceZhSimp),
+            voiceZhTrad = voiceFor("zh-hant", cur.voiceZhTrad),
+            voiceKo = voiceFor("ko", cur.voiceKo),
+            voiceJa = voiceFor("ja", cur.voiceJa),
+            voiceEn = voiceFor("en", cur.voiceEn),
+            voiceDe = voiceFor("de", cur.voiceDe),
+            voiceFr = voiceFor("fr", cur.voiceFr),
+            voiceEs = voiceFor("es", cur.voiceEs),
+            playbackSpeed = zhSlot?.optInt("playback_speed_hundredths", (cur.playbackSpeed * 100f).roundToInt())
+                ?.coerceIn(50, 250)?.div(100f) ?: cur.playbackSpeed,
+            playbackSpeedKo = koSlot?.optInt("playback_speed_hundredths", (cur.playbackSpeedKo * 100f).roundToInt())
+                ?.coerceIn(50, 250)?.div(100f) ?: cur.playbackSpeedKo,
+            azureRate = zhSlot?.optInt("azure_rate", cur.azureRate)?.coerceIn(-50, 100) ?: cur.azureRate,
+            azureRateKo = koSlot?.optInt("azure_rate", cur.azureRateKo)?.coerceIn(-50, 100) ?: cur.azureRateKo,
+            pauseOnLookup = incoming.optBoolean("pause_for_popup", cur.pauseOnLookup),
+            preferNativeAudio = incoming.optBoolean("prefer_duchinese_audio", cur.preferNativeAudio),
+        )
+        if (next == cur) return null
+        audioStore.saveConfig(next)
+        return next
+    }
+
+    private fun bookStyleRatingsFile(): File = File(appContext.filesDir, "book-style-ratings.json")
+
+    internal fun loadBookStyleRatingInfos(): Map<String, BookStyleRatingInfo> {
+        val f = bookStyleRatingsFile()
+        if (!f.isFile) return emptyMap()
+        return runCatching {
+            val root = JSONObject(f.readText(Charsets.UTF_8))
+            val out = LinkedHashMap<String, BookStyleRatingInfo>()
+            root.optJSONObject("books")?.let { booksObj ->
+                booksObj.keys().forEach { bid ->
+                    val o = booksObj.optJSONObject(bid) ?: return@forEach
+                    val scoreH = o.optInt("score_hundredths", 0)
+                    if (scoreH > 0) {
+                        val offsetH = o.optInt("style_offset_hundredths", 0)
+                        out[bid] = BookStyleRatingInfo(
+                            score = scoreH / 100.0,
+                            styleOffset = offsetH / 100.0,
+                        )
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                root.optJSONObject("ratings")?.let { ratings ->
+                    ratings.keys().forEach { bid ->
+                        val o = ratings.optJSONObject(bid) ?: return@forEach
+                        val score = o.optDouble("score", Double.NaN)
+                        if (!score.isNaN()) {
+                            val offset = o.optDouble("style_offset", 0.0).takeIf { !it.isNaN() } ?: 0.0
+                            out[bid] = BookStyleRatingInfo(score = score, styleOffset = offset)
+                        }
+                    }
+                }
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    internal fun loadBookStyleRatings(): Map<String, Double> =
+        loadBookStyleRatingInfos().mapValues { it.value.score }
+
+    internal fun styleWeight(): Float {
+        val h = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
+            .getInt("style_weight_hundredths", 100)
+        return (h.coerceIn(0, 300) / 100f)
+    }
+
+    private fun exportBookStyleRatingsSyncJson(): JSONObject? {
+        val f = bookStyleRatingsFile()
+        if (!f.isFile) return null
+        return runCatching {
+            val root = JSONObject(f.readText(Charsets.UTF_8))
+            if ((root.optJSONObject("books")?.length() ?: 0) > 0 || (root.optJSONObject("ratings")?.length() ?: 0) > 0) root else null
+        }.getOrNull()
+    }
+
+    private fun mergeBookStyleRatingsSyncJson(incoming: JSONObject): Boolean {
+        val f = bookStyleRatingsFile()
+        val localRaw = if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("{}") else "{}"
+        val res = runCatching { syncMergeBookStyleRatingsJson(localRaw, incoming.toString()) }.getOrNull()
+            ?: return false
+        if (!res.changed) return false
+        f.parentFile?.mkdirs()
+        f.writeText(res.json, Charsets.UTF_8)
+        return true
+    }
+
+    private fun userDictOverridesFile(): File = File(appContext.filesDir, "user-dict-overrides.json")
+
+    private fun exportUserDictOverridesSyncJson(): JSONObject? {
+        val f = userDictOverridesFile()
+        if (!f.isFile) return null
+        return runCatching {
+            val root = JSONObject(f.readText(Charsets.UTF_8))
+            if ((root.optJSONObject("entries")?.length() ?: 0) > 0) root else null
+        }.getOrNull()
+    }
+
+    private fun mergeUserDictOverridesSyncJson(incoming: JSONObject): Boolean {
+        val f = userDictOverridesFile()
+        val localRaw = if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("{}") else "{}"
+        val res = runCatching { syncMergeUserDictOverridesJson(localRaw, incoming.toString()) }.getOrNull()
+            ?: return false
+        if (!res.changed) return false
+        f.parentFile?.mkdirs()
+        f.writeText(res.json, Charsets.UTF_8)
+        return true
+    }
+
+    private fun exportAppAppearanceSyncJson(updatedAt: Long): JSONObject {
+        val rPrefs = appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        val appearance = Appearance.saved(rPrefs.getString("app_appearance", null))
+        val wireTheme = when (appearance) {
+            Appearance.YeduSystem -> "yedu_system"
+            Appearance.YeduDay -> "yedu_day"
+            Appearance.YeduNight -> "yedu_night"
+            Appearance.System -> "system"
+            Appearance.Light -> "light"
+            Appearance.Dark -> "dark"
+            Appearance.Frappe -> "frappe"
+            Appearance.Macchiato -> "macchiato"
+        }
+        return JSONObject()
+            .put("app_theme", wireTheme)
+            .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
+    }
+
+    private fun applyAppAppearanceSyncJson(incoming: JSONObject): Boolean {
+        val wire = incoming.optString("app_theme", "").trim().lowercase()
+        val target = when (wire) {
+            "yedu_system" -> Appearance.YeduSystem
+            "yedu_day" -> Appearance.YeduDay
+            "yedu_night" -> Appearance.YeduNight
+            "system" -> Appearance.System
+            "light" -> Appearance.Light
+            "dark" -> Appearance.Dark
+            "frappe" -> Appearance.Frappe
+            "macchiato" -> Appearance.Macchiato
+            else -> return false
+        }
+        val rPrefs = appContext.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        if (rPrefs.getString("app_appearance", null) == target.name) return false
+        rPrefs.edit().putString("app_appearance", target.name).apply()
+        return true
     }
 
     suspend fun exportSavedItems(book: ImportedBook): List<LanSavedItem> =
@@ -5828,6 +6898,11 @@ private fun hexIsDark(hex: String): Boolean {
     val b = rgb and 0xFF
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 < 0.4
 }
+
+internal data class BookStyleRatingInfo(
+    val score: Double,
+    val styleOffset: Double,
+)
 
 internal fun bookError(error: Exception): String = when (error) {
     is ReaderException.Open -> error.detail

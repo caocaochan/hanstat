@@ -779,6 +779,12 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     fun todaySummary(
         todayEpoch: Long = LocalDate.now().toEpochDay(),
         goalListening: Boolean = false,
+    ): TodayReadingSummary = todaySummaryForLang(null, todayEpoch, goalListening)
+
+    fun todaySummaryForLang(
+        langCode: String?,
+        todayEpoch: Long = LocalDate.now().toEpochDay(),
+        goalListening: Boolean = false,
     ): TodayReadingSummary {
         var secondsToday = 0
         var charsToday = 0
@@ -787,9 +793,15 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         var audioSecondsToday = 0.0
         var audioCharsToday = 0
         val daySeconds = HashMap<Long, Int>()
+        val (whereClause, args) = if (langCode == null) {
+            "" to null
+        } else {
+            val (clause, a) = sessionLangClause(langCode)
+            "WHERE $clause " to a
+        }
         readableDatabase.rawQuery(
-            "SELECT day_epoch, SUM(seconds), SUM(chars), SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars) FROM sessions GROUP BY day_epoch",
-            null,
+            "SELECT day_epoch, SUM(seconds), SUM(chars), SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars) FROM sessions ${whereClause}GROUP BY day_epoch",
+            args,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val day = cursor.getLong(0)

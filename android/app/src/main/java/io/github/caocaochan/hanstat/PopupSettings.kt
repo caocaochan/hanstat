@@ -48,6 +48,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.themeGenderColorRgb
 import org.json.JSONArray
 import kotlin.math.roundToInt
 
@@ -59,7 +60,7 @@ internal data class PopupSettings(
     val showLevels: Boolean = true,
     val showDictNames: Boolean = true,
     val showFreq: Boolean = true,
-    val harmonicFreq: Boolean = false,
+    val harmonicFreq: Boolean = true,
     /** Colour the headword's pinyin syllables by tone. */
     val toneColors: Boolean = true,
     /** Colour the headword's Han characters by tone. */
@@ -74,7 +75,15 @@ internal data class PopupSettings(
     val freqSortDictId: String? = null,
     /** Dictionary IDs whose entries start collapsed in the popup. */
     val collapsedDictIds: Set<String> = emptySet(),
-    /** Show Japanese pitch accent downstep badges & contours in the popup. */
+    /** Show Japanese pitch accent downstep contour line over the reading. */
+    val pitchLine: Boolean = true,
+    /** Colour Japanese reading kana by pitch accent pattern. */
+    val pitchColors: Boolean = true,
+    /** Colour Japanese headword by pitch accent pattern. */
+    val pitchColorsWord: Boolean = false,
+    /** Japanese pitch colour palette: 0 = Theme, 1 = Bright, 2 = Pastel. */
+    val pitchPalette: Int = 0,
+    /** Legacy combined pitch flag (kept in sync with `pitchLine || pitchColors || pitchColorsWord`). */
     val showPitchAccent: Boolean = true,
     /** Show Kanji dictionary info section in the popup when kanji dictionaries are installed. */
     val showKanji: Boolean = true,
@@ -85,11 +94,43 @@ internal data class PopupSettings(
     /** Gender colour palette: 0 = Theme, 1 = Pastel, 2 = Bright. */
     val genderPalette: Int = 0,
 ) {
-    /** Resolve the effective palette for the dictionary popup. */
-    fun resolvePalette(readerPalette: YeduPalette, appPalette: YeduPalette): YeduPalette {
+    /** Resolve the effective palette for the dictionary popup (built-in or saved custom theme). */
+    fun resolvePalette(
+        readerPalette: YeduPalette,
+        appPalette: YeduPalette,
+        savedThemes: List<SavedReaderTheme> = emptyList(),
+    ): YeduPalette {
         if (BuildConfig.EREADER_BUILD) return readerPalette
-        val theme = popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId) ?: return readerPalette
+        if (popupThemeId.isBlank()) return readerPalette
+        if (popupThemeId.startsWith("saved:")) {
+            val name = popupThemeId.removePrefix("saved:")
+            val custom = savedThemes.firstOrNull { it.name == name }
+            if (custom != null) return custom.colors.toPalette(appPalette)
+        }
+        val theme = ReaderTheme.byId(popupThemeId) ?: return readerPalette
         return theme.palette(appPalette)
+    }
+
+    /** Pitch accent colour for `heiban` / `atamadaka` / `nakadaka` / `odaka` in the chosen palette. */
+    fun pitchColor(kind: String, palette: YeduPalette): Color = when (pitchPalette) {
+        1 -> when (kind) { // Bright
+            "heiban" -> Color(0xFF268BD2)
+            "atamadaka" -> Color(0xFFDC322F)
+            "nakadaka" -> Color(0xFFE68C1E)
+            else -> Color(0xFF2EA043)
+        }
+        2 -> when (kind) { // Pastel
+            "heiban" -> Color(0xFF89B4FA)
+            "atamadaka" -> Color(0xFFF38BA8)
+            "nakadaka" -> Color(0xFFFAB387)
+            else -> Color(0xFFA6E3A1)
+        }
+        else -> when (kind) { // Theme
+            "heiban" -> palette.accentText
+            "atamadaka" -> palette.red
+            "nakadaka" -> palette.yellow
+            else -> palette.green
+        }
     }
 
     /** Effective colour for tone 1–4; neutral/other falls back to [neutralColor]. */
@@ -99,24 +140,23 @@ internal data class PopupSettings(
         return if (custom != null) Color(custom or 0xFF000000.toInt()) else palette.toneColor(tone)
     }
 
-    /** Optional colour for German/French noun gender (`"m"`, `"f"`, `"n"`). */
-    fun genderColor(gender: String, palette: YeduPalette): Color? = when (gender) {
-        "m" -> when (genderPalette) {
-            1 -> Color(0xFF89B4FA)
-            2 -> Color(0xFF2563EB)
-            else -> palette.accentText
+    /** Optional colour for German/French noun gender (`"m"`, `"f"`, `"n"`, `"mf"`). */
+    fun genderColor(gender: String, palette: YeduPalette): Color? {
+        val palName = when (genderPalette) {
+            1 -> "pastel"
+            2 -> "bright"
+            else -> "theme"
         }
-        "f" -> when (genderPalette) {
-            1 -> Color(0xFFF38BA8)
-            2 -> Color(0xFFDC2626)
-            else -> palette.red
+        themeGenderColorRgb(gender, palName, palette.dark)?.let { rgb ->
+            return Color(0xFF000000.toInt() or rgb.toInt())
         }
-        "n" -> when (genderPalette) {
-            1 -> Color(0xFFA6E3A1)
-            2 -> Color(0xFF16A34A)
-            else -> palette.green
+        return when (gender) {
+            "m" -> palette.accentText
+            "f" -> palette.red
+            "n" -> palette.green
+            "mf" -> palette.mauve
+            else -> null
         }
-        else -> null
     }
 
     /** Scale multiplier relative to default body text (14 sp) when custom popup font size is set. */
@@ -184,7 +224,7 @@ internal class PopupSettingsStore(context: Context) {
             showLevels = prefs.getBoolean("show_levels", true),
             showDictNames = prefs.getBoolean("show_dict_names", true),
             showFreq = prefs.getBoolean("show_freq", true),
-            harmonicFreq = prefs.getBoolean("harmonic_freq", false),
+            harmonicFreq = prefs.getBoolean("harmonic_freq", true),
             toneColors = prefs.getBoolean("tone_colors", true),
             toneColorsWord = prefs.getBoolean("tone_colors_word", false),
             customToneColors = custom,
@@ -192,6 +232,10 @@ internal class PopupSettingsStore(context: Context) {
             popupFontSizeSp = fontSize,
             freqSortDictId = prefs.getString("freq_sort_dict_id", null)?.takeIf { it.isNotBlank() },
             collapsedDictIds = collapsed,
+            pitchLine = prefs.getBoolean("pitch_line", prefs.getBoolean("show_pitch_accent", true)),
+            pitchColors = prefs.getBoolean("pitch_colors", prefs.getBoolean("show_pitch_accent", true)),
+            pitchColorsWord = prefs.getBoolean("pitch_colors_word", false),
+            pitchPalette = prefs.getInt("pitch_palette", 0).coerceIn(0, 2),
             showPitchAccent = prefs.getBoolean("show_pitch_accent", true),
             showKanji = prefs.getBoolean("show_kanji", true),
             genderColors = prefs.getBoolean("gender_colors", false),
@@ -219,7 +263,11 @@ internal class PopupSettingsStore(context: Context) {
             if (settings.popupFontSizeSp == null) remove("popup_font_size_sp") else putFloat("popup_font_size_sp", settings.popupFontSizeSp)
             if (settings.freqSortDictId.isNullOrBlank()) remove("freq_sort_dict_id") else putString("freq_sort_dict_id", settings.freqSortDictId)
             putStringSet("collapsed_dicts", settings.collapsedDictIds)
-            putBoolean("show_pitch_accent", settings.showPitchAccent)
+            putBoolean("pitch_line", settings.pitchLine)
+            putBoolean("pitch_colors", settings.pitchColors)
+            putBoolean("pitch_colors_word", settings.pitchColorsWord)
+            putInt("pitch_palette", settings.pitchPalette)
+            putBoolean("show_pitch_accent", settings.pitchLine || settings.pitchColors || settings.pitchColorsWord)
             putBoolean("show_kanji", settings.showKanji)
             putBoolean("gender_colors", settings.genderColors)
             putBoolean("gender_colors_word", settings.genderColorsWord)
@@ -305,10 +353,36 @@ internal fun PopupDictionarySettingsSection(
     }
 
     AnalysisCheckRow(
-        "Show Japanese pitch accent",
-        "Display downstep numbers and pitch contour diagrams for Japanese lookups",
-        settings.showPitchAccent,
-    ) { on -> onUpdate { it.copy(showPitchAccent = on) } }
+        "Pitch accent downstep line (Japanese)",
+        "Draw high/low mora contour lines over Japanese readings",
+        settings.pitchLine,
+    ) { on -> onUpdate { it.copy(pitchLine = on, showPitchAccent = on || it.pitchColors || it.pitchColorsWord) } }
+
+    if (!BuildConfig.EREADER_BUILD) {
+        AnalysisCheckRow(
+            "Colour reading by pitch accent (Japanese)",
+            "Tint Japanese reading kana by accent pattern (平板, 頭高, 中高, 尾高)",
+            settings.pitchColors,
+        ) { on -> onUpdate { it.copy(pitchColors = on, showPitchAccent = it.pitchLine || on || it.pitchColorsWord) } }
+
+        AnalysisCheckRow(
+            "Colour headword by pitch accent (Japanese)",
+            "Tint the Japanese headword itself by its primary accent pattern",
+            settings.pitchColorsWord,
+        ) { on -> onUpdate { it.copy(pitchColorsWord = on, showPitchAccent = it.pitchLine || it.pitchColors || on) } }
+
+        if (settings.pitchColors || settings.pitchColorsWord) {
+            val pitchPalLabels = listOf("Theme", "Bright", "Pastel")
+            AnalysisChoices(
+                "Pitch accent palette",
+                pitchPalLabels,
+                pitchPalLabels.getOrElse(settings.pitchPalette) { "Theme" },
+            ) { chosen ->
+                val idx = pitchPalLabels.indexOf(chosen).coerceAtLeast(0)
+                onUpdate { it.copy(pitchPalette = idx) }
+            }
+        }
+    }
 
     AnalysisCheckRow(
         "Show kanji info",
@@ -502,7 +576,10 @@ internal fun PopupDictionarySettingsSection(
     }
 
     if (!BuildConfig.EREADER_BUILD && pickTheme) {
-        val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val savedCustomThemes: List<SavedReaderTheme> = remember(ctx, pickTheme) { ReaderThemeStore(ctx).all() }
+        val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() && !it.startsWith("saved:") }?.let(ReaderTheme::byId)
+        val activeSavedName = settings.popupThemeId.takeIf { it.startsWith("saved:") }?.removePrefix("saved:")
         ModalBottomSheet(
             onDismissRequest = { pickTheme = false },
             sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
@@ -516,13 +593,39 @@ internal fun PopupDictionarySettingsSection(
             ) {
                 SectionHeading("Popup theme", "Done") { pickTheme = false }
                 FilterChip(
-                    selected = activePopupTheme == null,
+                    selected = activePopupTheme == null && activeSavedName == null,
                     onClick = {
                         onUpdate { it.copy(popupThemeId = "") }
                         pickTheme = false
                     },
                     label = { Text("Match reader") },
                 )
+                if (savedCustomThemes.isNotEmpty()) {
+                    Text("Saved custom themes", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (st in savedCustomThemes) {
+                            val sp = st.colors.toPalette(appPalette)
+                            val isSel = activeSavedName == st.name
+                            val shape = RoundedCornerShape(10.dp)
+                            Row(
+                                Modifier
+                                    .clip(shape)
+                                    .background(sp.base)
+                                    .border(if (isSel) 2.dp else 1.dp, if (isSel) appPalette.accent else appPalette.border, shape)
+                                    .clickable(role = Role.RadioButton) {
+                                        onUpdate { it.copy(popupThemeId = "saved:${st.name}") }
+                                        pickTheme = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(st.name, style = MaterialTheme.typography.labelMedium, color = sp.text)
+                                Box(Modifier.size(8.dp).background(sp.accent, CircleShape))
+                            }
+                        }
+                    }
+                }
                 Text("Light", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
                 PopupThemeChips(ReaderTheme.builtIn.filterNot { it.dark }, activePopupTheme, appPalette) { theme ->
                     onUpdate { it.copy(popupThemeId = theme.id.orEmpty()) }

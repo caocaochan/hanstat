@@ -13,9 +13,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("src/books.rs", "hanstat"),
     // Vulkan's application name.
     ("src/gpu.rs", "hanstat"),
-    // The tag on cards made from the popup, and the field of a test.
+    // The field of an AnkiConnect test.
     ("src/anki_connect.rs", "hanstat"),
-    ("src/desktop/dict_popup.rs", "hanstat"),
     // What the cache and the stored secrets are found by.
     ("src/cache.rs", "hanstat analysis"),
     ("src/secret.rs", "hanstat"),

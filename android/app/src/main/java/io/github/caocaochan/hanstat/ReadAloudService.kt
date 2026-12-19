@@ -65,6 +65,12 @@ internal data class CompletedSpokenSentence(
     val audioSecondsAtSpeed: Double,
 )
 
+internal sealed class SleepTimerPreset {
+    data object Off : SleepTimerPreset()
+    data class Minutes(val minutes: Int) : SleepTimerPreset()
+    data object EndOfChapter : SleepTimerPreset()
+}
+
 internal data class ReadAloudState(
     val active: Boolean = false,
     val playing: Boolean = false,
@@ -80,6 +86,8 @@ internal data class ReadAloudState(
     val sentenceText: String = "",
     val speed: Float = 1.0f,
     val sourceLabel: String = "",
+    val sleepTimerPreset: SleepTimerPreset = SleepTimerPreset.Off,
+    val sleepTimerBadge: String? = null,
     val error: String? = null,
 ) {
     val range: IntRange get() = utf16Start until utf16End
@@ -354,6 +362,9 @@ internal object ReadAloudEngine {
     private var activeConfig: ReadAloudConfig = ReadAloudConfig()
     private var loadJob: Job? = null
     private var prefetchJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var sleepTimerPreset: SleepTimerPreset = SleepTimerPreset.Off
+    private var sleepTimerExpiresAtMs: Long? = null
     private var onChapterFinished: ((Int) -> Unit)? = null
     private var pausedByLookup = false
     private var pausedByGoalSound = false
@@ -571,6 +582,8 @@ internal object ReadAloudEngine {
             sentenceText = clip.text,
             speed = speedNow,
             sourceLabel = nativeSourceLabel,
+            sleepTimerPreset = sleepTimerPreset,
+            sleepTimerBadge = _state.value.sleepTimerBadge,
             error = null,
         )
 
@@ -675,6 +688,12 @@ internal object ReadAloudEngine {
 
     private fun finishChapter() {
         val current = _state.value
+        if (sleepTimerPreset == SleepTimerPreset.EndOfChapter) {
+            setSleepTimer(SleepTimerPreset.Off)
+            player?.pause()
+            _state.value = _state.value.copy(playing = false)
+            return
+        }
         val finishedSpine = current.spine
         val callback = onChapterFinished
         if (callback != null) {
@@ -682,6 +701,63 @@ internal object ReadAloudEngine {
         } else {
             player?.pause()
             _state.value = current.copy(playing = false)
+        }
+    }
+
+    fun setSleepTimer(preset: SleepTimerPreset) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        player?.volume = 1.0f
+        val normalized = when (preset) {
+            SleepTimerPreset.Off -> SleepTimerPreset.Off
+            SleepTimerPreset.EndOfChapter -> SleepTimerPreset.EndOfChapter
+            is SleepTimerPreset.Minutes -> SleepTimerPreset.Minutes(preset.minutes.coerceIn(1, 180))
+        }
+        sleepTimerPreset = normalized
+        when (normalized) {
+            SleepTimerPreset.Off -> {
+                sleepTimerExpiresAtMs = null
+                _state.value = _state.value.copy(sleepTimerPreset = normalized, sleepTimerBadge = null)
+            }
+            SleepTimerPreset.EndOfChapter -> {
+                sleepTimerExpiresAtMs = null
+                _state.value = _state.value.copy(sleepTimerPreset = normalized, sleepTimerBadge = "End of ch.")
+            }
+            is SleepTimerPreset.Minutes -> {
+                val expiresAt = System.currentTimeMillis() + normalized.minutes.toLong() * 60_000L
+                sleepTimerExpiresAtMs = expiresAt
+                val badge = "${normalized.minutes}:00"
+                _state.value = _state.value.copy(sleepTimerPreset = normalized, sleepTimerBadge = badge)
+                sleepTimerJob = scope.launch {
+                    while (true) {
+                        val remMs = (expiresAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                        if (remMs <= 0L) {
+                            player?.volume = 0f
+                            player?.pause()
+                            player?.volume = 1f
+                            sleepTimerPreset = SleepTimerPreset.Off
+                            sleepTimerExpiresAtMs = null
+                            _state.value = _state.value.copy(
+                                playing = false,
+                                sleepTimerPreset = SleepTimerPreset.Off,
+                                sleepTimerBadge = null,
+                            )
+                            break
+                        }
+                        if (remMs < 10_000L) {
+                            player?.volume = (remMs.toFloat() / 10_000f).coerceIn(0f, 1f)
+                        } else {
+                            player?.volume = 1f
+                        }
+                        val remSecs = ((remMs + 999L) / 1000L).toInt()
+                        val formatted = "${remSecs / 60}:${(remSecs % 60).toString().padStart(2, '0')}"
+                        if (_state.value.sleepTimerBadge != formatted) {
+                            _state.value = _state.value.copy(sleepTimerBadge = formatted)
+                        }
+                        delay(250L)
+                    }
+                }
+            }
         }
     }
 
@@ -711,6 +787,8 @@ internal object ReadAloudEngine {
             sentenceText = sentence.text,
             speed = speedNow,
             sourceLabel = _state.value.sourceLabel.ifBlank { "Preparing…" },
+            sleepTimerPreset = sleepTimerPreset,
+            sleepTimerBadge = _state.value.sleepTimerBadge,
             error = null,
         )
 
@@ -1022,12 +1100,8 @@ internal object ReadAloudEngine {
 
     fun setSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.5f)
-        val isKo = activeBook?.language == BookLanguage.Korean
-        activeConfig = if (isKo) {
-            activeConfig.copy(playbackSpeedKo = clamped)
-        } else {
-            activeConfig.copy(playbackSpeed = clamped)
-        }
+        val lang = activeBook?.language ?: BookLanguage.Simplified
+        activeConfig = activeConfig.withSpeedFor(lang, clamped)
         audioStore?.saveConfig(activeConfig)
         player?.playbackParameters = PlaybackParameters(clamped)
         if (_state.value.active) {
@@ -1039,12 +1113,17 @@ internal object ReadAloudEngine {
         loadJob?.cancel()
         prefetchJob?.cancel()
         nativeTickerJob?.cancel()
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        sleepTimerPreset = SleepTimerPreset.Off
+        sleepTimerExpiresAtMs = null
         nativeClips = emptyList()
         nativeSourceLabel = ""
         nativeCurrentAudioPath = null
         pausedByLookup = false
         pausedByGoalSound = false
         onChapterFinished = null
+        player?.volume = 1.0f
         player?.stop()
         player?.clearMediaItems()
         _state.value = ReadAloudState()

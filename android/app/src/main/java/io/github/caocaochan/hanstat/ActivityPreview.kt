@@ -248,20 +248,67 @@ internal fun ActivityPreview(
             }
         }
         val hasGoal = goal > 0 || charGoal > 0
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        val dayEpochSet = remember(days) { days.mapTo(HashSet()) { it.toEpochDay() } }
+        val periodTotals = remember(totals, period, dayEpochSet) {
+            if (period == ActivityPeriod.AllTime) totals
+            else totals.filterKeys { it in dayEpochSet }
+        }
+        val periodReadMap = remember(allTime, period, dayEpochSet) {
+            if (period == ActivityPeriod.AllTime) allTime
+            else allTime.filterKeys { it in dayEpochSet }
+        }
+        val readOnlySpeed = if (totalReadSeconds >= 60 && totalReadChars > 0) ((totalReadChars * 60.0) / totalReadSeconds).toInt() else null
+        val audioOnlySpeed = if (totalAudioSeconds >= 60.0 && totalAudioChars > 0) ((totalAudioChars * 60.0) / totalAudioSeconds).toInt() else null
+        val periodFinishedBooks = remember(readBooks, langCode, dayStartHour, period, dayEpochSet) {
+            readBooks.filter { b ->
+                b.lang == langCode && (period == ActivityPeriod.AllTime || run {
+                    val ep = b.finished ?: b.markedAt.takeIf { it > 0L }?.let { localReadingDayEpoch(dayStartHour, it) }
+                    ep != null && ep in dayEpochSet
+                })
+            }
+        }
+        val (curStreak, longestStreak) = remember(totals, goalListening, today) {
+            val active = HashMap<Long, Int>()
+            totals.forEach { (ep, r) ->
+                val secs = if (goalListening) r.seconds + r.listenSeconds else r.seconds
+                if (secs > 0) active[ep] = secs
+            }
+            computeStreaks(active, today.toEpochDay())
+        }
+        val goalStreak = remember(totals, goalListening, goalForDay, today) {
+            if (!hasGoal) 0
+            else {
+                var cur = today
+                var run = 0
+                if (!dailyGoalMet(totals[cur.toEpochDay()], goalForDay(cur.toEpochDay()).first, goalForDay(cur.toEpochDay()).second, goalListening)) {
+                    cur = cur.minusDays(1)
+                }
+                while (run < 3660) {
+                    val (gMin, gChar) = goalForDay(cur.toEpochDay())
+                    if (dailyGoalMet(totals[cur.toEpochDay()], gMin, gChar, goalListening)) {
+                        run++
+                        cur = cur.minusDays(1)
+                    } else break
+                }
+                run
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Metric(timeLabel, "Time reading", Modifier.weight(1f))
             Metric(numberFormat.format(totalChars), language.countUnitPlural.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
-            if (periodSpeed != null && (period == ActivityPeriod.AllTime || period == ActivityPeriod.Day)) {
-                Metric("$periodSpeed/m", "Reading speed", Modifier.weight(1f))
-            } else if (hasGoal) {
-                Metric(
-                    days.count { d ->
-                        val (gMin, gChar) = goalForDay(d.toEpochDay())
-                        !d.isAfter(today) && dailyGoalMet(totals[d.toEpochDay()], gMin, gChar, goalListening)
-                    }.toString(),
-                    "Goal days",
-                    Modifier.weight(1f),
-                )
+            Metric(periodFinishedBooks.size.toString(), "Finished", Modifier.weight(1f), p.tealText)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val speedText = when {
+                readOnlySpeed != null && audioOnlySpeed != null -> "$readOnlySpeed / $audioOnlySpeed"
+                periodSpeed != null -> "$periodSpeed/m"
+                else -> "—"
+            }
+            val speedCaption = if (readOnlySpeed != null && audioOnlySpeed != null) "Read / Audio /m" else "Reading speed"
+            Metric(speedText, speedCaption, Modifier.weight(1f), p.accentText)
+            Metric("${curStreak}d (best ${longestStreak}d)", "Streak", Modifier.weight(1f))
+            if (hasGoal) {
+                Metric("${goalStreak}d", "Goal streak", Modifier.weight(1f), p.peach)
             } else {
                 Metric(
                     days.count { d -> !d.isAfter(today) && heatLevel(totals[d.toEpochDay()], goalListening) > 0 }.toString(),
@@ -285,10 +332,74 @@ internal fun ActivityPreview(
             )
         }
         when (period) {
-            ActivityPeriod.Day -> Unit
+            ActivityPeriod.Day -> {
+                val rVal = if (metric == ActivityChartMetric.Characters) totalReadChars else totalReadSeconds / 60
+                val lVal = if (metric == ActivityChartMetric.Characters) totalListenChars else totalListenSeconds / 60
+                val maxDay = maxOf(rVal, lVal, 1)
+                if (rVal > 0 || lVal > 0) {
+                    YeduCard(verticalSpacing = 8.dp) {
+                        Text("Day breakdown (Read vs Listen)", style = MaterialTheme.typography.titleSmall)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
+                            listOf("Reading" to rVal to p.accent, "Listening" to lVal to p.teal).forEach { (pair, col) ->
+                                val (lbl, v) = pair
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(if (metric == ActivityChartMetric.Characters) formatCompactCount(v.toLong()) else "${v}m", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height((72f * (v.toFloat() / maxDay.toFloat())).coerceAtLeast(4f).dp)
+                                            .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                            .background(col),
+                                    )
+                                    Text(lbl, style = MaterialTheme.typography.labelSmall, color = p.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             ActivityPeriod.Week -> ActivityWeek(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, language, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Month -> ActivityMonth(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, language, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
+                val months = remember(days, totals, metric, goalListening) {
+                    days.groupBy { it.month }.entries.map { (m, dates) ->
+                        Triple(m, dates, dates.sumOf(metricValueOf))
+                    }
+                }
+                val maxMonthVal = months.maxOfOrNull { it.third }?.coerceAtLeast(1) ?: 1
+                YeduCard(verticalSpacing = 8.dp) {
+                    Text("${day.year} monthly breakdown (tap a month)", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().height(110.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
+                        months.forEach { (m, dates, v) ->
+                            val future = dates.first().isAfter(today)
+                            val frac = (v.toFloat() / maxMonthVal.toFloat()).coerceIn(0f, 1f)
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = !future, role = Role.Button) {
+                                        selectedDay = minOf(dates.first(), today).toEpochDay()
+                                        period = ActivityPeriod.Month
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height((76f * frac).coerceAtLeast(if (v > 0) 4f else 2f).dp)
+                                        .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                        .background(if (v > 0) p.accent else p.border.copy(alpha = 0.35f)),
+                                )
+                                Text(
+                                    m.getDisplayName(TextStyle.NARROW, locale),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (future) p.muted.copy(alpha = 0.5f) else p.muted,
+                                )
+                            }
+                        }
+                    }
+                }
                 ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening, goalForDay) {
                     selectedDay = it.toEpochDay()
                     period = ActivityPeriod.Week
@@ -331,6 +442,73 @@ internal fun ActivityPreview(
                     color = p.muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                val byYear = remember(totals, metric, goalListening) {
+                    totals.entries
+                        .groupBy { LocalDate.ofEpochDay(it.key).year }
+                        .entries
+                        .sortedBy { it.key }
+                        .map { (yr, list) ->
+                            val v = list.sumOf { (_, r) ->
+                                if (metric == ActivityChartMetric.Characters) {
+                                    if (goalListening) r.chars + r.listenChars else r.chars
+                                } else {
+                                    (if (goalListening) r.seconds + r.listenSeconds else r.seconds) / 60
+                                }
+                            }
+                            yr to v
+                        }
+                }
+                if (byYear.isNotEmpty()) {
+                    val maxYr = byYear.maxOf { it.second }.coerceAtLeast(1)
+                    YeduCard(verticalSpacing = 8.dp) {
+                        Text("All-time by year (tap a year)", style = MaterialTheme.typography.titleSmall)
+                        Row(Modifier.fillMaxWidth().height(110.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            byYear.forEach { (yr, v) ->
+                                val frac = (v.toFloat() / maxYr.toFloat()).coerceIn(0f, 1f)
+                                Column(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button) {
+                                            selectedDay = minOf(LocalDate.of(yr, 1, 1), today).toEpochDay()
+                                            period = ActivityPeriod.Year
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Bottom,
+                                ) {
+                                    Text(
+                                        if (metric == ActivityChartMetric.Characters) formatCompactCount(v.toLong()) else "${v / 60}h",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.muted,
+                                        maxLines = 1,
+                                    )
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height((68f * frac).coerceAtLeast(if (v > 0) 4f else 2f).dp)
+                                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                                            .background(p.accent),
+                                    )
+                                    Text(yr.toString(), style = MaterialTheme.typography.labelSmall, color = p.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (period != ActivityPeriod.Year) {
+            val rolling52 = remember(today) {
+                val start = today.minusWeeks(51).let { d -> d.minusDays((d.dayOfWeek.value - 1).toLong()) }
+                val n = (java.time.temporal.ChronoUnit.DAYS.between(start, today).toInt() + 1).coerceAtLeast(1)
+                List(n) { start.plusDays(it.toLong()) }
+            }
+            YeduCard(verticalSpacing = 8.dp) {
+                Text("52-week reading calendar", style = MaterialTheme.typography.titleSmall)
+                ActivityYearHeatmap(rolling52, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening, goalForDay) {
+                    selectedDay = it.toEpochDay()
+                    period = ActivityPeriod.Day
+                }
             }
         }
         if (period == ActivityPeriod.Day || period == ActivityPeriod.Week || period == ActivityPeriod.Month) {
@@ -377,21 +555,55 @@ internal fun ActivityPreview(
                 )
             }
         }
-        CharactersOverTime(totals, goalListening, language, today, locale, onOpenBookById)
-        val speedPoints = remember(allTime, speedAudio) { computeDailySpeedPoints(allTime, speedAudio) }
+        CharactersOverTime(periodTotals, goalListening, language, today, locale, onOpenBookById)
+        val speedPoints = remember(allTime, speedAudio, period, day) {
+            val allPts = computeDailySpeedPoints(allTime, speedAudio)
+            when (period) {
+                ActivityPeriod.Week -> {
+                    val start = day.minusDays((day.dayOfWeek.value - 1).toLong()).toEpochDay()
+                    val end = start + 6
+                    allPts.filter { it.dayEpoch in start..end }
+                }
+                ActivityPeriod.Month -> {
+                    val start = day.withDayOfMonth(1).toEpochDay()
+                    val end = day.withDayOfMonth(day.lengthOfMonth()).toEpochDay()
+                    allPts.filter { it.dayEpoch in start..end }
+                }
+                ActivityPeriod.Year -> {
+                    val start = day.withDayOfYear(1).toEpochDay()
+                    val end = day.withDayOfYear(day.lengthOfYear()).toEpochDay()
+                    allPts.filter { it.dayEpoch in start..end }
+                }
+                ActivityPeriod.Day, ActivityPeriod.AllTime -> allPts
+            }
+        }
         if (speedPoints.isNotEmpty()) {
             ReadingSpeedOverTime(speedPoints, locale)
         }
-        val booksRead = remember(allTime, goalListening) {
-            aggregateBooksReadInReader(allTime, goalListening = goalListening)
+        val booksRead = remember(periodReadMap, goalListening) {
+            aggregateBooksReadInReader(periodReadMap, goalListening = goalListening)
+        }
+        val readById = remember(periodFinishedBooks) { periodFinishedBooks.associateBy { it.bookId } }
+        val markedOnlyInPeriod = remember(periodFinishedBooks, booksRead) {
+            val seen = booksRead.mapTo(HashSet()) { it.bookId }
+            periodFinishedBooks.filter { it.bookId !in seen }
         }
         var confirmDeleteBookStats by remember { mutableStateOf<ReaderBookAggregate?>(null) }
-        if (booksRead.isNotEmpty()) {
-            SectionHeading("Books read in the reader")
+        if (booksRead.isNotEmpty() || markedOnlyInPeriod.isNotEmpty()) {
+            SectionHeading("Books read (${booksRead.size + markedOnlyInPeriod.size})")
             val compact = BuildConfig.EREADER_BUILD
-            booksRead.take(25).forEach { b ->
+            booksRead.forEach { b ->
+                val rb = readById[b.bookId]
                 val speedPart = if (b.seconds >= 60 && b.chars > 0) " · ${((b.chars * 60.0) / b.seconds).toInt()}/m" else ""
-                val detail = "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} ${language.countUnitShort}$speedPart"
+                val datePart = buildList {
+                    rb?.started?.let { add("started ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
+                    rb?.finished?.let { add("finished ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
+                    if (rb != null) add("✓ Read")
+                }.joinToString(" · ")
+                val detail = listOfNotNull(
+                    "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} ${language.countUnitShort}$speedPart",
+                    datePart.takeIf(String::isNotBlank),
+                ).joinToString(" · ")
                 val inLibrary = libraryBookIds == null || b.bookId in libraryBookIds
                 val canOpen = onOpenBookById != null && inLibrary
                 var menuOpen by remember(b.bookId) { mutableStateOf(false) }
@@ -464,6 +676,22 @@ internal fun ActivityPreview(
                         Symbol(Glyph.Next, p.muted, if (compact) 15 else 17)
                     }
                 }
+            }
+            markedOnlyInPeriod.forEach { rb ->
+                val inLibrary = libraryBookIds == null || rb.bookId in libraryBookIds
+                val canOpen = onOpenBookById != null && inLibrary
+                val sub = buildList {
+                    add("✓ Marked read")
+                    if (rb.han > 0L) add("${numberFormat.format(rb.han)} ${language.countUnitShort}")
+                    rb.started?.let { add("started ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
+                    rb.finished?.let { add("finished ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
+                }.joinToString(" · ")
+                ActionRow(
+                    title = rb.title.ifBlank { rb.bookId },
+                    detail = sub,
+                    showChevron = canOpen,
+                    onClick = if (canOpen) { { onOpenBookById.invoke(rb.bookId) } } else null,
+                )
             }
         }
         confirmDeleteBookStats?.let { target ->

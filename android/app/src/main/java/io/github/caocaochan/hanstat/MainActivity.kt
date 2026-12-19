@@ -204,6 +204,7 @@ internal class MainActivity : ComponentActivity() {
                     onAppearance = {
                         appearance = it
                         readerPreferences.edit { putString("app_appearance", it.name) }
+                        offlineLibrary.touchSyncSettingTs("app_appearance")
                     },
                     uiScale = uiScale,
                     onUiScale = { next ->
@@ -236,6 +237,7 @@ internal class MainActivity : ComponentActivity() {
                     onShortcuts = {
                         shortcuts = it
                         saveReaderKeymap(readerPreferences, it)
+                        offlineLibrary.touchSyncSettingTs("shortcuts")
                     },
                     onFullscreen = { fullscreen ->
                         if (fullscreen) {
@@ -673,19 +675,51 @@ private fun YeduApp(
                     onToggleName = offlineLibrary::toggleName,
                     savedWordsVersion = offlineLibrary.savedWordsVersion,
                     isWordSaved = offlineLibrary::isWordSaved,
-                    onToggleSaveWord = { group, lang ->
+                    onToggleSaveWord = { group, lang, contextMeta ->
                         val term = group.term.trim()
                         if (offlineLibrary.isWordSaved(term)) {
                             offlineLibrary.deleteSavedWord(term)
                         } else {
-                            val fields = linkedMapOf(
-                                "headword" to term,
-                                "reading" to group.readings.firstOrNull().orEmpty(),
-                                "definition" to group.ankiMeaning(),
-                                "language" to lang.dictCode,
-                                "book" to selectedBook.title,
-                                "saved_at" to java.time.Instant.now().toString(),
-                            )
+                            val scripts = if (lang.isChinese) {
+                                io.github.caocaochan.hanstat.readerbridge.ankiResolveScripts(term, group.forms, lang.dictCode)
+                            } else null
+                            val levels = io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang(term, lang.dictCode)
+                            val infoLine = offlineLibrary.wordInfoLine(term, lang, selectedBook.id).orEmpty()
+                            val status = offlineLibrary.wordStatus(term, lang)
+                            val fields = linkedMapOf<String, String>()
+                            fields["word"] = term
+                            fields["headword"] = term
+                            fields["book_word"] = term
+                            fields["reading"] = group.readings.firstOrNull().orEmpty()
+                            fields["pronunciation"] = group.pronunciations.joinToString(" · ")
+                            fields["deinflection"] = group.trace.joinToString(", ")
+                            if (scripts != null) {
+                                fields["simplified"] = scripts.simplified
+                                fields["traditional"] = scripts.traditional
+                            }
+                            if (levels.isNotEmpty()) fields["levels"] = levels.joinToString(" / ")
+                            if (group.forms.isNotEmpty()) fields["forms"] = group.forms.joinToString(" · ")
+                            fields["definition"] = group.ankiMeaning()
+                            fields["language"] = lang.dictCode
+                            fields["book"] = selectedBook.title
+                            fields["status"] = status.name.lowercase()
+                            if (infoLine.isNotBlank()) fields["counts_summary"] = infoLine
+                            contextMeta.forEach { (k, v) -> if (v.isNotBlank()) fields[k] = v }
+                            for (e in group.senses) {
+                                val plain = e.glosses.joinToString("\n").trim()
+                                if (plain.isNotBlank()) {
+                                    val key = "definition_" + e.dictionaryTitle.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').lowercase()
+                                    if (key.length > 11 && key !in fields) fields[key] = plain
+                                }
+                            }
+                            for (f in group.freqs) {
+                                val valStr = f.display.ifBlank { f.value.toString() }
+                                if (valStr.isNotBlank()) {
+                                    val key = "frequency_" + f.dictionaryTitle.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').lowercase()
+                                    if (key.length > 10) fields[key] = valStr
+                                }
+                            }
+                            fields["saved_at"] = java.time.Instant.now().toString()
                             offlineLibrary.saveWordToNotebook(selectedBook.id, term, fields)
                         }
                     },
@@ -728,8 +762,13 @@ private fun YeduApp(
                     initialReadAloudSpeed = offlineLibrary.readAloudConfig.speedFor(selectedBook.language),
                     onReadAloudSpeed = { speed ->
                         offlineLibrary.updateReadAloudConfig { cfg ->
-                            if (selectedBook.language == BookLanguage.Korean) cfg.copy(playbackSpeedKo = speed)
-                            else cfg.copy(playbackSpeed = speed)
+                            cfg.withSpeedFor(selectedBook.language, speed)
+                        }
+                    },
+                    canPregenerateAudio = !BuildConfig.EREADER_BUILD && offlineLibrary.readAloudConfig.hasAzure,
+                    onPregenerateChapters = imported?.let { imp ->
+                        { spines, onProg ->
+                            offlineLibrary.pregenerateAzureAudio(imp, spinesOnly = spines, onProgress = onProg)
                         }
                     },
                     isBookRead = imported?.read ?: false,
@@ -1059,6 +1098,8 @@ private fun YeduApp(
                             known = wordIds,
                             series = allSeries,
                             onOpenBook = openBook,
+                            onOpenReader = openReader,
+                            onMarkRead = { imp -> marking = listOf(imp) },
                         )
                     },
                     cataloguesContent = {
@@ -1069,6 +1110,14 @@ private fun YeduApp(
                             onOpenJjwxc = if (offlineLibrary.ready) ({ jjwxcOpen = true }) else null,
                         )
                     },
+                    bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
+                    styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
+                    batchReanalysing = offlineLibrary.batchReanalysing,
+                    onReanalyzeBooks = offlineLibrary::reanalyzeBooks,
+                    onReanalyzeAll = offlineLibrary::reanalyzeAllBooks,
+                    onStopReanalysis = offlineLibrary::stopBatchReanalysis,
+                    onContinueBook = openReader,
+                    places = offlineLibrary.places,
                 )
             }
         }
@@ -1423,6 +1472,23 @@ private fun YeduApp(
                                         names,
                                         setKnown,
                                         onSelectSession = { merged -> openPastSessionSummary(selectedBook, merged) },
+                                        onOpenReaderAtChapter = { spine ->
+                                            selectedBook.imported?.let { imp ->
+                                                offlineLibrary.savePosition(
+                                                    imp,
+                                                    io.github.caocaochan.hanstat.readerbridge.SourcePosition(spine.toUInt(), 0u),
+                                                    selectedBook.progress,
+                                                    System.currentTimeMillis(),
+                                                    immediate = true,
+                                                )
+                                            }
+                                            openReader(selectedBook)
+                                        },
+                                        onOpenAudioExports = {
+                                            shelfFromSettings = false
+                                            shelfTool = LibraryTool.Audio
+                                            detail = DetailScreen.ShelfTools
+                                        },
                                     ) { setNames(names + it) }
                                 }
                             }
@@ -1483,6 +1549,8 @@ private fun YeduApp(
                                         known = wordIds,
                                         series = allSeries,
                                         onOpenBook = openBook,
+                                        onOpenReader = openReader,
+                                        onMarkRead = { imp -> marking = listOf(imp) },
                                     )
                                     LibraryTool.Catalogues -> CataloguesScreen(
                                         offlineLibrary = offlineLibrary,
@@ -1538,6 +1606,20 @@ private fun YeduApp(
                                             val spine = offlineLibrary.places[book.id]?.position?.spine?.toInt()
                                             lastingTalesModal = LastingTalesModalTarget.Book(book, currentSpine = spine)
                                         },
+                                        loadDailyTotalsForLang = offlineLibrary::loadDailyTotalsForLang,
+                                        loadTodaySummaryForLang = offlineLibrary::loadTodaySummaryForLang,
+                                        knownWordCount = wordIds.size,
+                                        bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
+                                        styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
+                                        onEditGoal = {
+                                            settingsGroup = SettingsGroup.Goals
+                                            detail = DetailScreen.SettingsDetail
+                                        },
+                                        onOpenAnki = {
+                                            settingsGroup = SettingsGroup.Anki
+                                            detail = DetailScreen.SettingsDetail
+                                        },
+                                        onOpenVocab = { tab = Destination.Vocabulary },
                                     )
                                     if (showMascot) {
                                         MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))

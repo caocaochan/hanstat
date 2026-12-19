@@ -257,7 +257,7 @@ internal fun CataloguesScreen(
             }
             val kindMatch = when (duKindFilter) {
                 "Stories" -> c.groupLabel.contains("Story", ignoreCase = true) || c.groupLabel.contains("Stories", ignoreCase = true)
-                "Courses" -> c.groupLabel.contains("Course", ignoreCase = true)
+                "Courses" -> c.groupLabel.contains("Course", ignoreCase = true) || c.groupLabel.contains("Collection", ignoreCase = true)
                 "Articles" -> c.articleLessonId != null || c.groupLabel.contains("Article", ignoreCase = true) || c.groupLabel.contains("Lesson", ignoreCase = true)
                 else -> true
             }
@@ -280,7 +280,10 @@ internal fun CataloguesScreen(
             )
             "Title" -> base.sortedBy { it.title.lowercase() }
             "Chapters" -> base.sortedWith(compareByDescending<DuChineseCourse> { it.lessonCount }.thenBy { it.title.lowercase() })
-            "Newest" -> base.sortedByDescending { it.id }
+            "Newest" -> base.sortedWith(
+                compareByDescending<DuChineseCourse> { it.releaseAt.orEmpty() }
+                    .thenByDescending { it.id },
+            )
             else -> base.sortedWith(compareBy<DuChineseCourse> { it.level.ordinal }.thenBy { it.title.lowercase() })
         }
     }

@@ -355,6 +355,9 @@ private fun PairedDesktopCard(
                     SyncOptionChip("Reading speeds", prefs.readingSpeeds) { onUpdatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
                     SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }
                     SyncOptionChip("Skip hapax", prefs.skipHapax) { onUpdatePrefs { it.copy(skipHapax = !it.skipHapax) } }
+                    SyncOptionChip("TTS prefs", prefs.ttsPrefs) { onUpdatePrefs { it.copy(ttsPrefs = !it.ttsPrefs) } }
+                    SyncOptionChip("Style ratings", prefs.bookStyleRatings) { onUpdatePrefs { it.copy(bookStyleRatings = !it.bookStyleRatings) } }
+                    SyncOptionChip("User dict", prefs.userDictOverrides) { onUpdatePrefs { it.copy(userDictOverrides = !it.userDictOverrides) } }
                     SyncOptionChip("LastingTales", prefs.lastingtales) { onUpdatePrefs { it.copy(lastingtales = !it.lastingtales) } }
                     if (!BuildConfig.EREADER_BUILD) {
                         SyncOptionChip("Reader theme", prefs.theme) { onUpdatePrefs { it.copy(theme = !it.theme) } }
@@ -369,6 +372,9 @@ private fun PairedDesktopCard(
                 ) {
                     SyncOptionChip("Layout across devices", prefs.syncLayoutAcrossFormFactors) {
                         onUpdatePrefs { it.copy(syncLayoutAcrossFormFactors = !it.syncLayoutAcrossFormFactors) }
+                    }
+                    if (!BuildConfig.EREADER_BUILD) {
+                        SyncOptionChip("App theme", prefs.appAppearance) { onUpdatePrefs { it.copy(appAppearance = !it.appAppearance) } }
                     }
                     SyncOptionChip("Mascot & sound", prefs.mascotSound) { onUpdatePrefs { it.copy(mascotSound = !it.mascotSound) } }
                     SyncOptionChip("Column layout", prefs.columnLayout) { onUpdatePrefs { it.copy(columnLayout = !it.columnLayout) } }

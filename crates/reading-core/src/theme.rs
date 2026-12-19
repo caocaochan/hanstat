@@ -629,6 +629,30 @@ pub fn make_custom_theme_id(existing_ids: &[&str], name: &str, fallback_ts: u64)
     format!("custom-{fallback_ts}")
 }
 
+/// Unified grammatical gender badge/headword RGB colour shared across Desktop and Android.
+/// `gender`: `"m"`, `"f"`, `"n"`, `"mf"`; `palette`: `"theme"` | `"pastel"` | `"bright"`.
+/// Returns `None` when the caller should use the active theme's semantic palette colours
+/// (for `"theme"`) or when `gender` is unknown.
+pub fn gender_color_rgb(gender: &str, palette: &str, dark: bool) -> Option<u32> {
+    match palette.to_ascii_lowercase().as_str() {
+        "pastel" => match gender {
+            "m" => Some(if dark { 0x89b4fa } else { 0x4c8bf5 }),
+            "f" => Some(if dark { 0xf38ba8 } else { 0xd94b70 }),
+            "n" => Some(if dark { 0xa6e3a1 } else { 0x4aa95c }),
+            "mf" => Some(if dark { 0xcba6f7 } else { 0x8839ef }),
+            _ => None,
+        },
+        "bright" => match gender {
+            "m" => Some(if dark { 0x3b82f6 } else { 0x2563eb }),
+            "f" => Some(if dark { 0xf43f5e } else { 0xdc2626 }),
+            "n" => Some(if dark { 0x22c55e } else { 0x16a34a }),
+            "mf" => Some(if dark { 0xa855f7 } else { 0x7c3aed }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

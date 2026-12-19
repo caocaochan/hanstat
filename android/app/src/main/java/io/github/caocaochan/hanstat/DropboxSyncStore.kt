@@ -173,7 +173,7 @@ internal class DropboxSyncStore(
     }
 
     companion object {
-        const val DropboxConfigVersion = 3
+        const val DropboxConfigVersion = 4
         private const val KeyAlias = "yedu-dropbox-refresh-token"
     }
 }

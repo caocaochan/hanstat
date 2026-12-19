@@ -131,6 +131,10 @@ impl LookupKeyCloseTracker {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnkiCardProfile {
@@ -141,6 +145,10 @@ pub struct AnkiCardProfile {
     pub duplicate_scope: DuplicateScope,
     pub check_all_models: bool,
     pub allow_duplicates: bool,
+    /// When `true` (default), clicking "Add to Anki" sends directly (Shift+click previews);
+    /// when `false`, clicking always opens the interactive Card Preview modal first.
+    #[serde(default = "default_true")]
+    pub quick_add: bool,
 }
 
 impl Default for AnkiCardProfile {
@@ -149,10 +157,11 @@ impl Default for AnkiCardProfile {
             deck: String::new(),
             model: String::new(),
             fields: Vec::new(),
-            tags: "hanstat".to_owned(),
+            tags: "yedu".to_owned(),
             duplicate_scope: DuplicateScope::Deck,
             check_all_models: false,
             allow_duplicates: false,
+            quick_add: true,
         }
     }
 }
@@ -282,6 +291,10 @@ pub struct PopupConfig {
     pub gender_colors_word: bool,
     /// `[masculine, feminine, neuter]` custom RGB overrides (defaults: blue / red / green).
     pub custom_gender_colors: Option<[[u8; 3]; 3]>,
+    /// Named gender color palette (`""` / `"theme"` / `"bright"` / `"pastel"` / `"custom"`).
+    pub gender_palette: String,
+    /// Show collapsible Kanji info cards when kanji dictionaries are installed.
+    pub show_kanji: bool,
     pub show_lookups: bool,
     pub show_counts: bool,
     /// HSK / TOCFL / NIKL level pills under the headword.
@@ -318,6 +331,8 @@ impl Default for PopupConfig {
             gender_colors: false,
             gender_colors_word: false,
             custom_gender_colors: None,
+            gender_palette: String::new(),
+            show_kanji: true,
             show_lookups: true,
             show_counts: true,
             show_levels: true,
@@ -491,11 +506,16 @@ impl PopupConfig {
         cleaned
     }
 
-    pub fn save(&self) {
+    pub fn save_from_sync(&self) {
         let p = Self::path();
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let _ = hanstat::saver::write(&p, json);
         }
+    }
+
+    pub fn save(&self) {
+        self.save_from_sync();
+        crate::sync_backend::touch_sync_settings(&["popup_settings", "anki_config"]);
     }
 }
 
@@ -1050,12 +1070,33 @@ impl DictPopupEngine {
 
     pub fn delete_dict(&mut self, id: &str) -> Result<(), String> {
         let root = hanstat::dict::root();
+        let slug = dict_manage::list(&root)
+            .into_iter()
+            .find(|(e, _)| e.id == id)
+            .and_then(|(_, m)| m)
+            .map(|m| m.title.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .map(|t| hanstat::android_lan_core::transport::dict_bundle_slug(&t));
         hanstat::dict::service::stop_prefetch_threads();
         // Drop active memory maps before deleting the folder
         if let Ok(mut guard) = self.inner.lock() {
             guard.engine = Engine::empty();
         }
         let res = dict_manage::delete(&root, id);
+        if res.is_ok() {
+            if let Some(slug) = slug {
+                let mut tb = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+                tb.record_asset_deleted(
+                    "dict",
+                    &slug,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as u64),
+                );
+                let _ = tb.save();
+            }
+            crate::sync_backend::touch_sync_settings(&["dict_manifest"]);
+        }
         self.reload();
         res
     }
@@ -1565,9 +1606,10 @@ fn lookup_slice_locked(
                 .unwrap_or(slice.len());
             let word = slice[..len_bytes].to_owned();
             let rel_ranges: Vec<Range<usize>> = std::iter::once(0..len_bytes).collect();
-            // A kanji no dictionary has as a word still gets its kanji entry.
-            let ja = guard.engine.lang_of(slice) == Lang::Ja;
-            let kanji = if ja {
+            // A kanji/hanzi no dictionary has as a word still gets its kanji entry (Ja/Zh/Ko).
+            let lang = guard.engine.lang_of(slice);
+            let ja = lang == Lang::Ja;
+            let kanji = if matches!(lang, Lang::Ja | Lang::Zh | Lang::Ko) {
                 kanji_entries(&guard.engine, &guard.collapsed_titles, &word)
             } else {
                 Vec::new()
@@ -1627,8 +1669,11 @@ fn lookup_slice_locked(
             pg
         })
         .collect();
-    // The first word's kanji, from kanji dictionaries (Japanese only).
-    if ja && let Some(g0) = groups.first_mut() {
+    // The first word's kanji/hanzi, from installed kanji dictionaries (Ja/Zh/Ko).
+    let lang = guard.engine.lang_of(slice);
+    if matches!(lang, Lang::Ja | Lang::Zh | Lang::Ko)
+        && let Some(g0) = groups.first_mut()
+    {
         let k = kanji_entries(&guard.engine, &guard.collapsed_titles, &g0.headword);
         g0.entries.extend(k);
     }
@@ -1889,7 +1934,7 @@ fn build_note_from_profile(
         model,
         fields,
         tags: if tags.is_empty() {
-            vec!["hanstat".to_owned()]
+            vec!["yedu".to_owned()]
         } else {
             tags
         },
@@ -1966,7 +2011,7 @@ pub fn check_anki_duplicates_blocking(
     let tags: Vec<String> = {
         let t: Vec<String> = profile.tags.split_whitespace().map(str::to_owned).collect();
         if t.is_empty() {
-            vec!["hanstat".to_owned()]
+            vec!["yedu".to_owned()]
         } else {
             t
         }
@@ -2167,6 +2212,255 @@ fn add_to_anki_with_settings(
             missing.join("; ")
         ))
     }
+}
+
+/// Expand all fields of an [`AnkiCardProfile`] for the interactive Card Preview
+/// modal (audio markers render as `[audio: pending]` / `[sentence-audio: pending]`
+/// until submission so preview opening never blocks on TTS synthesis).
+pub fn preview_anki_fields(
+    profile: &AnkiCardProfile,
+    data: &AnkiCardData,
+) -> Vec<(String, String)> {
+    let placeholder_audio = AnkiCardAudio {
+        word: "[word-audio]".to_owned(),
+        sentence: "[sentence-audio]".to_owned(),
+    };
+    if !profile.fields.is_empty() {
+        profile
+            .fields
+            .iter()
+            .map(|(fname, tpl)| {
+                (
+                    fname.clone(),
+                    expand_template_for_card(tpl, data, &placeholder_audio),
+                )
+            })
+            .collect()
+    } else {
+        vec![
+            (
+                "Front".to_owned(),
+                expand_template_for_card("{expression}", data, &placeholder_audio),
+            ),
+            (
+                "Back".to_owned(),
+                expand_template_for_card("{glossary-brief}", data, &placeholder_audio),
+            ),
+        ]
+    }
+}
+
+/// Submit user-edited fields from the interactive Anki Card Preview modal.
+pub fn add_edited_fields_to_anki_blocking(
+    cfg: &AnkiCardSettings,
+    data: &AnkiCardData,
+    mut edited_fields: Vec<(String, String)>,
+    tags: &str,
+    audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+    force_duplicate: bool,
+) -> Result<String, String> {
+    let client = AnkiClient::new(
+        if cfg.url.trim().is_empty() {
+            DEFAULT_URL
+        } else {
+            &cfg.url
+        },
+        if cfg.key.trim().is_empty() {
+            None
+        } else {
+            Some(&cfg.key)
+        },
+    );
+    let profile = cfg.profile(data.lang);
+    let want_word = edited_fields
+        .iter()
+        .any(|(_, v)| v.contains("[word-audio]") || v.contains("{audio}"));
+    let want_sentence = edited_fields
+        .iter()
+        .any(|(_, v)| v.contains("[sentence-audio]") || v.contains("{sentence-audio}"));
+
+    let mut word_tag = String::new();
+    let mut sentence_tag = String::new();
+    let mut missing: Vec<String> = Vec::new();
+    let speak_word = if !data.headword.is_empty() {
+        data.headword.as_str()
+    } else {
+        data.book_word.as_str()
+    };
+    if want_word && let Some(ctx) = audio_ctx {
+        match crate::tts_engine::resolve_card_tts_audio(ctx, speak_word, false) {
+            Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                Ok(stored) => word_tag = format!("[sound:{stored}]"),
+                Err(e) => missing.push(format!("word audio upload failed ({e})")),
+            },
+            Ok(None) => missing.push("no word audio".to_owned()),
+            Err(e) => missing.push(format!("word audio failed ({e})")),
+        }
+    }
+    if want_sentence && let Some(ctx) = audio_ctx {
+        let sentence_full = data.cloze.full();
+        let sentence_clean = sentence_full.trim();
+        let mut native_failed = false;
+        match crate::tts_engine::resolve_card_native_sentence_audio(ctx, sentence_clean) {
+            Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                Ok(stored) => sentence_tag = format!("[sound:{stored}]"),
+                Err(e) => {
+                    missing.push(format!("sentence audio upload failed ({e})"));
+                    native_failed = true;
+                }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                missing.push(format!("sentence audio failed ({e})"));
+                native_failed = true;
+            }
+        }
+        if sentence_tag.is_empty() && !native_failed {
+            match crate::tts_engine::resolve_card_tts_audio(ctx, sentence_clean, true) {
+                Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                    Ok(stored) => sentence_tag = format!("[sound:{stored}]"),
+                    Err(e) => missing.push(format!("sentence audio upload failed ({e})")),
+                },
+                Ok(None) => missing.push("no sentence audio".to_owned()),
+                Err(e) => missing.push(format!("sentence audio failed ({e})")),
+            }
+        }
+    }
+    for (_, val) in &mut edited_fields {
+        if val.contains("[word-audio]") {
+            *val = val.replace("[word-audio]", &word_tag);
+        }
+        if val.contains("{audio}") {
+            *val = val.replace("{audio}", &word_tag);
+        }
+        if val.contains("[sentence-audio]") {
+            *val = val.replace("[sentence-audio]", &sentence_tag);
+        }
+        if val.contains("{sentence-audio}") {
+            *val = val.replace("{sentence-audio}", &sentence_tag);
+        }
+    }
+
+    let deck = if !profile.deck.trim().is_empty() {
+        profile.deck.clone()
+    } else {
+        client
+            .deck_names()?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No Anki decks found".to_owned())?
+    };
+    let model = if !profile.model.trim().is_empty() {
+        profile.model.clone()
+    } else {
+        let models = client.model_names()?;
+        models
+            .iter()
+            .find(|m| m.eq_ignore_ascii_case("Basic"))
+            .or_else(|| models.first())
+            .cloned()
+            .ok_or_else(|| "No Anki note types found".to_owned())?
+    };
+    let tag_list: Vec<String> = tags.split_whitespace().map(str::to_owned).collect();
+    let note = Note {
+        deck: deck.clone(),
+        model,
+        fields: edited_fields,
+        tags: if tag_list.is_empty() {
+            vec!["yedu".to_owned()]
+        } else {
+            tag_list
+        },
+        duplicate_scope: profile.duplicate_scope,
+        check_all_models: profile.check_all_models,
+    };
+    let _id = client.add_note(&note, force_duplicate || profile.allow_duplicates)?;
+    let display_word = if !data.headword.is_empty() {
+        data.headword.as_str()
+    } else {
+        data.book_word.as_str()
+    };
+    if missing.is_empty() {
+        Ok(format!("Added “{display_word}” to Anki deck “{deck}”"))
+    } else {
+        Ok(format!(
+            "Added “{display_word}” to Anki deck “{deck}” ({})",
+            missing.join("; ")
+        ))
+    }
+}
+
+/// Check whether `first_field_val` already exists in the configured Anki scope.
+pub fn check_single_duplicate_blocking(
+    cfg: &AnkiCardSettings,
+    lang: hanstat_reading_core::lang::Lang,
+    first_field_val: &str,
+) -> Result<bool, String> {
+    let trimmed = first_field_val.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let profile = cfg.profile(lang);
+    let client = AnkiClient::new(
+        if cfg.url.trim().is_empty() {
+            DEFAULT_URL
+        } else {
+            &cfg.url
+        },
+        if cfg.key.trim().is_empty() {
+            None
+        } else {
+            Some(&cfg.key)
+        },
+    );
+    let deck = if !profile.deck.trim().is_empty() {
+        profile.deck.clone()
+    } else {
+        client.deck_names()?.into_iter().next().unwrap_or_default()
+    };
+    let model = if !profile.model.trim().is_empty() {
+        profile.model.clone()
+    } else {
+        client.model_names()?.into_iter().next().unwrap_or_default()
+    };
+    let first_field_name = profile
+        .fields
+        .first()
+        .map(|(n, _)| n.clone())
+        .unwrap_or_else(|| "Front".to_owned());
+    let probe = Note {
+        deck,
+        model,
+        fields: vec![(first_field_name, trimmed.to_owned())],
+        tags: Vec::new(),
+        duplicate_scope: profile.duplicate_scope,
+        check_all_models: profile.check_all_models,
+    };
+    let res = client.can_add(&[probe])?;
+    Ok(matches!(
+        res.first(),
+        Some(hanstat::anki_connect::CanAdd::Duplicate)
+    ))
+}
+
+/// Compute recursive on-disk size in bytes for one installed dictionary folder.
+pub fn dict_dir_size_bytes(id: &str) -> u64 {
+    fn walk(dir: &Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total = total.saturating_add(walk(&p));
+            } else if let Ok(md) = entry.metadata() {
+                total = total.saturating_add(md.len());
+            }
+        }
+        total
+    }
+    walk(&hanstat::dict::root().join(id))
 }
 
 /// Test AnkiConnect connectivity and return version + deck list (run off the UI thread).

@@ -417,7 +417,7 @@ internal fun ReaderScreen(
     onToggleName: (String, BookLanguage) -> Unit = { _, _ -> },
     savedWordsVersion: Int = 0,
     isWordSaved: (String) -> Boolean = { false },
-    onToggleSaveWord: ((DictionaryLookupGroup, BookLanguage) -> Unit)? = null,
+    onToggleSaveWord: ((DictionaryLookupGroup, BookLanguage, Map<String, String>) -> Unit)? = null,
     todaySeconds: Int = 0,
     todaySummary: TodayReadingSummary = TodayReadingSummary(secondsToday = todaySeconds),
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
@@ -454,6 +454,8 @@ internal fun ReaderScreen(
     preferNativeAudio: Boolean = true,
     initialReadAloudSpeed: Float = 1.0f,
     onReadAloudSpeed: (Float) -> Unit = {},
+    canPregenerateAudio: Boolean = false,
+    onPregenerateChapters: (suspend (Set<Int>, (Int, Int) -> Unit) -> Result<Int>)? = null,
     isBookRead: Boolean = false,
     onMarkBookRead: (() -> Unit)? = null,
     lastingTalesSummary: String? = null,
@@ -517,7 +519,7 @@ internal fun ReaderScreen(
                 goalSound.play(onComplete = { ReadAloudEngine.resumeAfterGoalSound() })
             }
             if (!BuildConfig.EREADER_BUILD && readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
-            if (mascotEnabled(context) && MascotPrefs.load(context).inReader) mascotCheerVisible = true
+            if (mascotEnabled(context) && MascotPrefs.load(context).goalCheer) mascotCheerVisible = true
         }
         goalSeen = key to (met || was == true)
     }
@@ -1594,15 +1596,77 @@ internal fun ReaderScreen(
                 BuildConfig.EREADER_BUILD && !einkSettings.hardwareKeysEnabled &&
                     (it == ReaderCommand.Previous || it == ReaderCommand.Next)
             }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && layout.visualNovel && noModifiers) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_L -> {
+                        panel = ReaderPanel.VnBacklog
+                        return@keyHandler true
+                    }
+                    KeyEvent.KEYCODE_H -> {
+                        vnController.toggleCardHidden?.invoke()
+                        return@keyHandler true
+                    }
+                    KeyEvent.KEYCODE_R -> {
+                        val curSlide = vnSlides.getOrNull(vnSlideIndex) as? VnSlide.Text
+                        if (curSlide != null && book.imported != null) {
+                            startLiveReadAloud(visible.chapter, curSlide.utf16Start, replay = curSlide)
+                        }
+                        return@keyHandler true
+                    }
+                    KeyEvent.KEYCODE_T -> {
+                        vnController.autoRunning = !vnController.autoRunning
+                        return@keyHandler true
+                    }
+                    KeyEvent.KEYCODE_MOVE_HOME -> {
+                        vnSlides.firstOrNull()?.let { first ->
+                            val pos = ReaderPosition(visible.chapter, first.utf16Start)
+                            if (previewing) peek = pos else onProgress(pos)
+                        }
+                        return@keyHandler true
+                    }
+                    KeyEvent.KEYCODE_MOVE_END -> {
+                        vnSlides.lastOrNull()?.let { last ->
+                            val pos = ReaderPosition(visible.chapter, last.utf16Start)
+                            if (previewing) peek = pos else onProgress(pos)
+                        }
+                        return@keyHandler true
+                    }
+                }
+            }
             val command = customCommand ?: hardwareCommand ?: defaultCommand ?: return@keyHandler false
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 when (command) {
+                    ReaderCommand.GoHome, ReaderCommand.GoLibrary, ReaderCommand.GoReadingPath,
+                    ReaderCommand.GoStats, ReaderCommand.OpenBook -> onBack()
+                    ReaderCommand.OpenSettings -> panel = ReaderPanel.Appearance
+                    ReaderCommand.Dismiss -> if (fullscreen) onFullscreen(false) else if (peek != null) clearPeek() else onBack()
                     ReaderCommand.Previous -> stepViewport(false)
                     ReaderCommand.Next -> stepViewport(true)
                     ReaderCommand.Find -> panel = ReaderPanel.Find
                     ReaderCommand.Contents -> panel = ReaderPanel.Contents
                     ReaderCommand.Saved -> panel = ReaderPanel.SavedItems
+                    ReaderCommand.Bookmark -> {
+                        val pos = currentStartOfPage()
+                        val existing = items.lastOrNull { it.passage == null && it.position.chapter == pos.chapter && kotlin.math.abs(it.position.offset - pos.offset) <= 64 }
+                        if (existing != null) saved.remove(existing.id) {} else saved.add(ReaderSavedItem(pos))
+                    }
+                    ReaderCommand.PauseTracker -> timerPaused = !timerPaused
                     ReaderCommand.Controls -> toggleControls()
+                    ReaderCommand.TtsPlayPause -> {
+                        if (liveAudioActive) ReadAloudEngine.togglePlayPause()
+                        else if (book.imported != null) startLiveReadAloud(visible.chapter, currentStartOfPage().offset)
+                    }
+                    ReaderCommand.TtsPrevSentence -> if (liveAudioActive) ReadAloudEngine.previousSentence()
+                    ReaderCommand.TtsNextSentence -> if (liveAudioActive) ReadAloudEngine.nextSentence()
+                    ReaderCommand.QuoteExport -> {
+                        if (selectedText.isNotBlank()) panel = ReaderPanel.Quote
+                    }
+                    ReaderCommand.MarkWordKnown -> {
+                        val term = lookupState.selectedText.trim()
+                        if (term.isNotEmpty()) {
+                            onSetWordKnown(term, book.language, true)
+                        }
+                    }
                 }
             }
             true
@@ -1822,12 +1886,14 @@ internal fun ReaderScreen(
                             syncViewportLookupOverlay()
                             ReadAloudEngine.pauseForLookup()
                         }
-                        val useLatinContext = book.language.isLatin && lookupLatinContext != null
-                        val cached = if (useLatinContext) null else cachedLookup(tapped.text)
+                        val useParagraphContext = (book.language.isLatin ||
+                            book.language == BookLanguage.Japanese ||
+                            book.language == BookLanguage.Korean) && lookupLatinContext != null
+                        val cached = if (useParagraphContext) null else cachedLookup(tapped.text)
                         if (cached != null) showLookup(cached)
                         // Dispatch immediately on Main.immediate instead of waiting two Choreographer VSyncs on AndroidUiDispatcher.
                         lookupState.pendingJob = lookupScope.launch(Dispatchers.Main.immediate) {
-                            if (useLatinContext) {
+                            if (useParagraphContext) {
                                 val raw = entry.source?.original
                                 if (raw != null && raw.isNotEmpty()) {
                                     val off = tapped.offset.coerceIn(0, raw.length)
@@ -1836,30 +1902,36 @@ internal fun ReaderScreen(
                                     val nextNl = raw.indexOf('\n', off)
                                     val sliceEnd = minOf(if (nextNl >= 0) nextNl else raw.length, off + 512)
                                     val localSlice = raw.substring(sliceStart, sliceEnd)
-                                    val latinResults = lookupLatinContext(localSlice, (off - sliceStart).coerceAtLeast(0))
-                                    val resolvedHighlights = resolveLatinHighlightRanges(
-                                        primary = latinResults.firstOrNull(),
-                                        sliceStart = sliceStart,
-                                        chapterLength = raw.length,
-                                    )
-                                    val primarySpan = resolvedHighlights.firstOrNull()
-                                    if (primarySpan != null) {
-                                        val spanStart = primarySpan.first
-                                        val spanEnd = primarySpan.last + 1
-                                        showLookup(
-                                            results = latinResults,
-                                            resolvedText = raw.substring(spanStart, spanEnd),
-                                            resolvedLocation = visible.copy(offset = spanStart),
-                                            resolvedEndOffset = spanEnd,
-                                            resolvedHighlights = resolvedHighlights,
+                                    val ctxResults = lookupLatinContext(localSlice, (off - sliceStart).coerceAtLeast(0))
+                                    if (book.language.isLatin) {
+                                        val resolvedHighlights = resolveLatinHighlightRanges(
+                                            primary = ctxResults.firstOrNull(),
+                                            sliceStart = sliceStart,
+                                            chapterLength = raw.length,
                                         )
+                                        val primarySpan = resolvedHighlights.firstOrNull()
+                                        if (primarySpan != null) {
+                                            val spanStart = primarySpan.first
+                                            val spanEnd = primarySpan.last + 1
+                                            showLookup(
+                                                results = ctxResults,
+                                                resolvedText = raw.substring(spanStart, spanEnd),
+                                                resolvedLocation = visible.copy(offset = spanStart),
+                                                resolvedEndOffset = spanEnd,
+                                                resolvedHighlights = resolvedHighlights,
+                                            )
+                                        } else {
+                                            showLookup(ctxResults)
+                                        }
+                                        return@launch
                                     } else {
-                                        showLookup(latinResults)
+                                        showLookup(ctxResults)
+                                        if (ctxResults.any { !it.unlisted }) return@launch
                                     }
                                 } else {
                                     showLookup(lookupWord(tapped.text))
+                                    return@launch
                                 }
-                                return@launch
                             }
                             val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
                             val raw = entry.source?.original ?: return@launch
@@ -1981,12 +2053,26 @@ internal fun ReaderScreen(
                         },
                     )
                 } else {
+                val chapterSearchMatches = remember(searchHits, visible.chapter, query) {
+                    if (query.isBlank() && searchHits.isEmpty()) emptyList()
+                    else searchHits.mapNotNull { h ->
+                        if (h.position.chapter == visible.chapter && h.length > 0) {
+                            h.position.offset until (h.position.offset + h.length)
+                        } else null
+                    }
+                }
+                val knownJaWords = remember(book.language, knownWords, vocabVersion) {
+                    if (book.language == BookLanguage.Japanese) knownWords.toList() else emptyList()
+                }
                 ReaderViewport(
                     language = book.language,
                     chapter = entry,
                     offset = if (peek != null) visible.offset else hud.liveOffset,
                     match = match,
+                    allSearchMatches = chapterSearchMatches,
                     lookupHighlights = emptyList(),
+                    knownJapaneseWords = knownJaWords,
+                    knownJapaneseVersion = vocabVersion,
                     savedHighlights = highlights,
                     spokenHighlight = spokenHighlightRange,
                     vocabulary = wordMarks,
@@ -2206,7 +2292,26 @@ internal fun ReaderScreen(
             onToggleName = onToggleName,
             savedWordsVersion = savedWordsVersion,
             isWordSaved = isWordSaved,
-            onToggleSaveWord = onToggleSaveWord,
+            onToggleSaveWord = onToggleSaveWord?.let { cb ->
+                { grp, lng ->
+                    val ch = entry
+                    val extra = linkedMapOf<String, String>()
+                    extra["chapter"] = ch.title
+                    extra["chapter_number"] = (visible.chapter + 1).toString()
+                    val off = lookupState.selectionPosition?.offset ?: visible.offset
+                    val cloze = extractSurroundingCloze(ch, off, grp.matchedLength.coerceAtLeast(1), grp.term, lng)
+                    if (cloze.full.isNotBlank()) extra["sentence"] = cloze.full
+                    val rawText = ch.source?.original ?: ch.paragraphs.joinToString("\n")
+                    if (rawText.isNotEmpty()) {
+                        val clamped = off.coerceIn(0, rawText.length)
+                        val pStart = if (clamped > 0) rawText.lastIndexOf('\n', clamped - 1) + 1 else 0
+                        val pEnd = rawText.indexOf('\n', clamped).let { if (it < 0) rawText.length else it }
+                        val para = rawText.substring(pStart, pEnd).trim()
+                        if (para.isNotBlank()) extra["paragraph"] = para
+                    }
+                    cb(grp, lng, extra)
+                }
+            },
             wordInfo = wordInfo,
             wordInfoVersion = wordInfoVersion,
             onKnownWord = onKnownWord,
@@ -2436,6 +2541,8 @@ internal fun ReaderScreen(
                         panel = null
                     },
                     onBack = { panel = ReaderPanel.Appearance },
+                    autoRunning = vnController.autoRunning,
+                    onToggleAuto = { vnController.autoRunning = it },
                 )
                 ReaderPanel.VocabularyHighlights -> VocabularyHighlightPanel(
                     mode = vocabMode,
@@ -2812,6 +2919,10 @@ internal fun ReaderScreen(
                             onSelectVoiceProfile(profileId)
                             startLiveReadAloud(liveAudio.spine, liveAudio.utf16Start, forceProfile = profileId != null)
                         },
+                        chapterLabels = book.chapters.mapIndexed { idx, ch -> idx to ch.title.ifBlank { "Chapter ${idx + 1}" } },
+                        canPregenerate = canPregenerateAudio,
+                        onPregenerateChapters = onPregenerateChapters,
+                        onSleepTimer = ReadAloudEngine::setSleepTimer,
                         onSpeed = { speed ->
                             ReadAloudEngine.setSpeed(speed)
                             onReadAloudSpeed(speed)

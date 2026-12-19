@@ -109,6 +109,7 @@ pub mod tts_core {
     pub mod key;
     pub mod local;
     pub mod opus;
+    pub mod system;
 }
 
 /// Pure-Rust Android LAN sync protocol (TLS 1.3, mDNS, peers, revisions, saved items).

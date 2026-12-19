@@ -191,6 +191,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         }
     }
 

@@ -296,6 +296,11 @@ impl Store {
             .map(|(id, r)| (id.as_str(), r.score))
             .collect()
     }
+
+    /// Iterate over all stored ratings keyed by book SHA-256 id.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Rating)> {
+        self.books.iter().map(|(id, r)| (id.as_str(), r))
+    }
 }
 
 /// What the rater did, to find out why a book was not rated: `style.log`

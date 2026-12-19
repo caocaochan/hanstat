@@ -2155,10 +2155,95 @@ pub fn book_readability(book: &Book) -> ReadabilityMetrics {
     compute_readability(book.lang, &paras)
 }
 
+/// Extract European vocabulary keys from one cleaned Anki field, shared between
+/// desktop (`src/anki.rs`) and Android (`crates/android-reader/src/vocab.rs`).
+///
+/// - 1–4 word entries are preserved as normalized words/phrases (stripping
+///   leading articles/particles via `normalize_european_list_entry` and folding
+///   UK↔US spelling variants for English).
+/// - Longer fields (>4 words) are treated as sentences and lemmatized via
+///   [`analyze_paragraph`], skipping detected proper names.
+///
+/// Returns `(keys, is_sentence)`.
+pub fn anki_field_keys(lang: Lang, text: &str) -> (Vec<String>, bool) {
+    if !lang.is_latin() {
+        return (Vec::new(), false);
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), false);
+    }
+    let word_count = trimmed.split_whitespace().count();
+    let mut out = Vec::new();
+    if word_count > 0 && word_count <= 4 {
+        let key = hanstat_reading_core::vocab::normalize_european_list_entry(lang, trimmed);
+        if !key.is_empty() {
+            out.push(key.clone());
+            if lang == Lang::En {
+                let folded = hanstat_reading_core::en::canonical_spelling_key(&key);
+                if folded != key {
+                    out.push(folded);
+                }
+            }
+        }
+        (out, false)
+    } else if word_count > 4 {
+        let forced = FxHashSet::default();
+        let toks = analyze_paragraph(lang, trimmed, &forced, None);
+        if toks.is_empty() {
+            return (out, false);
+        }
+        for tok in toks {
+            if !tok.is_proper_name {
+                out.push(tok.lemma.clone());
+                if lang == Lang::En {
+                    let folded = hanstat_reading_core::en::canonical_spelling_key(&tok.lemma);
+                    if folded != tok.lemma {
+                        out.push(folded);
+                    }
+                }
+            }
+        }
+        (out, true)
+    } else {
+        (out, false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hanstat_reading_core::extract::{Section, SectionKind};
+
+    #[test]
+    fn anki_field_keys_handles_phrases_uk_us_and_sentences() {
+        let (uk, is_sent) = anki_field_keys(Lang::En, "colour");
+        assert!(!is_sent);
+        assert!(uk.contains(&"colour".to_owned()));
+        assert!(uk.contains(&"color".to_owned()));
+
+        let (phrase, is_sent) = anki_field_keys(Lang::En, "give up");
+        assert!(!is_sent);
+        assert_eq!(phrase, vec!["give up".to_owned()]);
+
+        let (sent, is_sent) = anki_field_keys(
+            Lang::En,
+            "Yesterday Elizabeth walked quickly through the colourful gardens.",
+        );
+        assert!(is_sent);
+        assert!(
+            sent.contains(&"walk".to_owned()),
+            "expected lemma walk in {sent:?}"
+        );
+        assert!(
+            sent.contains(&"garden".to_owned()),
+            "expected lemma garden in {sent:?}"
+        );
+        assert!(
+            !sent.contains(&"Elizabeth".to_owned()),
+            "proper name must be skipped: {sent:?}"
+        );
+    }
 
     #[test]
     fn german_analysis_merges_separable_verbs_and_preserves_noun_case() {

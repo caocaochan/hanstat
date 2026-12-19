@@ -524,6 +524,15 @@ pub use hanstat_reading_core::theme::{
     CustomThemeSpec, READER_THEMES, ReaderTheme, parse_hex_u32, reader_theme_by_id,
 };
 
+pub fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
+    let v = parse_hex_u32(s)?;
+    Some([
+        ((v >> 16) & 0xFF) as u8,
+        ((v >> 8) & 0xFF) as u8,
+        (v & 0xFF) as u8,
+    ])
+}
+
 /// GPUI `Hsla` colour accessors on the shared [`ReaderTheme`].
 pub trait ReaderThemeGpui {
     fn page(&self) -> Hsla;
@@ -653,12 +662,8 @@ pub fn load_custom_themes() -> Vec<CustomThemeSpec> {
             continue;
         };
         let mut normalized = spec;
-        if !normalized.id.starts_with("custom-") {
-            normalized.id = if normalized.id.trim().is_empty() {
-                make_custom_theme_id(&out, &normalized.name)
-            } else {
-                format!("custom-{}", normalized.id)
-            };
+        if normalized.id.trim().is_empty() {
+            normalized.id = make_custom_theme_id(&out, &normalized.name);
         }
         if normalized.name.trim().is_empty() {
             normalized.name = "Custom".to_owned();
@@ -668,7 +673,61 @@ pub fn load_custom_themes() -> Vec<CustomThemeSpec> {
     out
 }
 
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct CustomThemesSyncMeta {
+    pub updated_at: std::collections::BTreeMap<String, u64>,
+    pub deleted: std::collections::BTreeMap<String, u64>,
+}
+
+fn custom_themes_meta_path() -> std::path::PathBuf {
+    hanstat::models::app_dir().join("custom_themes_meta.json")
+}
+
+pub fn load_custom_themes_meta() -> CustomThemesSyncMeta {
+    std::fs::read_to_string(custom_themes_meta_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_custom_themes_meta(meta: &CustomThemesSyncMeta) -> Result<(), String> {
+    let p = custom_themes_meta_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    std::fs::write(&p, json).map_err(|e| format!("Failed saving custom_themes_meta.json: {e}"))
+}
+
 pub fn save_custom_themes(themes: &[CustomThemeSpec]) -> Result<(), String> {
+    let prev = load_custom_themes();
+    let mut meta = load_custom_themes_meta();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(1)
+        .max(1);
+    let next_ids: std::collections::HashSet<&str> = themes.iter().map(|t| t.id.as_str()).collect();
+    for old in &prev {
+        if !next_ids.contains(old.id.as_str()) {
+            meta.deleted.insert(old.id.clone(), now_ms);
+            meta.updated_at.remove(&old.id);
+        }
+    }
+    for t in themes {
+        let changed = prev.iter().find(|p| p.id == t.id) != Some(t);
+        if changed || !meta.updated_at.contains_key(&t.id) {
+            meta.updated_at.insert(t.id.clone(), now_ms);
+        }
+        meta.deleted.remove(&t.id);
+    }
+    save_custom_themes_raw(themes)?;
+    let _ = save_custom_themes_meta(&meta);
+    Ok(())
+}
+
+pub fn save_custom_themes_raw(themes: &[CustomThemeSpec]) -> Result<(), String> {
     let p = custom_themes_path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);

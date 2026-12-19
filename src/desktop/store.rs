@@ -229,11 +229,13 @@ impl BookRow {
 }
 
 /// One entry of the EPUB table of contents.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TocItem {
     pub label: String,
     pub depth: usize,
     pub spine: usize,
+    /// Optional `#fragment` anchor id inside `spine`.
+    pub fragment: Option<String>,
 }
 
 /// Structured content block inside a Reader chapter (from `hanstat_reading_core::tree`).
@@ -313,10 +315,10 @@ impl OpenBook {
             Lang::Zh => {
                 let dir = match &self.script.conversion {
                     Some(c) => hanconv::Direction::parse(&c.direction).ok(),
-                    None => {
-                        let sample_len = self.chapters.len().min(3);
-                        crate::script_view::book_direction(&self.chapters[..sample_len])
-                    }
+                    None => crate::script_view::book_direction_probing_epub(
+                        &self.chapters,
+                        self.epub.as_ref(),
+                    ),
                 };
                 match dir {
                     Some(hanconv::Direction::Tw2s) => {
@@ -567,7 +569,7 @@ pub fn decode_chapter_images_blocking(
     out
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ChapterView {
     pub spine_idx: usize,
     pub spine_href: Option<String>,
@@ -605,6 +607,14 @@ pub struct ChapterView {
     /// The book's own text while the 简/繁 switch shows this chapter converted
     /// (`script_view`); the fields above then hold the converted text.
     pub original: Option<Arc<crate::script_view::ChapterText>>,
+    /// Element `#fragment` anchor id -> paragraph index in `paragraphs` (for EPUB links & TOC fragments).
+    pub anchors: HashMap<String, usize>,
+    /// UTF-16 offset of each paragraph start within this chapter (for exact cross-mode save/restore).
+    pub para_utf16_starts: Vec<u32>,
+    /// Rich EPUB CSS metadata for `ChapterBlock::Image` entries, keyed by block index.
+    pub image_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderImage>,
+    /// Rich EPUB CSS metadata for `ChapterBlock::Rule` entries, keyed by block index.
+    pub rule_meta: HashMap<usize, hanstat_reading_core::chapter::ReaderRule>,
 }
 
 impl ChapterView {
@@ -628,7 +638,7 @@ impl ChapterView {
     }
 
     /// Inline EPUB CSS visual spans (colour, background, underline, strike,
-    /// opacity) of paragraph `para`.
+    /// opacity, scale, family) of paragraph `para`.
     pub fn css_spans_of(&self, para: usize) -> &[InlineCssSpan] {
         if self.converted_len_differs(para) {
             return &[];
@@ -636,6 +646,84 @@ impl ChapterView {
         self.layout
             .get(para)
             .map_or(&[][..], |l| l.css_spans.as_slice())
+    }
+
+    /// Internal EPUB `<a href>` links inside paragraph `para`.
+    pub fn links_of(&self, para: usize) -> &[ParaLink] {
+        if self.converted_len_differs(para) {
+            return &[];
+        }
+        self.layout
+            .get(para)
+            .map_or(&[][..], |l| l.links.as_slice())
+    }
+
+    /// Resolve a `#fragment` anchor id to a paragraph index in this chapter.
+    pub fn para_for_anchor(&self, fragment: &str) -> Option<usize> {
+        let clean = fragment.trim().trim_start_matches('#');
+        if clean.is_empty() {
+            return None;
+        }
+        self.anchors
+            .get(clean)
+            .copied()
+            .filter(|&p| p < self.paragraphs.len())
+    }
+
+    /// Convert `(para_idx, byte_offset)` into a chapter-wide UTF-16 offset.
+    pub fn utf16_for_para_byte(&self, para: usize, byte_offset: usize) -> u32 {
+        let base = self
+            .para_utf16_starts
+            .get(para)
+            .copied()
+            .unwrap_or_else(|| {
+                let mut acc = 0u32;
+                for p in self.paragraphs.iter().take(para) {
+                    acc = acc.saturating_add(p.encode_utf16().count() as u32 + 1);
+                }
+                acc
+            });
+        let within = self
+            .paragraphs
+            .get(para)
+            .map(|p| {
+                let mut end = byte_offset.min(p.len());
+                while end > 0 && !p.is_char_boundary(end) {
+                    end -= 1;
+                }
+                p[..end].encode_utf16().count() as u32
+            })
+            .unwrap_or(0);
+        base.saturating_add(within)
+    }
+
+    /// Convert a chapter-wide UTF-16 offset into `(para_idx, utf8_byte_offset)`.
+    pub fn para_and_byte_for_utf16(&self, utf16: u32) -> (usize, usize) {
+        if self.paragraphs.is_empty() {
+            return (0, 0);
+        }
+        if !self.para_utf16_starts.is_empty()
+            && self.para_utf16_starts.len() == self.paragraphs.len()
+        {
+            let idx = self
+                .para_utf16_starts
+                .partition_point(|&s| s <= utf16)
+                .saturating_sub(1)
+                .min(self.paragraphs.len() - 1);
+            let rel = utf16.saturating_sub(self.para_utf16_starts[idx]) as usize;
+            let byte = utf16_to_utf8_byte(&self.paragraphs[idx], rel);
+            return (idx, byte);
+        }
+        let mut acc = 0usize;
+        let target = utf16 as usize;
+        for (i, p) in self.paragraphs.iter().enumerate() {
+            let len16 = p.encode_utf16().count();
+            if target <= acc + len16 {
+                return (i, utf16_to_utf8_byte(p, target.saturating_sub(acc)));
+            }
+            acc += len16 + 1;
+        }
+        (self.paragraphs.len() - 1, 0)
     }
 
     /// How the book sets paragraph `para`; the default when it says nothing.
@@ -1148,6 +1236,76 @@ impl YeduStore {
         self.set_daily_goal(cur_mins, chars);
     }
 
+    /// Snapshot of currently marked-read books for background rule / across-books recomputation.
+    pub fn read_book_snapshots(&self) -> Vec<ReadBookSnapshot> {
+        self.known
+            .read
+            .iter()
+            .map(|rb| ReadBookSnapshot {
+                id: rb.id.clone(),
+                lang: rb.lang(),
+                no_words: rb.no_words,
+                words: rb.words.clone(),
+            })
+            .collect()
+    }
+
+    /// Apply computed per-book word re-selections and per-language across-books
+    /// words onto the live `known.json`. Returns `Ok(true)` if anything changed.
+    pub fn apply_read_rule_update(&mut self, update: ReadRuleUpdate) -> Result<bool, String> {
+        use hanstat::android_lan_core::tombstones::LocalSyncTombstones;
+        let mut next = self.known.clone();
+        let mut changed = false;
+        let mut bumped_ids: HashSet<String> = HashSet::new();
+        if update.reselect_books {
+            let now = now_unix();
+            let tombstones = LocalSyncTombstones::load();
+            for rb in &mut next.read {
+                if rb.no_words {
+                    continue;
+                }
+                let Some(words) = update.reselected.get(&rb.id) else {
+                    continue;
+                };
+                if rb.percent != update.percent
+                    || rb.min_count != update.min_count
+                    || rb.words != *words
+                {
+                    let read_ts = tombstones.synced.read_mark_secs(&rb.id, now);
+                    rb.percent = update.percent;
+                    rb.min_count = update.min_count;
+                    rb.added = words.len();
+                    rb.words = words.clone();
+                    // Bump the mark timestamp (whole seconds) so LAN/Dropbox sync
+                    // propagates the re-selected words to other devices.
+                    rb.read = read_ts.max(rb.read.saturating_add(1));
+                    bumped_ids.insert(rb.id.clone());
+                    changed = true;
+                }
+            }
+        }
+        for (lang, words) in update.across_by_lang {
+            if next.set_across(lang, words) {
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        next.save()?;
+        self.known = next;
+        if !bumped_ids.is_empty() {
+            for book in &mut self.books {
+                if bumped_ids.contains(&book.id) {
+                    book.marked_read_at = self.known.read_book(&book.id).map(|m| m.read);
+                }
+            }
+            self.books_rev = self.books_rev.wrapping_add(1);
+        }
+        self.known_words_total = estimate_known_total(&self.known);
+        Ok(true)
+    }
+
     /// Apply marks atomically to known.json. Editing dates never re-selects words.
     pub fn save_read_marks(
         &mut self,
@@ -1155,19 +1313,28 @@ impl YeduStore {
         dates: Option<(Option<i32>, i32)>,
         percent: u8,
         min_count: u32,
+        fold_zh: bool,
     ) -> Result<(), String> {
         use hanstat::android_lan_core::tombstones::{LocalSyncTombstones, now_unix_ms};
+        let hist_path = History::path();
         let mut next = self.known.clone();
         let now = now_unix();
         let mut tombstones = LocalSyncTombstones::load();
         let mut tombstones_dirty = false;
+        let mut touched_langs: HashSet<Lang> = HashSet::new();
         for id in ids {
             let Some((started, finished)) = dates else {
                 // Remembered for sync, so a device that still has the mark (or
                 // has the book no longer in its Library) doesn't bring it back.
+                let removed_lang = next.read_book(id).map(known::ReadBook::lang);
                 if next.unset_read(id) {
                     tombstones.record_read_unmarked(id, now_unix_ms());
                     tombstones_dirty = true;
+                    let _ =
+                        std::fs::remove_file(hanstat::profile::read_copy_path_in(&hist_path, id));
+                    if let Some(lang) = removed_lang {
+                        touched_langs.insert(lang);
+                    }
                 }
                 continue;
             };
@@ -1185,8 +1352,7 @@ impl YeduStore {
                 .iter()
                 .find(|b| b.id == *id)
                 .ok_or("Book no longer in library")?;
-            let profile_path = hanstat::profile::path_in(&History::path(), id);
-            let words: Vec<String> = hanstat::profile::Profile::load(&profile_path)
+            let words: Vec<String> = load_or_freeze_read_profile(&hist_path, id)
                 .map(|p| {
                     known::read_selection(&p.words, percent, min_count)
                         .into_iter()
@@ -1210,7 +1376,28 @@ impl YeduStore {
                 han: book.han_total,
             };
             rb.set_lang(book.lang);
+            touched_langs.insert(book.lang);
             next.set_read(rb);
+        }
+        if !touched_langs.is_empty() {
+            let snapshots: Vec<ReadBookSnapshot> = next
+                .read
+                .iter()
+                .filter(|rb| touched_langs.contains(&rb.lang()))
+                .map(|rb| ReadBookSnapshot {
+                    id: rb.id.clone(),
+                    lang: rb.lang(),
+                    no_words: rb.no_words,
+                    words: rb.words.clone(),
+                })
+                .collect();
+            let langs: Vec<Lang> = touched_langs.into_iter().collect();
+            let update = compute_read_rule_update_for_langs(
+                &hist_path, &snapshots, &langs, percent, min_count, fold_zh, false,
+            );
+            for (lang, words) in update.across_by_lang {
+                next.set_across(lang, words);
+            }
         }
         next.save()?;
         if tombstones_dirty {
@@ -1304,6 +1491,12 @@ impl YeduStore {
             }
         }
         if known_changed {
+            let hist_path = History::path();
+            let old_copy = hanstat::profile::read_copy_path_in(&hist_path, old);
+            if old_copy.is_file() {
+                let new_copy = hanstat::profile::read_copy_path_in(&hist_path, new);
+                let _ = std::fs::rename(&old_copy, &new_copy);
+            }
             let _ = self.known.save();
         }
         if let Some(cov) = self.covers.remove(old) {
@@ -1555,6 +1748,7 @@ pub fn load_open_book_blocking(
                 label: entry.label.clone(),
                 depth: entry.depth,
                 spine: entry.spine,
+                fragment: entry.fragment.clone(),
             });
         }
 
@@ -1618,6 +1812,7 @@ pub fn load_open_book_blocking(
                         counted_to_source: Vec::new(),
                         source_len: 0,
                         original: None,
+                        ..Default::default()
                     });
                 }
             }
@@ -1703,6 +1898,7 @@ pub fn load_open_book_blocking(
                 counted_to_source: Vec::new(),
                 source_len: 0,
                 original: None,
+                ..Default::default()
             });
         }
     }
@@ -1731,6 +1927,7 @@ pub fn load_open_book_blocking(
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         });
     }
 
@@ -1742,6 +1939,7 @@ pub fn load_open_book_blocking(
                 label: c.label.clone(),
                 depth: 0,
                 spine: i,
+                fragment: None,
             })
             .collect();
     }
@@ -1869,23 +2067,77 @@ pub fn build_epub_chapter_view(
     sheets: &mut SheetCache,
 ) -> ChapterView {
     let ch_dom = tree::build(epub, spine_path, sheets);
+    let offsets = hanstat_reading_core::position::ChapterOffsets::new(&ch_dom.chars);
+    let details =
+        hanstat_reading_core::chapter::ChapterDetails::build(&ch_dom, &offsets, &epub.spine);
     let mut flat = Flatten {
         styles: &ch_dom.styles,
+        links: &ch_dom.links,
+        spine_paths: &epub.spine,
         blocks: Vec::new(),
         paras: Vec::new(),
         layout: Vec::new(),
         page_breaks: Vec::new(),
+        anchors: HashMap::new(),
+        pending_anchors: Vec::new(),
         break_next: false,
     };
     flat.block(&ch_dom.root, false, false, true, (0.0, 0.0));
     let Flatten {
         blocks: flat_blocks,
         paras: paragraphs,
-        layout,
+        mut layout,
         page_breaks,
+        anchors,
         ..
     } = flat;
     let blocks = flat_blocks;
+    // Enrich paragraphs, images, and rules with shared ChapterDetails CSS metadata.
+    let mut para_utf16_starts = Vec::with_capacity(paragraphs.len());
+    let mut acc_u16 = 0u32;
+    for (pi, p) in paragraphs.iter().enumerate() {
+        para_utf16_starts.push(acc_u16);
+        acc_u16 = acc_u16.saturating_add(p.encode_utf16().count() as u32 + 1);
+        if let Some(dpara) = details.paragraphs.get(pi) {
+            if layout.len() <= pi {
+                layout.resize(pi + 1, ParaLayout::default());
+            }
+            let l = &mut layout[pi];
+            l.line_height = dpara.line_height;
+            l.space_before = dpara.space_before;
+            l.space_before_pct = dpara.space_before_pct;
+            l.reader_gap = dpara.reader_gap;
+            l.border_top = dpara.border_top;
+            l.border_right = dpara.border_right;
+            l.border_bottom = dpara.border_bottom;
+            l.border_left = dpara.border_left;
+            l.pad_top = dpara.pad_top;
+            l.pad_bottom = dpara.pad_bottom;
+            l.list_item = dpara.list_item;
+            l.quote = dpara.quote;
+        }
+    }
+    let mut image_meta = HashMap::new();
+    let mut img_cursor = 0usize;
+    let mut rule_meta = HashMap::new();
+    let mut rule_cursor = 0usize;
+    for (bi, blk) in blocks.iter().enumerate() {
+        match blk {
+            ChapterBlock::Image { .. } => {
+                if let Some(im) = details.images.get(img_cursor) {
+                    image_meta.insert(bi, im.clone());
+                }
+                img_cursor += 1;
+            }
+            ChapterBlock::Rule => {
+                if let Some(rm) = details.rules.get(rule_cursor) {
+                    rule_meta.insert(bi, rm.clone());
+                }
+                rule_cursor += 1;
+            }
+            _ => {}
+        }
+    }
     let has_indents = layout.iter().any(|l| l.own_indent);
 
     let char_count = if lang == ch_dom.lang {
@@ -1970,6 +2222,10 @@ pub fn build_epub_chapter_view(
         counted_to_source,
         source_len,
         original: None,
+        anchors,
+        para_utf16_starts,
+        image_meta,
+        rule_meta,
     }
 }
 
@@ -2045,6 +2301,14 @@ pub enum ParaAlign {
     End,
 }
 
+/// Internal EPUB `<a href>` link over a byte range of a paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParaLink {
+    pub bytes: std::ops::Range<usize>,
+    pub spine: usize,
+    pub fragment: Option<String>,
+}
+
 /// Inline EPUB CSS styling over a byte range of a paragraph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineCssSpan {
@@ -2060,15 +2324,23 @@ pub struct InlineCssSpan {
     pub opacity: f32,
     /// 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
+    /// Font size multiplier relative to the reader's text size (1.0 = normal).
+    pub scale: f32,
+    /// CSS `letter-spacing` in em of this run's font size.
+    pub letter_spacing: f32,
+    /// CSS `font-family`: 0 = default, 1 = serif, 2 = sans, 3 = kai.
+    pub family: u8,
 }
 
 /// How the book sets one paragraph. Lengths are in em of the reader's text size.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ParaLayout {
     pub ruby: Vec<RubySpan>,
     pub emphasis: Vec<EmphasisSpan>,
-    /// Inline EPUB CSS visual spans (colour, background, underline, strike, opacity).
+    /// Inline EPUB CSS visual spans (colour, background, underline, strike, opacity, scale, family).
     pub css_spans: Vec<InlineCssSpan>,
+    /// Internal EPUB `<a href>` links within this paragraph.
+    pub links: Vec<ParaLink>,
     /// `text-combine-upright` runs (縦中横): set side by side in one cell of
     /// vertical text.
     pub tcy: Vec<std::ops::Range<usize>>,
@@ -2092,6 +2364,56 @@ pub struct ParaLayout {
     pub block_border_width_em: f32,
     pub block_radius_em: f32,
     pub block_opacity: Option<f32>,
+    /// Shared `ChapterDetails` CSS properties.
+    pub line_height: f32,
+    pub space_before: f32,
+    pub space_before_pct: f32,
+    pub reader_gap: bool,
+    pub border_top: f32,
+    pub border_right: f32,
+    pub border_bottom: f32,
+    pub border_left: f32,
+    pub pad_top: f32,
+    pub pad_bottom: f32,
+    pub list_item: bool,
+    pub quote: bool,
+}
+
+impl Default for ParaLayout {
+    fn default() -> Self {
+        Self {
+            ruby: Vec::new(),
+            emphasis: Vec::new(),
+            css_spans: Vec::new(),
+            links: Vec::new(),
+            tcy: Vec::new(),
+            start_em: 0.0,
+            end_em: 0.0,
+            indent_em: 0.0,
+            own_indent: false,
+            align: ParaAlign::Start,
+            word_break: None,
+            hyphens: None,
+            block_color: None,
+            block_bg: None,
+            block_border_color: None,
+            block_border_width_em: 0.0,
+            block_radius_em: 0.0,
+            block_opacity: None,
+            line_height: 0.0,
+            space_before: 0.0,
+            space_before_pct: 0.0,
+            reader_gap: true,
+            border_top: 0.0,
+            border_right: 0.0,
+            border_bottom: 0.0,
+            border_left: 0.0,
+            pad_top: 0.0,
+            pad_bottom: 0.0,
+            list_item: false,
+            quote: false,
+        }
+    }
 }
 
 impl ParaLayout {
@@ -2103,10 +2425,14 @@ impl ParaLayout {
 /// Flattens a chapter tree into the reader's blocks and paragraphs.
 struct Flatten<'a> {
     styles: &'a [hanstat_reading_core::style::Style],
+    links: &'a [hanstat_reading_core::tree::LinkTarget],
+    spine_paths: &'a [String],
     blocks: Vec<ChapterBlock>,
     paras: Vec<String>,
     layout: Vec<ParaLayout>,
     page_breaks: Vec<usize>,
+    anchors: HashMap<String, usize>,
+    pending_anchors: Vec<String>,
     /// The next block starts a new page.
     break_next: bool,
 }
@@ -2145,6 +2471,9 @@ impl Flatten<'_> {
         root: bool,
         margins: (f32, f32),
     ) {
+        if let Some(id) = block.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.pending_anchors.push(id.to_owned());
+        }
         let uncounted = parent_uncounted || block.uncounted;
         let spoiler = parent_spoiler || block.spoiler.is_some();
         let st = self.style(block.style).cloned();
@@ -2219,7 +2548,9 @@ impl Flatten<'_> {
         let ruby = std::mem::take(&mut pending.ruby);
         let emphasis = std::mem::take(&mut pending.emphasis);
         let css_spans = std::mem::take(&mut pending.css_spans);
+        let links = std::mem::take(&mut pending.links);
         let tcy = std::mem::take(&mut pending.tcy);
+        let para_anchors = std::mem::take(&mut pending.anchors);
         pending.open_ruby = None;
         // Leading U+3000 is the book's own indent: counted before trimming.
         let after_ascii = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
@@ -2227,10 +2558,12 @@ impl Flatten<'_> {
         let lead = raw.len() - raw.trim_start().len();
         let cleaned = raw.trim().to_owned();
         if cleaned.is_empty() {
+            self.pending_anchors.extend(para_anchors);
             return;
         }
         self.mark_break();
         if block.heading {
+            self.pending_anchors.extend(para_anchors);
             self.blocks.push(ChapterBlock::Heading {
                 text: cleaned,
                 uncounted: uncounted || spoiler,
@@ -2239,6 +2572,9 @@ impl Flatten<'_> {
             return;
         }
         let para_idx = self.paras.len();
+        for a in self.pending_anchors.drain(..).chain(para_anchors) {
+            self.anchors.entry(a).or_insert(para_idx);
+        }
         let len = cleaned.len();
         let shift = |r: &std::ops::Range<usize>| -> Option<std::ops::Range<usize>> {
             let start = r.start.max(lead) - lead;
@@ -2272,6 +2608,15 @@ impl Flatten<'_> {
                     Some(InlineCssSpan {
                         bytes: shift(&s.bytes)?,
                         ..s
+                    })
+                })
+                .collect(),
+            links: links
+                .into_iter()
+                .filter_map(|lk| {
+                    Some(ParaLink {
+                        bytes: shift(&lk.bytes)?,
+                        ..lk
                     })
                 })
                 .collect(),
@@ -2333,9 +2678,35 @@ impl Flatten<'_> {
     fn inlines(&mut self, inlines: &[Inline], p: &mut Pending) {
         for inl in inlines {
             match inl {
-                Inline::Text { text, style, .. } => {
+                Inline::Text {
+                    text, style, link, ..
+                } => {
                     let start = p.text.len();
                     p.text.push_str(text);
+                    if let Some(link_id) = *link
+                        && !text.is_empty()
+                        && let Some(hanstat_reading_core::tree::LinkTarget::Chapter {
+                            path,
+                            fragment,
+                        }) = self.links.get(link_id as usize)
+                        && let Some(target_spine) = self.spine_paths.iter().position(|s| s == path)
+                    {
+                        let end = p.text.len();
+                        match p.links.last_mut() {
+                            Some(last)
+                                if last.bytes.end == start
+                                    && last.spine == target_spine
+                                    && last.fragment == *fragment =>
+                            {
+                                last.bytes.end = end;
+                            }
+                            _ => p.links.push(ParaLink {
+                                bytes: start..end,
+                                spine: target_spine,
+                                fragment: fragment.clone(),
+                            }),
+                        }
+                    }
                     if self.style(*style).is_some_and(|st| st.combine) && !text.trim().is_empty() {
                         match p.tcy.last_mut() {
                             Some(last) if last.end == start => last.end = p.text.len(),
@@ -2381,6 +2752,22 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::VAlign::Sub => 2,
                         };
                         let bold = st.weight >= 600;
+                        let scale = if st.font.is_finite() && st.font > 0.0 {
+                            st.font.clamp(0.4, 4.0)
+                        } else {
+                            1.0
+                        };
+                        let letter_spacing = if st.font > 0.0 && st.letter_spacing.is_finite() {
+                            (st.letter_spacing / st.font).clamp(-0.2, 2.0)
+                        } else {
+                            0.0
+                        };
+                        let family = match st.family {
+                            hanstat_reading_core::style::Family::Default => 0,
+                            hanstat_reading_core::style::Family::Serif => 1,
+                            hanstat_reading_core::style::Family::Sans => 2,
+                            hanstat_reading_core::style::Family::Kai => 3,
+                        };
                         if st.color.is_some()
                             || bg.is_some()
                             || st.underline
@@ -2390,6 +2777,9 @@ impl Flatten<'_> {
                             || st.small_caps
                             || valign != 0
                             || op < 0.999
+                            || (scale - 1.0).abs() > 0.02
+                            || letter_spacing.abs() > 0.005
+                            || family != 0
                         {
                             let end = p.text.len();
                             match p.css_spans.last_mut() {
@@ -2405,7 +2795,10 @@ impl Flatten<'_> {
                                         && last.bold == bold
                                         && last.small_caps == st.small_caps
                                         && last.valign == valign
-                                        && (last.opacity - op).abs() < 0.005 =>
+                                        && (last.opacity - op).abs() < 0.005
+                                        && (last.scale - scale).abs() < 0.005
+                                        && (last.letter_spacing - letter_spacing).abs() < 0.005
+                                        && last.family == family =>
                                 {
                                     last.bytes.end = end;
                                 }
@@ -2421,6 +2814,9 @@ impl Flatten<'_> {
                                     small_caps: st.small_caps,
                                     opacity: op,
                                     valign,
+                                    scale,
+                                    letter_spacing,
+                                    family,
                                 }),
                             }
                         }
@@ -2456,6 +2852,22 @@ impl Flatten<'_> {
                             hanstat_reading_core::style::VAlign::Sub => 2,
                         };
                         let bold = st.weight >= 600;
+                        let scale = if st.font.is_finite() && st.font > 0.0 {
+                            st.font.clamp(0.4, 4.0)
+                        } else {
+                            1.0
+                        };
+                        let letter_spacing = if st.font > 0.0 && st.letter_spacing.is_finite() {
+                            (st.letter_spacing / st.font).clamp(-0.2, 2.0)
+                        } else {
+                            0.0
+                        };
+                        let family = match st.family {
+                            hanstat_reading_core::style::Family::Default => 0,
+                            hanstat_reading_core::style::Family::Serif => 1,
+                            hanstat_reading_core::style::Family::Sans => 2,
+                            hanstat_reading_core::style::Family::Kai => 3,
+                        };
                         if bg.is_some()
                             || st.underline
                             || st.strike
@@ -2464,6 +2876,9 @@ impl Flatten<'_> {
                             || st.small_caps
                             || valign != 0
                             || op < 0.999
+                            || (scale - 1.0).abs() > 0.02
+                            || letter_spacing.abs() > 0.005
+                            || family != 0
                         {
                             p.css_spans.push(InlineCssSpan {
                                 bytes: start..end,
@@ -2477,6 +2892,9 @@ impl Flatten<'_> {
                                 small_caps: st.small_caps,
                                 opacity: op,
                                 valign,
+                                scale,
+                                letter_spacing,
+                                family,
                             });
                         }
                     }
@@ -2496,10 +2914,27 @@ impl Flatten<'_> {
                         });
                     }
                 }
-                Inline::Anchor(_) => {}
+                Inline::Anchor(id) => {
+                    let clean = id.trim();
+                    if !clean.is_empty() {
+                        p.anchors.push(clean.to_owned());
+                    }
+                }
             }
         }
     }
+}
+
+/// Convert a UTF-16 code unit offset within `s` into a valid UTF-8 byte index.
+fn utf16_to_utf8_byte(s: &str, utf16_offset: usize) -> usize {
+    let mut u16_pos = 0usize;
+    for (bi, ch) in s.char_indices() {
+        if u16_pos >= utf16_offset {
+            return bi;
+        }
+        u16_pos += ch.len_utf16();
+    }
+    s.len()
 }
 
 /// Text gathered for the paragraph being built.
@@ -2509,6 +2944,8 @@ struct Pending {
     ruby: Vec<RubySpan>,
     emphasis: Vec<EmphasisSpan>,
     css_spans: Vec<InlineCssSpan>,
+    links: Vec<ParaLink>,
+    anchors: Vec<String>,
     tcy: Vec<std::ops::Range<usize>>,
     open_ruby: Option<(usize, String)>,
 }
@@ -2759,7 +3196,128 @@ fn estimate_known_total(k: &known::Settings) -> usize {
             n += rb.words.len();
         }
     }
+    n += k.across.len();
     n
+}
+
+/// Snapshot of one `ReadBook` needed to recompute its selected words and
+/// cross-book (`across_books`) words off the UI thread.
+#[derive(Clone, Debug)]
+pub struct ReadBookSnapshot {
+    pub id: String,
+    pub lang: Lang,
+    pub no_words: bool,
+    pub words: Vec<String>,
+}
+
+/// Computed per-book word re-selections and per-language across-books words
+/// ready to be merged onto the live `known::Settings`.
+#[derive(Clone, Debug)]
+pub struct ReadRuleUpdate {
+    pub percent: u8,
+    pub min_count: u32,
+    pub reselect_books: bool,
+    pub reselected: HashMap<String, Vec<String>>,
+    pub across_by_lang: Vec<(Lang, Vec<String>)>,
+}
+
+/// Load the word-count profile of a book marked read, freezing a copy under
+/// `read/<id>.json.gz` from `profiles/<id>.json.gz` when missing or outdated so
+/// removing the book from the Library later does not drop its counts from
+/// across-books learning or the Reading Path.
+pub(crate) fn load_or_freeze_read_profile(
+    hist_path: &Path,
+    id: &str,
+) -> Option<hanstat::profile::Profile> {
+    let copy = hanstat::profile::read_copy_path_in(hist_path, id);
+    if let Some(p) = hanstat::profile::Profile::load(&copy) {
+        return Some(p);
+    }
+    let live = hanstat::profile::path_in(hist_path, id);
+    let p = hanstat::profile::Profile::load(&live)?;
+    if let Ok(bytes) = hanstat::saver::read(&live) {
+        if let Some(parent) = copy.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = hanstat::saver::write(&copy, bytes);
+    }
+    Some(p)
+}
+
+/// Recompute per-book read selections (when `reselect_books` is true) and
+/// cross-book learned words ([`known::across_books`]) across all languages.
+pub fn compute_read_rule_update(
+    hist_path: &Path,
+    books: &[ReadBookSnapshot],
+    percent: u8,
+    min_count: u32,
+    fold_zh: bool,
+    reselect_books: bool,
+) -> ReadRuleUpdate {
+    compute_read_rule_update_for_langs(
+        hist_path,
+        books,
+        &Lang::ALL,
+        percent,
+        min_count,
+        fold_zh,
+        reselect_books,
+    )
+}
+
+fn compute_read_rule_update_for_langs(
+    hist_path: &Path,
+    books: &[ReadBookSnapshot],
+    langs: &[Lang],
+    percent: u8,
+    min_count: u32,
+    fold_zh: bool,
+    reselect_books: bool,
+) -> ReadRuleUpdate {
+    let percent = percent.clamp(1, 100);
+    let min_count = min_count.max(1);
+    let mut loaded: Vec<(Lang, hanstat::profile::Profile, Vec<String>)> = Vec::new();
+    let mut reselected: HashMap<String, Vec<String>> = HashMap::new();
+    for b in books {
+        if b.no_words {
+            continue;
+        }
+        let Some(prof) = load_or_freeze_read_profile(hist_path, &b.id) else {
+            continue;
+        };
+        let taken = if reselect_books {
+            let words: Vec<String> = known::read_selection(&prof.words, percent, min_count)
+                .into_iter()
+                .map(|(w, _)| w.clone())
+                .collect();
+            reselected.insert(b.id.clone(), words.clone());
+            words
+        } else {
+            b.words.clone()
+        };
+        loaded.push((b.lang, prof, taken));
+    }
+    let mut across_by_lang = Vec::with_capacity(langs.len());
+    for &lang in langs {
+        let input: Vec<known::ReadCounts<'_>> = loaded
+            .iter()
+            .filter(|(l, _, _)| *l == lang)
+            .map(|(_, prof, taken)| (prof.words.as_slice(), taken.as_slice()))
+            .collect();
+        let across = if input.len() >= 2 {
+            known::across_books(&input, min_count, lang.is_zh() && fold_zh)
+        } else {
+            Vec::new()
+        };
+        across_by_lang.push((lang, across));
+    }
+    ReadRuleUpdate {
+        percent,
+        min_count,
+        reselect_books,
+        reselected,
+        across_by_lang,
+    }
 }
 
 pub fn now_unix() -> u64 {
@@ -2817,8 +3375,9 @@ pub fn greeting_and_date() -> (String, String) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        ChapterBlock, OpenBook, TocItem, compute_book_progress, direct_toc_label,
-        enclosing_toc_label, leading_paragraph_matches_label, load_open_book_blocking,
+        ChapterBlock, OpenBook, ReadBookSnapshot, TocItem, compute_book_progress,
+        compute_read_rule_update, direct_toc_label, enclosing_toc_label,
+        leading_paragraph_matches_label, load_open_book_blocking,
     };
     use hanstat_reading_core::epub::TocEntry;
     use hanstat_reading_core::lang::Lang;
@@ -2900,6 +3459,7 @@ pub(crate) mod tests {
                         label: e.label.clone(),
                         depth: e.depth,
                         spine: e.spine,
+                        fragment: e.fragment.clone(),
                     })
                     .collect(),
             ),
@@ -3243,5 +3803,118 @@ Chapter 30 -
         let ko_toc = ko.format_toc_with_counts(&[22, 1]);
         assert!(ko_toc.contains("Chapter 1 - Enchanté ! (22 syl)"));
         assert!(ko_toc.contains("Chapter 30 - (1 syl)"));
+    }
+
+    #[test]
+    fn compute_read_rule_update_reselects_already_marked_books_and_computes_across() {
+        let dir = tempfile::tempdir().unwrap();
+        let hist_path = dir.path().join("history.json");
+        let make_profile = |id: &str, words: &[(&str, u32)]| {
+            let p = hanstat::profile::Profile {
+                format: hanstat::profile::FORMAT,
+                id: id.to_owned(),
+                variant: "Simplified".to_owned(),
+                segmenter: "test".to_owned(),
+                words: words.iter().map(|(w, n)| ((*w).to_owned(), *n)).collect(),
+                names: Vec::new(),
+                chars: None,
+            };
+            p.save(&hanstat::profile::path_in(&hist_path, id)).unwrap();
+        };
+
+        // Book A and Book B in Chinese:
+        // - "苹果" occurs 35× in A (selected at ≥30×)
+        // - "宝剑" occurs 20× in A + 15× in B = 35× across two books (not ≥30× in either alone,
+        //   so it must be learned via `across_books` at min_count=30!)
+        // - "這個"/"这个" occurs 18× in A + 14× in B = 32× when T/S folded!
+        // - "孤立" occurs 25× in A only (neither ≥30× in A nor in 2 books -> never learned at 30×)
+        // - Book C is marked `no_words: true` and must be excluded from both reselection & across.
+        make_profile(
+            "book_a",
+            &[("苹果", 35), ("孤立", 25), ("宝剑", 20), ("這個", 18)],
+        );
+        make_profile("book_b", &[("宝剑", 15), ("这个", 14), ("天空", 40)]);
+        make_profile("book_c", &[("孤立", 20), ("禁词", 50)]);
+        // Japanese books to verify non-Chinese across-books works too.
+        make_profile("ja_1", &[("食べる", 40), ("森", 18)]);
+        make_profile("ja_2", &[("森", 15), ("海", 5)]);
+
+        let snapshots = vec![
+            ReadBookSnapshot {
+                id: "book_a".to_owned(),
+                lang: Lang::Zh,
+                no_words: false,
+                // Previously marked under an older rule (e.g. ≥10×)
+                words: vec!["苹果".into(), "孤立".into(), "宝剑".into(), "這個".into()],
+            },
+            ReadBookSnapshot {
+                id: "book_b".to_owned(),
+                lang: Lang::Zh,
+                no_words: false,
+                words: vec!["天空".into(), "宝剑".into(), "这个".into()],
+            },
+            ReadBookSnapshot {
+                id: "book_c".to_owned(),
+                lang: Lang::Zh,
+                no_words: true,
+                words: Vec::new(),
+            },
+            ReadBookSnapshot {
+                id: "ja_1".to_owned(),
+                lang: Lang::Ja,
+                no_words: false,
+                words: vec!["食べる".into()],
+            },
+            ReadBookSnapshot {
+                id: "ja_2".to_owned(),
+                lang: Lang::Ja,
+                no_words: false,
+                words: Vec::new(),
+            },
+        ];
+
+        // Re-select already-marked books under 100% ≥ 30× with T/S folding on.
+        let upd = compute_read_rule_update(&hist_path, &snapshots, 100, 30, true, true);
+        assert_eq!(upd.reselected.get("book_a").unwrap(), &["苹果"]);
+        assert_eq!(upd.reselected.get("book_b").unwrap(), &["天空"]);
+        assert!(!upd.reselected.contains_key("book_c"));
+        assert_eq!(upd.reselected.get("ja_1").unwrap(), &["食べる"]);
+        assert!(upd.reselected.get("ja_2").unwrap().is_empty());
+
+        let zh_across = upd
+            .across_by_lang
+            .iter()
+            .find(|(l, _)| *l == Lang::Zh)
+            .map(|(_, w)| w.as_slice())
+            .unwrap();
+        assert_eq!(zh_across, &["宝剑", "这个"]);
+        assert!(!zh_across.contains(&"孤立".to_owned()));
+
+        let ja_across = upd
+            .across_by_lang
+            .iter()
+            .find(|(l, _)| *l == Lang::Ja)
+            .map(|(_, w)| w.as_slice())
+            .unwrap();
+        assert_eq!(ja_across, &["森"]);
+
+        // Frozen read copies were created; even if the live profile is removed
+        // from the Library, recomputing still sees Book A's word counts!
+        std::fs::remove_file(hanstat::profile::path_in(&hist_path, "book_a")).unwrap();
+        assert!(hanstat::profile::read_copy_path_in(&hist_path, "book_a").is_file());
+        let upd_after_delete =
+            compute_read_rule_update(&hist_path, &snapshots, 100, 30, false, true);
+        assert_eq!(
+            upd_after_delete.reselected.get("book_a").unwrap(),
+            &["苹果"]
+        );
+        // Without T/S folding, 這個 (18) and 这个 (14) stay separate, leaving only 宝剑 (35).
+        let zh_across_unfolded = upd_after_delete
+            .across_by_lang
+            .iter()
+            .find(|(l, _)| *l == Lang::Zh)
+            .map(|(_, w)| w.as_slice())
+            .unwrap();
+        assert_eq!(zh_across_unfolded, &["宝剑"]);
     }
 }

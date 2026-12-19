@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import java.text.BreakIterator
 import java.util.Locale
 
@@ -134,6 +135,10 @@ internal fun LiveReadAloudSheet(
     voiceProfiles: List<io.github.caocaochan.hanstat.readerbridge.AudioProfileSummary> = emptyList(),
     selectedProfileId: String? = null,
     onSelectProfile: ((String?) -> Unit)? = null,
+    chapterLabels: List<Pair<Int, String>> = emptyList(),
+    canPregenerate: Boolean = false,
+    onPregenerateChapters: (suspend (Set<Int>, (Int, Int) -> Unit) -> Result<Int>)? = null,
+    onSleepTimer: ((SleepTimerPreset) -> Unit)? = null,
     onSpeed: (Float) -> Unit,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -211,6 +216,105 @@ internal fun LiveReadAloudSheet(
         TextButton(onClick = onNext, enabled = state.sentenceIndex + 1 < state.totalSentences) { Text("Next") }
         TextButton(onClick = onStop) { Text("Stop", color = p.red) }
     }
+    if (onSleepTimer != null) {
+        var customMins by rememberSaveable { mutableStateOf("") }
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Sleep timer", style = MaterialTheme.typography.labelMedium, color = p.muted)
+            state.sleepTimerBadge?.let { badge ->
+                Text("☾ $badge", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val presets: List<Pair<String, SleepTimerPreset>> = listOf(
+                "Off" to SleepTimerPreset.Off,
+                "15 min" to SleepTimerPreset.Minutes(15),
+                "30 min" to SleepTimerPreset.Minutes(30),
+                "45 min" to SleepTimerPreset.Minutes(45),
+                "60 min" to SleepTimerPreset.Minutes(60),
+                "End of chapter" to SleepTimerPreset.EndOfChapter,
+            )
+            presets.forEach { (lbl, preset) ->
+                FilterChip(
+                    selected = state.sleepTimerPreset == preset,
+                    onClick = { onSleepTimer(preset) },
+                    label = { Text(lbl) },
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.OutlinedTextField(
+                value = customMins,
+                onValueChange = { customMins = it.filter(Char::isDigit).take(3) },
+                label = { Text("Custom minutes (1–180)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+            )
+            TextButton(
+                enabled = customMins.toIntOrNull()?.let { it in 1..180 } == true,
+                onClick = {
+                    customMins.toIntOrNull()?.takeIf { it in 1..180 }?.let { mins ->
+                        onSleepTimer(SleepTimerPreset.Minutes(mins))
+                        customMins = ""
+                    }
+                },
+            ) { Text("Set") }
+        }
+    }
+    if (canPregenerate && onPregenerateChapters != null && chapterLabels.isNotEmpty()) {
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        var showPregen by rememberSaveable { mutableStateOf(false) }
+        var pickedSpines by rememberSaveable { mutableStateOf(listOf(state.spine)) }
+        var genRunning by rememberSaveable { mutableStateOf(false) }
+        var genDone by rememberSaveable { mutableStateOf(0) }
+        var genTotal by rememberSaveable { mutableStateOf(0) }
+        var genMsg by rememberSaveable { mutableStateOf<String?>(null) }
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        TextButton(onClick = { showPregen = !showPregen }) {
+            Text(if (showPregen) "Hide chapter pre-generation" else "Pre-generate chapters (${pickedSpines.size} selected)")
+        }
+        if (genRunning) {
+            val frac = if (genTotal > 0) genDone.toFloat() / genTotal else 0f
+            Text("Generating: $genDone / $genTotal sentences…", style = MaterialTheme.typography.bodySmall, color = p.muted)
+            androidx.compose.material3.LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+        }
+        genMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.accentText) }
+        if (showPregen) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { pickedSpines = chapterLabels.map { it.first } }) { Text("All") }
+                TextButton(onClick = { pickedSpines = emptyList() }) { Text("None") }
+                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                Button(
+                    enabled = !genRunning && pickedSpines.isNotEmpty(),
+                    onClick = {
+                        genRunning = true
+                        genDone = 0
+                        genTotal = 0
+                        genMsg = null
+                        val targets = pickedSpines.toSet()
+                        scope.launch {
+                            val res = onPregenerateChapters(targets) { d, t ->
+                                genDone = d
+                                genTotal = t
+                            }
+                            genRunning = false
+                            genMsg = res.fold(
+                                onSuccess = { added -> "Ready · Synthesized $added new clips." },
+                                onFailure = { err -> err.localizedMessage ?: "Pre-generation failed." },
+                            )
+                        }
+                    },
+                ) { Text("Generate (${pickedSpines.size})") }
+            }
+            chapterLabels.forEach { (spine, title) ->
+                val checked = spine in pickedSpines
+                AnalysisCheckRow(title, null, checked) { on ->
+                    pickedSpines = if (on) (pickedSpines + spine).distinct() else pickedSpines - spine
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -254,6 +358,9 @@ internal fun LivePlaybackControls(
                     }
                     if (kotlin.math.abs(state.speed - 1f) > 0.01f) {
                         append(" · ${state.speed.toString().removeSuffix(".0")}×")
+                    }
+                    state.sleepTimerBadge?.let { badge ->
+                        append(" · ☾ $badge")
                     }
                 }
                 Text(statusText, color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)

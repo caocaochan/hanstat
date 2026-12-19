@@ -1128,6 +1128,31 @@ pub fn should_apply_scalar_setting(local_ts: u64, incoming_ts: u64) -> bool {
     }
 }
 
+/// Canonical `SettingsSyncTimestamps` keys for every LWW scalar setting category.
+pub const SYNC_KEY_STUDIED_LANGUAGES: &str = "studied_languages";
+pub const SYNC_KEY_READING_PLAN: &str = "reading_plan";
+pub const SYNC_KEY_THEME: &str = "theme";
+pub const SYNC_KEY_DIRECTION: &str = "direction";
+pub const SYNC_KEY_TYPOGRAPHY: &str = "typography";
+pub const SYNC_KEY_LAYOUT_DESKTOP: &str = "layout:desktop";
+pub const SYNC_KEY_LAYOUT_MOBILE: &str = "layout:mobile";
+pub const SYNC_KEY_LAYOUT_EREADER: &str = "layout:ereader";
+pub const SYNC_KEY_READER_PREFS: &str = "reader_prefs";
+pub const SYNC_KEY_DICT_ENABLED: &str = "dict_enabled";
+pub const SYNC_KEY_DICT_ORDER: &str = "dict_order";
+pub const SYNC_KEY_LASTINGTALES: &str = "lastingtales";
+pub const SYNC_KEY_TRACKER: &str = "tracker";
+pub const SYNC_KEY_SKIP_HAPAX: &str = "skip_hapax";
+pub const SYNC_KEY_ANKI_CONFIG: &str = "anki_config";
+pub const SYNC_KEY_POPUP_SETTINGS: &str = "popup_settings";
+pub const SYNC_KEY_READING_SPEEDS: &str = "reading_speeds";
+pub const SYNC_KEY_MASCOT_SOUND: &str = "mascot_sound";
+pub const SYNC_KEY_COLUMN_LAYOUT: &str = "column_layout";
+pub const SYNC_KEY_SHORTCUTS: &str = "shortcuts";
+pub const SYNC_KEY_DICT_MANIFEST: &str = "dict_manifest";
+pub const SYNC_KEY_TTS_PREFS: &str = "tts_prefs";
+pub const SYNC_KEY_APP_APPEARANCE: &str = "app_appearance";
+
 /// Per-category Unix millisecond timestamps for LWW scalar settings sync.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
@@ -1760,6 +1785,22 @@ pub struct SyncTombstones {
     /// Old book SHA-256 id -> canonical replacement book SHA-256 id + Unix ms.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rekeyed_books: BTreeMap<String, RekeyTombstone>,
+    /// Asset kind (`"font"`, `"vn_bg"`, `"goal_sound"`, `"dict"`) -> (filename/slug -> Unix ms deleted).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_assets: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+pub fn is_valid_asset_tombstone_kind(kind: &str) -> bool {
+    matches!(kind, "font" | "vn_bg" | "goal_sound" | "dict")
+}
+
+pub fn is_valid_asset_tombstone_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 255
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
 }
 
 pub fn is_voice_id(text: &str) -> bool {
@@ -1780,6 +1821,7 @@ impl SyncTombstones {
             && self.deleted_sessions.is_empty()
             && self.deleted_audio.is_empty()
             && self.rekeyed_books.is_empty()
+            && self.deleted_assets.is_empty()
     }
 
     /// Merge another device's tombstones using LWW maximum timestamps.
@@ -1906,6 +1948,25 @@ impl SyncTombstones {
                 _ => {}
             }
         }
+        for (kind, names) in &other.deleted_assets {
+            if !is_valid_asset_tombstone_kind(kind) {
+                continue;
+            }
+            let target = self.deleted_assets.entry(kind.clone()).or_default();
+            for (name, &ts) in names {
+                if !is_valid_asset_tombstone_name(name) || ts == 0 {
+                    continue;
+                }
+                let entry = target.entry(name.clone()).or_insert(0);
+                if ts > *entry {
+                    *entry = ts;
+                    changed = true;
+                }
+            }
+            if target.is_empty() {
+                self.deleted_assets.remove(kind);
+            }
+        }
         changed
     }
 
@@ -1973,6 +2034,19 @@ impl SyncTombstones {
                 self.rekeyed_books.remove(&k);
             }
         }
+        trim_nested_map(&mut self.deleted_assets, 8, MAX_TOMBSTONES);
+    }
+
+    /// Whether a synced asset (`font` / `vn_bg` / `goal_sound` / `dict`) was explicitly
+    /// deleted at or after `mtime_ms`.
+    pub fn is_asset_deleted(&self, kind: &str, name: &str, mtime_ms: u64) -> bool {
+        let Some(names) = self.deleted_assets.get(kind) else {
+            return false;
+        };
+        names
+            .get(name)
+            .copied()
+            .is_some_and(|del_ts| del_ts > 0 && del_ts > mtime_ms)
     }
 
     /// Follow any `rekeyed_books` chain (with cycle protection) to find the
@@ -2257,6 +2331,23 @@ impl LocalSyncTombstones {
             .entry(book_id.to_owned())
             .or_default();
         let entry = map.entry(rel_path.to_owned()).or_insert(0);
+        *entry = (*entry).max(now_ms);
+    }
+
+    /// Record deletion of a synced binary asset (`font`, `vn_bg`, `goal_sound`, `dict`).
+    pub fn record_asset_deleted(&mut self, kind: &str, name: &str, now_ms: u64) {
+        if !is_valid_asset_tombstone_kind(kind)
+            || !is_valid_asset_tombstone_name(name)
+            || now_ms == 0
+        {
+            return;
+        }
+        let map = self
+            .synced
+            .deleted_assets
+            .entry(kind.to_owned())
+            .or_default();
+        let entry = map.entry(name.to_owned()).or_insert(0);
         *entry = (*entry).max(now_ms);
     }
 
@@ -2568,6 +2659,10 @@ pub struct ReadingPlanSync {
     pub settings_updated_at: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub excluded: BTreeMap<String, BookBoolMark>,
+    /// Language-scoped excluded books (`lang tag` -> `book_id` -> `BookBoolMark`).
+    /// Supersedes legacy flat `excluded` so JA/KO/EU exclusions never collide with ZH.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub excluded_by_lang: BTreeMap<String, BTreeMap<String, BookBoolMark>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub manual_order: BTreeMap<String, ManualOrderMark>,
 }
@@ -2577,6 +2672,7 @@ impl ReadingPlanSync {
         self.settings_updated_at > 0
             || !self.mode.is_empty()
             || !self.excluded.is_empty()
+            || !self.excluded_by_lang.is_empty()
             || !self.manual_order.is_empty()
     }
 
@@ -2626,6 +2722,35 @@ impl ReadingPlanSync {
                     changed = true;
                 }
                 _ => {}
+            }
+        }
+        for (lang, books) in &incoming.excluded_by_lang {
+            let clean_lang = lang.trim();
+            if clean_lang.is_empty() || clean_lang.len() > 16 {
+                continue;
+            }
+            let target = self
+                .excluded_by_lang
+                .entry(clean_lang.to_owned())
+                .or_default();
+            for (book_id, &mark) in books {
+                if !is_book_id(book_id) || mark.at == 0 {
+                    continue;
+                }
+                match target.get_mut(book_id) {
+                    Some(cur) if mark.at > cur.at => {
+                        *cur = mark;
+                        changed = true;
+                    }
+                    None => {
+                        target.insert(book_id.clone(), mark);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            if target.is_empty() {
+                self.excluded_by_lang.remove(clean_lang);
             }
         }
         for (book_id, &mark) in &incoming.manual_order {
@@ -3121,6 +3246,10 @@ pub struct ReadingSpeedsSync {
     /// BCP-47 lang tag -> manual reading speed (CPM/WPM; 0 = auto).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub speeds: BTreeMap<String, u32>,
+    /// BCP-47 lang tags explicitly reset back to Auto (speed = 0), so peers clear
+    /// previous manual overrides instead of treating omitted keys as unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_speeds: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub writing_style: String,
     pub style_weight_hundredths: u16,
@@ -3240,7 +3369,8 @@ pub struct ColumnLayoutSync {
     pub updated_at: u64,
 }
 
-/// Opt-in keyboard shortcuts.
+/// Opt-in keyboard shortcuts, platform-scoped so Desktop and Android never clobber
+/// each other's bindings while still preserving legacy `shortcuts`/`reader_shortcuts`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct ShortcutsSync {
@@ -3248,8 +3378,206 @@ pub struct ShortcutsSync {
     pub shortcuts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reader_shortcuts: BTreeMap<String, String>,
+    /// Desktop global app shortcuts (`action` -> keystroke).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_shortcuts: Option<BTreeMap<String, String>>,
+    /// Desktop reader shortcuts (`action` -> keystroke).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_reader_shortcuts: Option<BTreeMap<String, String>>,
+    /// Android reader/workspace shortcuts (`android:<Cmd>` -> `keyCode:mods`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android_reader_shortcuts: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub desktop_updated_at: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub android_updated_at: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_at: u64,
+}
+
+pub type DesktopShortcutsView<'a> = (
+    &'a BTreeMap<String, String>,
+    &'a BTreeMap<String, String>,
+    u64,
+);
+
+impl ShortcutsSync {
+    /// Extract Desktop shortcuts from this payload, safely ignoring Android-only
+    /// `"android:..."` payloads from older Android clients.
+    pub fn effective_desktop(&self) -> Option<DesktopShortcutsView<'_>> {
+        if let (Some(g), Some(r)) = (&self.desktop_shortcuts, &self.desktop_reader_shortcuts) {
+            return Some((g, r, self.desktop_updated_at.max(self.updated_at)));
+        }
+        let is_legacy_android_only = self.shortcuts.is_empty()
+            && !self.reader_shortcuts.is_empty()
+            && self
+                .reader_shortcuts
+                .keys()
+                .all(|k| k.starts_with("android:"));
+        if is_legacy_android_only || (self.shortcuts.is_empty() && self.reader_shortcuts.is_empty())
+        {
+            return None;
+        }
+        Some((&self.shortcuts, &self.reader_shortcuts, self.updated_at))
+    }
+
+    /// Extract Android shortcuts from this payload, safely ignoring Desktop-only payloads.
+    pub fn effective_android(&self) -> Option<(&BTreeMap<String, String>, u64)> {
+        if let Some(a) = &self.android_reader_shortcuts {
+            return Some((a, self.android_updated_at.max(self.updated_at)));
+        }
+        let has_android = self
+            .reader_shortcuts
+            .keys()
+            .any(|k| k.starts_with("android:"));
+        if has_android {
+            Some((&self.reader_shortcuts, self.updated_at))
+        } else {
+            None
+        }
+    }
+}
+
+/// Portable per-language TTS playback preferences (excludes API keys, local engine
+/// selection, and OS-specific voice names so Desktop and Android keep device engines).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TtsLangPrefsSync {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub azure_voice: String,
+    /// Playback speed in hundredths (50..=250 -> 0.50x..=2.50x; 0 = unset).
+    #[serde(default)]
+    pub playback_speed_hundredths: u16,
+    /// Azure SSML synthesis rate percent (-50..=100).
+    #[serde(default)]
+    pub azure_rate: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_for_popup: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer_duchinese_audio: Option<bool>,
+}
+
+/// Portable TTS preferences across all language slots (`zh-Hans`, `zh-Hant`, `ko`, `ja`,
+/// `en`, `de`, `fr`, `es`). Never carries Azure API keys, regions, or local/OS engines.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TtsPrefsSync {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub langs: BTreeMap<String, TtsLangPrefsSync>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Opt-in (default OFF) app UI appearance, seasonal toggle, and mascot placement/schedule.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AppAppearanceSync {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_theme: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seasonal_effects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mascot_pos_x_tenths: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mascot_pos_y_tenths: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mascot_scale_hundredths: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mascot_night_mins: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mascot_night_end_mins: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+/// Cached AI writing-style rating (produced on Desktop by Qwen3.5-4B) synced per book
+/// so Android displays identical style-adjusted difficulty pills and Reading Path.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct BookStyleRatingSync {
+    /// Writing-style rating on 1.00..=9.00 scale stored as hundredths (100..=900).
+    pub score_hundredths: u16,
+    /// Computed difficulty style offset in percentage points * 100 (signed).
+    pub style_offset_hundredths: i16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct BookStyleRatingsSync {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub books: BTreeMap<String, BookStyleRatingSync>,
+}
+
+impl BookStyleRatingsSync {
+    pub fn any(&self) -> bool {
+        !self.books.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (book_id, &inc) in &incoming.books {
+            if !is_book_id(book_id) || inc.score_hundredths == 0 {
+                continue;
+            }
+            if let Some(cur) = self.books.get_mut(book_id) {
+                if inc.updated_at > cur.updated_at {
+                    *cur = inc;
+                    changed = true;
+                }
+            } else if self.books.len() < MAX_BOOKS {
+                self.books.insert(book_id.clone(), inc);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Custom user-dictionary segmentation overrides (`lang` -> `word` -> `BookBoolMark` LWW).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct UserDictOverridesSync {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub entries: BTreeMap<String, BTreeMap<String, BookBoolMark>>,
+}
+
+impl UserDictOverridesSync {
+    pub fn any(&self) -> bool {
+        self.entries.values().any(|m| !m.is_empty())
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        for (lang, words) in &incoming.entries {
+            let clean_lang = lang.trim();
+            if clean_lang.is_empty() || clean_lang.len() > 16 {
+                continue;
+            }
+            let target = self.entries.entry(clean_lang.to_owned()).or_default();
+            for (word, &mark) in words {
+                let w = word.trim();
+                if w.is_empty() || w.len() > 128 || w.chars().any(char::is_control) || mark.at == 0
+                {
+                    continue;
+                }
+                if let Some(cur) = target.get_mut(w) {
+                    if mark.at > cur.at {
+                        *cur = mark;
+                        changed = true;
+                    }
+                } else if target.len() < MAX_VOCAB_WORDS {
+                    target.insert(w.to_owned(), mark);
+                    changed = true;
+                }
+            }
+            if target.is_empty() {
+                self.entries.remove(clean_lang);
+            }
+        }
+        changed
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -3337,6 +3665,16 @@ pub struct PortableSettings {
     pub shortcuts: Option<ShortcutsSync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dict_manifest: Option<DictManifestSync>,
+    // --- v4 categories ---
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_prefs: Option<TtsPrefsSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_style_ratings: Option<BookStyleRatingsSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_dict_overrides: Option<UserDictOverridesSync>,
+    /// Opt-in (default OFF) app UI theme, seasonal toggle, and mascot geometry/schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_appearance: Option<AppAppearanceSync>,
     /// Per-category Unix millisecond timestamps for LWW merging of scalar settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub updated_at: BTreeMap<String, u64>,
@@ -3385,6 +3723,16 @@ impl PortableSettings {
             || self.column_layout.is_some()
             || self.shortcuts.is_some()
             || self.dict_manifest.is_some()
+            || self.tts_prefs.is_some()
+            || self
+                .book_style_ratings
+                .as_ref()
+                .is_some_and(BookStyleRatingsSync::any)
+            || self
+                .user_dict_overrides
+                .as_ref()
+                .is_some_and(UserDictOverridesSync::any)
+            || self.app_appearance.is_some()
     }
 }
 
@@ -3442,6 +3790,14 @@ pub struct SettingsChoice {
     pub shortcuts: bool,
     #[serde(default)]
     pub dict_manifest: bool,
+    #[serde(default)]
+    pub tts_prefs: bool,
+    #[serde(default)]
+    pub book_style_ratings: bool,
+    #[serde(default)]
+    pub user_dict_overrides: bool,
+    #[serde(default)]
+    pub app_appearance: bool,
 }
 
 impl SettingsChoice {
@@ -3472,6 +3828,10 @@ impl SettingsChoice {
             || self.column_layout
             || self.shortcuts
             || self.dict_manifest
+            || self.tts_prefs
+            || self.book_style_ratings
+            || self.user_dict_overrides
+            || self.app_appearance
     }
 
     pub fn count(self) -> usize {
@@ -3500,6 +3860,10 @@ impl SettingsChoice {
             + usize::from(self.column_layout)
             + usize::from(self.shortcuts)
             + usize::from(self.dict_manifest)
+            + usize::from(self.tts_prefs)
+            + usize::from(self.book_style_ratings)
+            + usize::from(self.user_dict_overrides)
+            + usize::from(self.app_appearance)
     }
 
     pub fn within(self, allowed: Self) -> bool {
@@ -3529,6 +3893,10 @@ impl SettingsChoice {
             && (!self.column_layout || allowed.column_layout)
             && (!self.shortcuts || allowed.shortcuts)
             && (!self.dict_manifest || allowed.dict_manifest)
+            && (!self.tts_prefs || allowed.tts_prefs)
+            && (!self.book_style_ratings || allowed.book_style_ratings)
+            && (!self.user_dict_overrides || allowed.user_dict_overrides)
+            && (!self.app_appearance || allowed.app_appearance)
     }
 }
 
@@ -3614,6 +3982,16 @@ pub struct PeerSyncPrefs {
     pub column_layout: bool,
     #[serde(default)]
     pub shortcuts: bool,
+    // --- New Default-ON categories (v4) ---
+    #[serde(default = "default_true")]
+    pub tts_prefs: bool,
+    #[serde(default = "default_true")]
+    pub book_style_ratings: bool,
+    #[serde(default = "default_true")]
+    pub user_dict_overrides: bool,
+    // --- New Opt-IN category (v4, default false) ---
+    #[serde(default)]
+    pub app_appearance: bool,
 }
 
 impl Default for PeerSyncPrefs {
@@ -3654,6 +4032,10 @@ impl Default for PeerSyncPrefs {
             mascot_sound: false,
             column_layout: false,
             shortcuts: false,
+            tts_prefs: true,
+            book_style_ratings: true,
+            user_dict_overrides: true,
+            app_appearance: false,
         }
     }
 }
@@ -3687,26 +4069,34 @@ impl PeerSyncPrefs {
             column_layout: self.column_layout,
             shortcuts: self.shortcuts,
             dict_manifest: self.dict_bundles,
+            tts_prefs: self.tts_prefs,
+            book_style_ratings: self.book_style_ratings,
+            user_dict_overrides: self.user_dict_overrides,
+            app_appearance: self.app_appearance,
         }
     }
 
     /// Upgrade a pre-v3 `PeerSyncPrefs` to v3: strictly preserves all existing
     /// toggles untouched and enables only the newly added Default-ON categories.
     pub fn migrate_to_v3(&mut self, from_version: u32) {
-        if from_version >= 3 {
-            return;
+        if from_version < 3 {
+            self.reading_plan = true;
+            self.analysis_overrides = true;
+            self.hidden_recent = true;
+            self.goal_history = true;
+            self.custom_themes = true;
+            self.catalogues = true;
+            self.anki_settings = true;
+            self.popup_settings = true;
+            self.reader_prefs = true;
+            self.reading_speeds = true;
+            self.saved_words = true;
         }
-        self.reading_plan = true;
-        self.analysis_overrides = true;
-        self.hidden_recent = true;
-        self.goal_history = true;
-        self.custom_themes = true;
-        self.catalogues = true;
-        self.anki_settings = true;
-        self.popup_settings = true;
-        self.reader_prefs = true;
-        self.reading_speeds = true;
-        self.saved_words = true;
+        if from_version < 4 {
+            self.tts_prefs = true;
+            self.book_style_ratings = true;
+            self.user_dict_overrides = true;
+        }
     }
 }
 
@@ -4016,6 +4406,22 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
     {
         return Err("Too many book analysis overrides in this transfer.");
     }
+    if let Some(ratings) = &settings.book_style_ratings
+        && ratings.books.len() > MAX_BOOKS
+    {
+        return Err("Too many book style ratings in this transfer.");
+    }
+    if let Some(tts) = &settings.tts_prefs
+        && tts.langs.len() > 16
+    {
+        return Err("Too many TTS language entries in this transfer.");
+    }
+    if let Some(ud) = &settings.user_dict_overrides
+        && (ud.entries.len() > 16
+            || ud.entries.values().map(BTreeMap::len).sum::<usize>() > MAX_VOCAB_WORDS)
+    {
+        return Err("Too many user dictionary overrides in this transfer.");
+    }
     if settings.updated_at.len() > MAX_UPDATED_AT_KEYS
         || settings
             .updated_at
@@ -4192,6 +4598,42 @@ pub fn sanitize_settings(settings: &mut PortableSettings) {
     }
     if let Some(sw) = &mut settings.saved_words {
         sw.items.truncate(MAX_SAVED_WORDS);
+    }
+    if let Some(tts) = &mut settings.tts_prefs {
+        tts.langs
+            .retain(|k, _| !k.trim().is_empty() && k.len() <= 16);
+        for slot in tts.langs.values_mut() {
+            slot.azure_voice =
+                truncate_utf8_bytes(&strip_ctrl(&slot.azure_voice, false), 128).to_owned();
+            if slot.playback_speed_hundredths != 0 {
+                slot.playback_speed_hundredths = slot.playback_speed_hundredths.clamp(50, 250);
+            }
+            slot.azure_rate = slot.azure_rate.clamp(-50, 100);
+        }
+    }
+    if let Some(app) = &mut settings.app_appearance {
+        app.app_theme = truncate_utf8_bytes(&strip_ctrl(&app.app_theme, false), 64).to_owned();
+        if let Some(s) = &mut app.mascot_scale_hundredths {
+            *s = (*s).clamp(50, 250);
+        }
+        if let Some(m) = &mut app.mascot_night_mins {
+            *m = (*m).min(1439);
+        }
+        if let Some(m) = &mut app.mascot_night_end_mins {
+            *m = (*m).min(1439);
+        }
+    }
+    if let Some(ratings) = &mut settings.book_style_ratings {
+        ratings.books.retain(|bid, r| {
+            is_book_id(bid) && r.score_hundredths > 0 && r.score_hundredths <= 900
+        });
+    }
+    if let Some(ud) = &mut settings.user_dict_overrides {
+        ud.entries
+            .retain(|lang, _| !lang.trim().is_empty() && lang.len() <= 16);
+        for words in ud.entries.values_mut() {
+            words.retain(|w, m| !w.trim().is_empty() && w.len() <= 128 && m.at > 0);
+        }
     }
     settings
         .updated_at
@@ -6054,5 +6496,115 @@ mod tests {
         let legacy_receipt: Receipt =
             serde_json::from_str(r#"{"stored":[],"places":[],"errors":[]}"#).unwrap();
         assert_eq!(legacy_receipt.assets, 0);
+    }
+
+    #[test]
+    fn shortcuts_sync_is_platform_scoped_and_does_not_clobber() {
+        // Legacy Android payload putting "android:..." into reader_shortcuts with empty shortcuts
+        let legacy_android = ShortcutsSync {
+            shortcuts: BTreeMap::new(),
+            reader_shortcuts: BTreeMap::from([("android:Next".into(), "22:0".into())]),
+            updated_at: 500,
+            ..Default::default()
+        };
+        assert!(legacy_android.effective_desktop().is_none());
+        let (a_map, a_ts) = legacy_android.effective_android().unwrap();
+        assert_eq!(a_map.get("android:Next").map(String::as_str), Some("22:0"));
+        assert_eq!(a_ts, 500);
+
+        // New v4 platform-scoped payload carries both safely
+        let v4 = ShortcutsSync {
+            desktop_shortcuts: Some(BTreeMap::from([("open".into(), "ctrl-o".into())])),
+            desktop_reader_shortcuts: Some(BTreeMap::from([("tts".into(), "k".into())])),
+            android_reader_shortcuts: Some(BTreeMap::from([(
+                "android:Find".into(),
+                "34:1".into(),
+            )])),
+            desktop_updated_at: 1000,
+            android_updated_at: 2000,
+            ..Default::default()
+        };
+        let (dg, dr, dts) = v4.effective_desktop().unwrap();
+        assert_eq!(dg.get("open").map(String::as_str), Some("ctrl-o"));
+        assert_eq!(dr.get("tts").map(String::as_str), Some("k"));
+        assert_eq!(dts, 1000);
+        let (ar, ats) = v4.effective_android().unwrap();
+        assert_eq!(ar.get("android:Find").map(String::as_str), Some("34:1"));
+        assert_eq!(ats, 2000);
+    }
+
+    #[test]
+    fn deleted_assets_tombstones_merge_and_filter() {
+        let mut a = LocalSyncTombstones::default();
+        a.record_asset_deleted("font", "LXGWWenKai.ttf", 5000);
+        a.record_asset_deleted("dict", "deadbeef01234567.zip", 7000);
+        assert!(a.synced.is_asset_deleted("font", "LXGWWenKai.ttf", 4000));
+        assert!(!a.synced.is_asset_deleted("font", "LXGWWenKai.ttf", 6000));
+        assert!(!a.synced.is_asset_deleted("font", "../evil.ttf", 0));
+
+        let mut b = LocalSyncTombstones::default();
+        assert!(b.merge_remote(&a.synced));
+        assert!(
+            b.synced
+                .is_asset_deleted("dict", "deadbeef01234567.zip", 1000)
+        );
+    }
+
+    #[test]
+    fn reading_plan_excluded_by_lang_and_book_style_ratings_merge() {
+        let b1 = "11".repeat(32);
+        let b2 = "22".repeat(32);
+        let mut local = ReadingPlanSync::default();
+        local
+            .excluded_by_lang
+            .entry("ja".into())
+            .or_default()
+            .insert(
+                b1.clone(),
+                BookBoolMark {
+                    value: true,
+                    at: 100,
+                },
+            );
+        let mut incoming = ReadingPlanSync::default();
+        incoming
+            .excluded_by_lang
+            .entry("ja".into())
+            .or_default()
+            .insert(
+                b1.clone(),
+                BookBoolMark {
+                    value: false,
+                    at: 200,
+                },
+            );
+        incoming
+            .excluded_by_lang
+            .entry("ko".into())
+            .or_default()
+            .insert(
+                b2.clone(),
+                BookBoolMark {
+                    value: true,
+                    at: 150,
+                },
+            );
+        assert!(local.merge(&incoming));
+        assert!(!local.excluded_by_lang["ja"][&b1].value);
+        assert!(local.excluded_by_lang["ko"][&b2].value);
+
+        let mut ratings = BookStyleRatingsSync::default();
+        let mut inc_ratings = BookStyleRatingsSync::default();
+        inc_ratings.books.insert(
+            b1.clone(),
+            BookStyleRatingSync {
+                score_hundredths: 640,
+                style_offset_hundredths: -120,
+                updated_at: 500,
+            },
+        );
+        assert!(ratings.merge(&inc_ratings));
+        assert_eq!(ratings.books[&b1].score_hundredths, 640);
+        assert_eq!(ratings.books[&b1].style_offset_hundredths, -120);
     }
 }

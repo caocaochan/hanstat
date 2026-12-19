@@ -205,7 +205,7 @@ internal class LanPeerStore(context: Context) {
     }
 
     private companion object {
-        const val LanPeersConfigVersion = 3
+        const val LanPeersConfigVersion = 4
         const val KeyAlias = "yedu-lan-peer-secret"
     }
 }

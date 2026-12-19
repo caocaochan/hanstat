@@ -41,6 +41,9 @@ pub const ASSETS_FONTS_FOLDER: &str = "/assets/fonts";
 pub const ASSETS_VN_BG_FOLDER: &str = "/assets/vn-backgrounds";
 pub const ASSETS_GOAL_SOUND_FOLDER: &str = "/assets/goal-sound";
 pub const ASSETS_DICTS_FOLDER: &str = "/assets/dicts";
+/// Legacy Android-only dictionary folder prior to 2026-12-19 path unification.
+/// Android migrates existing bundles from this folder into [`ASSETS_DICTS_FOLDER`] via `move_v2`.
+pub const LEGACY_ANDROID_DICTS_FOLDER: &str = "/assets/dictionaries";
 pub const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
 pub const STATE_SIDECAR_THRESHOLD_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_CLOUD_FONT_BYTES: u64 = 32 * 1024 * 1024;

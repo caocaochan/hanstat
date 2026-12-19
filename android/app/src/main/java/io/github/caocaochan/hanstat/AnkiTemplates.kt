@@ -4,10 +4,13 @@ import io.github.caocaochan.hanstat.readerbridge.AnkiFreqDictInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiFreqValueInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiGlossInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiTemplateInput
+import io.github.caocaochan.hanstat.readerbridge.AnkiUtf16Range
 import io.github.caocaochan.hanstat.readerbridge.ankiDefaultFieldTemplate
 import io.github.caocaochan.hanstat.readerbridge.ankiExpandTemplate
+import io.github.caocaochan.hanstat.readerbridge.ankiExtractMultiSpanClozeUtf16
 import io.github.caocaochan.hanstat.readerbridge.ankiExtractSentenceClozeUtf16
 import io.github.caocaochan.hanstat.readerbridge.ankiFreqMarkerName as nativeAnkiFreqMarkerName
+import io.github.caocaochan.hanstat.readerbridge.ankiResolveScripts
 import io.github.caocaochan.hanstat.readerbridge.ankiStandardMarkers
 import io.github.caocaochan.hanstat.readerbridge.foldChineseS2t as nativeFoldChineseS2t
 
@@ -35,6 +38,7 @@ internal data class AnkiSentenceCloze(
     val prefix: String = "",
     val body: String = "",
     val suffix: String = "",
+    val multiSpanHtml: String = "",
 ) {
     val full: String get() = prefix + body + suffix
 }
@@ -108,6 +112,9 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
             )
         }
     val reading = group?.readings?.firstOrNull { it != word }.orEmpty()
+    val resolvedScripts = if (ctx.language.isChinese) {
+        ankiResolveScripts(word, group?.forms.orEmpty(), langCode)
+    } else null
     val input = AnkiTemplateInput(
         headword = word,
         bookWord = ctx.word,
@@ -126,6 +133,9 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         clozePrefix = ctx.cloze.prefix,
         clozeBody = ctx.cloze.body,
         clozeSuffix = ctx.cloze.suffix,
+        multiSpanHtml = ctx.cloze.multiSpanHtml,
+        scriptsSimp = resolvedScripts?.simplified.orEmpty(),
+        scriptsTrad = resolvedScripts?.traditional.orEmpty(),
         bookTitle = ctx.bookTitle,
         wordAudioTag = ctx.wordAudioTag,
         sentenceAudioTag = ctx.sentenceAudioTag,
@@ -200,18 +210,33 @@ internal fun extractSentenceCloze(
     matchLength: Int,
     fallbackWord: String,
     language: BookLanguage = BookLanguage.Simplified,
+    extraRanges: List<IntRange> = emptyList(),
 ): AnkiSentenceCloze {
     if (text.isEmpty()) return AnkiSentenceCloze(body = fallbackWord)
-    val split = ankiExtractSentenceClozeUtf16(
-        text = text,
-        utf16Offset = offset.coerceAtLeast(0).toUInt(),
-        matchChars = matchLength.coerceAtLeast(0).toUInt(),
-        fallbackWord = fallbackWord,
-        lang = language.dictCode,
-    )
+    val split = if (extraRanges.size >= 2) {
+        ankiExtractMultiSpanClozeUtf16(
+            text = text,
+            utf16Offset = offset.coerceAtLeast(0).toUInt(),
+            matchChars = matchLength.coerceAtLeast(0).toUInt(),
+            fallbackWord = fallbackWord,
+            lang = language.dictCode,
+            extraUtf16Ranges = extraRanges.map {
+                AnkiUtf16Range(it.first.coerceAtLeast(0).toUInt(), (it.last + 1).coerceAtLeast(0).toUInt())
+            },
+        )
+    } else {
+        ankiExtractSentenceClozeUtf16(
+            text = text,
+            utf16Offset = offset.coerceAtLeast(0).toUInt(),
+            matchChars = matchLength.coerceAtLeast(0).toUInt(),
+            fallbackWord = fallbackWord,
+            lang = language.dictCode,
+        )
+    }
     return AnkiSentenceCloze(
         prefix = split.prefix,
         body = split.body.ifEmpty { fallbackWord },
         suffix = split.suffix,
+        multiSpanHtml = split.multiSpanHtml,
     )
 }

@@ -129,6 +129,22 @@ fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     page
 }
 
+fn format_relative_read_age(ts_secs: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let diff_hours = now.saturating_sub(ts_secs) / 3600;
+    if diff_hours < 24 {
+        "today".to_owned()
+    } else if diff_hours < 48 {
+        "yesterday".to_owned()
+    } else if diff_hours < 24 * 30 {
+        format!("{}d ago", diff_hours / 24)
+    } else {
+        format!("{}mo ago", diff_hours / (24 * 30))
+    }
+}
+
 fn render_hero_card(
     app: &YeduApp,
     book: &BookRow,
@@ -162,6 +178,19 @@ fn render_hero_card(
     } else {
         "Start reading"
     };
+
+    let book_chapter_label = app
+        .store
+        .open_book
+        .as_ref()
+        .filter(|ob| ob.id == book.id)
+        .and_then(|ob| ob.chapters.get(ob.current_chapter))
+        .map(|c| c.label.clone())
+        .filter(|s| !s.trim().is_empty());
+    let last_read_age = book
+        .last_read
+        .filter(|&t| t > 0)
+        .map(format_relative_read_age);
 
     let book_id_read = book.id.clone();
     let book_id_cover = book.id.clone();
@@ -263,6 +292,15 @@ fn render_hero_card(
                                 .text_color(th.text)
                                 .child(book.title.clone()),
                         )
+                        .when_some(book_chapter_label, |col, ch_lbl| {
+                            col.child(
+                                div()
+                                    .text_size(gpui::rems(13.0 / 16.0))
+                                    .text_color(th.subtext1)
+                                    .truncate()
+                                    .child(ch_lbl),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -282,6 +320,9 @@ fn render_hero_card(
                                 .child(time_left)
                                 .when_some(book.known_pct, |d, k| {
                                     d.child("·").child(format!("{k:.1}% known"))
+                                })
+                                .when_some(last_read_age, |d, age| {
+                                    d.child("·").child(format!("last read {age}"))
                                 }),
                         )
                         .child(
@@ -756,10 +797,15 @@ fn render_recent_shelf(
         } else {
             format!("{:.0}%", book.progress * 100.0)
         };
-        let sub = if let Some(k) = book.known_pct {
-            format!("{pct_label} · {k:.0}% known")
-        } else {
-            pct_label
+        let age_str = book
+            .last_read
+            .filter(|&t| t > 0)
+            .map(format_relative_read_age);
+        let sub = match (book.known_pct, &age_str) {
+            (Some(k), Some(age)) => format!("{pct_label} · {k:.0}% · {age}"),
+            (Some(k), None) => format!("{pct_label} · {k:.0}% known"),
+            (None, Some(age)) => format!("{pct_label} · {age}"),
+            (None, None) => pct_label,
         };
         let id_click = book.id.clone();
 
@@ -1090,6 +1136,23 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_vocab(VocabPage::Overview, cx);
+                            })),
+                        )
+                        .child(
+                            kpi(
+                                "tot-days",
+                                "Days",
+                                fmt_int(summary.days_read as u64),
+                                th.peach_ink,
+                                vec![format!(
+                                    "{} active reading days in {}",
+                                    summary.days_read,
+                                    app.library_lang.name()
+                                )],
+                                "Click to open Reading Activity stats",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_library_stats(cx);
                             })),
                         ),
                 ),

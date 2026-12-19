@@ -99,6 +99,7 @@ private fun isSpanish(design: Int) = io.github.caocaochan.hanstat.readerbridge.m
 private fun isGerman(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsGerman(design.toUByte())
 private fun isFrench(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFrench(design.toUByte())
 private fun isFemale(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFemale(design.toUByte())
+private fun isMusical(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsMusical(design.toUByte())
 
 internal data class MascotLangTab(
     val tag: String,
@@ -161,7 +162,8 @@ internal data class MascotPrefs(
     val nightStart: Int,
     val nightEnd: Int,
     val scaleStep: Int = MASCOT_SCALE_DEFAULT,
-    val inReader: Boolean = true,
+    val inReader: Boolean = false,
+    val goalCheer: Boolean = true,
     val offsetXDp: Float = 0f,
     val offsetYDp: Float = 0f,
 ) {
@@ -177,7 +179,8 @@ internal data class MascotPrefs(
                 nightStart = p.getInt("mascot_night", 18 * 60).coerceIn(0, DAY_MINUTES - 1),
                 nightEnd = p.getInt("mascot_night_end", 6 * 60).coerceIn(0, DAY_MINUTES - 1),
                 scaleStep = p.getInt("mascot_scale", MASCOT_SCALE_DEFAULT).coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX),
-                inReader = p.getBoolean("mascot_in_reader", true),
+                inReader = p.getBoolean("mascot_in_reader", false),
+                goalCheer = p.getBoolean("mascot_goal_cheer", true),
                 offsetXDp = p.getFloat("mascot_offset_x", 0f).coerceIn(-360f, 40f),
                 offsetYDp = p.getFloat("mascot_offset_y", 0f).coerceIn(-560f, 40f),
             )
@@ -214,7 +217,9 @@ internal fun computeFireflySample(index: Int, tSeconds: Double): FireflySample {
     return FireflySample(nx, ny, pulse, radius)
 }
 
-private fun DrawScope.drawNightFireflies(tSeconds: Double) {
+internal enum class FireflyMode { Idle, Past, Scatter }
+
+private fun DrawScope.drawNightFireflies(tSeconds: Double, mode: FireflyMode = FireflyMode.Idle) {
     val palette = arrayOf(
         Color(0xFFF9E2AF),
         Color(0xFFFFF3B0),
@@ -224,12 +229,171 @@ private fun DrawScope.drawNightFireflies(tSeconds: Double) {
     val baseR = (size.minDimension * 0.020f).coerceIn(1.6.dp.toPx(), 4.2.dp.toPx())
     for (i in 0 until 11) {
         val f = computeFireflySample(i, tSeconds)
+        val (nx, ny) = when (mode) {
+            FireflyMode.Idle -> f.normX to f.normY
+            FireflyMode.Past -> {
+                val streamX = (((tSeconds * (0.22 + (i % 4) * 0.05) + i * 0.19) % 1.12) - 0.06).toFloat()
+                val waveY = (f.normY + 0.06f * sin(tSeconds * 1.4 + i).toFloat()).coerceIn(0.06f, 0.90f)
+                streamX.coerceIn(0.02f, 0.98f) to waveY
+            }
+            FireflyMode.Scatter -> {
+                val dx = f.normX - 0.5f
+                val dy = f.normY - 0.5f
+                val burst = (0.26f + 0.14f * sin(tSeconds * 3.2 + i).toFloat())
+                (f.normX + dx * burst).coerceIn(0.02f, 0.98f) to (f.normY + dy * burst).coerceIn(0.04f, 0.94f)
+            }
+        }
         val glowColor = palette[i % palette.size]
-        val c = Offset(f.normX * size.width, f.normY * size.height)
+        val c = Offset(nx * size.width, ny * size.height)
         val r = baseR * f.radiusFactor
         drawCircle(glowColor.copy(alpha = f.alpha * 0.26f), radius = r * 2.7f, center = c)
         drawCircle(glowColor.copy(alpha = f.alpha * 0.54f), radius = r * 1.4f, center = c)
         drawCircle(coreColor.copy(alpha = f.alpha), radius = r * 0.65f, center = c)
+    }
+}
+
+/** Crisp pixel-art weapon glints for non-musical designs during idle flourish (`ROW_FLUTE`). */
+private fun DrawScope.drawWeaponGlints(tSeconds: Double, night: Boolean) {
+    val tint = if (night) Color(0xFFE0F2FE) else Color(0xFFFFFBEB)
+    val pxUnit = (size.width / W).coerceAtLeast(1.5f)
+    for (i in 0 until 3) {
+        val cycle = ((tSeconds * 1.15 + i * 0.37) % 1.0).toFloat()
+        val pulse = sin(cycle * PI).toFloat().coerceIn(0f, 1f)
+        if (pulse < 0.12f) continue
+        val cx = size.width * (0.22f + i * 0.26f + 0.04f * sin(tSeconds * 2.0 + i).toFloat())
+        val cy = size.height * (0.34f + (i % 2) * 0.18f - cycle * 0.08f)
+        val arm = pxUnit * (1.2f + 2.4f * pulse)
+        val col = tint.copy(alpha = pulse * 0.92f)
+        drawLine(col, Offset(cx - arm, cy), Offset(cx + arm, cy), strokeWidth = pxUnit)
+        drawLine(col, Offset(cx, cy - arm), Offset(cx, cy + arm), strokeWidth = pxUnit)
+        drawRect(col, topLeft = Offset(cx - pxUnit * 0.5f, cy - pxUnit * 0.5f), size = androidx.compose.ui.geometry.Size(pxUnit, pxUnit))
+    }
+}
+
+/** Celebration sparkles drifting upward during daily-goal cheer. */
+private fun DrawScope.drawCheerSparks(tSeconds: Double) {
+    val colors = arrayOf(Color(0xFFF9E2AF), Color(0xFF94E2D5), Color(0xFFF5C2E7), Color(0xFFFAB387))
+    val pxUnit = (size.width / W).coerceAtLeast(1.5f)
+    for (i in 0 until 8) {
+        val cycle = ((tSeconds * 0.85 + i * 0.13) % 1.0).toFloat()
+        val fade = sin(cycle * PI).toFloat().coerceIn(0f, 1f)
+        val x = size.width * (0.10f + (i * 0.115f) + 0.05f * sin(tSeconds * 3.5 + i).toFloat())
+        val y = size.height * (0.68f - cycle * 0.58f)
+        val r = pxUnit * (0.9f + (i % 3) * 0.45f)
+        val col = colors[i % colors.size].copy(alpha = fade * 0.92f)
+        drawLine(col, Offset(x - r * 1.4f, y), Offset(x + r * 1.4f, y), strokeWidth = pxUnit * 0.85f)
+        drawLine(col, Offset(x, y - r * 1.4f), Offset(x, y + r * 1.4f), strokeWidth = pxUnit * 0.85f)
+    }
+}
+
+private val mascotRmsCache = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
+
+/** Decodes a mascot raw audio resource into 50 Hz (20 ms) RMS buckets for real PCM lip-sync. */
+private fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
+    mascotRmsCache[resId]?.let { return it }
+    val buckets = runCatching {
+        val extractor = android.media.MediaExtractor()
+        val afd = context.resources.openRawResourceFd(resId)
+        try {
+            extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+        } finally {
+            afd.close()
+        }
+        var trackIdx = -1
+        var format: android.media.MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            val mime = f.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) {
+                trackIdx = i
+                format = f
+                break
+            }
+        }
+        if (trackIdx < 0 || format == null) {
+            extractor.release()
+            return@runCatching null
+        }
+        extractor.selectTrack(trackIdx)
+        val mime = format.getString(android.media.MediaFormat.KEY_MIME)!!
+        val sampleRate = if (format.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) {
+            format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+        } else 24000
+        val channels = if (format.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) {
+            format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+        } else 1
+        val samplesPerBucket = (sampleRate / 50).coerceAtLeast(160) * channels
+        val codec = android.media.MediaCodec.createDecoderByType(mime)
+        val rmsList = ArrayList<Float>(128)
+        var sumSq = 0.0
+        var count = 0
+        try {
+            codec.configure(format, null, null, 0)
+            codec.start()
+            val info = android.media.MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var loops = 0
+            while (!outputDone && loops < 4000) {
+                loops++
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(5_000L)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)
+                        val read = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                        if (read < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
+                if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        val shortBuf = outBuf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        while (shortBuf.hasRemaining()) {
+                            val s = shortBuf.get() / 32768.0
+                            sumSq += s * s
+                            count++
+                            if (count >= samplesPerBucket) {
+                                rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
+                                sumSq = 0.0
+                                count = 0
+                            }
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        outputDone = true
+                    }
+                }
+            }
+            if (count > 0) rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
+        } finally {
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            runCatching { extractor.release() }
+        }
+        if (rmsList.isEmpty()) null else FloatArray(rmsList.size) { rmsList[it] }
+    }.getOrNull()
+    if (buckets != null) mascotRmsCache[resId] = buckets
+    return buckets
+}
+
+private fun rmsLipSyncMouth(buckets: FloatArray?, tSeconds: Double): Int {
+    if (buckets == null || buckets.isEmpty()) return computeLipSyncMouth(tSeconds)
+    val idx = (tSeconds * 50.0).toInt().coerceIn(0, buckets.lastIndex)
+    val rms = buckets[idx]
+    return when {
+        rms > 0.11f -> 2
+        rms > 0.032f -> 1
+        else -> 0
     }
 }
 
@@ -416,15 +580,24 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     var quietSince by remember { mutableLongStateOf(System.nanoTime()) }
     // A new design or the night coming: he hops (desktop `turned`).
     var turned by remember { mutableLongStateOf(0L) }
-    var speech by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    var speech by remember { mutableStateOf<Triple<Int, Long, Int>?>(null) }
+    var speechRms by remember { mutableStateOf<FloatArray?>(null) }
+    var lingerBubble by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     DisposableEffect(Unit) { onDispose { player?.release() } }
+    LaunchedEffect(speech?.third) {
+        val resId = speech?.third ?: run { speechRms = null; return@LaunchedEffect }
+        speechRms = mascotRmsCache[resId] ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            decodeMascotRmsBuckets(context, resId)
+        }
+    }
     // Sleep until the next real visual transition instead of burning 10fps when standing still.
     LaunchedEffect(Unit) {
         var lastPrefsCheck = System.nanoTime()
         while (true) {
             val cur = System.nanoTime()
             now = cur
+            lingerBubble?.let { (_, until) -> if (cur >= until) lingerBubble = null }
             if (speech == null && (cur - lastPrefsCheck) >= 30_000_000_000L) {
                 lastPrefsCheck = cur
                 val loaded = MascotPrefs.load(context)
@@ -440,7 +613,8 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
             val quiet = (cur - quietSince) / 1e9
             val hopActive = speech == null && turned != 0L && (cur - turned) < 800_000_000L
             val sleepMs = when {
-                speech != null || hopActive -> 100L
+                speech != null -> 40L // 25 fps for crisp 50 Hz PCM lip-sync
+                hopActive || lingerBubble != null -> 100L
                 quiet > FLUTE_AFTER -> 100L
                 night -> 160L // gentle firefly pulse (~6 fps) when in night mode
                 else -> minOf(nextIdleChangeMs(quiet), ((FLUTE_AFTER - quiet) * 1000.0).toLong().coerceAtLeast(100L))
@@ -453,7 +627,8 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         val line = bags.next(design, night)
         val id = lineResource(context, design, line)
         if (id == 0) return
-        speech = line to System.nanoTime()
+        lingerBubble = null
+        speech = Triple(line, System.nanoTime(), id)
         player?.release()
         player = runCatching {
             android.media.MediaPlayer().apply {
@@ -464,7 +639,13 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                         .build(),
                 )
                 resources.openRawResourceFd(id).use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
-                setOnCompletionListener { speech = null; quietSince = System.nanoTime(); it.release(); player = null }
+                setOnCompletionListener {
+                    speech = null
+                    lingerBubble = line to (System.nanoTime() + 1_400_000_000L)
+                    quietSince = System.nanoTime()
+                    it.release()
+                    player = null
+                }
                 prepare()
                 start()
             }
@@ -477,7 +658,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         talking != null -> {
             val audioSec = runCatching { player?.takeIf { it.isPlaying }?.currentPosition?.div(1000.0) }.getOrNull()
             val t = audioSec ?: ((now - talking.second) / 1e9)
-            val mouth = computeLipSyncMouth(t)
+            val mouth = rmsLipSyncMouth(speechRms, t)
             val hop = if (t < 0.8) (sin(t / 0.8 * PI) * 3).roundToInt() else 0
             Triple(ROW_TALK + mouth, (t * FAST_FPS * 0.8).toInt() % FRAMES, hop)
         }
@@ -496,6 +677,13 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     LaunchedEffect(prefs.offsetXDp, prefs.offsetYDp) {
         dragOffsetX = prefs.offsetXDp
         dragOffsetY = prefs.offsetYDp
+    }
+    val bubbleLineIdx = talking?.first ?: lingerBubble?.takeIf { now < it.second }?.first
+    val bubbleBelow = dragOffsetY < -360f
+    val fireflyMode = when {
+        talking != null -> FireflyMode.Scatter
+        row == ROW_FLUTE -> FireflyMode.Past
+        else -> FireflyMode.Idle
     }
     Column(
         modifier
@@ -518,8 +706,8 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (talking != null) {
-            MascotSpeechBubble(lineText(design, talking.first))
+        if (bubbleLineIdx != null && !bubbleBelow) {
+            MascotSpeechBubble(lineText(design, bubbleLineIdx), tailOnTop = false)
         }
         val mascotW = mascotWidthDp(prefs.scaleStep)
         val mascotH = mascotHeightDp(prefs.scaleStep)
@@ -532,6 +720,9 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 ),
         ) {
             val scale = size.width / W
+            if (night) {
+                drawNightFireflies(now / 1e9, fireflyMode)
+            }
             drawImage(
                 sheet,
                 srcOffset = IntOffset(frame * W, row * H),
@@ -542,11 +733,12 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
             )
             hat?.draw(this, frame, up, scale)
             if (row == ROW_FLUTE) {
-                drawFluteNotes(now / 1e9, night)
+                if (isMusical(design)) drawFluteNotes(now / 1e9, night)
+                else drawWeaponGlints(now / 1e9, night)
             }
-            if (night) {
-                drawNightFireflies(now / 1e9)
-            }
+        }
+        if (bubbleLineIdx != null && bubbleBelow) {
+            MascotSpeechBubble(lineText(design, bubbleLineIdx), tailOnTop = true)
         }
     }
 }
@@ -611,6 +803,7 @@ internal fun MascotGoalCheerOverlay(
             val mascotH = mascotHeightDp(prefs.scaleStep.coerceAtMost(3))
             Canvas(Modifier.size(mascotW, mascotH).semantics { contentDescription = "Mascot goal cheer" }) {
                 val scale = size.width / W
+                if (night) drawNightFireflies(t, FireflyMode.Scatter)
                 drawImage(
                     bmp,
                     srcOffset = IntOffset(frame * W, (ROW_CHEER + mouth) * H),
@@ -620,7 +813,7 @@ internal fun MascotGoalCheerOverlay(
                     filterQuality = FilterQuality.None,
                 )
                 hat?.draw(this, frame, hop, scale)
-                if (night) drawNightFireflies(t)
+                drawCheerSparks(t)
             }
         }
     }
@@ -628,7 +821,7 @@ internal fun MascotGoalCheerOverlay(
 
 /** Vector comic speech bubble with a curved pointer tail seamlessly merged into the rounded outline (desktop 2026.12.10.00 parity). */
 @Composable
-internal fun MascotSpeechBubble(text: String, modifier: Modifier = Modifier) {
+internal fun MascotSpeechBubble(text: String, modifier: Modifier = Modifier, tailOnTop: Boolean = false) {
     val p = LocalYedu.current
     val fill = p.surface
     val stroke = p.border
@@ -639,30 +832,53 @@ internal fun MascotSpeechBubble(text: String, modifier: Modifier = Modifier) {
             .drawBehind {
                 val r = 12.dp.toPx()
                 val th = tailHeight.toPx()
-                val bodyH = (size.height - th).coerceAtLeast(r * 2f)
                 val w = size.width
                 val tailRight = (w - r - 8.dp.toPx()).coerceAtLeast(r + 12.dp.toPx())
                 val tailLeft = (tailRight - 13.dp.toPx()).coerceAtLeast(r)
                 val tailTipX = (tailRight - 2.dp.toPx()).coerceAtMost(w - 4.dp.toPx())
                 val path = Path().apply {
-                    moveTo(r, 0f)
-                    lineTo(w - r, 0f)
-                    arcTo(Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
-                    lineTo(w, bodyH - r)
-                    arcTo(Rect(w - 2 * r, bodyH - 2 * r, w, bodyH), 0f, 90f, false)
-                    lineTo(tailRight, bodyH)
-                    quadraticTo(tailRight - 1.dp.toPx(), bodyH + th * 0.65f, tailTipX, bodyH + th)
-                    quadraticTo(tailLeft + 4.dp.toPx(), bodyH + th * 0.72f, tailLeft, bodyH)
-                    lineTo(r, bodyH)
-                    arcTo(Rect(0f, bodyH - 2 * r, 2 * r, bodyH), 90f, 90f, false)
-                    lineTo(0f, r)
-                    arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
-                    close()
+                    if (!tailOnTop) {
+                        val bodyH = (size.height - th).coerceAtLeast(r * 2f)
+                        moveTo(r, 0f)
+                        lineTo(w - r, 0f)
+                        arcTo(Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
+                        lineTo(w, bodyH - r)
+                        arcTo(Rect(w - 2 * r, bodyH - 2 * r, w, bodyH), 0f, 90f, false)
+                        lineTo(tailRight, bodyH)
+                        quadraticTo(tailRight - 1.dp.toPx(), bodyH + th * 0.65f, tailTipX, bodyH + th)
+                        quadraticTo(tailLeft + 4.dp.toPx(), bodyH + th * 0.72f, tailLeft, bodyH)
+                        lineTo(r, bodyH)
+                        arcTo(Rect(0f, bodyH - 2 * r, 2 * r, bodyH), 90f, 90f, false)
+                        lineTo(0f, r)
+                        arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
+                        close()
+                    } else {
+                        val topY = th
+                        val botY = size.height.coerceAtLeast(topY + r * 2f)
+                        moveTo(r, topY)
+                        lineTo(tailLeft, topY)
+                        quadraticTo(tailLeft + 4.dp.toPx(), topY - th * 0.72f, tailTipX, 0f)
+                        quadraticTo(tailRight - 1.dp.toPx(), topY - th * 0.65f, tailRight, topY)
+                        lineTo(w - r, topY)
+                        arcTo(Rect(w - 2 * r, topY, w, topY + 2 * r), -90f, 90f, false)
+                        lineTo(w, botY - r)
+                        arcTo(Rect(w - 2 * r, botY - 2 * r, w, botY), 0f, 90f, false)
+                        lineTo(r, botY)
+                        arcTo(Rect(0f, botY - 2 * r, 2 * r, botY), 90f, 90f, false)
+                        lineTo(0f, topY + r)
+                        arcTo(Rect(0f, topY, 2 * r, topY + 2 * r), 180f, 90f, false)
+                        close()
+                    }
                 }
                 drawPath(path, color = fill)
                 drawPath(path, color = stroke, style = Stroke(width = 1.2.dp.toPx()))
             }
-            .padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp + tailHeight),
+            .padding(
+                start = 12.dp,
+                end = 12.dp,
+                top = if (tailOnTop) 7.dp + tailHeight else 7.dp,
+                bottom = if (tailOnTop) 7.dp else 7.dp + tailHeight,
+            ),
     ) {
         Text(text, style = MaterialTheme.typography.bodyMedium, color = p.text)
     }

@@ -518,6 +518,71 @@ impl DictionaryEngine {
         convert(&l, &found)
     }
 
+    /// Context-aware lookup at UTF-16 `utf16_offset` inside full `paragraph`:
+    /// - European languages: POS-hinted separable verbs, compounds, MWEs.
+    /// - Japanese: full-paragraph Sudachi `hint_at(paragraph, byte_off)` so readings
+    ///   and boundaries benefit from preceding context (matching desktop).
+    /// - Korean: contextual Kiwi lemma from `matcher.korean_word_around`, falling
+    ///   back to prefix lookup on the slice.
+    pub fn lookup_in_paragraph_context(
+        &self,
+        paragraph: String,
+        utf16_offset: u32,
+        lang_code: String,
+        matcher: Option<Arc<crate::vocab::VocabMatcher>>,
+    ) -> Vec<DictLookupGroup> {
+        let Some(lang) = Lang::from_code(&lang_code) else {
+            return Vec::new();
+        };
+        if lang.is_latin() {
+            return self.lookup_latin_in_context(paragraph, utf16_offset, lang_code);
+        }
+        let byte_off = utf16_to_byte(&paragraph, utf16_offset as usize);
+        let slice = paragraph.get(byte_off..).unwrap_or("");
+        let clean = clean_query(slice);
+        if clean.is_empty() {
+            return Vec::new();
+        }
+        if lang == Lang::Ja {
+            let mut l = self.loaded.lock().unwrap();
+            let found = if let Some(hint) = crate::japanese::hint_at(&paragraph, byte_off) {
+                l.engine
+                    .lookup_ja_hinted(clean, &hint, MAX_LOOKUP_GROUPS, true)
+            } else {
+                l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true)
+            };
+            return convert(&l, &found);
+        }
+        if lang == Lang::Ko {
+            if let Some(bw) = matcher
+                .as_ref()
+                .and_then(|m| m.korean_word_around(paragraph.clone(), utf16_offset))
+            {
+                let mut l = self.loaded.lock().unwrap();
+                let found_base = l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true);
+                let mut results = convert(&l, &found_base);
+                if !bw.word.is_empty() && !results.iter().any(|g| g.term == bw.word) {
+                    let found_lemma = l.engine.lookup_limit(&bw.word, 2, true);
+                    let lemma_groups = convert(&l, &found_lemma);
+                    if !lemma_groups.is_empty() {
+                        let span_len = bw.end.saturating_sub(bw.start).max(1);
+                        let mut boosted: Vec<DictLookupGroup> = lemma_groups
+                            .into_iter()
+                            .map(|mut g| {
+                                g.matched_length = span_len;
+                                g
+                            })
+                            .collect();
+                        boosted.extend(results);
+                        results = boosted;
+                    }
+                }
+                return results;
+            }
+        }
+        self.lookup_in_book(slice.to_owned(), matcher)
+    }
+
     pub fn lookup(&self, text: String) -> Vec<DictLookupGroup> {
         self.lookup_in_text(text, Vec::new())
     }

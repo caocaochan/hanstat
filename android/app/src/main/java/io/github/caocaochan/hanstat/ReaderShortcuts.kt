@@ -21,6 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +40,14 @@ private val NavigationKeys = mapOf(
     KeyEvent.KEYCODE_DPAD_UP to "Up arrow", KeyEvent.KEYCODE_DPAD_DOWN to "Down arrow",
     KeyEvent.KEYCODE_PAGE_UP to "Page Up", KeyEvent.KEYCODE_PAGE_DOWN to "Page Down",
     KeyEvent.KEYCODE_MOVE_HOME to "Home", KeyEvent.KEYCODE_MOVE_END to "End",
+    KeyEvent.KEYCODE_SPACE to "Space", KeyEvent.KEYCODE_ENTER to "Enter",
+    KeyEvent.KEYCODE_ESCAPE to "Escape", KeyEvent.KEYCODE_TAB to "Tab",
+    KeyEvent.KEYCODE_COMMA to ",", KeyEvent.KEYCODE_PERIOD to ".",
+    KeyEvent.KEYCODE_SLASH to "/", KeyEvent.KEYCODE_SEMICOLON to ";",
+    KeyEvent.KEYCODE_APOSTROPHE to "'", KeyEvent.KEYCODE_LEFT_BRACKET to "[",
+    KeyEvent.KEYCODE_RIGHT_BRACKET to "]", KeyEvent.KEYCODE_MINUS to "-",
+    KeyEvent.KEYCODE_EQUALS to "=", KeyEvent.KEYCODE_GRAVE to "`",
+    KeyEvent.KEYCODE_BACKSLASH to "\\",
 )
 private val ShortcutKeys = NavigationKeys.keys + (KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) +
     (KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9)
@@ -53,12 +64,29 @@ internal data class ReaderKey(val code: Int, val modifiers: Int = 0) {
 }
 
 internal enum class ReaderCommand(val label: String, val default: ReaderKey?) {
+    // Workspace navigation (7 commands)
+    GoHome("Go to Home", ReaderKey(KeyEvent.KEYCODE_1, KeyEvent.META_CTRL_ON)),
+    GoLibrary("Go to Library", ReaderKey(KeyEvent.KEYCODE_2, KeyEvent.META_CTRL_ON)),
+    GoReadingPath("Go to Reading Path", ReaderKey(KeyEvent.KEYCODE_3, KeyEvent.META_CTRL_ON)),
+    GoStats("Go to Stats", ReaderKey(KeyEvent.KEYCODE_4, KeyEvent.META_CTRL_ON)),
+    OpenBook("Open book", ReaderKey(KeyEvent.KEYCODE_O, KeyEvent.META_CTRL_ON)),
+    OpenSettings("Open Settings", ReaderKey(KeyEvent.KEYCODE_COMMA, KeyEvent.META_CTRL_ON)),
+    Dismiss("Close panel / Back", ReaderKey(KeyEvent.KEYCODE_ESCAPE)),
+    // Reader navigation & tools (8 commands)
     Previous("Previous page", ReaderKey(KeyEvent.KEYCODE_DPAD_LEFT)),
     Next("Next page", ReaderKey(KeyEvent.KEYCODE_DPAD_RIGHT)),
     Find("Find in book", ReaderKey(KeyEvent.KEYCODE_F, KeyEvent.META_CTRL_ON)),
-    Contents("Open contents", null),
-    Saved("Open saved items", null),
-    Controls("Show or hide reading controls", null),
+    Contents("Open contents", ReaderKey(KeyEvent.KEYCODE_C)),
+    Saved("Open saved items", ReaderKey(KeyEvent.KEYCODE_B, KeyEvent.META_SHIFT_ON)),
+    Bookmark("Toggle bookmark", ReaderKey(KeyEvent.KEYCODE_B)),
+    PauseTracker("Pause / resume tracker", ReaderKey(KeyEvent.KEYCODE_P)),
+    Controls("Show or hide reading controls", ReaderKey(KeyEvent.KEYCODE_F11.takeIf { it in ShortcutKeys } ?: KeyEvent.KEYCODE_F)),
+    // Read Aloud & dictionary (4 commands)
+    TtsPlayPause("Read aloud play / pause", ReaderKey(KeyEvent.KEYCODE_SPACE)),
+    TtsPrevSentence("Previous spoken sentence", ReaderKey(KeyEvent.KEYCODE_LEFT_BRACKET)),
+    TtsNextSentence("Next spoken sentence", ReaderKey(KeyEvent.KEYCODE_RIGHT_BRACKET)),
+    QuoteExport("Export quote card", ReaderKey(KeyEvent.KEYCODE_Q, KeyEvent.META_CTRL_ON)),
+    MarkWordKnown("Mark looked-up word known", ReaderKey(KeyEvent.KEYCODE_K)),
 }
 
 internal typealias ReaderKeymap = Map<ReaderCommand, ReaderKey?>
@@ -119,10 +147,26 @@ private fun ShortcutEditor(command: ReaderCommand, bindings: ReaderKeymap, onClo
     val key = if (code == KeyEvent.KEYCODE_UNKNOWN) null else ReaderKey(code, modifiers)
     val conflict = key?.let { bindings.entries.firstOrNull { (action, assigned) -> action != command && assigned == key } }
     AlertDialog(
+        modifier = Modifier.onPreviewKeyEvent { keyEv ->
+            if (keyEv.type == KeyEventType.KeyDown) {
+                val native = keyEv.nativeKeyEvent
+                if (native.keyCode in ShortcutKeys) {
+                    code = native.keyCode
+                    modifiers = KeyEvent.normalizeMetaState(native.metaState) and ShortcutModifierMask
+                    pickerOpen = false
+                    return@onPreviewKeyEvent true
+                }
+            }
+            false
+        },
         title = { Text(command.label) },
         onDismissRequest = onClose,
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Press any hardware key combination now, or choose below:",
+                    color = p.muted,
+                )
                 Box {
                     TextButton(onClick = { pickerOpen = true }) {
                         Text(key?.let { keyLabel(it.code) } ?: "Choose a key")

@@ -188,7 +188,7 @@ impl Default for Settings {
             collection: None,
             decks: Vec::new(),
             note_types: Vec::new(),
-            include_suspended: true,
+            include_suspended: false,
             match_across_scripts: true,
             mature_by_stability: false,
             mature_stability_days: MATURE_IVL as u32,
@@ -892,45 +892,58 @@ impl Collection {
     /// match the book's segmentation so that word boundaries agree.
     pub fn knowledge(&self, s: &Settings, seg: &SegConfig) -> Result<Knowledge, String> {
         let info = &self.info;
-        // Selected decks, including subdecks.
-        let roots: Vec<&str> = s
-            .decks
-            .iter()
-            .filter_map(|r| {
-                info.decks
-                    .iter()
-                    .find(|d| d.id == r.id)
-                    .or_else(|| info.decks.iter().find(|d| d.name == r.name))
-                    .map(|d| d.name.as_str())
-            })
-            .collect();
-        let deck_ids: HashSet<i64> = all_deck_ids(&self.conn)?
-            .into_iter()
-            .filter(|(_, name)| {
-                roots
-                    .iter()
-                    .any(|r| name == r || name.strip_prefix(r).is_some_and(|t| t.starts_with("::")))
-            })
-            .map(|(id, _)| id)
-            .collect();
-        // Note type id → field ordinals.
-        let mut ords: HashMap<i64, Vec<usize>> = HashMap::new();
-        for sel in &s.note_types {
-            let Some(nt) = info
-                .note_types
+        // Selected decks, including subdecks. Empty selection = all decks.
+        let all_decks = all_deck_ids(&self.conn)?;
+        let deck_ids: HashSet<i64> = if s.decks.is_empty() {
+            all_decks.into_iter().map(|(id, _)| id).collect()
+        } else {
+            let roots: Vec<&str> = s
+                .decks
                 .iter()
-                .find(|n| n.id == sel.id)
-                .or_else(|| info.note_types.iter().find(|n| n.name == sel.name))
-            else {
-                continue;
-            };
-            let o: Vec<usize> = sel
-                .fields
-                .iter()
-                .filter_map(|f| nt.fields.iter().position(|x| x == f))
+                .filter_map(|r| {
+                    info.decks
+                        .iter()
+                        .find(|d| d.id == r.id)
+                        .or_else(|| info.decks.iter().find(|d| d.name == r.name))
+                        .map(|d| d.name.as_str())
+                })
                 .collect();
-            if !o.is_empty() {
-                ords.insert(nt.id, o);
+            all_decks
+                .into_iter()
+                .filter(|(_, name)| {
+                    roots.iter().any(|r| {
+                        name == r || name.strip_prefix(r).is_some_and(|t| t.starts_with("::"))
+                    })
+                })
+                .map(|(id, _)| id)
+                .collect()
+        };
+        // Note type id → field ordinals. Empty selection = all note types (first field).
+        let mut ords: HashMap<i64, Vec<usize>> = HashMap::new();
+        if s.note_types.is_empty() {
+            for nt in &info.note_types {
+                if !nt.fields.is_empty() {
+                    ords.insert(nt.id, vec![0]);
+                }
+            }
+        } else {
+            for sel in &s.note_types {
+                let Some(nt) = info
+                    .note_types
+                    .iter()
+                    .find(|n| n.id == sel.id)
+                    .or_else(|| info.note_types.iter().find(|n| n.name == sel.name))
+                else {
+                    continue;
+                };
+                let o: Vec<usize> = sel
+                    .fields
+                    .iter()
+                    .filter_map(|f| nt.fields.iter().position(|x| x == f))
+                    .collect();
+                if !o.is_empty() {
+                    ords.insert(nt.id, o);
+                }
             }
         }
 
@@ -988,10 +1001,12 @@ impl Collection {
 
         // Sentences and long phrases, segmented together afterwards.
         let korean = seg.kind.is_korean();
+        let japanese = seg.kind.lang().is_ja() || seg.lang.is_some_and(|l| l.is_ja());
         let eu_lang = seg.lang.filter(|l| l.is_latin()).or_else(|| {
             (seg.kind == SegmenterKind::European).then_some(hanstat_reading_core::lang::Lang::En)
         });
-        let fold_on = seg.kind.lang().is_zh() && eu_lang.is_none() && s.match_across_scripts;
+        let fold_on =
+            seg.kind.lang().is_zh() && !japanese && eu_lang.is_none() && s.match_across_scripts;
         let mut table = hanstat_reading_core::knowledge::Knowledge::new(fold_on);
         let mut add = |w: &str, st: Status| table.add(w, st);
         let mut to_segment: Vec<(String, Status)> = Vec::new();
@@ -1020,39 +1035,31 @@ impl Collection {
                     let Some(f) = parts.get(o) else { continue };
                     let text = clean_field(f, &mut norm);
                     if let Some(el) = eu_lang {
-                        let word_count = text.split_whitespace().count();
-                        if word_count > 0 && word_count <= 4 {
-                            let key = crate::known::normalize_european_list_entry(el, &text);
-                            if !key.is_empty() {
-                                any = true;
-                                add(&key, ns);
-                                if el == hanstat_reading_core::lang::Lang::En {
-                                    let folded =
-                                        hanstat_reading_core::en::canonical_spelling_key(&key);
-                                    if folded != key {
-                                        add(&folded, ns);
-                                    }
-                                }
-                            }
-                        } else if word_count > 4 {
-                            let forced = Default::default();
-                            let toks = hanstat_analysis::european::analyze_paragraph(
-                                el, &text, &forced, None,
-                            );
-                            if !toks.is_empty() {
-                                any = true;
+                        let (keys, is_sent) =
+                            hanstat_analysis::european::anki_field_keys(el, &text);
+                        if !keys.is_empty() {
+                            any = true;
+                            if is_sent {
                                 summary.sentences += 1;
-                                for tok in toks {
-                                    if !tok.is_proper_name {
-                                        add(&tok.lemma, ns);
-                                    }
-                                }
+                            }
+                            for k in keys {
+                                add(&k, ns);
                             }
                         }
                         continue;
                     }
                     if korean {
                         if text.chars().any(crate::korean::is_syllable) {
+                            any = true;
+                            to_segment.push((text, ns));
+                        }
+                        continue;
+                    }
+                    if japanese {
+                        if text
+                            .chars()
+                            .any(hanstat_analysis::japanese::is_counted_char)
+                        {
                             any = true;
                             to_segment.push((text, ns));
                         }
@@ -1084,6 +1091,29 @@ impl Collection {
                 }
             }
             summary.segmenter = Some(SegmenterKind::Kiwi);
+        } else if japanese && !to_segment.is_empty() {
+            let analyzer = crate::japanese::shared(&seg.user_words)
+                .ok()
+                .or_else(crate::japanese::shared_any);
+            if let Some(an) = analyzer {
+                for (text, status) in &to_segment {
+                    if let Ok(keys) = hanstat_analysis::japanese::field_keys(&an, text) {
+                        for k in keys {
+                            add(&k, *status);
+                        }
+                    }
+                }
+                summary.segmenter = Some(SegmenterKind::Sudachi);
+            } else {
+                for (text, status) in &to_segment {
+                    for run in text
+                        .split(|c: char| !hanstat_analysis::japanese::is_counted_char(c))
+                        .filter(|w| !w.is_empty())
+                    {
+                        add(run, *status);
+                    }
+                }
+            }
         } else if !to_segment.is_empty() {
             let t = &*script::TABLES;
             let (mut tr, mut si) = (0u64, 0u64);

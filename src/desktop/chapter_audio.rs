@@ -95,33 +95,52 @@ pub(super) fn generate(
         let local = cfg.local_settings(open.lang);
         let prefix = local.key_text();
         save_local_speech_profile(dir, &local);
+        let batch_size = cfg.local_parallel.clamp(1, 8);
+        let mut pending: Vec<(String, std::path::PathBuf)> = Vec::new();
         for text in queue {
             if cancelled() {
                 break;
             }
             let path = local_clip_path(dir, &prefix, &text);
-            if !nonempty(&path) {
-                if let Some(old) =
-                    legacy_local_clip_path(dir, &prefix, &text).filter(|p| nonempty(p))
-                {
-                    fs::copy(old, path).map_err(|e| e.to_string())?;
-                } else {
-                    if !downloaded {
-                        return Err("Local Qwen3-TTS models not downloaded".into());
-                    }
-                    let mut clips =
-                        hanstat::tts_core::local::make_chunk(&[text], &[0], None, &local)
-                            .map_err(|e| e.to_string())?;
-                    let pcm = clips
-                        .pop()
-                        .filter(|p| !p.is_empty())
-                        .ok_or("Empty local audio")?;
-                    let encoded = hanstat::tts_core::opus::encode(&pcm)?;
-                    fs::write(path, encoded).map_err(|e| e.to_string())?;
+            if nonempty(&path) {
+                progress.done.fetch_add(1, Ordering::Relaxed);
+            } else if let Some(old) =
+                legacy_local_clip_path(dir, &prefix, &text).filter(|p| nonempty(p))
+            {
+                fs::copy(old, path).map_err(|e| e.to_string())?;
+                progress.done.fetch_add(1, Ordering::Relaxed);
+            } else {
+                if !downloaded {
+                    return Err("Local Qwen3-TTS models not downloaded".into());
                 }
+                pending.push((text, path));
             }
-            progress.done.fetch_add(1, Ordering::Relaxed);
         }
+        for chunk in pending.chunks(batch_size) {
+            if cancelled() {
+                break;
+            }
+            let texts: Vec<String> = chunk.iter().map(|(t, _)| t.clone()).collect();
+            let indices: Vec<usize> = (0..texts.len()).collect();
+            let clips = hanstat::tts_core::local::make_chunk(&texts, &indices, None, &local)
+                .map_err(|e| e.to_string())?;
+            if clips.len() != chunk.len() {
+                return Err("Local TTS batch returned mismatched clip count".into());
+            }
+            for ((_, path), pcm) in chunk.iter().zip(clips) {
+                if pcm.is_empty() {
+                    return Err("Empty local audio".into());
+                }
+                let encoded = hanstat::tts_core::opus::encode(&pcm)?;
+                fs::write(path, encoded).map_err(|e| e.to_string())?;
+                progress.done.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    } else if cfg.source == TtsSource::System {
+        return Err(
+            "System TTS synthesizes offline on the fly. Choose Azure or Local Qwen3-TTS to pre-generate .hbook audio."
+                .into(),
+        );
     } else {
         let key = AZURE_SLOT
             .load()

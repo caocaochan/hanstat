@@ -140,6 +140,9 @@ pub enum BookTab {
     Overview,
     Words,
     Characters,
+    Grammar,
+    FromReading,
+    Notes,
     Sections,
     Suggestions,
 }
@@ -296,8 +299,36 @@ pub enum ActiveModal {
     DeleteBooksConfirm,
     SetupWizard,
     SessionSummary,
+    AnkiCardPreview,
+    BookAudioDashboard,
+    BookAnalysisOptions,
     #[cfg(feature = "lastingtales")]
     LastingTales,
+}
+
+#[derive(Clone, Debug)]
+pub struct AnkiCardPreviewState {
+    pub lang: Lang,
+    pub deck: String,
+    pub model: String,
+    pub headword: String,
+    pub book_word: String,
+    pub data: AnkiCardData,
+    pub chapter_idx: Option<usize>,
+    pub para_idx: Option<usize>,
+    pub fields: Vec<(String, Entity<TextInput>)>,
+    pub tags_input: Entity<TextInput>,
+    pub show_empty: bool,
+    pub duplicate_status: Option<bool>,
+    pub force_add: bool,
+    pub submitting: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DictDeleteConfirm {
+    pub id: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug)]
@@ -646,6 +677,24 @@ pub struct ReaderContextMenu {
 }
 
 #[derive(Clone, Debug)]
+pub struct ReaderNoteEditor {
+    pub book_id: String,
+    pub item_id: String,
+    pub is_bookmark: bool,
+    pub chapter_label: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReaderDeleteConfirm {
+    pub book_id: String,
+    pub item_id: String,
+    pub is_bookmark: bool,
+    pub excerpt: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct ReaderTranslation {
     pub id: u64,
     pub source: String,
@@ -913,12 +962,18 @@ pub struct YeduApp {
     pub library_tab: LibraryTab,
     pub library_stats_sub: LibraryStatsSub,
     pub library_lang: Lang,
+    pub library_all_langs: bool,
     pub library_diff_filter: Option<Difficulty>,
     pub library_sort: LibrarySort,
     pub library_sort_asc: bool,
     pub library_read: ReadFilter,
     pub lib_books_limit: usize,
     pub lib_columns_open: bool,
+    pub lib_filter_menu_open: bool,
+    pub lib_filter_col: Option<HistCol>,
+    pub lib_filter_input: Entity<TextInput>,
+    pub lib_renaming_col: Option<u32>,
+    pub lib_last_deleted_col: Option<hanstat::library_columns::Deleted>,
     pub lib_hovered_col_divider: Option<HistCol>,
     pub lib_col_resize_drag: Option<LibColResizeDrag>,
     pub lib_new_col_input: Entity<TextInput>,
@@ -936,11 +991,21 @@ pub struct YeduApp {
     pub computed_plan: Option<ComputedPlan>,
     pub lib_stats_loading: bool,
     pub lib_stats_gen: u64,
+    pub read_rule_gen: u64,
 
     // Book Analysis state
     pub book_tab: BookTab,
     pub book_word_search: Entity<TextInput>,
     pub book_char_search: Entity<TextInput>,
+    pub book_sug_search: Entity<TextInput>,
+    pub book_sug_selected: HashSet<String>,
+    pub book_sim_cpm: Option<u32>,
+    pub book_opts_book_id: Option<String>,
+    pub book_opts_lang: hanstat::extract::LanguageChoice,
+    pub book_opts_enc: hanstat::extract::EncodingChoice,
+    pub book_opts_seg: Option<hanstat::segment::SegmenterKind>,
+    pub goal_sound_text_input: Entity<TextInput>,
+    pub goal_sound_synth_busy: bool,
     pub book_word_filter: WordFilter,
     pub book_words_limit: usize,
     pub book_chars_limit: usize,
@@ -999,6 +1064,13 @@ pub struct YeduApp {
     pub reader_word_highlights: WordHighlightMode,
     pub reader_furigana: FuriganaMode,
     pub reader_peek_return: Option<ReaderPeekReturn>,
+    /// 16-entry navigation back stack for links, TOC/bookmark/passage/search jumps.
+    pub reader_back_stack: Vec<ReaderPeekReturn>,
+    pub reader_saved_search_input: Entity<TextInput>,
+    pub reader_note_editor: Option<ReaderNoteEditor>,
+    pub reader_note_input: Entity<TextInput>,
+    pub reader_delete_confirm: Option<ReaderDeleteConfirm>,
+    pub reader_font_script_override: Option<hanstat_reading_core::typeset::ScriptLang>,
     pub reader_tts_playing: bool,
     pub tts_pause_for_popup: bool,
     pub tts: TtsController,
@@ -1035,6 +1107,17 @@ pub struct YeduApp {
     pub dict_importing: bool,
     pub dict_updating_ids: HashSet<String>,
     pub dict_update_status: Option<String>,
+    pub dict_expanded_id: Option<String>,
+    pub dict_delete_confirm: Option<DictDeleteConfirm>,
+    pub dict_rank_edit_id: Option<String>,
+    pub dict_rank_input: Entity<TextInput>,
+    pub dict_tone_slot: usize,
+    pub dict_tone_hex_input: Entity<TextInput>,
+    pub anki_card_preview: Option<AnkiCardPreviewState>,
+    pub vocab_all_search_input: Entity<TextInput>,
+    pub vocab_learned_search_input: Entity<TextInput>,
+    pub vocab_looked_search_input: Entity<TextInput>,
+    pub vocab_all_scroll: gpui::UniformListScrollHandle,
     pub active_lookup: Option<ActiveLookup>,
     pub popup_children: Vec<ActiveLookup>,
     pub popup_collapsed_overrides: std::collections::HashMap<String, bool>,
@@ -1149,7 +1232,16 @@ pub struct YeduApp {
     pub goal_draft_chars: u64,
     pub reset_stats_armed: bool,
     pub azure_key_input: Entity<TextInput>,
+    pub azure_region_input: Entity<TextInput>,
     pub azure_live_voices: Vec<(String, String)>,
+    pub system_voices_cache: Vec<hanstat::tts_core::system::SystemVoice>,
+    pub sleep_timer_custom_input: Entity<TextInput>,
+    pub hbook_export_include_book: bool,
+    pub audio_dashboard: Option<crate::tts_engine::BookAudioDashboardInfo>,
+    pub audio_dashboard_loading: bool,
+    pub media_controls: Option<crate::media_controls::DesktopMediaControls>,
+    pub media_controls_attempted: bool,
+    pub goal_sound_resume_at: Option<Instant>,
     pub local_instruct_input: Entity<TextInput>,
     pub vd_name_input: Entity<TextInput>,
     pub vd_desc_input: Entity<TextInput>,
@@ -1264,7 +1356,14 @@ pub struct YeduApp {
     pub quote_author_input: Entity<TextInput>,
     pub quote_date_input: Entity<TextInput>,
     pub quote_vertical: bool,
+    pub quote_direction_follow: bool,
     pub quote_use_sans: bool,
+    pub quote_font_name: Option<String>,
+    pub quote_title_font_name: Option<String>,
+    pub quote_show_chapter: bool,
+    pub quote_show_date: bool,
+    pub quote_show_seal: bool,
+    pub quote_overflow: bool,
     pub quote_theme_id: String,
     pub quote_aspect: QuoteAspect,
     pub quote_preview: Option<(Arc<RenderImage>, f32, f32)>,
@@ -1395,6 +1494,7 @@ impl YeduApp {
                 })
         });
         let lib_new_col_input = cx.new(|cx| TextInput::new("New column (e.g. Genre)…", None, cx));
+        let lib_filter_input = cx.new(|cx| TextInput::new("Value, min..max, or days…", None, cx));
         let lib_cell_input = cx.new(|cx| TextInput::new("Value…", None, cx));
         let mascot_line_input = cx.new(|cx| {
             TextInput::new(
@@ -1534,8 +1634,7 @@ impl YeduApp {
                     let _ = parent_for_rpp.update(cx, |app, cx| {
                         if app.plan_settings.read_percent != clamped {
                             app.plan_settings.read_percent = clamped;
-                            let _ = app.plan_settings.save();
-                            app.trigger_library_recompute(cx);
+                            app.on_read_rule_changed(200, cx);
                         }
                     });
                 }
@@ -1552,8 +1651,7 @@ impl YeduApp {
                     let _ = parent_for_rpm.update(cx, |app, cx| {
                         if app.plan_settings.read_min_count != clamped {
                             app.plan_settings.read_min_count = clamped;
-                            let _ = app.plan_settings.save();
-                            app.trigger_library_recompute(cx);
+                            app.on_read_rule_changed(200, cx);
                         }
                     });
                 }
@@ -1707,6 +1805,56 @@ impl YeduApp {
                 },
             )
         });
+        let parent_for_drank = cx.entity().downgrade();
+        let dict_rank_input = cx.new(|cx| {
+            TextInput::new("1", None, cx).on_change(move |_, _, cx| {
+                let _ = parent_for_drank.update(cx, |_, cx| cx.notify());
+            })
+        });
+        let parent_for_thex = cx.entity().downgrade();
+        let dict_tone_hex_input = cx.new(|cx| {
+            TextInput::new("#E64553", None, cx).on_change(move |v, _, cx| {
+                if let Some(rgb) = crate::theme::parse_hex_rgb(v.trim()) {
+                    let _ = parent_for_thex.update(cx, |app, cx| {
+                        let mut cols = app.dict_engine.config.custom_tone_colors.unwrap_or([
+                            [210, 15, 57],
+                            [64, 160, 43],
+                            [30, 102, 245],
+                            [136, 57, 239],
+                        ]);
+                        let slot = app.dict_tone_slot.min(3);
+                        cols[slot] = rgb;
+                        app.dict_engine.config.custom_tone_colors = Some(cols);
+                        app.dict_engine.save_config();
+                        cx.notify();
+                    });
+                }
+            })
+        });
+        let parent_for_vall = cx.entity().downgrade();
+        let vocab_all_search_input = cx.new(|cx| {
+            TextInput::new("Search all known words…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_vall.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_vlrn = cx.entity().downgrade();
+        let vocab_learned_search_input = cx.new(|cx| {
+            TextInput::new("Filter learned words…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_vlrn.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_vlk = cx.entity().downgrade();
+        let vocab_looked_search_input = cx.new(|cx| {
+            TextInput::new("Filter looked-up words…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_vlk.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
         let parent_for_words = cx.entity().downgrade();
         let book_word_search = cx.new(|cx| {
             TextInput::new("Filter words…", Some(Icon::MagnifyingGlass), cx).on_change(
@@ -1722,6 +1870,22 @@ impl YeduApp {
                     let _ = parent_for_chars.update(cx, |_, cx| cx.notify());
                 },
             )
+        });
+        let parent_for_sug = cx.entity().downgrade();
+        let book_sug_search = cx.new(|cx| {
+            TextInput::new("Filter suggested names…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_sug.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let saved_goal_text = rs::with(|st| st.settings.goal_sound_text.clone());
+        let goal_sound_text_input = cx.new(|cx| {
+            let mut ti = TextInput::new("Custom daily-goal cheer text…", None, cx);
+            if !saved_goal_text.is_empty() {
+                ti.set_value(saved_goal_text);
+            }
+            ti
         });
         let parent_for_anki_decks = cx.entity().downgrade();
         let anki_deck_search = cx.new(|cx| {
@@ -1750,6 +1914,23 @@ impl YeduApp {
                 },
             )
         });
+        let parent_for_saved_search = cx.entity().downgrade();
+        let reader_saved_search_input = cx.new(|cx| {
+            TextInput::new("Filter saved items…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_saved_search.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_note_input = cx.entity().downgrade();
+        let reader_note_input = cx.new(|cx| {
+            TextInput::new("Add a private note…", None, cx).on_change(move |_, _, cx| {
+                let _ = parent_for_note_input.update(cx, |_, cx| cx.notify());
+            })
+        });
+        let azure_region_input =
+            cx.new(|cx| TextInput::new("Azure region (e.g. eastus, westeurope)…", None, cx));
+        let sleep_timer_custom_input = cx.new(|cx| TextInput::new("Minutes (1–180)…", None, cx));
 
         let parent_for_jj = cx.entity().downgrade();
         let jj_input = cx.new(|cx| {
@@ -1845,7 +2026,18 @@ impl YeduApp {
                     Err(e) => app.push_toast(format!("Could not load saved words: {e}"), cx),
                 }
                 let init_instruct = tts_cfg.local_instruct.clone();
+                let init_region = tts_cfg.region.clone();
+                let init_slot_lang = tts_cfg.active_slot.lang();
+                let cached_az =
+                    crate::tts_engine::load_cached_azure_voices(&init_region, init_slot_lang);
                 app.tts.apply_loaded_config(tts_cfg);
+                if !cached_az.is_empty() {
+                    app.azure_live_voices = cached_az;
+                }
+                app.azure_region_input.update(cx, |inp, cx| {
+                    inp.set_value(init_region);
+                    cx.notify();
+                });
                 app.local_instruct_input.update(cx, |inp, cx| {
                     inp.set_value(init_instruct);
                     cx.notify();
@@ -1944,10 +2136,78 @@ impl YeduApp {
                                     changed |= app.reader_tts_open;
                                 }
                             }
+                            // Auto-resume Read Aloud after goal celebration chime/voice finishes.
+                            if let Some(resume_at) = app.goal_sound_resume_at
+                                && Instant::now() >= resume_at
+                            {
+                                app.goal_sound_resume_at = None;
+                                app.tts.set_goal_sound_pause(false);
+                                changed = true;
+                            }
+                            // Process OS media controls (Windows SMTC / macOS Now Playing / Linux MPRIS).
+                            let media_actions = app
+                                .media_controls
+                                .as_ref()
+                                .map(|mc| mc.drain_actions())
+                                .unwrap_or_default();
+                            for action in media_actions {
+                                match action {
+                                    crate::media_controls::MediaAction::Play => {
+                                        if app.tts.is_active() {
+                                            app.tts.set_paused(false);
+                                        } else {
+                                            app.toggle_reader_tts(cx);
+                                        }
+                                    }
+                                    crate::media_controls::MediaAction::Pause => {
+                                        app.tts.set_paused(true);
+                                    }
+                                    crate::media_controls::MediaAction::Toggle => {
+                                        app.toggle_reader_tts(cx);
+                                    }
+                                    crate::media_controls::MediaAction::Next => {
+                                        app.tts.step_sentence(1);
+                                    }
+                                    crate::media_controls::MediaAction::Previous => {
+                                        app.tts.step_sentence(-1);
+                                    }
+                                    crate::media_controls::MediaAction::Stop => {
+                                        app.tts.stop();
+                                        app.reader_tts_playing = false;
+                                    }
+                                }
+                                changed = true;
+                            }
+                            // Automatic chapter advance when Read Aloud reaches end of chapter.
+                            if app.tts.take_chapter_finished()
+                                && let Some(next_ch) = app.next_non_empty_chapter_idx()
+                            {
+                                app.jump_reader_chapter(next_ch, false, cx);
+                                app.start_reader_tts_from_chapter_start(cx);
+                                changed = true;
+                            }
                             let active = app.tts.is_playing();
-                            if active != app.reader_tts_playing || active {
+                            let tts_any = app.tts.is_active();
+                            if active != app.reader_tts_playing || tts_any {
                                 app.reader_tts_playing = active;
                                 changed = true;
+                            }
+                            if let Some(mc) = app.media_controls.as_mut() {
+                                let (book_t, ch_t) = app
+                                    .store
+                                    .open_book
+                                    .as_ref()
+                                    .map(|b| {
+                                        let ch = b
+                                            .chapters
+                                            .get(b.current_chapter)
+                                            .map(|c| c.label.as_str())
+                                            .unwrap_or("");
+                                        (b.title.as_str(), ch)
+                                    })
+                                    .unwrap_or(("", ""));
+                                let src_lbl = app.tts.active_source_label().unwrap_or_default();
+                                mc.sync_state(tts_any, active, book_t, ch_t, &src_lbl);
                             }
                             // VN typewriter reveal tick (fallback cleanup if timer stopped)
                             if app.reader_layout == ReaderLayoutMode::VisualNovel
@@ -2266,12 +2526,18 @@ impl YeduApp {
             library_tab: LibraryTab::Books,
             library_stats_sub: LibraryStatsSub::Collection,
             library_lang,
+            library_all_langs: false,
             library_diff_filter: None,
             library_sort,
             library_sort_asc,
             library_read,
             lib_books_limit: 200,
             lib_columns_open: false,
+            lib_filter_menu_open: false,
+            lib_filter_col: None,
+            lib_filter_input,
+            lib_renaming_col: None,
+            lib_last_deleted_col: None,
             lib_hovered_col_divider: None,
             lib_col_resize_drag: None,
             lib_new_col_input,
@@ -2289,9 +2555,19 @@ impl YeduApp {
             computed_plan: None,
             lib_stats_loading: false,
             lib_stats_gen: 0,
+            read_rule_gen: 0,
             book_tab: BookTab::Overview,
             book_word_search,
             book_char_search,
+            book_sug_search,
+            book_sug_selected: HashSet::new(),
+            book_sim_cpm: None,
+            book_opts_book_id: None,
+            book_opts_lang: hanstat::extract::LanguageChoice::Auto,
+            book_opts_enc: hanstat::extract::EncodingChoice::Auto,
+            book_opts_seg: None,
+            goal_sound_text_input,
+            goal_sound_synth_busy: false,
             book_word_filter: WordFilter::All,
             book_words_limit: 250,
             book_chars_limit: 250,
@@ -2353,6 +2629,12 @@ impl YeduApp {
                     .and_then(|v| v.as_str()),
             ),
             reader_peek_return: None,
+            reader_back_stack: Vec::new(),
+            reader_saved_search_input,
+            reader_note_editor: None,
+            reader_note_input,
+            reader_delete_confirm: None,
+            reader_font_script_override: None,
             reader_tts_playing: false,
             tts_pause_for_popup: true,
             tts: TtsController::new_deferred(),
@@ -2389,6 +2671,17 @@ impl YeduApp {
             dict_importing: false,
             dict_updating_ids: HashSet::new(),
             dict_update_status: None,
+            dict_expanded_id: None,
+            dict_delete_confirm: None,
+            dict_rank_edit_id: None,
+            dict_rank_input,
+            dict_tone_slot: 0,
+            dict_tone_hex_input,
+            anki_card_preview: None,
+            vocab_all_search_input,
+            vocab_learned_search_input,
+            vocab_looked_search_input,
+            vocab_all_scroll: gpui::UniformListScrollHandle::new(),
             active_lookup: None,
             popup_children: Vec::new(),
             popup_collapsed_overrides: std::collections::HashMap::new(),
@@ -2494,7 +2787,16 @@ impl YeduApp {
             goal_draft_chars,
             reset_stats_armed: false,
             azure_key_input,
+            azure_region_input,
             azure_live_voices: Vec::new(),
+            system_voices_cache: Vec::new(),
+            sleep_timer_custom_input,
+            hbook_export_include_book: true,
+            audio_dashboard: None,
+            audio_dashboard_loading: false,
+            media_controls: None,
+            media_controls_attempted: false,
+            goal_sound_resume_at: None,
             local_instruct_input,
             vd_name_input,
             vd_desc_input,
@@ -2612,7 +2914,14 @@ impl YeduApp {
             quote_author_input,
             quote_date_input,
             quote_vertical: false,
+            quote_direction_follow: true,
             quote_use_sans: false,
+            quote_font_name: None,
+            quote_title_font_name: None,
+            quote_show_chapter: true,
+            quote_show_date: true,
+            quote_show_seal: true,
+            quote_overflow: false,
             quote_theme_id: "catppuccin-mocha".to_owned(),
             quote_aspect: QuoteAspect::Square,
             quote_preview: None,
@@ -2637,6 +2946,7 @@ impl YeduApp {
         app.backfill_place_progress_async(cx);
         app.load_anki_info_async(cx);
         app.trigger_library_recompute(cx);
+        app.trigger_read_rule_reconcile(true, 0, false, cx);
         app.startup_updates_and_whats_new(cx);
         app.init_lan_sync_async(cx);
         if is_fresh_install && !app.store.settings.first_run_completed {
@@ -3265,6 +3575,11 @@ impl YeduApp {
         if outcome.need_dict_reload {
             self.dict_engine.reload();
         }
+        if outcome.need_tts_reload {
+            self.tts.config =
+                crate::tts_engine::TtsConfig::load_for_slot(self.tts.config.active_slot);
+        }
+        self.apply_appearance();
         #[cfg(feature = "lastingtales")]
         if outcome.need_lt_reload {
             self.lt.store = hanstat::lastingtales::store::Store::load();
@@ -3280,7 +3595,8 @@ impl YeduApp {
         );
         if outcome.need_recompute {
             self.auto_refresh_done_key = None;
-            self.trigger_library_recompute(cx);
+            let rule_changed = self.reload_synced_plan_settings(cx);
+            self.trigger_read_rule_reconcile(rule_changed, 0, true, cx);
         }
         if let Some(msg) = outcome.toast {
             self.push_toast(msg, cx);
@@ -3507,7 +3823,9 @@ impl YeduApp {
                                 .collect();
                             wc.add(&pairs);
                             app.book_word_counts = Some(std::sync::Arc::new(wc));
+                            let detected_id = full.id.clone();
                             app.full_analysis = Some(full);
+                            app.auto_detect_library_series(Some(&detected_id), cx);
                             app.trigger_library_recompute(cx);
                         }
                         Err(e) => {
@@ -4162,6 +4480,7 @@ impl YeduApp {
                 dates,
                 self.plan_settings.read_percent,
                 self.plan_settings.read_min_count,
+                self.fold_trad_simp,
             )
         });
         if let Err(message) = result {
@@ -4203,7 +4522,105 @@ impl YeduApp {
     }
 
     pub fn unmark_book_read(&mut self, id: &str) {
-        let _ = self.store.save_read_marks(&[id.to_owned()], None, 0, 0);
+        let _ = self.store.save_read_marks(
+            &[id.to_owned()],
+            None,
+            self.plan_settings.read_percent,
+            self.plan_settings.read_min_count,
+            self.fold_trad_simp,
+        );
+    }
+
+    fn reload_synced_plan_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        let (fresh, _) = plan_core::Settings::load();
+        let rule_changed = fresh.read_percent != self.plan_settings.read_percent
+            || fresh.read_min_count != self.plan_settings.read_min_count;
+        if fresh != self.plan_settings {
+            self.plan_settings = fresh;
+            self.sync_numeric_inputs(cx);
+        }
+        rule_changed
+    }
+
+    /// Re-apply `(read_percent, read_min_count)` to already-marked-read books
+    /// (when `reselect_books` is true) and recompute cross-book learned words
+    /// (`known::across_books`) off the UI thread, then merge into live `known.json`.
+    pub fn trigger_read_rule_reconcile(
+        &mut self,
+        reselect_books: bool,
+        debounce_ms: u64,
+        always_recompute: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_rule_gen = self.read_rule_gen.wrapping_add(1);
+        let run_gen = self.read_rule_gen;
+        let snapshots = self.store.read_book_snapshots();
+        let has_active_read = snapshots.iter().any(|b| !b.no_words);
+        let has_any_across = Lang::ALL
+            .into_iter()
+            .any(|l| !self.store.known.across_for(l).is_empty());
+        if !has_active_read && !has_any_across {
+            if always_recompute {
+                self.trigger_library_recompute(cx);
+                if self.route == Route::Book {
+                    self.trigger_book_analysis(cx);
+                }
+            }
+            return;
+        }
+        let percent = self.plan_settings.read_percent;
+        let min_count = self.plan_settings.read_min_count;
+        let fold_zh = self.fold_trad_simp;
+        let hist_path = hanstat::history::History::path();
+        cx.spawn(async move |this, cx| {
+            if debounce_ms > 0 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(debounce_ms))
+                    .await;
+                let still_current = this
+                    .update(cx, |app, _| app.read_rule_gen == run_gen)
+                    .unwrap_or(false);
+                if !still_current {
+                    return;
+                }
+            }
+            let update = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::store::compute_read_rule_update(
+                        &hist_path,
+                        &snapshots,
+                        percent,
+                        min_count,
+                        fold_zh,
+                        reselect_books,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.read_rule_gen != run_gen {
+                    return;
+                }
+                let changed = app.store.apply_read_rule_update(update).unwrap_or(false);
+                if changed || always_recompute {
+                    app.trigger_library_recompute(cx);
+                    if app.route == Route::Book {
+                        app.trigger_book_analysis(cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Persist a change to `plan_settings.read_percent` or `read_min_count`,
+    /// re-apply it to already-marked books and across-books vocabulary, and
+    /// refresh the Library & Reading Path.
+    pub fn on_read_rule_changed(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
+        let _ = self.plan_settings.save();
+        crate::sync_backend::touch_sync_settings(&["reading_plan"]);
+        self.trigger_read_rule_reconcile(true, debounce_ms, true, cx);
     }
 
     pub fn save_left_out(&mut self) {
@@ -4481,20 +4898,134 @@ impl YeduApp {
         self.quote_author_input.update(cx, |i, _| i.value.clear());
         let today = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
         self.quote_date_input.update(cx, |i, _| i.value = today);
-        self.quote_theme_id = self.reader_theme_id.clone();
+        self.quote_theme_id = if let Some(ref qp) = self.reader_prefs.quote_prefs {
+            self.quote_aspect = match qp.ratio.as_str() {
+                "square" => crate::quote_export::QuoteAspect::Square,
+                "horizontal" => crate::quote_export::QuoteAspect::Horizontal,
+                _ => crate::quote_export::QuoteAspect::Vertical,
+            };
+            self.quote_direction_follow = qp.direction == "follow";
+            self.quote_vertical = if self.quote_direction_follow {
+                self.reader_layout == ReaderLayoutMode::Vertical
+            } else {
+                qp.direction == "vertical"
+            };
+            self.quote_font_name = qp.quote_font.clone();
+            self.quote_title_font_name = qp.title_font.clone();
+            self.quote_show_chapter = qp.show_chapter;
+            self.quote_show_date = qp.show_date;
+            self.quote_show_seal = qp.show_seal;
+            if qp.theme == "follow" || qp.theme.is_empty() {
+                self.reader_theme_id.clone()
+            } else {
+                qp.theme.clone()
+            }
+        } else {
+            self.quote_direction_follow = true;
+            self.quote_vertical = self.reader_layout == ReaderLayoutMode::Vertical;
+            self.reader_theme_id.clone()
+        };
+        self.quote_overflow = false;
         self.quote_preview = None;
         self.quote_preview_key.clear();
         self.push_modal(ActiveModal::QuoteCard);
         cx.notify();
     }
 
+    pub fn save_quote_prefs(&mut self) {
+        let ratio = match self.quote_aspect {
+            crate::quote_export::QuoteAspect::Square => "square",
+            crate::quote_export::QuoteAspect::Horizontal => "horizontal",
+            crate::quote_export::QuoteAspect::Vertical => "portrait",
+        }
+        .to_owned();
+        let direction = if self.quote_direction_follow {
+            "follow"
+        } else if self.quote_vertical {
+            "vertical"
+        } else {
+            "horizontal"
+        }
+        .to_owned();
+        self.reader_prefs.quote_prefs = Some(crate::reader_state::SavedQuotePrefs {
+            theme: if self.quote_theme_id == self.reader_theme_id {
+                "follow".to_owned()
+            } else {
+                self.quote_theme_id.clone()
+            },
+            direction,
+            ratio,
+            style: "classic".to_owned(),
+            quote_font: self.quote_font_name.clone(),
+            title_font: self.quote_title_font_name.clone(),
+            show_chapter: self.quote_show_chapter,
+            show_date: self.quote_show_date,
+            show_seal: self.quote_show_seal,
+        });
+        self.save_reader_prefs();
+    }
+
+    fn resolve_quote_font_path(&self, family_name: Option<&str>) -> Option<std::path::PathBuf> {
+        let name = family_name?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        self.reader_fonts
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(name))
+            .and_then(|f| f.paths.first().cloned())
+    }
+
     pub fn quote_options(&self, cx: &Context<Self>) -> QuoteOptions {
+        let vertical = if self.quote_direction_follow {
+            self.reader_layout == ReaderLayoutMode::Vertical
+        } else {
+            self.quote_vertical
+        };
         QuoteOptions {
-            vertical: self.quote_vertical,
+            vertical,
             author: self.quote_author_input.read(cx).value.trim().to_owned(),
             date: self.quote_date_input.read(cx).value.trim().to_owned(),
             use_sans: self.quote_use_sans,
+            quote_font_path: self.resolve_quote_font_path(self.quote_font_name.as_deref()),
+            title_font_path: self.resolve_quote_font_path(self.quote_title_font_name.as_deref()),
+            show_chapter: self.quote_show_chapter,
+            show_date: self.quote_show_date,
+            show_seal: self.quote_show_seal,
         }
+    }
+
+    pub fn copy_quote_card_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let rth = crate::theme::resolve_reader_theme(&self.quote_theme_id, &self.custom_themes);
+        let opts = self.quote_options(cx);
+        let quote_text = self.quote_text.clone();
+        let book_title = self.quote_book_title.clone();
+        let ch_label = self.quote_chapter_label.clone();
+        let aspect = self.quote_aspect;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::quote_export::encode_quote_card_png_bytes(
+                        &quote_text,
+                        &book_title,
+                        &ch_label,
+                        aspect,
+                        &opts,
+                        &rth,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(png_bytes) => {
+                    let img = gpui::Image::from_bytes(gpui::ImageFormat::Png, png_bytes);
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&img));
+                    app.push_toast("Copied quote card image to clipboard", cx);
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn save_quote_card_dialog(&mut self, cx: &mut Context<Self>) {
@@ -6258,6 +6789,31 @@ impl YeduApp {
                 (f32::from(typo.margins_hundredths) / 100.0).clamp(0.5, 1.8);
             prefs_dirty = true;
         }
+        if (choice.direction || choice.typography)
+            && let Some(dl) = ps.layout_by_form.get("desktop")
+        {
+            if choice.direction && self.reader_layout_main != ReaderLayoutMode::Vertical {
+                self.reader_layout_main = if dl.continuous_scroll {
+                    ReaderLayoutMode::ContinuousScroll
+                } else if dl.spread {
+                    ReaderLayoutMode::TwoPageSpread
+                } else {
+                    ReaderLayoutMode::SinglePage
+                };
+                self.apply_layout_for_open_book();
+            }
+            if choice.typography {
+                self.reader_font_size = f32::from(dl.font_size).clamp(12.0, 48.0);
+                self.reader_line_height =
+                    (f32::from(dl.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
+                self.reader_prefs.paragraph_spacing = dl
+                    .paragraph_spacing_hundredths
+                    .map(|p| (f32::from(p) / 100.0).clamp(0.0, 2.5));
+                self.reader_prefs.margins =
+                    (f32::from(dl.margins_hundredths) / 100.0).clamp(0.5, 1.8);
+            }
+            prefs_dirty = true;
+        }
         if choice.theme
             && let Some(th) = &ps.theme
             && !th.id.is_empty()
@@ -6527,6 +7083,15 @@ impl YeduApp {
         {
             settings_dirty = true;
         }
+        if let Some(aa) = outcome.applied_app_appearance
+            && crate::sync_backend::apply_desktop_app_appearance(&mut self.store.settings, &aa)
+        {
+            settings_dirty = true;
+        }
+        if outcome.need_tts_reload {
+            self.tts.config =
+                crate::tts_engine::TtsConfig::load_for_slot(self.tts.config.active_slot);
+        }
         #[cfg(feature = "lastingtales")]
         if let Some((mode_opt, fetch_opt)) = outcome.applied_lt_settings {
             if let Some(mode_str) = mode_opt {
@@ -6693,6 +7258,11 @@ impl YeduApp {
         if outcome.need_dict_reload {
             self.dict_engine.reload();
         }
+        if outcome.need_tts_reload {
+            self.tts.config =
+                crate::tts_engine::TtsConfig::load_for_slot(self.tts.config.active_slot);
+        }
+        self.apply_appearance();
         #[cfg(feature = "lastingtales")]
         if outcome.need_lt_reload {
             self.lt.store = hanstat::lastingtales::store::Store::load();
@@ -6724,7 +7294,8 @@ impl YeduApp {
         self.store.refresh_reading_summary();
         if outcome.need_recompute || known_dirty {
             self.auto_refresh_done_key = None;
-            self.trigger_library_recompute(cx);
+            let rule_changed = self.reload_synced_plan_settings(cx);
+            self.trigger_read_rule_reconcile(rule_changed, 0, true, cx);
         }
         self.backfill_place_progress_async(cx);
         if manual {
@@ -7592,6 +8163,250 @@ impl YeduApp {
         self.push_toast(format!("Copied {n} unique words to clipboard"), cx);
     }
 
+    pub fn copy_book_unique_chars(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let chars: String = a.report.char_freq.iter().map(|(c, _)| *c).collect();
+        let n = a.report.char_freq.len();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(chars));
+        self.push_toast(format!("Copied {n} unique characters to clipboard"), cx);
+    }
+
+    pub fn export_book_epub_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let src = a.path.clone();
+        if !src.is_file() {
+            self.push_toast("Source book file not found on disk", cx);
+            return;
+        }
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("epub")
+            .to_owned();
+        let title = a
+            .report
+            .title
+            .as_deref()
+            .unwrap_or("book")
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let default_name = format!("{title}.{ext}");
+        let rx = cx.prompt_for_new_path(
+            src.parent().unwrap_or_else(|| std::path::Path::new(".")),
+            Some(&default_name),
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = rx.await else {
+                return;
+            };
+            let res = std::fs::copy(&src, &dest);
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.push_toast(format!("Saved copy to {}", dest.display()), cx),
+                Err(e) => app.push_toast(format!("Copy failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_selected_user_names(&mut self, words: Vec<String>, cx: &mut Context<Self>) {
+        if words.is_empty() {
+            return;
+        }
+        let lang = self
+            .full_analysis
+            .as_ref()
+            .map_or(Lang::Zh, |a| a.book.lang);
+        let n = words.len();
+        for w in &words {
+            self.save_forced_name(lang, w);
+            self.user_names.insert(w.clone());
+        }
+        self.book_sug_selected.clear();
+        self.auto_refresh_done_key = None;
+        crate::reader_state::invalidate_word_mark_cache();
+        if let Some(a) = &mut self.full_analysis {
+            let set: HashSet<&str> = words.iter().map(String::as_str).collect();
+            std::sync::Arc::make_mut(&mut a.suggestions).retain(|c| !set.contains(c.word.as_str()));
+        }
+        self.push_toast(
+            format!("Added {n} name(s) — reanalyse to apply to word counts"),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn open_book_analysis_options(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .full_analysis
+            .as_ref()
+            .map(|a| a.id.clone())
+            .or_else(|| self.store.open_book.as_ref().map(|b| b.id.clone()))
+        else {
+            return;
+        };
+        let path = self
+            .full_analysis
+            .as_ref()
+            .map(|a| a.path.as_path())
+            .or_else(|| {
+                self.store
+                    .books
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| b.path.as_path())
+            })
+            .unwrap_or_else(|| std::path::Path::new(""));
+        let cur = self.store.settings.inputs_for(path, Some(&id));
+        self.book_opts_book_id = Some(id);
+        self.book_opts_lang = cur.language;
+        self.book_opts_enc = cur.encoding;
+        self.book_opts_seg = Some(self.default_segmenter);
+        self.active_modal = Some(ActiveModal::BookAnalysisOptions);
+        cx.notify();
+    }
+
+    pub fn save_book_analysis_options(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.book_opts_book_id.clone() else {
+            return;
+        };
+        let opts = hanstat::extract::InputOptions {
+            encoding: self.book_opts_enc,
+            language: self.book_opts_lang,
+        };
+        self.store.settings.set_inputs_for(&id, opts);
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        self.store
+            .settings
+            .book_inputs_updated
+            .insert(id.clone(), now_ms);
+        if let Some(seg) = self.book_opts_seg {
+            self.default_segmenter = seg;
+        }
+        let _ = self.store.settings.save();
+        crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
+        self.active_modal = None;
+        self.trigger_book_analysis(cx);
+        self.push_toast("Saved per-book analysis options — reanalysing…", cx);
+        cx.notify();
+    }
+
+    pub fn import_custom_goal_sound(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose custom daily-goal sound (.opus, .ogg, .wav, .mp3)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::mascot::import_custom_goal_sound_file(&path) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    rs::update_meta(|st| {
+                        st.settings.goal_sound = true;
+                        st.settings.goal_sound_voice = Some("file".to_owned());
+                        st.settings.goal_sound_made = "file".to_owned();
+                    });
+                    let _ = rs::save();
+                    crate::sync_backend::touch_sync_settings(&["mascot_sound", "tracker"]);
+                    app.push_toast("Imported custom daily-goal sound", cx);
+                    cx.notify();
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn synthesize_custom_goal_sound(&mut self, cx: &mut Context<Self>) {
+        if self.goal_sound_synth_busy {
+            return;
+        }
+        let text = self.goal_sound_text_input.read(cx).value.trim().to_owned();
+        if text.is_empty() {
+            self.push_toast("Enter custom cheer text first", cx);
+            return;
+        }
+        self.goal_sound_synth_busy = true;
+        let tts_cfg = self.tts.config.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let text_bg = text.clone();
+            let res =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::mascot::synthesize_goal_sound_blocking(&text_bg, &tts_cfg)
+                    })
+                    .await;
+            let _ = this.update(cx, |app, cx| {
+                app.goal_sound_synth_busy = false;
+                match res {
+                    Ok(voice_id) => {
+                        let made = format!("{voice_id}\n{text}");
+                        rs::update_meta(|st| {
+                            st.settings.goal_sound = true;
+                            st.settings.goal_sound_voice = Some(voice_id.clone());
+                            st.settings.goal_sound_text = text.clone();
+                            st.settings.goal_sound_made = made;
+                        });
+                        let _ = rs::save();
+                        crate::sync_backend::touch_sync_settings(&["mascot_sound", "tracker"]);
+                        app.push_toast("Synthesised custom daily-goal cheer", cx);
+                    }
+                    Err(e) => app.push_toast(format!("Synthesis failed: {e}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn preview_goal_sound(&mut self, cx: &mut Context<Self>) {
+        let (voice, text, made) = rs::with(|st| {
+            (
+                st.settings.goal_sound_voice.clone(),
+                st.settings.goal_sound_text.clone(),
+                st.settings.goal_sound_made.clone(),
+            )
+        });
+        let design = self.store.settings.mascot_design;
+        let (_cheer, _secs, _handle) =
+            crate::mascot::play_goal_met_voice(design, voice.as_deref(), &text, &made, true);
+        self.push_toast("Playing daily-goal sound preview…", cx);
+    }
+
+    pub fn reset_custom_goal_sound(&mut self, cx: &mut Context<Self>) {
+        crate::mascot::clear_custom_goal_sound();
+        rs::update_meta(|st| {
+            st.settings.goal_sound_voice = None;
+            st.settings.goal_sound_text.clear();
+            st.settings.goal_sound_made.clear();
+        });
+        let _ = rs::save();
+        crate::sync_backend::touch_sync_settings(&["mascot_sound", "tracker"]);
+        self.push_toast("Reset daily-goal sound to built-in cheer", cx);
+        cx.notify();
+    }
+
     /// The language of popup lookups: the open book's, else `fallback`.
     pub fn popup_lang(&self, fallback: Lang) -> Lang {
         self.store.open_book.as_ref().map_or(fallback, |b| b.lang)
@@ -7673,6 +8488,60 @@ impl YeduApp {
         self.push_toast(format!("Marked “{word}” unknown"), cx);
     }
 
+    /// Raw Anki status for `word` (including `New` and `Learning`, which are not
+    /// counted as known yet but shown as badges in the lookup popup header).
+    pub fn word_anki_status(&self, word: &str, lang: Lang) -> Option<hanstat::anki::Status> {
+        let knowledge = self.reader_knowledge[lang]
+            .as_deref()
+            .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()))?;
+        let st = knowledge.word(word);
+        matches!(
+            st,
+            hanstat::anki::Status::New
+                | hanstat::anki::Status::Learning
+                | hanstat::anki::Status::Young
+                | hanstat::anki::Status::Mature
+        )
+        .then_some(st)
+    }
+
+    pub fn is_word_name(&self, word: &str, lang: Lang) -> bool {
+        let w = word.trim();
+        if w.is_empty() {
+            return false;
+        }
+        if let Some(lw) = self.store.known.lang_words(lang) {
+            lw.names.iter().any(|x| x == w)
+        } else {
+            self.user_names.contains(w)
+        }
+    }
+
+    pub fn toggle_word_name(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
+        let w = word.trim();
+        if w.is_empty() {
+            return;
+        }
+        if self.is_word_name(w, lang) {
+            if let Some(lw) = self.store.known.lang_words_mut(lang) {
+                lw.names.retain(|x| x != w);
+                let _ = self.store.known.save();
+            } else {
+                let (mut words, _) = hanstat::load_user_dict();
+                words.retain(|x| x != w);
+                let _ = hanstat::save_user_dict(&words);
+                crate::views::vocab_modal::invalidate_user_dict_cache();
+                self.user_names.remove(w);
+            }
+            self.auto_refresh_done_key = None;
+            crate::reader_state::invalidate_word_mark_cache();
+            self.trigger_library_recompute(cx);
+            self.push_toast(format!("Removed “{w}” from names/terms"), cx);
+        } else {
+            self.force_word_name(w, lang, cx);
+        }
+    }
+
     pub fn force_word_name(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
         let w = word.trim();
         if w.is_empty() {
@@ -7693,6 +8562,45 @@ impl YeduApp {
         let _ = rs::save();
         self.store.refresh_reading_summary();
         self.push_toast("Removed from Recently read", cx);
+    }
+
+    pub fn export_study_list_tsv(
+        &mut self,
+        book_title: &str,
+        rows: &[(String, u64, String)],
+        cx: &mut Context<Self>,
+    ) {
+        let default_name = format!("{book_title}-study-list.tsv");
+        let count = rows.len();
+        let mut body = String::from("word\tcount\tlevel\n");
+        for (w, n, lvl) in rows {
+            body.push_str(&format!(
+                "{}\t{}\t{}\n",
+                w.replace('\t', " "),
+                n,
+                lvl.replace('\t', " ")
+            ));
+        }
+        cx.spawn(async move |this, cx| {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("TSV study list", &["tsv"])
+                .save_file()
+                .await;
+            let Some(handle) = picked else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let res = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(&path, body) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(format!("Exported {count} words to TSV"), cx),
+                Err(e) => app.push_toast(format!("TSV export failed: {e}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub fn export_study_list_txt(
@@ -8321,20 +9229,39 @@ impl YeduApp {
         }) else {
             return;
         };
-        let lookup_lang = lookup.lang;
         let Some(group) = lookup.groups.get(gi) else {
             return;
         };
         let word = &group.book_word;
-        if self
-            .dict_engine
-            .config
-            .anki
-            .profile(lookup_lang)
-            .configured()
-            || self.saved_words.contains(word)
-            || self.saving_words.contains(word)
-        {
+        if self.saving_words.contains(word) {
+            return;
+        }
+        if self.saved_words.contains(word) {
+            let w = word.clone();
+            let w_bg = w.clone();
+            self.saving_words.insert(w.clone());
+            self.notify_dict_popup(cx);
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { crate::saved_words::delete_word(&w_bg) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    app.saving_words.remove(&w);
+                    match res {
+                        Ok(_) => {
+                            app.saved_words.remove(&w);
+                            app.notify_dict_popup(cx);
+                            app.push_toast(format!("Removed “{w}” from saved words"), cx);
+                        }
+                        Err(e) => {
+                            app.notify_dict_popup(cx);
+                            app.push_toast(format!("Could not remove “{w}”: {e}"), cx);
+                        }
+                    }
+                });
+            })
+            .detach();
             return;
         }
         let Some(fields) = crate::saved_words::capture(self, group) else {
@@ -8414,6 +9341,233 @@ impl YeduApp {
             }
         }
         PopupAnkiState::CanAdd
+    }
+
+    /// Open the interactive Anki Card Preview modal with editable expanded fields
+    /// and a live AnkiConnect duplicate check.
+    pub fn open_anki_card_preview(
+        &mut self,
+        data: AnkiCardData,
+        chapter_idx: Option<usize>,
+        para_idx: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = data.lang;
+        let profile = self.dict_engine.config.anki.profile(lang).clone();
+        let expanded = crate::dict_popup::preview_anki_fields(&profile, &data);
+        let first_val = expanded.first().map(|(_, v)| v.clone()).unwrap_or_default();
+        let fields: Vec<(String, Entity<TextInput>)> = expanded
+            .into_iter()
+            .enumerate()
+            .map(|(fi, (fname, fval))| {
+                let parent = cx.entity().downgrade();
+                let inp = cx.new(|cx| {
+                    let mut t =
+                        TextInput::new("Empty field…", None, cx).on_change(move |_, _, cx| {
+                            let _ = parent.update(cx, |app, cx| {
+                                if fi == 0 {
+                                    app.check_preview_duplicate(cx);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    t.set_value(fval);
+                    t
+                });
+                (fname, inp)
+            })
+            .collect();
+        let init_tags = if profile.tags.trim().is_empty() {
+            "yedu".to_owned()
+        } else {
+            profile.tags.clone()
+        };
+        let tags_input = cx.new(|cx| {
+            let mut t = TextInput::new("yedu", None, cx);
+            t.set_value(init_tags);
+            t
+        });
+        let headword = data.headword.clone();
+        let book_word = data.book_word.clone();
+        self.anki_card_preview = Some(AnkiCardPreviewState {
+            lang,
+            deck: profile.deck.clone(),
+            model: profile.model.clone(),
+            headword,
+            book_word,
+            data,
+            chapter_idx,
+            para_idx,
+            fields,
+            tags_input,
+            show_empty: false,
+            duplicate_status: None,
+            force_add: profile.allow_duplicates,
+            submitting: false,
+            error: None,
+        });
+        self.active_modal = Some(ActiveModal::AnkiCardPreview);
+        cx.notify();
+        if !first_val.trim().is_empty() {
+            self.check_preview_duplicate(cx);
+        }
+    }
+
+    pub fn check_preview_duplicate(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.anki_card_preview.as_mut() else {
+            return;
+        };
+        prev.duplicate_status = None;
+        let lang = prev.lang;
+        let first_val = prev
+            .fields
+            .first()
+            .map(|(_, ent)| ent.read(cx).value.clone())
+            .unwrap_or_default();
+        let cfg = self.dict_engine.config.anki.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::dict_popup::check_single_duplicate_blocking(&cfg, lang, &first_val)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(p) = app.anki_card_preview.as_mut() {
+                    if let Ok(is_dup) = res {
+                        p.duplicate_status = Some(is_dup);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn submit_anki_card_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.anki_card_preview.as_mut() else {
+            return;
+        };
+        if prev.submitting {
+            return;
+        }
+        prev.submitting = true;
+        prev.error = None;
+        let data = prev.data.clone();
+        let lang = prev.lang;
+        let chapter_idx = prev.chapter_idx;
+        let para_idx = prev.para_idx;
+        let force_dup = prev.force_add;
+        let edited_fields: Vec<(String, String)> = prev
+            .fields
+            .iter()
+            .map(|(n, ent)| (n.clone(), ent.read(cx).value.clone()))
+            .collect();
+        let tags = prev.tags_input.read(cx).value.clone();
+        let cfg = self.dict_engine.config.anki.clone();
+        let key_word = if !data.headword.is_empty() {
+            data.headword.clone()
+        } else {
+            data.book_word.clone()
+        };
+        let key = (lang, key_word.clone());
+        let audio_ctx = self.store.open_book.as_ref().map(|open| {
+            let ch_idx = chapter_idx
+                .unwrap_or(open.current_chapter)
+                .min(open.chapters.len().saturating_sub(1));
+            let ch = open.chapters.get(ch_idx);
+            let chapter_paragraphs = ch
+                .map(|c| c.speakable_paragraphs(open.lang))
+                .unwrap_or_default();
+            let native = ch.map(|c| crate::tts_engine::NativeAudioCtx {
+                book_path: open.path.clone(),
+                epub: open.epub.clone(),
+                spine_idx: c.spine_idx,
+                spine_href: c.spine_href.clone(),
+            });
+            let traditional = open.lang.is_zh()
+                && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
+            crate::tts_engine::CardAudioContext {
+                book_id: open.id.clone(),
+                chapter_idx: ch_idx,
+                para_idx: para_idx.unwrap_or(0),
+                sentence_byte_range: data.cloze.sentence_byte_range.clone(),
+                chapter_paragraphs,
+                traditional,
+                lang,
+                native,
+                tts_config: self.tts.config.clone(),
+            }
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::dict_popup::add_edited_fields_to_anki_blocking(
+                        &cfg,
+                        &data,
+                        edited_fields,
+                        &tags,
+                        audio_ctx.as_ref(),
+                        force_dup,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(msg) => {
+                    app.popup_anki_added.insert(key.clone());
+                    app.popup_anki_dups.insert(key.clone());
+                    app.popup_anki_checked.insert(key);
+                    app.anki_card_preview = None;
+                    if app.active_modal == Some(ActiveModal::AnkiCardPreview) {
+                        app.active_modal = None;
+                    }
+                    app.notify_dict_popup(cx);
+                    app.push_toast(msg, cx);
+                }
+                Err(e) => {
+                    if let Some(p) = app.anki_card_preview.as_mut() {
+                        p.submitting = false;
+                        p.error = Some(e.clone());
+                        if e.to_ascii_lowercase().contains("duplicate") {
+                            p.duplicate_status = Some(true);
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_anki_cache(&mut self, cx: &mut Context<Self>) {
+        self.anki_info = None;
+        self.anki_error = None;
+        self.reader_knowledge = PerLang::default();
+        self.popup_anki_dups.clear();
+        self.popup_anki_checked.clear();
+        crate::views::vocab_modal::invalidate_anki_view_cache();
+        crate::reader_state::invalidate_word_mark_cache();
+        self.trigger_library_recompute(cx);
+        self.push_toast("Cleared Anki cache and refreshed vocabulary", cx);
+    }
+
+    pub fn reset_anki_profile_templates(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        let prof = self.dict_engine.config.anki.profile_mut(lang);
+        for (i, (fname, tpl)) in prof.fields.iter_mut().enumerate() {
+            *tpl = hanstat_reading_core::anki_template::default_field_template(fname, i == 0)
+                .to_owned();
+        }
+        let updated: Vec<String> = prof.fields.iter().map(|(_, t)| t.clone()).collect();
+        self.dict_engine.save_config();
+        for (ent, val) in self.anki_field_inputs.iter().zip(updated) {
+            ent.1.update(cx, |inp, cx| {
+                inp.set_value(val);
+                cx.notify();
+            });
+        }
+        self.push_toast("Reset field templates to defaults", cx);
     }
 
     pub fn anki_connect_add_lookup(
@@ -11165,8 +12319,22 @@ impl YeduApp {
             if glow {
                 self.goal_celebrate_until = Some(Instant::now() + Duration::from_secs(5));
             }
-            let (cheer_text, cheer_secs, cheer_voice) =
-                play_goal_met_voice(gs_voice.as_deref(), &gs_text, &gs_made, sound);
+            let (cheer_text, cheer_secs, cheer_voice) = play_goal_met_voice(
+                self.store.settings.mascot_design,
+                gs_voice.as_deref(),
+                &gs_text,
+                &gs_made,
+                sound,
+            );
+            if sound && self.tts.is_playing() {
+                self.tts.set_goal_sound_pause(true);
+                let dur_s = if cheer_secs > 0.2 {
+                    (cheer_secs + 0.35).clamp(1.2, 12.0)
+                } else {
+                    2.0
+                };
+                self.goal_sound_resume_at = Some(Instant::now() + Duration::from_secs_f64(dur_s));
+            }
             let settings = self.store.settings.clone();
             self.mascot_view.update(cx, |mv, cx| {
                 mv.state
@@ -11200,6 +12368,7 @@ impl YeduApp {
         self.open_menu = None;
         self.store.settings.theme = mode;
         let _ = self.store.settings.save();
+        touch_sync_settings(&["app_appearance"]);
         self.apply_appearance();
         cx.notify();
     }
@@ -11267,6 +12436,7 @@ impl YeduApp {
         anki_s.collection = Some(path.clone());
         anki_s.enabled = true;
         let _ = anki_s.save();
+        touch_sync_settings(&["anki_config"]);
         crate::views::vocab_modal::invalidate_anki_view_cache();
         self.anki_error = None;
         let disp = path.display().to_string();
@@ -11283,6 +12453,7 @@ impl YeduApp {
         anki_s.collection = None;
         anki_s.enabled = false;
         let _ = anki_s.save();
+        touch_sync_settings(&["anki_config"]);
         crate::views::vocab_modal::invalidate_anki_view_cache();
         self.anki_info = None;
         self.anki_error = None;
@@ -11550,9 +12721,7 @@ impl YeduApp {
                 .spawn(async move {
                     let mut anki_words: Vec<String> = Vec::new();
                     let (anki_settings, _) = hanstat::anki::Settings::load();
-                    if !lang.is_ja()
-                        && anki_settings.enabled
-                        && anki_settings.has_selection()
+                    if anki_settings.enabled
                         && let Some(col_path) = &anki_settings.collection
                         && col_path.is_file()
                     {
@@ -11570,6 +12739,8 @@ impl YeduApp {
                                 crate::stats_engine::user_words_for(lang, &known_snapshot);
                             let seg_kind = if lang.is_ko() {
                                 hanstat::segment::SegmenterKind::Kiwi
+                            } else if lang.is_ja() {
+                                hanstat::segment::SegmenterKind::Sudachi
                             } else if lang.is_latin() {
                                 hanstat::segment::SegmenterKind::European
                             } else if hanstat::segment::model_for(
@@ -11646,8 +12817,7 @@ impl YeduApp {
         };
         let book_id = open.id.clone();
         let lang = open.lang;
-        let traditional =
-            self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
+        let traditional = open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
         self.tts.start_chapter(
             book_id,
@@ -11710,6 +12880,8 @@ impl YeduApp {
             12 => &d.words[2],
             13 => &d.words[3],
             14 => &d.words[4],
+            15 => &d.red,
+            16 => &d.orange,
             _ => &d.page,
         }
     }
@@ -11727,17 +12899,13 @@ impl YeduApp {
             7 => d.accent = hex,
             8 => d.yellow = hex,
             9 => d.cyan = hex,
-            10 => {
-                d.red = hex.clone();
-                d.words[0] = hex;
-            }
+            10 => d.words[0] = hex,
             11 => d.words[1] = hex,
-            12 => {
-                d.orange = hex.clone();
-                d.words[2] = hex;
-            }
+            12 => d.words[2] = hex,
             13 => d.words[3] = hex,
             14 => d.words[4] = hex,
+            15 => d.red = hex,
+            16 => d.orange = hex,
             _ => {}
         }
     }
@@ -11800,8 +12968,7 @@ impl YeduApp {
             .min(open.chapters.len().saturating_sub(1));
         let book_id = open.id.clone();
         let lang = open.lang;
-        let traditional =
-            self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
+        let traditional = open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
 
         if self.reader_layout == ReaderLayoutMode::VisualNovel {
@@ -11903,6 +13070,168 @@ impl YeduApp {
         );
         self.reader_tts_playing = self.tts.is_playing();
         cx.notify();
+    }
+
+    pub fn next_non_empty_chapter_idx(&self) -> Option<usize> {
+        let open = self.store.open_book.as_ref()?;
+        let mut idx = open.current_chapter + 1;
+        while idx < open.chapters.len() {
+            let ch = &open.chapters[idx];
+            let has_text = !ch.loaded
+                || !ch.speakable_paragraphs(open.lang).is_empty()
+                || !ch.paragraphs.is_empty();
+            if has_text {
+                return Some(idx);
+            }
+            idx += 1;
+        }
+        None
+    }
+
+    pub fn start_reader_tts_from_chapter_start(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let book_id = open.id.clone();
+        let lang = open.lang;
+        let traditional = open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant;
+        let ch = &open.chapters[ch_idx];
+        let paras = ch.speakable_paragraphs(lang);
+        if paras.is_empty() {
+            return;
+        }
+        let native = crate::tts_engine::NativeAudioCtx {
+            book_path: open.path.clone(),
+            epub: open.epub.clone(),
+            spine_idx: ch.spine_idx,
+            spine_href: ch.spine_href.clone(),
+        };
+        self.tts.config.pause_for_popup = self.tts_pause_for_popup;
+        self.tts.start_chapter(
+            book_id,
+            ch_idx,
+            paras,
+            PlaybackScope::From(0),
+            lang,
+            traditional,
+            Some(native),
+        );
+        self.reader_tts_playing = self.tts.is_playing();
+        cx.notify();
+    }
+
+    pub fn load_system_voices_async(&mut self, cx: &mut Context<Self>) {
+        if !self.system_voices_cache.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let voices = cx
+                .background_executor()
+                .spawn(async move { hanstat::tts_core::system::list_voices() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.system_voices_cache = voices;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_cached_azure_voices_for_active_slot(&mut self) {
+        let region = self.tts.config.region.clone();
+        let lang = self.tts.config.active_slot.lang();
+        self.azure_live_voices = crate::tts_engine::load_cached_azure_voices(&region, lang);
+    }
+
+    pub fn open_book_audio_dashboard(&mut self, cx: &mut Context<Self>) {
+        let (book_id, book_title, book_path) = if let Some(open) = &self.store.open_book {
+            (open.id.clone(), open.title.clone(), open.path.clone())
+        } else if let Some(bi) = self
+            .full_analysis
+            .as_ref()
+            .and_then(|fa| self.store.books.iter().find(|b| b.id == fa.id))
+        {
+            (bi.id.clone(), bi.title.clone(), bi.path.clone())
+        } else {
+            return;
+        };
+        self.reader_tts_open = false;
+        self.active_modal = Some(ActiveModal::BookAudioDashboard);
+        self.audio_dashboard = None;
+        self.audio_dashboard_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::tts_engine::scan_book_audio_dashboard_blocking(
+                        &book_id,
+                        &book_title,
+                        &book_path,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.audio_dashboard_loading = false;
+                match res {
+                    Ok(info) => app.audio_dashboard = Some(info),
+                    Err(e) => app.push_toast(format!("Audio scan failed: {e}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn switch_book_audio_profile(
+        &mut self,
+        book_id: String,
+        profile_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(e) = crate::tts_engine::set_book_preferred_profile(&book_id, &profile_id) {
+            self.push_toast(format!("Could not switch voice: {e}"), cx);
+            return;
+        }
+        self.push_toast("Active book voice updated", cx);
+        self.open_book_audio_dashboard(cx);
+    }
+
+    pub fn clear_book_audio_dashboard(&mut self, book_id: String, cx: &mut Context<Self>) {
+        if self.tts.active_book_id == book_id {
+            self.tts.stop();
+            self.reader_tts_playing = false;
+        }
+        match crate::tts_engine::clear_book_audio_with_tombstone(&book_id) {
+            Ok(()) => {
+                self.push_toast("Cleared book audio cache", cx);
+                self.refresh_chapter_audio(cx);
+                self.open_book_audio_dashboard(cx);
+            }
+            Err(e) => self.push_toast(format!("Could not clear audio: {e}"), cx),
+        }
+    }
+
+    pub fn apply_custom_sleep_timer(&mut self, cx: &mut Context<Self>) {
+        let raw = self
+            .sleep_timer_custom_input
+            .read(cx)
+            .value
+            .trim()
+            .to_owned();
+        if let Ok(mins) = raw.parse::<u32>()
+            && (1..=180).contains(&mins)
+        {
+            self.tts
+                .set_sleep_timer(hanstat_reading_core::audio::SleepTimerPreset::Minutes(mins));
+            self.push_toast(format!("Sleep timer set to {mins} min"), cx);
+            cx.notify();
+        } else {
+            self.push_toast("Enter minutes between 1 and 180", cx);
+        }
     }
 
     pub fn export_book_hbook(&mut self, include_book: bool, cx: &mut Context<Self>) {
@@ -12454,6 +13783,7 @@ impl YeduApp {
                         return;
                     }
                 }
+                crate::tts_engine::VoicePreviewTarget::System { .. } => {}
             }
         }
         if self.tts.is_playing() {
@@ -12758,6 +14088,7 @@ impl YeduApp {
             s.library_sort = key;
             s.library_sort_asc = asc;
             let _ = s.save();
+            touch_sync_settings(&["column_layout"]);
         }
     }
 
@@ -12768,6 +14099,118 @@ impl YeduApp {
             self.store.settings.library_read = Some(f);
             let _ = self.store.settings.save();
         }
+    }
+
+    /// Auto-detect series names and volume numbers across Library books (or one newly imported book)
+    /// without overwriting explicit manual series overrides.
+    pub fn auto_detect_library_series(
+        &mut self,
+        only_book_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        use hanstat::series;
+        let named: Vec<(series::Volume, String)> = self
+            .store
+            .books
+            .iter()
+            .map(|b| series::named(&b.title, None))
+            .collect();
+        let vols: Vec<series::Volume> = named.iter().map(|(v, _)| v.clone()).collect();
+        let groups = series::group(&vols);
+        let mut names: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+        for (i, g) in groups.iter().enumerate() {
+            if let Some((gid, _)) = g {
+                names.entry(*gid).or_insert_with(|| named[i].1.clone());
+            }
+        }
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        let mut matched = 0usize;
+        for (i, g) in groups.into_iter().enumerate() {
+            let Some((gid, vol)) = g else {
+                continue;
+            };
+            let book_id = &self.store.books[i].id;
+            if let Some(target) = only_book_id
+                && book_id != target
+            {
+                continue;
+            }
+            if let Some(existing) = self.store.settings.book_series.get(book_id)
+                && (existing
+                    .series
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || existing.updated_at > 0)
+            {
+                continue;
+            }
+            let Some(series_name) = names.get(&gid) else {
+                continue;
+            };
+            let idx_tenths = vol.first().copied().filter(|&v| v > 0);
+            self.store.settings.book_series.insert(
+                book_id.clone(),
+                hanstat::settings::BookSeriesOverride {
+                    series: Some(series_name.clone()),
+                    series_index_tenths: idx_tenths,
+                    updated_at: now_ms,
+                },
+            );
+            matched += 1;
+        }
+        if matched > 0 {
+            self.store.books_rev = self.store.books_rev.wrapping_add(1);
+            let _ = self.store.settings.save();
+            crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
+            cx.notify();
+        }
+        matched
+    }
+
+    /// Bulk-reset reading stats and saved reading positions for all currently selected Library books.
+    pub fn bulk_reset_selected_books(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.lib_selected_ids.iter().cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let n = ids.len();
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        let mut revs = hanstat::android_lan_core::revisions::Revisions::load();
+        let mut revs_dirty = false;
+        let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        for id in &ids {
+            let reset_ts_ms = now_ms.max(rs::max_book_timestamp_ms(id));
+            rs::reset_book(id);
+            if revs.forget(id) {
+                revs_dirty = true;
+            }
+            ts.record_book_reset(id, reset_ts_ms);
+            if let Some(b) = self.store.books.iter_mut().find(|b| b.id == *id) {
+                b.progress = 0.0;
+                b.read_secs = 0.0;
+                b.read_chars = 0;
+                b.last_read = None;
+                b.finished = false;
+                b.extra.time_read_secs = 0.0;
+                b.extra.chars_read = 0;
+                b.extra.listen_secs = 0.0;
+                b.extra.sessions = 0;
+                b.extra.days_read = 0;
+                b.extra.first_read = None;
+                b.extra.last_read_day = None;
+                b.extra.finished_at = None;
+            }
+        }
+        let _ = rs::save();
+        if revs_dirty {
+            let _ = revs.save();
+        }
+        let _ = ts.save();
+        self.lib_selected_ids.clear();
+        self.store.books_rev = self.store.books_rev.wrapping_add(1);
+        self.store.refresh_reading_summary();
+        self.push_toast(format!("Reset reading stats for {n} book(s)"), cx);
+        cx.notify();
     }
 
     pub fn toggle_reader_contents(&mut self, cx: &mut Context<Self>) {
@@ -12858,15 +14301,23 @@ impl YeduApp {
         chosen: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let lang = self
-            .store
-            .open_book
-            .as_ref()
-            .map_or(hanstat_reading_core::lang::Lang::Zh, |b| b.lang);
+        let (lang, trad) = self.store.open_book.as_ref().map_or(
+            (hanstat_reading_core::lang::Lang::Zh, false),
+            |b| {
+                let default_trad =
+                    b.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant;
+                let trad = match self.reader_font_script_override {
+                    Some(hanstat_reading_core::typeset::ScriptLang::ZhHant) => true,
+                    Some(hanstat_reading_core::typeset::ScriptLang::ZhHans) => false,
+                    _ => default_trad,
+                };
+                (b.lang, trad)
+            },
+        );
         if let Some(ref name) = chosen {
             let _ = crate::fonts::ensure_reader_font_loaded(&mut self.reader_fonts, name, cx);
         }
-        *crate::fonts::slot_pref_mut(&mut self.reader_prefs, slot, lang) = chosen;
+        *crate::fonts::slot_pref_mut_for_script(&mut self.reader_prefs, slot, lang, trad) = chosen;
         self.save_reader_prefs();
         self.reader_pages_cache_key = None;
         self.reader_font_dropdown = None;
@@ -13127,7 +14578,28 @@ impl YeduApp {
                         cols.div_ceil(18).max(1)
                     };
                     let cur = open.current_page.min(total_pages - 1);
-                    let off = ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize;
+                    // Compute exact UTF-16 offset for the first cell on this vertical page.
+                    let exact_utf16 = if self
+                        .last_vertical_key
+                        .as_ref()
+                        .is_some_and(|(id, c)| id == &open.id && *c == ch_idx)
+                    {
+                        self.last_vertical_para_byte_pages
+                            .iter()
+                            .find(|(_, _, pg)| *pg == cur)
+                            .map(|(p, r, _)| ch.utf16_for_para_byte(*p, r.start) as usize)
+                            .or_else(|| {
+                                self.last_vertical_para_pages
+                                    .iter()
+                                    .find(|(_, pg)| *pg == cur)
+                                    .map(|(p, _)| ch.utf16_for_para_byte(*p, 0) as usize)
+                            })
+                    } else {
+                        None
+                    };
+                    let off = exact_utf16.unwrap_or_else(|| {
+                        ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize
+                    });
                     let through = ((cur as u64 + 1) * ch.char_count as u64) / total_pages as u64;
                     (off, through)
                 }
@@ -13135,12 +14607,19 @@ impl YeduApp {
                     if let Some((_, ls)) = &self.reader_scroll_list {
                         let top_item = ls.logical_scroll_top().item_ix;
                         let block_ix = top_item.saturating_sub(1);
+                        let mut first_para: Option<usize> = None;
                         let mut before = 0u64;
                         for b in ch.blocks.iter().take(block_ix) {
                             if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b
                                 && let Some(p) = ch.paragraphs.get(*para_idx)
                             {
                                 before += p.chars().count() as u64;
+                            }
+                        }
+                        for b in ch.blocks.iter().skip(block_ix) {
+                            if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b {
+                                first_para = Some(*para_idx);
+                                break;
                             }
                         }
                         let mut vis = before;
@@ -13151,10 +14630,10 @@ impl YeduApp {
                                 vis += p.chars().count() as u64;
                             }
                         }
-                        (
-                            (before as usize).min(ch.char_count),
-                            vis.min(ch.char_count as u64),
-                        )
+                        let exact_off = first_para
+                            .map(|p| ch.utf16_for_para_byte(p, 0) as usize)
+                            .unwrap_or((before as usize).min(ch.char_count));
+                        (exact_off, vis.min(ch.char_count as u64))
                     } else {
                         (0, 0)
                     }
@@ -13400,7 +14879,43 @@ impl YeduApp {
                     open.pending_restore_offset
                 }
             }
-            ReaderLayoutMode::Vertical | ReaderLayoutMode::ContinuousScroll => None,
+            ReaderLayoutMode::Vertical => {
+                if self
+                    .last_vertical_key
+                    .as_ref()
+                    .is_some_and(|(id, c)| id == &open.id && *c == ch_idx)
+                {
+                    let ch = &open.chapters[ch_idx];
+                    self.last_vertical_para_byte_pages
+                        .iter()
+                        .find(|(_, _, pg)| *pg == open.current_page)
+                        .map(|(p, r, _)| ch.utf16_for_para_byte(*p, r.start) as usize)
+                        .or_else(|| {
+                            self.last_vertical_para_pages
+                                .iter()
+                                .find(|(_, pg)| *pg == open.current_page)
+                                .map(|(p, _)| ch.utf16_for_para_byte(*p, 0) as usize)
+                        })
+                } else {
+                    open.pending_restore_offset
+                }
+            }
+            ReaderLayoutMode::ContinuousScroll => {
+                if let Some((_, ls)) = &self.reader_scroll_list {
+                    let top_item = ls.logical_scroll_top().item_ix;
+                    let block_ix = top_item.saturating_sub(1);
+                    let ch = &open.chapters[ch_idx];
+                    ch.blocks.iter().skip(block_ix).find_map(|b| {
+                        if let crate::store::ChapterBlock::Paragraph { para_idx, .. } = b {
+                            Some(ch.utf16_for_para_byte(*para_idx, 0) as usize)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    open.pending_restore_offset
+                }
+            }
         };
         Some(ReaderPeekReturn {
             chapter: ch_idx,
@@ -13409,9 +14924,41 @@ impl YeduApp {
         })
     }
 
-    /// Return from a search/bookmark peek back to the user's exact reading place.
+    /// Push a reading place onto the 16-entry navigation back stack.
+    pub fn push_reader_back_stack(&mut self, snap: ReaderPeekReturn) {
+        if self.reader_back_stack.last().copied() == Some(snap) {
+            self.reader_peek_return = Some(snap);
+            return;
+        }
+        self.reader_back_stack.push(snap);
+        if self.reader_back_stack.len() > 16 {
+            let excess = self.reader_back_stack.len() - 16;
+            self.reader_back_stack.drain(0..excess);
+        }
+        self.reader_peek_return = self.reader_back_stack.last().copied();
+    }
+
+    /// Clear the navigation back stack ("Read here" / explicit non-peek navigation).
+    pub fn clear_reader_back_stack(&mut self) {
+        self.reader_back_stack.clear();
+        self.reader_peek_return = None;
+    }
+
+    /// Commit the current peeked location as the new reading place ("Read here").
+    pub fn accept_reader_peek_here(&mut self, cx: &mut Context<Self>) {
+        self.clear_reader_back_stack();
+        self.save_reading_position();
+        cx.notify();
+    }
+
+    /// Return from a link/search/bookmark peek back to the previous reading place on the 16-entry stack.
     pub fn return_from_reader_peek(&mut self, cx: &mut Context<Self>) {
-        let Some(ret) = self.reader_peek_return.take() else {
+        let ret = self
+            .reader_back_stack
+            .pop()
+            .or_else(|| self.reader_peek_return.take());
+        self.reader_peek_return = self.reader_back_stack.last().copied();
+        let Some(ret) = ret else {
             return;
         };
         self.reader_pending_search_jump = None;
@@ -13422,11 +14969,21 @@ impl YeduApp {
             b.ensure_chapter_loaded(clamped);
             b.current_chapter = clamped;
             b.current_page = ret.page;
-            b.pending_restore_offset = if chapter_changed {
-                ret.char_offset
-            } else {
-                None
-            };
+            b.pending_restore_offset = ret.char_offset;
+            if let Some(off) = ret.char_offset
+                && let Some(ch) = b.chapters.get(clamped)
+                && matches!(
+                    self.reader_layout,
+                    ReaderLayoutMode::Vertical | ReaderLayoutMode::ContinuousScroll
+                )
+            {
+                let (para_idx, byte_offset) = ch.para_and_byte_for_utf16(off as u32);
+                self.reader_pending_search_jump = Some(PendingSearchJump {
+                    chapter: clamped,
+                    para_idx,
+                    byte_offset,
+                });
+            }
             if chapter_changed {
                 need_imgs = Some(clamped);
                 self.reader_pages_cache_key = None;
@@ -13443,13 +15000,382 @@ impl YeduApp {
         }
     }
 
+    /// Follow an EPUB `<a href>` internal link (optional `#fragment` anchor), pushing onto the 16-entry back stack.
+    pub fn jump_to_epub_link(
+        &mut self,
+        target_spine: Option<usize>,
+        fragment: Option<&str>,
+        external_url: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(url) = external_url {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.to_owned()));
+            self.push_toast(format!("Copied external link: {url}"), cx);
+            return;
+        }
+        let Some(target_spine) = target_spine else {
+            return;
+        };
+        if let Some(snap) = self.current_reader_peek_snapshot() {
+            self.push_reader_back_stack(snap);
+        }
+        let mut need_imgs: Option<usize> = None;
+        if let Some(b) = &mut self.store.open_book {
+            let target_ch = b
+                .chapters
+                .iter()
+                .position(|c| c.spine_idx == target_spine)
+                .unwrap_or_else(|| target_spine.min(b.chapters.len().saturating_sub(1)));
+            let chapter_changed = target_ch != b.current_chapter;
+            b.ensure_chapter_loaded(target_ch);
+            if chapter_changed {
+                b.current_chapter = target_ch;
+                b.current_page = 0;
+                b.pending_restore_offset = None;
+                need_imgs = Some(target_ch);
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
+                self.reader_scroll_list = None;
+            }
+            if let Some(frag) = fragment.filter(|f| !f.is_empty())
+                && let Some(para_idx) = b.chapters[target_ch].para_for_anchor(frag)
+            {
+                self.reader_pending_search_jump = Some(PendingSearchJump {
+                    chapter: target_ch,
+                    para_idx,
+                    byte_offset: 0,
+                });
+            } else if !chapter_changed {
+                b.current_page = 0;
+            }
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
+            self.close_all_popups();
+            cx.notify();
+        }
+        if let Some(ch) = need_imgs {
+            self.ensure_chapter_images_async(ch, cx);
+        }
+    }
+
+    /// Jump to a TOC item, honoring its `#fragment` anchor when present.
+    pub fn jump_to_toc_item(
+        &mut self,
+        chapter_idx: usize,
+        fragment: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_reader_chapter(chapter_idx, false, cx);
+        if let Some(frag) = fragment.filter(|f| !f.is_empty())
+            && let Some(b) = &mut self.store.open_book
+        {
+            let clamped = chapter_idx.min(b.chapters.len().saturating_sub(1));
+            b.ensure_chapter_loaded(clamped);
+            if let Some(para_idx) = b.chapters[clamped].para_for_anchor(frag) {
+                self.reader_pending_search_jump = Some(PendingSearchJump {
+                    chapter: clamped,
+                    para_idx,
+                    byte_offset: 0,
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Jump to an exact `(chapter, start_utf16)` position for a bookmark or saved passage.
+    pub fn jump_to_saved_item(
+        &mut self,
+        chapter: usize,
+        start_utf16: u32,
+        is_peek: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if is_peek && let Some(snap) = self.current_reader_peek_snapshot() {
+            self.push_reader_back_stack(snap);
+        }
+        let mut need_imgs: Option<usize> = None;
+        if let Some(b) = &mut self.store.open_book {
+            let clamped = chapter.min(b.chapters.len().saturating_sub(1));
+            let chapter_changed = clamped != b.current_chapter;
+            b.ensure_chapter_loaded(clamped);
+            if chapter_changed {
+                b.current_chapter = clamped;
+                b.current_page = 0;
+                need_imgs = Some(clamped);
+                self.reader_pages_cache_key = None;
+                self.vn_slides_cache_key = None;
+                self.reader_scroll_list = None;
+            }
+            if !is_peek {
+                self.reader_back_stack.clear();
+                self.reader_peek_return = None;
+            }
+            if start_utf16 > 0 {
+                let (para_idx, byte_offset) =
+                    b.chapters[clamped].para_and_byte_for_utf16(start_utf16);
+                b.pending_restore_offset = None;
+                self.reader_pending_search_jump = Some(PendingSearchJump {
+                    chapter: clamped,
+                    para_idx,
+                    byte_offset,
+                });
+            } else {
+                b.current_page = 0;
+                b.pending_restore_offset = None;
+                self.reader_pending_search_jump = None;
+            }
+            self.vn_reveal_start = None;
+            self.vn_card_hidden = false;
+            self.close_all_popups();
+            if !is_peek {
+                self.save_reading_position();
+            }
+            cx.notify();
+        }
+        if let Some(ch) = need_imgs {
+            self.ensure_chapter_images_async(ch, cx);
+        }
+    }
+
+    /// Open the Private Note editor modal for a bookmark or saved passage.
+    pub fn open_saved_item_note_editor(
+        &mut self,
+        book_id: String,
+        item_id: String,
+        is_bookmark: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.bookmarks.find_item(&book_id, &item_id).cloned() else {
+            return;
+        };
+        let initial_note = item.note.clone();
+        self.reader_note_editor = Some(ReaderNoteEditor {
+            book_id,
+            item_id,
+            is_bookmark,
+            chapter_label: item.chapter_label,
+            excerpt: item.excerpt,
+        });
+        self.reader_note_input.update(cx, |inp, cx| {
+            inp.set_value(&initial_note);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Save the edited private note back to `BookmarksStore` (synced via LAN & Dropbox).
+    pub fn save_saved_item_note(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.reader_note_editor.take() else {
+            return;
+        };
+        let note = self.reader_note_input.read(cx).value.trim().to_owned();
+        if self.bookmarks.update_note(&ed.book_id, &ed.item_id, note) {
+            self.push_toast("Saved private note", cx);
+        }
+        cx.notify();
+    }
+
+    /// Request deletion of a bookmark or passage; prompts for confirmation when it carries a non-empty note.
+    pub fn request_delete_saved_item(
+        &mut self,
+        book_id: String,
+        item_id: String,
+        is_bookmark: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self.bookmarks.find_item(&book_id, &item_id)
+            && !item.note.trim().is_empty()
+        {
+            self.reader_delete_confirm = Some(ReaderDeleteConfirm {
+                book_id,
+                item_id,
+                is_bookmark,
+                excerpt: item.excerpt.clone(),
+                note: item.note.clone(),
+            });
+            cx.notify();
+            return;
+        }
+        if is_bookmark {
+            self.bookmarks.remove_bookmark_by_id(&book_id, &item_id);
+        } else {
+            self.bookmarks.remove_passage_by_id(&book_id, &item_id);
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_delete_saved_item(&mut self, cx: &mut Context<Self>) {
+        let Some(del) = self.reader_delete_confirm.take() else {
+            return;
+        };
+        if del.is_bookmark {
+            self.bookmarks
+                .remove_bookmark_by_id(&del.book_id, &del.item_id);
+        } else {
+            self.bookmarks
+                .remove_passage_by_id(&del.book_id, &del.item_id);
+        }
+        cx.notify();
+    }
+
+    /// Create an Anki card directly from selected text or a saved bookmark/passage (pre-filling its note).
+    pub fn create_anki_card_from_text(
+        &mut self,
+        text: String,
+        context_sentence: Option<String>,
+        note: String,
+        chapter_idx: Option<usize>,
+        para_idx: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let (lang, book_title) = self
+            .store
+            .open_book
+            .as_ref()
+            .map(|b| (b.lang, b.title.clone()))
+            .unwrap_or((self.library_lang, String::new()));
+        let profile = self.dict_engine.config.anki.profile(lang);
+        if !self.dict_engine.config.anki.enabled || !profile.configured() {
+            self.push_toast(
+                "Configure AnkiConnect deck & note type in Settings → Anki first",
+                cx,
+            );
+            return;
+        }
+        let sentence = context_sentence
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| trimmed.to_owned());
+        let mut cloze = hanstat_reading_core::anki_template::AnkiSentenceCloze::default();
+        if let Some(pos) = sentence.find(trimmed) {
+            cloze.prefix = sentence[..pos].to_owned();
+            cloze.body = trimmed.to_owned();
+            cloze.suffix = sentence[pos + trimmed.len()..].to_owned();
+            cloze.sentence_byte_range = Some(pos..pos + trimmed.len());
+        } else {
+            cloze.body = trimmed.to_owned();
+            cloze.suffix = sentence;
+        }
+        let data = AnkiCardData {
+            headword: trimmed.to_owned(),
+            book_word: trimmed.to_owned(),
+            lang,
+            typed_definition: note,
+            cloze,
+            book_title,
+            ..Default::default()
+        };
+        self.anki_connect_add_lookup(data, chapter_idx, para_idx, false, cx);
+    }
+
+    /// Import a `.ttf`/`.otf`/`.ttc`/`.otc` font file via file picker into `%LOCALAPPDATA%\hanstat\fonts`.
+    pub fn import_user_font_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import Reader Font")
+            .add_filter("Fonts", &["ttf", "otf", "ttc", "otc"])
+            .pick_file()
+        else {
+            return;
+        };
+        match crate::fonts::import_user_font_file(&path) {
+            Ok(dest) => {
+                let name = dest
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("font")
+                    .to_owned();
+                self.push_toast(format!("Imported font {name} — rescanning…"), cx);
+                self.scan_reader_fonts_async(cx);
+            }
+            Err(e) => {
+                self.push_toast(e, cx);
+            }
+        }
+    }
+
+    /// Remove a user-imported font family from `%LOCALAPPDATA%\hanstat\fonts`.
+    pub fn remove_user_font(&mut self, family_name: &str, cx: &mut Context<Self>) {
+        let Some(fam) = self
+            .reader_fonts
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(family_name))
+            .cloned()
+        else {
+            return;
+        };
+        match crate::fonts::remove_user_font_family(&fam) {
+            Ok(_) => {
+                self.push_toast(format!("Removed font “{}”", fam.name), cx);
+                self.scan_reader_fonts_async(cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    /// Effective font size for the currently open book (per-book override if set, else global).
+    pub fn effective_reader_font_size(&self) -> f32 {
+        self.store
+            .open_book
+            .as_ref()
+            .and_then(|b| self.reader_prefs.book_overrides.get(&b.id))
+            .and_then(|ov| ov.size)
+            .unwrap_or(self.reader_font_size)
+            .clamp(12.0, 44.0)
+    }
+
+    /// Effective line spacing multiplier for the currently open book.
+    pub fn effective_reader_line_height(&self) -> f32 {
+        self.store
+            .open_book
+            .as_ref()
+            .and_then(|b| self.reader_prefs.book_overrides.get(&b.id))
+            .and_then(|ov| ov.line_spacing)
+            .unwrap_or(self.reader_line_height)
+            .clamp(1.2, 2.6)
+    }
+
+    /// Effective horizontal & vertical margin scales (`0.5..=2.0`).
+    pub fn effective_reader_margins_hv(&self) -> (f32, f32) {
+        let base = self.reader_prefs.margins.clamp(0.5, 2.0);
+        let h = self.reader_prefs.margins_h.unwrap_or(base).clamp(0.5, 2.0);
+        let v = self.reader_prefs.margins_v.unwrap_or(base).clamp(0.5, 2.0);
+        (h, v)
+    }
+
+    /// Effective reader theme (honors per-book override, then `"Follow app"`, then selected reader theme).
+    pub fn effective_reader_theme(&self) -> crate::theme::ReaderTheme {
+        if let Some(ov_id) = self
+            .store
+            .open_book
+            .as_ref()
+            .and_then(|b| self.reader_prefs.book_overrides.get(&b.id))
+            .and_then(|ov| ov.theme.as_deref())
+        {
+            return crate::theme::resolve_reader_theme(ov_id, &self.custom_themes);
+        }
+        if self.reader_prefs.follow_app_theme {
+            let follow_id = if self.dark_mode {
+                "catppuccin-mocha"
+            } else {
+                "catppuccin-latte"
+            };
+            return crate::theme::resolve_reader_theme(follow_id, &self.custom_themes);
+        }
+        crate::theme::resolve_reader_theme(&self.reader_theme_id, &self.custom_themes)
+    }
+
     /// Jump directly to a specific `Ctrl+F` search hit (exact chapter, paragraph, and page/slide).
     pub fn jump_to_search_hit(&mut self, hit_idx: usize, cx: &mut Context<Self>) {
         let Some(hit) = self.reader_search_hits.get(hit_idx).cloned() else {
             return;
         };
-        if self.reader_peek_return.is_none() {
-            self.reader_peek_return = self.current_reader_peek_snapshot();
+        if self.reader_back_stack.is_empty()
+            && let Some(snap) = self.current_reader_peek_snapshot()
+        {
+            self.push_reader_back_stack(snap);
         }
         let mut need_imgs: Option<usize> = None;
         if let Some(b) = &mut self.store.open_book {
@@ -13541,20 +15467,28 @@ impl YeduApp {
     }
 
     pub fn jump_reader_chapter(&mut self, chapter: usize, is_peek: bool, cx: &mut Context<Self>) {
-        let peek_snap = if is_peek && self.reader_peek_return.is_none() {
+        let peek_snap = if is_peek {
             self.current_reader_peek_snapshot()
         } else {
             None
         };
         let mut need_imgs: Option<usize> = None;
+        let should_jump = self.store.open_book.as_ref().is_some_and(|b| {
+            let clamped = chapter.min(b.chapters.len().saturating_sub(1));
+            clamped != b.current_chapter || !is_peek
+        });
+        if should_jump {
+            if is_peek {
+                if let Some(snap) = peek_snap {
+                    self.push_reader_back_stack(snap);
+                }
+            } else {
+                self.clear_reader_back_stack();
+            }
+        }
         if let Some(b) = &mut self.store.open_book {
             let clamped = chapter.min(b.chapters.len().saturating_sub(1));
-            if clamped != b.current_chapter || !is_peek {
-                if is_peek && self.reader_peek_return.is_none() {
-                    self.reader_peek_return = peek_snap;
-                } else if !is_peek {
-                    self.reader_peek_return = None;
-                }
+            if should_jump {
                 b.current_chapter = clamped;
                 b.current_page = 0;
                 b.pending_restore_offset = None;
@@ -13633,7 +15567,8 @@ impl YeduApp {
             return;
         }
         // Unknown while only the cover is loaded: the job decides from the whole book.
-        let direction = crate::script_view::book_direction(&open.chapters);
+        let direction =
+            crate::script_view::book_direction_probing_epub(&open.chapters, open.epub.as_ref());
         let job = crate::script_view::Job::of(open, direction, official);
         open.script.busy = true;
         let id = open.id.clone();
@@ -13771,7 +15706,9 @@ impl YeduApp {
         self.vn_card_hidden = false;
         self.close_reader_overlays();
         self.close_all_popups();
-        self.reader_peek_return = None;
+        self.clear_reader_back_stack();
+        self.reader_note_editor = None;
+        self.reader_delete_confirm = None;
         self.dismiss_reader_translation();
         self.reader_revealed_spoilers.clear();
         self.reader_search_hits = Arc::new(Vec::new());
@@ -13853,7 +15790,9 @@ impl YeduApp {
             self.vn_reveal_start = None;
             self.vn_card_hidden = false;
             self.close_reader_overlays();
-            self.reader_peek_return = None;
+            self.clear_reader_back_stack();
+            self.reader_note_editor = None;
+            self.reader_delete_confirm = None;
             self.dismiss_reader_translation();
             self.reader_timer.reset();
             self.ensure_chapter_images_async(cur_ch, cx);
@@ -13922,7 +15861,9 @@ impl YeduApp {
                         app.vn_reveal_start = None;
                         app.vn_card_hidden = false;
                         app.close_reader_overlays();
-                        app.reader_peek_return = None;
+                        app.clear_reader_back_stack();
+                        app.reader_note_editor = None;
+                        app.reader_delete_confirm = None;
                         app.dismiss_reader_translation();
                         app.reader_revealed_spoilers.clear();
                         app.reader_search_hits = Arc::new(Vec::new());
@@ -14549,8 +16490,7 @@ impl YeduApp {
             spine_href: ch.spine_href.clone(),
         };
         let open_lang = open.lang;
-        let traditional =
-            self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
+        let traditional = open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant;
         self.tts.config.pause_for_popup = self.tts_pause_for_popup;
         self.tts.start_chapter(
             book_id,
@@ -15058,6 +16998,15 @@ impl YeduApp {
         self.settings_page = page;
         self.settings_scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
+        if page == SettingsPage::Audio {
+            self.load_system_voices_async(cx);
+            self.reload_cached_azure_voices_for_active_slot();
+            let reg = self.tts.config.region.clone();
+            self.azure_region_input.update(cx, |inp, cx| {
+                inp.set_value(reg);
+                cx.notify();
+            });
+        }
         self.sync_anki_card_inputs(cx);
         self.sync_numeric_inputs(cx);
         self.push_modal(ActiveModal::Settings);
@@ -15112,6 +17061,7 @@ impl YeduApp {
                         .insert(action_id.clone(), combo.clone());
                 }
                 let _ = self.store.settings.save();
+                touch_sync_settings(&["shortcuts"]);
                 self.capturing_shortcut = None;
                 self.push_toast(format!("Shortcut updated to {combo}"), cx);
             }
@@ -15639,6 +17589,7 @@ impl YeduApp {
                     mv.state.set_dragging(false);
                 });
                 let _ = self.store.settings.save();
+                touch_sync_settings(&["mascot_sound"]);
             } else {
                 let settings = self.store.settings.clone();
                 let custom_lines = self.mascot_custom_lines.clone();
@@ -15680,6 +17631,7 @@ impl YeduApp {
         if let Some(drag) = self.lib_col_resize_drag.take() {
             if drag.moved {
                 let _ = self.store.columns.save();
+                touch_sync_settings(&["column_layout"]);
             }
             cx.notify();
         }
@@ -17590,6 +19542,10 @@ impl Focusable for YeduApp {
 impl Render for YeduApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = self.theme();
+        if !self.media_controls_attempted {
+            self.media_controls_attempted = true;
+            self.media_controls = crate::media_controls::DesktopMediaControls::attach(window);
+        }
         if self.active_modal != Some(ActiveModal::BookReport) {
             self.report_dialog = None;
         }

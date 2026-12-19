@@ -168,6 +168,8 @@ pub enum ReadFilter {
     All,
     /// Not marked read: started books too.
     Unread,
+    /// Started (>0% progress) and not yet marked read.
+    InProgress,
     /// Marked read.
     Read,
 }
@@ -176,7 +178,16 @@ impl ReadFilter {
     pub fn passes(self, marked_read: bool) -> bool {
         match self {
             ReadFilter::All => true,
+            ReadFilter::Unread | ReadFilter::InProgress => !marked_read,
+            ReadFilter::Read => marked_read,
+        }
+    }
+
+    pub fn passes_with_progress(self, marked_read: bool, progress: f32) -> bool {
+        match self {
+            ReadFilter::All => true,
             ReadFilter::Unread => !marked_read,
+            ReadFilter::InProgress => !marked_read && progress > 0.0,
             ReadFilter::Read => marked_read,
         }
     }

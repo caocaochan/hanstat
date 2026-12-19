@@ -95,6 +95,32 @@ pub struct AudiobookExportResult {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct AudiobookVoiceInfo {
+    pub profile_id: Option<String>,
+    pub label: String,
+    pub format: String,
+    pub chapters_with_audio: u32,
+    pub complete_chapters: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AudiobookChapterAudioInfo {
+    pub spine: u32,
+    pub total_sentences: u32,
+    pub has_native: bool,
+    pub native_label: Option<String>,
+    pub best_cached_sentences: u32,
+    pub ready: bool,
+    pub partial: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AudiobookScanInfo {
+    pub voices: Vec<AudiobookVoiceInfo>,
+    pub chapters: Vec<AudiobookChapterAudioInfo>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct AzureVoiceInfo {
     pub short_name: String,
     pub display_name: String,
@@ -356,6 +382,60 @@ pub fn export_hbook(
 // Exported UniFFI API — Native EPUB 3 SMIL & DuChinese chapter narration
 // ---------------------------------------------------------------------------
 
+fn decode_mp3_mono_for_snap(path: &Path) -> Option<(Vec<f32>, u32)> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let bytes = fs::read(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .ok()?;
+    let track = format.default_track(TrackType::Audio)?;
+    let params = track.codec_params.as_ref()?.audio()?.clone();
+    let id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .ok()?;
+    let mut rate = params.sample_rate.unwrap_or(24_000);
+    let mut out = Vec::new();
+    let mut buf: Vec<f32> = Vec::new();
+    while let Some(packet) = format.next_packet().ok()? {
+        if packet.track_id != id {
+            continue;
+        }
+        let audio = match decoder.decode(&packet) {
+            Ok(a) => a,
+            Err(Error::DecodeError(_)) => continue,
+            Err(_) => break,
+        };
+        rate = audio.spec().rate();
+        let channels = audio.spec().channels().count().max(1);
+        buf.resize(audio.samples_interleaved(), 0.0);
+        audio.copy_to_slice_interleaved(&mut buf);
+        if channels == 1 {
+            out.extend_from_slice(&buf);
+        } else {
+            out.extend(
+                buf.chunks_exact(channels)
+                    .map(|f| f.iter().sum::<f32>() / channels as f32),
+            );
+        }
+    }
+    (!out.is_empty() && rate > 0).then_some((out, rate))
+}
+
 fn build_duchinese_native_audio(
     cached: &crate::CachedChapter,
     traditional: bool,
@@ -383,16 +463,38 @@ fn build_duchinese_native_audio(
         if let Some(aligned) =
             core_audio::align_duchinese_crd(&crd, traditional, &refs, audio_dur_ms)
         {
+            // Acoustic quiet-cut cue snapping (shared with Desktop) so DuChinese random-access
+            // jumps land cleanly in the inter-sentence pause just before speech onset.
+            let decoded_pcm = decode_mp3_mono_for_snap(mp3_path);
+            let mut snapped_starts: Vec<u64> = Vec::with_capacity(aligned.len());
+            for (i, item) in aligned.iter().enumerate() {
+                let snapped = if i == 0 && item.begin_ms <= 100 {
+                    0
+                } else if let Some((ref pcm, rate)) = decoded_pcm {
+                    core_audio::quiet_cut_before_ms(pcm, item.begin_ms, rate)
+                } else {
+                    item.begin_ms
+                };
+                let prev = snapped_starts.last().copied().unwrap_or(0);
+                snapped_starts.push(snapped.max(prev));
+            }
             let clips: Vec<NativeAudioClip> = aligned
                 .into_iter()
-                .map(|item| {
+                .enumerate()
+                .map(|(i, item)| {
                     let range = &ranges[item.sentence_idx];
                     let utf16_start = cached.offsets.to_utf16(range.start).unwrap_or(0);
                     let utf16_end = cached.offsets.to_utf16(range.end).unwrap_or(utf16_start);
+                    let begin_ms = snapped_starts[i];
+                    let end_ms = snapped_starts
+                        .get(i + 1)
+                        .copied()
+                        .or(item.end_ms)
+                        .map(|e| e.max(begin_ms));
                     NativeAudioClip {
                         audio_path: mp3_str.clone(),
-                        begin_ms: item.begin_ms,
-                        end_ms: item.end_ms,
+                        begin_ms,
+                        end_ms,
                         utf16_start,
                         utf16_end,
                         text: sents[item.sentence_idx].clone(),
@@ -683,6 +785,72 @@ pub fn export_audiobook_chapters(
         duration_ms: res.duration_ms,
         bytes: res.bytes,
     })
+}
+
+#[uniffi::export]
+pub fn scan_audiobook_sources_for_book(
+    book: Arc<ReaderBook>,
+    audio_dir: String,
+    fallback_azure_voice: Option<String>,
+    fallback_azure_rate: i32,
+) -> AudiobookScanInfo {
+    let epub = book.epub_ref();
+    let fallback: Vec<Speech> = fallback_azure_voice
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| vec![Speech::azure(v, fallback_azure_rate)])
+        .unwrap_or_default();
+    let groups: Vec<(String, Vec<usize>)> = epub
+        .spine
+        .iter()
+        .enumerate()
+        .map(|(i, _)| (format!("Chapter {}", i + 1), vec![i]))
+        .collect();
+    let scan = core_audio::scan_audiobook_sources(
+        epub,
+        Path::new(&audio_dir),
+        &fallback,
+        &BTreeMap::new(),
+        &groups,
+    );
+    let voices = scan
+        .voices
+        .into_iter()
+        .map(|v| AudiobookVoiceInfo {
+            profile_id: v.profile_id,
+            label: v.label,
+            format: match v.format {
+                core_audio::AudiobookFormat::Mp3 => "mp3".to_owned(),
+                core_audio::AudiobookFormat::Opus => "opus".to_owned(),
+            },
+            chapters_with_audio: v.chapters_with_audio as u32,
+            complete_chapters: v.complete_chapters as u32,
+        })
+        .collect();
+    let chapters = scan
+        .chapters
+        .into_iter()
+        .enumerate()
+        .map(|(idx, ch)| {
+            let best_tts = ch.profile_hits.iter().map(|(_, n)| *n).max().unwrap_or(0);
+            let ready = ch.has_native || (ch.total_sentences > 0 && best_tts >= ch.total_sentences);
+            let partial = !ready && best_tts > 0;
+            AudiobookChapterAudioInfo {
+                spine: idx as u32,
+                total_sentences: ch.total_sentences as u32,
+                has_native: ch.has_native,
+                native_label: ch.native_label,
+                best_cached_sentences: if ch.has_native {
+                    ch.total_sentences as u32
+                } else {
+                    best_tts as u32
+                },
+                ready,
+                partial,
+            }
+        })
+        .collect();
+    AudiobookScanInfo { voices, chapters }
 }
 
 #[cfg(test)]

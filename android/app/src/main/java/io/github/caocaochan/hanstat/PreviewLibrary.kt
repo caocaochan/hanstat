@@ -109,7 +109,12 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     }
 }
 
-internal data class ReaderRuby(val base: String, val reading: String, val offset: Int? = null)
+internal data class ReaderRuby(
+    val base: String,
+    val reading: String,
+    val offset: Int? = null,
+    val generated: Boolean = false,
+)
 
 internal data class ReaderIllustration(@DrawableRes val drawable: Int, val description: String)
 

@@ -73,6 +73,9 @@ pub fn render_modal_overlay(
         ActiveModal::SessionSummary => {
             crate::views::session_summary::render_session_summary_modal(app, &th, cx)
         }
+        ActiveModal::AnkiCardPreview => render_anki_card_preview_modal(app, &th, window, cx),
+        ActiveModal::BookAudioDashboard => render_book_audio_dashboard_modal(app, &th, cx),
+        ActiveModal::BookAnalysisOptions => render_book_analysis_options_modal(app, &th, cx),
         #[cfg(feature = "lastingtales")]
         ActiveModal::LastingTales => {
             crate::lastingtales::render_lastingtales_modal(app, &th, window, cx)
@@ -819,7 +822,7 @@ fn render_settings_modal(
 
     let content: Div = match app.settings_page {
         SettingsPage::Appearance => render_settings_appearance(app, th, window, cx),
-        SettingsPage::Reading => render_settings_reading(app, th, cx),
+        SettingsPage::Reading => render_settings_reading(app, th, window, cx),
         SettingsPage::Reader => render_settings_reader(app, th, cx),
         SettingsPage::Dictionary => render_settings_dictionary(app, th, window, cx),
         SettingsPage::Anki => render_settings_anki(app, th, window, cx),
@@ -1386,6 +1389,7 @@ fn render_settings_appearance(
                         this.store.settings.mascot_in_reader =
                             !this.store.settings.mascot_in_reader;
                         let _ = this.store.settings.save();
+                        crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                         cx.notify();
                     })),
                     th,
@@ -1447,6 +1451,7 @@ fn render_settings_appearance(
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.settings.mascot_scale = step;
                                     let _ = this.store.settings.save();
+                                    crate::sync_backend::touch_sync_settings(&["app_appearance", "mascot_sound"]);
                                     cx.notify();
                                 }))
                                 .child(if active {
@@ -1492,6 +1497,7 @@ fn render_settings_appearance(
                                     if cur > min_s {
                                         this.store.settings.mascot_scale = cur - 1;
                                         let _ = this.store.settings.save();
+                                        crate::sync_backend::touch_sync_settings(&["app_appearance", "mascot_sound"]);
                                         cx.notify();
                                     }
                                 })),
@@ -1514,6 +1520,7 @@ fn render_settings_appearance(
                                     if cur < max_s {
                                         this.store.settings.mascot_scale = cur + 1;
                                         let _ = this.store.settings.save();
+                                        crate::sync_backend::touch_sync_settings(&["app_appearance", "mascot_sound"]);
                                         cx.notify();
                                     }
                                 })),
@@ -1541,38 +1548,51 @@ fn render_settings_appearance(
                         .items_center()
                         .gap(px(8.0))
                         .when(app.store.settings.mascot_shuffle, |row| {
+                            const SHUFFLE_22: [u16; 22] = [
+                                0, 5, 10, 15, 30, 45, 60, 120, 180, 240, 360, 480, 720, 1440,
+                                2880, 4320, 5760, 7200, 8640, 10080, 20160, 40320,
+                            ];
                             let every = app.store.settings.mascot_shuffle_every;
+                            let cur_idx = SHUFFLE_22
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|&(_, &m)| m.abs_diff(every))
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            let label = hanstat_reading_core::mascot::shuffle_label(every as u32);
                             row.child(
-                                segmented_track(th)
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .child(
-                                        segmented_item("msh-0", "On launch", every == 0, th)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.store.settings.mascot_shuffle_every = 0;
+                                        button("msh-dec", "−", None, ButtonVariant::Secondary, cur_idx == 0, th)
+                                            .h(th.sz(26.0))
+                                            .px(px(7.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let next = SHUFFLE_22[cur_idx.saturating_sub(1)];
+                                                this.store.settings.mascot_shuffle_every = next;
                                                 let _ = this.store.settings.save();
+                                                crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                                 cx.notify();
                                             })),
                                     )
                                     .child(
-                                        segmented_item("msh-60", "1h", every == 60, th)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.store.settings.mascot_shuffle_every = 60;
-                                                let _ = this.store.settings.save();
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .px(px(6.0))
+                                            .text_size(th.sz(11.5))
+                                            .text_color(th.text)
+                                            .child(format!("{label} ({}/22)", cur_idx + 1)),
                                     )
                                     .child(
-                                        segmented_item("msh-360", "6h", every == 360, th)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.store.settings.mascot_shuffle_every = 360;
+                                        button("msh-inc", "+", None, ButtonVariant::Secondary, cur_idx + 1 >= SHUFFLE_22.len(), th)
+                                            .h(th.sz(26.0))
+                                            .px(px(7.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let next = SHUFFLE_22[(cur_idx + 1).min(SHUFFLE_22.len() - 1)];
+                                                this.store.settings.mascot_shuffle_every = next;
                                                 let _ = this.store.settings.save();
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        segmented_item("msh-1440", "Daily", every == 1440, th)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.store.settings.mascot_shuffle_every = 1440;
-                                                let _ = this.store.settings.save();
+                                                crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                                 cx.notify();
                                             })),
                                     ),
@@ -1588,6 +1608,7 @@ fn render_settings_appearance(
                                 this.store.settings.mascot_shuffle =
                                     !this.store.settings.mascot_shuffle;
                                 let _ = this.store.settings.save();
+                                crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                 cx.notify();
                             })),
                         ),
@@ -1598,25 +1619,41 @@ fn render_settings_appearance(
                     if night_start == night_end {
                         "Equal dusk & dawn = always night fireflies"
                     } else {
-                        "Switches mascot sprite sheet to firefly night theme between dusk and dawn"
+                        "Exact-minute dusk and dawn schedule for night firefly sprite sheet"
                     },
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(8.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(3.0))
+                                .gap(px(2.0))
                                 .child(
-                                    button("dusk-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                        .h(th.sz(26.0))
-                                        .px(px(6.0))
+                                    button("dusk-m15", "−15m", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.store.settings.mascot_night =
-                                                (this.store.settings.night_start() + 23 * 60) % (24 * 60);
+                                                (this.store.settings.night_start() + 24 * 60 - 15) % (24 * 60);
                                             let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    button("dusk-m1", "−1", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night =
+                                                (this.store.settings.night_start() + 24 * 60 - 1) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                             cx.notify();
                                         })),
                                 )
@@ -1628,13 +1665,28 @@ fn render_settings_appearance(
                                         .child(format!("Dusk {}", fmt_hhmm(night_start))),
                                 )
                                 .child(
-                                    button("dusk-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                        .h(th.sz(26.0))
-                                        .px(px(6.0))
+                                    button("dusk-p1", "+1", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.store.settings.mascot_night =
-                                                (this.store.settings.night_start() + 60) % (24 * 60);
+                                                (this.store.settings.night_start() + 1) % (24 * 60);
                                             let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    button("dusk-p15", "+15m", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night =
+                                                (this.store.settings.night_start() + 15) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                             cx.notify();
                                         })),
                                 ),
@@ -1643,15 +1695,30 @@ fn render_settings_appearance(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(3.0))
+                                .gap(px(2.0))
                                 .child(
-                                    button("dawn-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                        .h(th.sz(26.0))
-                                        .px(px(6.0))
+                                    button("dawn-m15", "−15m", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.store.settings.mascot_night_end =
-                                                (this.store.settings.night_end() + 23 * 60) % (24 * 60);
+                                                (this.store.settings.night_end() + 24 * 60 - 15) % (24 * 60);
                                             let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    button("dawn-m1", "−1", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night_end =
+                                                (this.store.settings.night_end() + 24 * 60 - 1) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                             cx.notify();
                                         })),
                                 )
@@ -1663,19 +1730,116 @@ fn render_settings_appearance(
                                         .child(format!("Dawn {}", fmt_hhmm(night_end))),
                                 )
                                 .child(
-                                    button("dawn-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                        .h(th.sz(26.0))
-                                        .px(px(6.0))
+                                    button("dawn-p1", "+1", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.store.settings.mascot_night_end =
-                                                (this.store.settings.night_end() + 60) % (24 * 60);
+                                                (this.store.settings.night_end() + 1) % (24 * 60);
                                             let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    button("dawn-p15", "+15m", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(24.0))
+                                        .px(px(5.0))
+                                        .text_size(th.sz(10.5))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.settings.mascot_night_end =
+                                                (this.store.settings.night_end() + 15) % (24 * 60);
+                                            let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["mascot_sound"]);
                                             cx.notify();
                                         })),
                                 ),
                         ),
                     th,
                 ))
+                .child({
+                    let d = app.store.settings.mascot_design;
+                    let d_num = d.number();
+                    let greeting = hanstat_reading_core::mascot::line_text(d_num, 16);
+                    let cheer = hanstat_reading_core::mascot::goal_met_text(d_num);
+                    let is_night_now = crate::mascot::is_night_now(&app.store.settings);
+                    div()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .border_t_1()
+                        .border_color(th.hairline)
+                        .bg(th.mantle)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .when_some(crate::mascot::preview_image(d, is_night_now), |r, img| {
+                                    r.child(
+                                        gpui::img(img)
+                                            .w(px(50.0))
+                                            .h(px(56.0))
+                                            .object_fit(gpui::ObjectFit::Contain),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(th.sz(13.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(th.text)
+                                                        .child(hanstat_reading_core::mascot::design_name(d_num)),
+                                                )
+                                                .child(pill_badge(
+                                                    if is_night_now { "Night" } else { "Day" },
+                                                    if is_night_now { th.blue } else { th.yellow },
+                                                    if is_night_now { th.blue_ink } else { th.yellow_ink },
+                                                    th.dark,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(th.sz(11.5))
+                                                .text_color(th.subtext1)
+                                                .child(format!("“{greeting}”")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(th.sz(11.0))
+                                                .text_color(th.muted)
+                                                .child(format!("Goal cheer: “{cheer}”")),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            button("mascot-preview-cheer", "Preview cheer", Some(Icon::Play), ButtonVariant::Secondary, false, th)
+                                .h(th.sz(28.0))
+                                .px(px(10.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let d = this.store.settings.mascot_design;
+                                    let (txt, secs, voice) = crate::mascot::play_goal_met_voice(d, None, "", "", true);
+                                    let settings = this.store.settings.clone();
+                                    this.mascot_view.update(cx, |mv, cx| {
+                                        mv.state.trigger_cheer(txt, secs, voice, &settings);
+                                        cx.notify();
+                                    });
+                                })),
+                        )
+                })
                 .child(setting_row(
                     "Mascot position",
                     "Drag the mascot anywhere in the window; saved automatically",
@@ -1915,7 +2079,12 @@ fn render_settings_appearance(
         })
 }
 
-fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_settings_reading(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let goal_str = match app.store.summary.goal {
         Some(g) if g.minutes > 0 && g.chars > 0 => {
             format!("{} min · {} chars / day", g.minutes, fmt_int(g.chars))
@@ -1945,8 +2114,6 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
             st.settings.session_summary_popup,
         )
     });
-    let cpm = app.store.settings.cpm.round() as i32;
-    let ko_cpm = app.store.settings.ko_cpm.round() as i32;
 
     div()
         .flex()
@@ -2169,6 +2336,136 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         ),
                     th,
                 ))
+                .child({
+                    let goal_voice = rs::with(|st| st.settings.goal_sound_voice.clone());
+                    let has_custom = goal_voice.is_some()
+                        && hanstat::models::app_dir().join("goal-sound.opus").is_file();
+                    let goal_inp = app.goal_sound_text_input.update(cx, |i, cx| {
+                        i.render_with_theme(th, window, cx).into_any_element()
+                    });
+                    div()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .border_t_1()
+                        .border_color(th.hairline)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(th.sz(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(th.text)
+                                                .child("Custom daily-goal sound"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(th.sz(11.5))
+                                                .text_color(th.muted)
+                                                .child(if has_custom {
+                                                    format!(
+                                                        "Active custom sound ({})",
+                                                        goal_voice.as_deref().unwrap_or("custom")
+                                                    )
+                                                } else {
+                                                    "Import an audio file (.opus/.wav/.mp3/.ogg) or synthesise cheer text with TTS".to_owned()
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            button(
+                                                "gs-import",
+                                                "Import audio…",
+                                                Some(Icon::FolderOpen),
+                                                ButtonVariant::Secondary,
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(px(9.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.import_custom_goal_sound(cx);
+                                            })),
+                                        )
+                                        .child(
+                                            button(
+                                                "gs-preview",
+                                                "Preview",
+                                                Some(Icon::Play),
+                                                ButtonVariant::Secondary,
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(px(9.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.preview_goal_sound(cx);
+                                            })),
+                                        )
+                                        .when(has_custom, |row| {
+                                            row.child(
+                                                button(
+                                                    "gs-reset",
+                                                    "Reset",
+                                                    None,
+                                                    ButtonVariant::Ghost,
+                                                    false,
+                                                    th,
+                                                )
+                                                .h(th.sz(26.0))
+                                                .px(px(8.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.reset_custom_goal_sound(cx);
+                                                })),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().flex_1().min_w(th.sz(220.0)).child(goal_inp))
+                                .child(
+                                    button(
+                                        "gs-synth",
+                                        if app.goal_sound_synth_busy {
+                                            "Synthesising…"
+                                        } else {
+                                            "Synthesise with TTS"
+                                        },
+                                        Some(Icon::SpeakerHigh),
+                                        ButtonVariant::Secondary,
+                                        app.goal_sound_synth_busy,
+                                        th,
+                                    )
+                                    .h(th.sz(28.0))
+                                    .px(px(10.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.synthesize_custom_goal_sound(cx);
+                                    })),
+                                ),
+                        )
+                })
                 .child(setting_row(
                     "Reading session summary popup",
                     "Show a summary card when you stop tracking or leave the reader after more than 5 minutes",
@@ -2185,118 +2482,90 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     ),
                     th,
                 ))
-                .child(setting_row(
-                    "Chinese reading speed",
-                    "Override measured speed for Library & Overview time estimates",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .when(app.store.settings.cpm_by_hand, |row| {
-                            row.child(
-                                button("cpm-dec", "−10", None, ButtonVariant::Secondary, false, th)
-                                    .h(th.sz(26.0))
-                                    .px(px(8.0))
-                                    .tooltip(tip("Decrease by 10 (Shift+click for 50)", th.dark))
-                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
-                                        this.store.settings.cpm =
-                                            (this.store.settings.cpm - step).max(50.0);
-                                        let _ = this.store.settings.save();
-                                        this.store.refresh_reading_summary();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(th.sz(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(th.text)
-                                    .child(format!("{cpm}/min")),
-                            )
-                            .child(
-                                button("cpm-inc", "+10", None, ButtonVariant::Secondary, false, th)
-                                    .h(th.sz(26.0))
-                                    .px(px(8.0))
-                                    .tooltip(tip("Increase by 10 (Shift+click for 50)", th.dark))
-                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
-                                        this.store.settings.cpm =
-                                            (this.store.settings.cpm + step).min(1500.0);
-                                        let _ = this.store.settings.save();
-                                        this.store.refresh_reading_summary();
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(
-                            toggle_switch("set-cpm-hand", app.store.settings.cpm_by_hand, th)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.settings.cpm_by_hand =
-                                        !this.store.settings.cpm_by_hand;
-                                    let _ = this.store.settings.save();
-                                    this.store.refresh_reading_summary();
-                                    cx.notify();
-                                })),
+                .children(hanstat_reading_core::lang::Lang::ALL.into_iter().enumerate().map(|(li, lang)| {
+                    let sp = app.store.settings.speed(lang);
+                    let measured = rs::with(|st| {
+                        let today = rs::local_day(rs::now(), st.settings.day_start_hour);
+                        st.measured_speed_of(today, lang)
+                    });
+                    let unit_short = match lang.spec().count_unit {
+                        hanstat_reading_core::lang::CountUnit::Syllables => "syl/min",
+                        hanstat_reading_core::lang::CountUnit::Words => "wpm",
+                        _ => "ch/min",
+                    };
+                    let subtitle = match measured {
+                        Some(m) => format!(
+                            "30-day measured: {:.0} {unit_short} · toggle to override manually",
+                            m
                         ),
-                    th,
-                ))
-                .child(setting_row(
-                    "Korean reading speed",
-                    "Override measured Hangul syllables/minute speed",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .when(app.store.settings.ko_cpm_by_hand, |row| {
-                            row.child(
-                                button("kocpm-dec", "−10", None, ButtonVariant::Secondary, false, th)
-                                    .h(th.sz(26.0))
-                                    .px(px(8.0))
-                                    .tooltip(tip("Decrease by 10 (Shift+click for 50)", th.dark))
-                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
-                                        this.store.settings.ko_cpm =
-                                            (this.store.settings.ko_cpm - step).max(50.0);
-                                        let _ = this.store.settings.save();
-                                        this.store.refresh_reading_summary();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(th.sz(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(th.text)
-                                    .child(format!("{ko_cpm}/min")),
-                            )
-                            .child(
-                                button("kocpm-inc", "+10", None, ButtonVariant::Secondary, false, th)
-                                    .h(th.sz(26.0))
-                                    .px(px(8.0))
-                                    .tooltip(tip("Increase by 10 (Shift+click for 50)", th.dark))
-                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                                        let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
-                                        this.store.settings.ko_cpm =
-                                            (this.store.settings.ko_cpm + step).min(1500.0);
-                                        let _ = this.store.settings.save();
-                                        this.store.refresh_reading_summary();
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(
-                            toggle_switch("set-kocpm-hand", app.store.settings.ko_cpm_by_hand, th)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.settings.ko_cpm_by_hand =
-                                        !this.store.settings.ko_cpm_by_hand;
-                                    let _ = this.store.settings.save();
-                                    this.store.refresh_reading_summary();
-                                    cx.notify();
-                                })),
+                        None => format!(
+                            "No 30-day measured speed yet (default {:.0} {unit_short})",
+                            sp.cpm
                         ),
-                    th,
-                )),
+                    };
+                    setting_row(
+                        format!("{} reading speed", lang.name()),
+                        subtitle,
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(sp.by_hand, |row| {
+                                row.child(
+                                    button(("lang-sp-dec", li), "−10", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(26.0))
+                                        .px(px(8.0))
+                                        .tooltip(tip("Decrease by 10 (Shift+click for 50)", th.dark))
+                                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
+                                            let mut cur = this.store.settings.speed(lang);
+                                            cur.cpm = (cur.cpm - step).max(30.0);
+                                            this.store.settings.set_speed(lang, cur);
+                                            let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
+                                            this.store.refresh_reading_summary();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(th.text)
+                                        .child(format!("{:.0} {unit_short}", sp.cpm)),
+                                )
+                                .child(
+                                    button(("lang-sp-inc", li), "+10", None, ButtonVariant::Secondary, false, th)
+                                        .h(th.sz(26.0))
+                                        .px(px(8.0))
+                                        .tooltip(tip("Increase by 10 (Shift+click for 50)", th.dark))
+                                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            let step = if ev.modifiers().shift { 50.0 } else { 10.0 };
+                                            let mut cur = this.store.settings.speed(lang);
+                                            cur.cpm = (cur.cpm + step).min(1500.0);
+                                            this.store.settings.set_speed(lang, cur);
+                                            let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
+                                            this.store.refresh_reading_summary();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                toggle_switch(("set-lang-sp-hand", li), sp.by_hand, th)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut cur = this.store.settings.speed(lang);
+                                        cur.by_hand = !cur.by_hand;
+                                        this.store.settings.set_speed(lang, cur);
+                                        let _ = this.store.settings.save();
+                                        crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
+                                        this.store.refresh_reading_summary();
+                                        cx.notify();
+                                    })),
+                            ),
+                        th,
+                    )
+                })),
         )
         .child(
             card(th).flex().flex_col().child(setting_row(
@@ -2951,19 +3220,147 @@ fn render_settings_dictionary(
         })),
     );
 
-    let mut list_card = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(kicker(
-                format!("INSTALLED YOMITAN DICTIONARIES ({})", dicts.len()),
-                th.muted,
-            ))
-            .child(header_actions),
-    );
+    let dict_sizes: std::collections::HashMap<String, u64> = dicts
+        .iter()
+        .map(|d| (d.id.clone(), crate::dict_popup::dict_dir_size_bytes(&d.id)))
+        .collect();
+    let total_dict_bytes: u64 = dict_sizes.values().sum();
+    let fmt_dict_bytes = |b: u64| -> String {
+        if b >= 1 << 20 {
+            format!("{:.1} MB", b as f64 / (1024.0 * 1024.0))
+        } else if b >= 1 << 10 {
+            format!("{:.0} KB", b as f64 / 1024.0)
+        } else {
+            format!("{b} B")
+        }
+    };
+
+    let mut list_card = card(th)
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(kicker(
+                    if dicts.is_empty() {
+                        "INSTALLED YOMITAN DICTIONARIES (0)".to_owned()
+                    } else {
+                        format!(
+                            "INSTALLED YOMITAN DICTIONARIES ({} · {})",
+                            dicts.len(),
+                            fmt_dict_bytes(total_dict_bytes)
+                        )
+                    },
+                    th.muted,
+                ))
+                .child(header_actions),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .py(px(2.0))
+                .child(
+                    div()
+                        .text_size(th.sz(11.5))
+                        .text_color(th.subtext1)
+                        .child("Check for dictionary updates automatically once a day"),
+                )
+                .child(
+                    toggle_switch("set-dict-auto-upd", cfg.check_updates, th).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.dict_engine.config.check_updates =
+                                !this.dict_engine.config.check_updates;
+                            this.dict_engine.save_config();
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        );
+
+    if let Some(del_c) = &app.dict_delete_confirm {
+        let id_yes = del_c.id.clone();
+        let title_yes = del_c.title.clone();
+        list_card = list_card.child(
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(8.0))
+                .bg(with_alpha(th.red, 0.14))
+                .border_1()
+                .border_color(with_alpha(th.red, 0.45))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.text)
+                        .child(format!(
+                            "Remove dictionary “{}” from disk? This cannot be undone.",
+                            del_c.title
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            button(
+                                "d-del-cancel",
+                                "Cancel",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dict_delete_confirm = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "d-del-confirm",
+                                "Delete",
+                                None,
+                                ButtonVariant::Danger,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.dict_delete_confirm = None;
+                                    match this.dict_engine.delete_dict(&id_yes) {
+                                        Ok(()) => this.push_toast(
+                                            format!("Deleted dictionary “{title_yes}”"),
+                                            cx,
+                                        ),
+                                        Err(e) => this.push_toast(e, cx),
+                                    }
+                                },
+                            )),
+                        ),
+                ),
+        );
+    }
 
     if let Some(status) = &app.dict_update_status {
         list_card = list_card.child(
@@ -3118,10 +3515,16 @@ fn render_settings_dictionary(
                     desc_tip.push_str(&format!("\nUpdate check failed: {err}"));
                 }
 
+                let sz_str = fmt_dict_bytes(dict_sizes.get(&d.id).copied().unwrap_or(0));
                 let base_sub = if d.rev.is_empty() {
-                    format!("{} entries", fmt_int(d.count as u64))
+                    format!("{} entries · {}", fmt_int(d.count as u64), sz_str)
                 } else {
-                    format!("{} entries · rev {}", fmt_int(d.count as u64), d.rev)
+                    format!(
+                        "{} entries · rev {} · {}",
+                        fmt_int(d.count as u64),
+                        d.rev,
+                        sz_str
+                    )
                 };
                 let mut sub_row = div()
                     .flex()
@@ -3213,15 +3616,83 @@ fn render_settings_dictionary(
                         },
                         |d, _, _, cx| cx.new(|_| DraggedDictGhost(d.clone())),
                     );
-                let position = div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .min_w(th.sz(22.0))
-                    .text_size(th.sz(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(th.muted)
-                    .child(format!("{}", i + 1));
+                let rank_editing = app.dict_rank_edit_id.as_deref() == Some(d.id.as_str());
+                let details_open = app.dict_expanded_id.as_deref() == Some(d.id.as_str());
+                let id_rank_click = d.id.clone();
+                let id_rank_apply = d.id.clone();
+                let group_ids_for_rank: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+                let position = if rank_editing {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .child(div().w(th.sz(38.0)).child(app.dict_rank_input.update(
+                            cx,
+                            |inp, cx| {
+                                inp.render_compact_numeric(th, window, cx)
+                                    .into_any_element()
+                            },
+                        )))
+                        .child(
+                            button(
+                                ("d-rank-ok", uid),
+                                "✓",
+                                None,
+                                ButtonVariant::Primary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(22.0))
+                            .px(px(5.0))
+                            .text_size(th.sz(10.5))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let raw = this.dict_rank_input.read(cx).value.trim().to_owned();
+                                    this.dict_rank_edit_id = None;
+                                    if let Ok(pos1) = raw.parse::<usize>()
+                                        && pos1 >= 1
+                                        && !group_ids_for_rank.is_empty()
+                                    {
+                                        let target_idx =
+                                            (pos1 - 1).min(group_ids_for_rank.len() - 1);
+                                        let target_id = &group_ids_for_rank[target_idx];
+                                        if target_id != &id_rank_apply {
+                                            let _ = this
+                                                .dict_engine
+                                                .move_dict_to(&id_rank_apply, target_id);
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .id(("d-rank-btn", uid))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w(th.sz(22.0))
+                        .h(th.sz(22.0))
+                        .rounded(px(5.0))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(th.hover_fill))
+                        .tooltip(tip("Click to enter exact priority rank", th.dark))
+                        .text_size(th.sz(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.muted)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dict_rank_edit_id = Some(id_rank_click.clone());
+                            this.dict_rank_input.update(cx, |inp, cx| {
+                                inp.set_value((i + 1).to_string());
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }))
+                        .child(format!("{}", i + 1))
+                        .into_any_element()
+                };
                 let mut lang_picker = div()
                     .flex()
                     .flex_wrap()
@@ -3507,6 +3978,33 @@ fn render_settings_dictionary(
                                         )
                                         .child(
                                             button(
+                                                ("d-det", uid),
+                                                if details_open { "Details ▴" } else { "Details ▾" },
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(24.0))
+                                            .px(px(6.0))
+                                            .text_size(th.sz(11.0))
+                                            .on_click({
+                                                let id_det = d.id.clone();
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if this.dict_expanded_id.as_deref()
+                                                        == Some(id_det.as_str())
+                                                    {
+                                                        this.dict_expanded_id = None;
+                                                    } else {
+                                                        this.dict_expanded_id =
+                                                            Some(id_det.clone());
+                                                    }
+                                                    cx.notify();
+                                                })
+                                            }),
+                                        )
+                                        .child(
+                                            button(
                                                 ("d-del", uid),
                                                 "×",
                                                 None,
@@ -3521,18 +4019,45 @@ fn render_settings_dictionary(
                                                 th.dark,
                                             ))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                match this.dict_engine.delete_dict(&id_del) {
-                                                    Ok(()) => this.push_toast(
-                                                        format!("Deleted dictionary “{title_del}”"),
-                                                        cx,
-                                                    ),
-                                                    Err(e) => this.push_toast(e, cx),
-                                                }
+                                                this.dict_delete_confirm =
+                                                    Some(crate::app::DictDeleteConfirm {
+                                                        id: id_del.clone(),
+                                                        title: title_del.clone(),
+                                                    });
+                                                cx.notify();
                                             })),
                                         ),
                                 ),
                         )
-                        .when(lang_open, |card| card.child(lang_picker)),
+                        .when(lang_open, |card| card.child(lang_picker))
+                        .when(details_open, |card| {
+                            card.child(
+                                div()
+                                    .mt(px(6.0))
+                                    .pt(px(6.0))
+                                    .border_t_1()
+                                    .border_color(with_alpha(th.hairline, 0.45))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .text_size(th.sz(11.0))
+                                    .text_color(th.subtext1)
+                                    .child(format!(
+                                        "Folder ID: {} · Type: {} · Size: {} · Auto-update URL: {}",
+                                        d.id,
+                                        d.kind,
+                                        sz_str,
+                                        if d.has_update_url { "Yes" } else { "None" }
+                                    ))
+                                    .when_some(d.description.clone(), |c, desc| {
+                                        c.child(
+                                            div()
+                                                .text_color(th.muted)
+                                                .child(desc),
+                                        )
+                                    }),
+                            )
+                        }),
                 );
             }
         }
@@ -3814,6 +4339,19 @@ fn render_settings_dictionary(
                                 cx.notify();
                             })),
                         ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Show kanji / character info cards",
+                    "Attach installed kanji dictionary entries (stroke count, readings, meanings) below headwords",
+                    toggle_switch("dict-show-kanji", cfg.show_kanji, th).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.dict_engine.config.show_kanji =
+                                !this.dict_engine.config.show_kanji;
+                            this.dict_engine.save_config();
+                            cx.notify();
+                        },
+                    )),
                     th,
                 ))
                 .child(setting_row(
@@ -4413,7 +4951,214 @@ fn render_settings_dictionary(
                             }
                             prow = prow.child(pill);
                         }
-                        prow
+                        let active_cols = cfg.custom_tone_colors.unwrap_or([
+                            [227, 66, 52],
+                            [46, 160, 67],
+                            [38, 139, 210],
+                            [160, 90, 220],
+                        ]);
+                        let slot = app.dict_tone_slot.min(3);
+                        let cur_rgb = active_cols[slot];
+                        let tone_labels = ["Tone 1 (mā)", "Tone 2 (má)", "Tone 3 (mǎ)", "Tone 4 (mà)"];
+                        let swatches: &[([u8; 3], &str)] = &[
+                            ([227, 66, 52], "Red"),
+                            ([230, 126, 34], "Orange"),
+                            ([46, 160, 67], "Green"),
+                            ([22, 160, 133], "Teal"),
+                            ([38, 139, 210], "Blue"),
+                            ([160, 90, 220], "Purple"),
+                            ([211, 54, 130], "Pink"),
+                            ([181, 137, 0], "Gold"),
+                        ];
+                        let mut slot_tabs = div().flex().flex_wrap().items_center().gap(px(5.0));
+                        for (ti, lbl) in tone_labels.iter().enumerate() {
+                            let [r, g, b] = active_cols[ti];
+                            let c_u32 = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                            let sel = ti == slot;
+                            slot_tabs = slot_tabs.child(
+                                div()
+                                    .id(("tone-slot", ti))
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(if sel {
+                                        with_alpha(rgb(c_u32).into(), 0.22)
+                                    } else {
+                                        th.surface0
+                                    })
+                                    .border_1()
+                                    .border_color(if sel { rgb(c_u32).into() } else { th.hairline })
+                                    .text_size(th.sz(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(c_u32))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dict_tone_slot = ti;
+                                        let cols = this
+                                            .dict_engine
+                                            .config
+                                            .custom_tone_colors
+                                            .unwrap_or([
+                                                [227, 66, 52],
+                                                [46, 160, 67],
+                                                [38, 139, 210],
+                                                [160, 90, 220],
+                                            ]);
+                                        let [rr, gg, bb] = cols[ti];
+                                        this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                            inp.set_value(format!("#{rr:02X}{gg:02X}{bb:02X}"));
+                                            cx.notify();
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(*lbl),
+                            );
+                        }
+                        let mut sw_row = div().flex().flex_wrap().items_center().gap(px(5.0));
+                        for (si, &(srgb, sname)) in swatches.iter().enumerate() {
+                            let c_u32 =
+                                ((srgb[0] as u32) << 16) | ((srgb[1] as u32) << 8) | (srgb[2] as u32);
+                            sw_row = sw_row.child(
+                                div()
+                                    .id(("tone-sw", si))
+                                    .size(px(18.0))
+                                    .rounded_full()
+                                    .bg(rgb(c_u32))
+                                    .border_1()
+                                    .border_color(if cur_rgb == srgb {
+                                        th.text
+                                    } else {
+                                        th.hairline
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .tooltip(tip(sname, th.dark))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut cols = this
+                                            .dict_engine
+                                            .config
+                                            .custom_tone_colors
+                                            .unwrap_or([
+                                                [227, 66, 52],
+                                                [46, 160, 67],
+                                                [38, 139, 210],
+                                                [160, 90, 220],
+                                            ]);
+                                        let s = this.dict_tone_slot.min(3);
+                                        cols[s] = srgb;
+                                        this.dict_engine.config.custom_tone_colors = Some(cols);
+                                        this.dict_engine.save_config();
+                                        this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                            inp.set_value(format!(
+                                                "#{:02X}{:02X}{:02X}",
+                                                srgb[0], srgb[1], srgb[2]
+                                            ));
+                                            cx.notify();
+                                        });
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        let mut rgb_row = div().flex().flex_wrap().items_center().gap(px(8.0));
+                        for (ci, ch_lbl) in ["R", "G", "B"].iter().enumerate() {
+                            let val = cur_rgb[ci];
+                            rgb_row = rgb_row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .text_size(th.sz(11.0))
+                                    .text_color(th.subtext1)
+                                    .child(format!("{ch_lbl}:{val}"))
+                                    .child(
+                                        button(
+                                            ("tone-dec", ci),
+                                            "−",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(22.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut cols = this
+                                                .dict_engine
+                                                .config
+                                                .custom_tone_colors
+                                                .unwrap_or([
+                                                    [227, 66, 52],
+                                                    [46, 160, 67],
+                                                    [38, 139, 210],
+                                                    [160, 90, 220],
+                                                ]);
+                                            let s = this.dict_tone_slot.min(3);
+                                            cols[s][ci] = cols[s][ci].saturating_sub(12);
+                                            let [rr, gg, bb] = cols[s];
+                                            this.dict_engine.config.custom_tone_colors = Some(cols);
+                                            this.dict_engine.save_config();
+                                            this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                                inp.set_value(format!("#{rr:02X}{gg:02X}{bb:02X}"));
+                                                cx.notify();
+                                            });
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            ("tone-inc", ci),
+                                            "+",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(22.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut cols = this
+                                                .dict_engine
+                                                .config
+                                                .custom_tone_colors
+                                                .unwrap_or([
+                                                    [227, 66, 52],
+                                                    [46, 160, 67],
+                                                    [38, 139, 210],
+                                                    [160, 90, 220],
+                                                ]);
+                                            let s = this.dict_tone_slot.min(3);
+                                            cols[s][ci] = cols[s][ci].saturating_add(12);
+                                            let [rr, gg, bb] = cols[s];
+                                            this.dict_engine.config.custom_tone_colors = Some(cols);
+                                            this.dict_engine.save_config();
+                                            this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                                inp.set_value(format!("#{rr:02X}{gg:02X}{bb:02X}"));
+                                                cx.notify();
+                                            });
+                                            cx.notify();
+                                        })),
+                                    ),
+                            );
+                        }
+                        let hex_el = div()
+                            .w(th.sz(96.0))
+                            .child(text_input(&app.dict_tone_hex_input, th, window, cx));
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(prow)
+                            .child(slot_tabs)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(hex_el)
+                                    .child(rgb_row),
+                            )
+                            .child(sw_row)
                     },
                     th,
                     ))
@@ -4483,7 +5228,214 @@ fn render_settings_dictionary(
                             pill = pill.child(dots);
                             prow = prow.child(pill);
                         }
-                        prow
+                        let active_cols = cfg.custom_tone_colors.unwrap_or([
+                            [227, 66, 52],
+                            [46, 160, 67],
+                            [38, 139, 210],
+                            [160, 90, 220],
+                        ]);
+                        let slot = app.dict_tone_slot.min(3);
+                        let cur_rgb = active_cols[slot];
+                        let tone_labels = ["Tone 1 (mā)", "Tone 2 (má)", "Tone 3 (mǎ)", "Tone 4 (mà)"];
+                        let swatches: &[([u8; 3], &str)] = &[
+                            ([227, 66, 52], "Red"),
+                            ([230, 126, 34], "Orange"),
+                            ([46, 160, 67], "Green"),
+                            ([22, 160, 133], "Teal"),
+                            ([38, 139, 210], "Blue"),
+                            ([160, 90, 220], "Purple"),
+                            ([211, 54, 130], "Pink"),
+                            ([181, 137, 0], "Gold"),
+                        ];
+                        let mut slot_tabs = div().flex().flex_wrap().items_center().gap(px(5.0));
+                        for (ti, lbl) in tone_labels.iter().enumerate() {
+                            let [r, g, b] = active_cols[ti];
+                            let c_u32 = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                            let sel = ti == slot;
+                            slot_tabs = slot_tabs.child(
+                                div()
+                                    .id(("tone-slot", ti))
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(if sel {
+                                        with_alpha(rgb(c_u32).into(), 0.22)
+                                    } else {
+                                        th.surface0
+                                    })
+                                    .border_1()
+                                    .border_color(if sel { rgb(c_u32).into() } else { th.hairline })
+                                    .text_size(th.sz(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(c_u32))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dict_tone_slot = ti;
+                                        let cols = this
+                                            .dict_engine
+                                            .config
+                                            .custom_tone_colors
+                                            .unwrap_or([
+                                                [227, 66, 52],
+                                                [46, 160, 67],
+                                                [38, 139, 210],
+                                                [160, 90, 220],
+                                            ]);
+                                        let [rr, gg, bb] = cols[ti];
+                                        this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                            inp.set_value(format!("#{rr:02X}{gg:02X}{bb:02X}"));
+                                            cx.notify();
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(*lbl),
+                            );
+                        }
+                        let mut sw_row = div().flex().flex_wrap().items_center().gap(px(5.0));
+                        for (si, &(srgb, sname)) in swatches.iter().enumerate() {
+                            let c_u32 =
+                                ((srgb[0] as u32) << 16) | ((srgb[1] as u32) << 8) | (srgb[2] as u32);
+                            sw_row = sw_row.child(
+                                div()
+                                    .id(("tone-sw", si))
+                                    .size(px(18.0))
+                                    .rounded_full()
+                                    .bg(rgb(c_u32))
+                                    .border_1()
+                                    .border_color(if cur_rgb == srgb {
+                                        th.text
+                                    } else {
+                                        th.hairline
+                                    })
+                                    .cursor(CursorStyle::PointingHand)
+                                    .tooltip(tip(sname, th.dark))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut cols = this
+                                            .dict_engine
+                                            .config
+                                            .custom_tone_colors
+                                            .unwrap_or([
+                                                [227, 66, 52],
+                                                [46, 160, 67],
+                                                [38, 139, 210],
+                                                [160, 90, 220],
+                                            ]);
+                                        let s = this.dict_tone_slot.min(3);
+                                        cols[s] = srgb;
+                                        this.dict_engine.config.custom_tone_colors = Some(cols);
+                                        this.dict_engine.save_config();
+                                        this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                            inp.set_value(format!(
+                                                "#{:02X}{:02X}{:02X}",
+                                                srgb[0], srgb[1], srgb[2]
+                                            ));
+                                            cx.notify();
+                                        });
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        let mut rgb_row = div().flex().flex_wrap().items_center().gap(px(8.0));
+                        for (ci, ch_lbl) in ["R", "G", "B"].iter().enumerate() {
+                            let val = cur_rgb[ci];
+                            rgb_row = rgb_row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .text_size(th.sz(11.0))
+                                    .text_color(th.subtext1)
+                                    .child(format!("{ch_lbl}:{val}"))
+                                    .child(
+                                        button(
+                                            ("tone-dec", ci),
+                                            "−",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(22.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut cols = this
+                                                .dict_engine
+                                                .config
+                                                .custom_tone_colors
+                                                .unwrap_or([
+                                                    [227, 66, 52],
+                                                    [46, 160, 67],
+                                                    [38, 139, 210],
+                                                    [160, 90, 220],
+                                                ]);
+                                            let s = this.dict_tone_slot.min(3);
+                                            cols[s][ci] = cols[s][ci].saturating_sub(12);
+                                            let [rr, gg, bb] = cols[s];
+                                            this.dict_engine.config.custom_tone_colors = Some(cols);
+                                            this.dict_engine.save_config();
+                                            this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                                inp.set_value(format!("#{rr:02X}{gg:02X}{bb:02X}"));
+                                                cx.notify();
+                                            });
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        button(
+                                            ("tone-inc", ci),
+                                            "+",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(22.0))
+                                        .px(px(6.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut cols = this
+                                                .dict_engine
+                                                .config
+                                                .custom_tone_colors
+                                                .unwrap_or([
+                                                    [227, 66, 52],
+                                                    [46, 160, 67],
+                                                    [38, 139, 210],
+                                                    [160, 90, 220],
+                                                ]);
+                                            let s = this.dict_tone_slot.min(3);
+                                            cols[s][ci] = cols[s][ci].saturating_add(12);
+                                            let [rr, gg, bb] = cols[s];
+                                            this.dict_engine.config.custom_tone_colors = Some(cols);
+                                            this.dict_engine.save_config();
+                                            this.dict_tone_hex_input.update(cx, |inp, cx| {
+                                                inp.set_value(format!("#{rr:02X}{gg:02X}{bb:02X}"));
+                                                cx.notify();
+                                            });
+                                            cx.notify();
+                                        })),
+                                    ),
+                            );
+                        }
+                        let hex_el = div()
+                            .w(th.sz(96.0))
+                            .child(text_input(&app.dict_tone_hex_input, th, window, cx));
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(prow)
+                            .child(slot_tabs)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(hex_el)
+                                    .child(rgb_row),
+                            )
+                            .child(sw_row)
                     },
                     th,
                     ))
@@ -5153,6 +6105,31 @@ fn render_settings_anki(
                                             cx.notify();
                                         })),
                                 ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(12.0))
+                                        .text_color(th.subtext1)
+                                        .child("Quick add without preview"),
+                                )
+                                .child(
+                                    toggle_switch("ac-quick-add", prof.quick_add, th)
+                                        .tooltip(tip(
+                                            "When off, clicking Add to Anki opens an editable Card Preview modal first (Shift+click always previews)",
+                                            th.dark,
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let p = this.dict_engine.config.anki.profile_mut(lang);
+                                            p.quick_add = !p.quick_add;
+                                            this.dict_engine.save_config();
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 // Collapsible Fields section
@@ -5199,16 +6176,41 @@ fn render_settings_anki(
                                         .child(if app.anki_fields_open { "▾" } else { "▸" })
                                         .child("Fields"),
                                 )
-                                .child(pill_badge(
-                                    if total_n == 0 {
-                                        "No fields loaded".to_owned()
-                                    } else {
-                                        format!("{mapped_n} / {total_n} mapped")
-                                    },
-                                    th.surface1,
-                                    th.subtext1,
-                                    th.dark,
-                                )),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .when(total_n > 0, |r| {
+                                            r.child(
+                                                button(
+                                                    "ac-reset-tpl",
+                                                    "Reset defaults",
+                                                    None,
+                                                    ButtonVariant::Ghost,
+                                                    false,
+                                                    th,
+                                                )
+                                                .h(th.sz(22.0))
+                                                .px(px(8.0))
+                                                .text_size(th.sz(11.0))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.reset_anki_profile_templates(lang, cx);
+                                                })),
+                                            )
+                                        })
+                                        .child(pill_badge(
+                                            if total_n == 0 {
+                                                "No fields loaded".to_owned()
+                                            } else {
+                                                format!("{mapped_n} / {total_n} mapped")
+                                            },
+                                            th.surface1,
+                                            th.subtext1,
+                                            th.dark,
+                                        )),
+                                ),
                         )
                         .when(app.anki_fields_open, |d| d.child(fields_col)),
                 )
@@ -5528,6 +6530,22 @@ fn render_anki_collection(
                                 this.push_toast("Anki collection reloaded", cx);
                             })),
                         )
+                        .child(
+                            button(
+                                "set-anki-clear-cache",
+                                "Clear cache",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(32.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(12.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_anki_cache(cx);
+                            })),
+                        )
                         .when(anki_s.collection.is_some(), |d| {
                             d.child(
                                 button(
@@ -5547,7 +6565,60 @@ fn render_anki_collection(
                             )
                         }),
                 )
-                .child(status_el),
+                .child(status_el)
+                .when_some(
+                    app.reader_knowledge[app.anki_card_lang].as_ref(),
+                    |d, k| {
+                        use hanstat::anki::Status;
+                        let mut mat = 0usize;
+                        let mut yng = 0usize;
+                        let mut lrn = 0usize;
+                        let mut nw = 0usize;
+                        for st in k.words.values() {
+                            match st {
+                                Status::Mature => mat += 1,
+                                Status::Young => yng += 1,
+                                Status::Learning => lrn += 1,
+                                Status::New => nw += 1,
+                                _ => {}
+                            }
+                        }
+                        if mat + yng + lrn + nw == 0 {
+                            return d;
+                        }
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(pill_badge(
+                                    format!("Mature: {}", fmt_int(mat as u64)),
+                                    th.green,
+                                    th.green_ink,
+                                    th.dark,
+                                ))
+                                .child(pill_badge(
+                                    format!("Young: {}", fmt_int(yng as u64)),
+                                    th.teal,
+                                    th.teal_ink,
+                                    th.dark,
+                                ))
+                                .child(pill_badge(
+                                    format!("Learning: {}", fmt_int(lrn as u64)),
+                                    th.peach,
+                                    th.peach_ink,
+                                    th.dark,
+                                ))
+                                .child(pill_badge(
+                                    format!("New: {}", fmt_int(nw as u64)),
+                                    th.blue,
+                                    th.blue_ink,
+                                    th.dark,
+                                )),
+                        )
+                    },
+                ),
         )
         .child(
             card(th)
@@ -5561,6 +6632,7 @@ fn render_anki_collection(
                             let (mut s, _) = hanstat::anki::Settings::load();
                             s.include_suspended = !s.include_suspended;
                             let _ = s.save();
+                            crate::sync_backend::touch_sync_settings(&["anki_config"]);
                             crate::views::vocab_modal::invalidate_anki_view_cache();
                             this.trigger_library_recompute(cx);
                         }),
@@ -5585,6 +6657,7 @@ fn render_anki_collection(
                                         let (mut s, _) = hanstat::anki::Settings::load();
                                         s.mature_stability_days = 14;
                                         let _ = s.save();
+                                        crate::sync_backend::touch_sync_settings(&["anki_config"]);
                                         crate::views::vocab_modal::invalidate_anki_view_cache();
                                         this.trigger_library_recompute(cx);
                                     })))
@@ -5592,6 +6665,7 @@ fn render_anki_collection(
                                         let (mut s, _) = hanstat::anki::Settings::load();
                                         s.mature_stability_days = 21;
                                         let _ = s.save();
+                                        crate::sync_backend::touch_sync_settings(&["anki_config"]);
                                         crate::views::vocab_modal::invalidate_anki_view_cache();
                                         this.trigger_library_recompute(cx);
                                     })))
@@ -5599,6 +6673,7 @@ fn render_anki_collection(
                                         let (mut s, _) = hanstat::anki::Settings::load();
                                         s.mature_stability_days = 30;
                                         let _ = s.save();
+                                        crate::sync_backend::touch_sync_settings(&["anki_config"]);
                                         crate::views::vocab_modal::invalidate_anki_view_cache();
                                         this.trigger_library_recompute(cx);
                                     })))
@@ -5606,6 +6681,15 @@ fn render_anki_collection(
                                         let (mut s, _) = hanstat::anki::Settings::load();
                                         s.mature_stability_days = 60;
                                         let _ = s.save();
+                                        crate::sync_backend::touch_sync_settings(&["anki_config"]);
+                                        crate::views::vocab_modal::invalidate_anki_view_cache();
+                                        this.trigger_library_recompute(cx);
+                                    })))
+                                    .child(segmented_item("set-fsrs-90", "90d", days == 90, th).on_click(cx.listener(|this, _, _, cx| {
+                                        let (mut s, _) = hanstat::anki::Settings::load();
+                                        s.mature_stability_days = 90;
+                                        let _ = s.save();
+                                        crate::sync_backend::touch_sync_settings(&["anki_config"]);
                                         crate::views::vocab_modal::invalidate_anki_view_cache();
                                         this.trigger_library_recompute(cx);
                                     }))),
@@ -5617,6 +6701,7 @@ fn render_anki_collection(
                                     let (mut s, _) = hanstat::anki::Settings::load();
                                     s.mature_by_stability = !s.mature_by_stability;
                                     let _ = s.save();
+                                    crate::sync_backend::touch_sync_settings(&["anki_config"]);
                                     crate::views::vocab_modal::invalidate_anki_view_cache();
                                     this.trigger_library_recompute(cx);
                                 })),
@@ -5992,7 +7077,7 @@ fn render_settings_audio(
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tts.config.switch_slot(sl);
                 this.tts_pause_for_popup = this.tts.config.pause_for_popup;
-                this.azure_live_voices.clear();
+                this.reload_cached_azure_voices_for_active_slot();
                 this.settings_tts_lang_open = false;
                 let next_instruct = this.tts.config.local_instruct.clone();
                 this.local_instruct_input.update(cx, |inp, cx| {
@@ -6056,16 +7141,27 @@ fn render_settings_audio(
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tts.config.region = reg.to_owned();
                 this.tts.config.save();
+                this.reload_cached_azure_voices_for_active_slot();
+                this.azure_region_input.update(cx, |inp, cx| {
+                    inp.set_value(reg);
+                    cx.notify();
+                });
                 cx.notify();
             })),
         );
     }
 
-    // Azure voices: live fetched list (if loaded) or curated presets
+    // Azure voices: live/cached fetched list (uncapped!) or curated presets
     let active_az_voice = cfg.active_azure_voice().to_owned();
-    let mut az_voice_row = div().flex().flex_wrap().gap(px(6.0));
+    let mut az_voice_row = div()
+        .id("az-live-voices-scroll")
+        .flex()
+        .flex_wrap()
+        .gap(px(6.0))
+        .max_h(px(220.0))
+        .overflow_y_scroll();
     if !app.azure_live_voices.is_empty() {
-        for (i, (vid, vlabel)) in app.azure_live_voices.iter().take(24).enumerate() {
+        for (i, (vid, vlabel)) in app.azure_live_voices.iter().enumerate() {
             let active = active_az_voice == *vid;
             let vid_c = vid.clone();
             az_voice_row = az_voice_row.child(
@@ -6353,7 +7449,7 @@ fn render_settings_audio(
                 ))
                 .child(setting_row(
                     "Read aloud source",
-                    "Use Azure AI Speech neural voices or local Qwen3-TTS GPU synthesis",
+                    "Use Azure AI Speech neural voices, local Qwen3-TTS GPU synthesis, or offline OS System TTS",
                     segmented_track(th)
                         .child(
                             segmented_item("tts-src-az", "Azure Neural", src == TtsSource::Azure, th)
@@ -6373,6 +7469,20 @@ fn render_settings_audio(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.tts.config.source = TtsSource::Local;
                                 this.tts.config.save();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_item(
+                                "tts-src-sys",
+                                "System TTS",
+                                src == TtsSource::System,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.config.source = TtsSource::System;
+                                this.tts.config.save();
+                                this.load_system_voices_async(cx);
                                 cx.notify();
                             })),
                         ),
@@ -6795,6 +7905,51 @@ fn render_settings_audio(
                                     .text_color(th.muted)
                                     .child(format!("Region (current: {})", cfg.region)),
                             )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(text_input(&app.azure_region_input, th, window, cx)),
+                                    )
+                                    .child(
+                                        button(
+                                            "az-save-region",
+                                            "Apply region",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(30.0))
+                                        .px(px(10.0))
+                                        .text_size(th.sz(11.5))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let r = this
+                                                .azure_region_input
+                                                .read(cx)
+                                                .value
+                                                .trim()
+                                                .to_ascii_lowercase();
+                                            if hanstat::tts_core::azure::valid_region(&r) {
+                                                this.tts.config.region = r;
+                                                this.tts.config.save();
+                                                this.reload_cached_azure_voices_for_active_slot();
+                                                this.push_toast("Azure region updated", cx);
+                                            } else {
+                                                this.push_toast(
+                                                    "Invalid Azure region (use e.g. eastus, westeurope)",
+                                                    cx,
+                                                );
+                                            }
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
                             .child(region_row),
                     )
                     .child(
@@ -6813,9 +7968,482 @@ fn render_settings_audio(
                                     )),
                             )
                             .child(az_voice_row),
-                    ),
+                    )
+                    .child({
+                        let az_rate = cfg.azure_rate;
+                        let mut rate_row = div().flex().flex_wrap().items_center().gap(px(5.0));
+                        rate_row = rate_row.child(
+                            button(
+                                "az-rate-dec",
+                                "−5%",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(7.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.config.azure_rate =
+                                    (this.tts.config.azure_rate - 5).clamp(-50, 100);
+                                this.tts.config.save();
+                                cx.notify();
+                            })),
+                        );
+                        for (i, &preset) in [-50, -25, -10, 0, 10, 25, 50, 100].iter().enumerate() {
+                            let lbl = if preset == 0 {
+                                "0%".to_owned()
+                            } else {
+                                format!("{preset:+}%")
+                            };
+                            rate_row = rate_row.child(
+                                button(
+                                    ("az-rate-p", i),
+                                    lbl,
+                                    None,
+                                    if az_rate == preset {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(24.0))
+                                .px(px(7.0))
+                                .text_size(th.sz(11.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tts.config.azure_rate = preset;
+                                    this.tts.config.save();
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                        rate_row = rate_row.child(
+                            button(
+                                "az-rate-inc",
+                                "+5%",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(7.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.config.azure_rate =
+                                    (this.tts.config.azure_rate + 5).clamp(-50, 100);
+                                this.tts.config.save();
+                                cx.notify();
+                            })),
+                        );
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child(format!(
+                                        "Azure synthesis rate ({:+}% · range −50% to +100%)",
+                                        az_rate
+                                    )),
+                            )
+                            .child(rate_row)
+                    }),
             )
         })
+        .when(src == TtsSource::System, |root| {
+            let traditional = slot == VoiceLangSlot::Traditional;
+            let matched: Vec<_> = app
+                .system_voices_cache
+                .iter()
+                .filter(|v| {
+                    hanstat::tts_core::system::language_matches(&v.language, slot.lang(), traditional)
+                })
+                .cloned()
+                .collect();
+            let voices_shown = if matched.is_empty() {
+                app.system_voices_cache.clone()
+            } else {
+                matched
+            };
+            let cur_sys = cfg.system_voice.clone();
+            let mut vrow = div()
+                .id("sys-voices-scroll")
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .max_h(px(220.0))
+                .overflow_y_scroll();
+            vrow = vrow.child(
+                button(
+                    "sys-voice-auto",
+                    "OS default for language",
+                    None,
+                    if cur_sys.is_empty() {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    false,
+                    th,
+                )
+                .h(th.sz(26.0))
+                .px(px(9.0))
+                .text_size(th.sz(11.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tts.config.source = TtsSource::System;
+                    this.tts.config.system_voice.clear();
+                    this.tts.config.save();
+                    this.preview_selected_voice(cx);
+                    cx.notify();
+                })),
+            );
+            for (i, v) in voices_shown.iter().enumerate() {
+                let is_sel = cur_sys == v.id || cur_sys == v.name;
+                let vid = v.id.clone();
+                vrow = vrow.child(
+                    button(
+                        ("sys-voice", i),
+                        v.label(),
+                        None,
+                        if is_sel {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        th,
+                    )
+                    .h(th.sz(26.0))
+                    .px(px(9.0))
+                    .text_size(th.sz(11.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tts.config.source = TtsSource::System;
+                        this.tts.config.system_voice = vid.clone();
+                        this.tts.config.save();
+                        this.preview_selected_voice(cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            root.child(
+                card(th)
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(kicker("SYSTEM / OS OFFLINE TTS", th.muted))
+                            .child(
+                                button(
+                                    "sys-voice-refresh",
+                                    "Refresh OS voices",
+                                    Some(Icon::ArrowClockwise),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(8.0))
+                                .text_size(th.sz(11.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.system_voices_cache.clear();
+                                    this.load_system_voices_async(cx);
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(th.sz(11.5))
+                            .text_color(th.muted)
+                            .child("Uses installed OS voices completely offline (Windows WinRT OneCore/SAPI, macOS AVSpeech, Linux espeak-ng). Also serves as offline fallback for Anki audio."),
+                    )
+                    .child(vrow),
+            )
+        })
+}
+
+fn render_book_audio_dashboard_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let body = if app.audio_dashboard_loading {
+        div()
+            .py(px(24.0))
+            .text_size(th.sz(13.0))
+            .text_color(th.muted)
+            .child("Scanning cached clips and voice profiles…")
+            .into_any_element()
+    } else if let Some(info) = &app.audio_dashboard {
+        let mb = info.total_bytes as f64 / (1024.0 * 1024.0);
+        let pct = if info.total_sentences > 0 {
+            ((info.cached_files.min(info.total_sentences) as f64 / info.total_sentences as f64)
+                * 100.0)
+                .round() as u32
+        } else {
+            0
+        };
+        let book_id = info.book_id.clone();
+        let book_id_clear = info.book_id.clone();
+        let mut prof_col = div().flex().flex_col().gap(px(8.0));
+        if info.profiles.is_empty() {
+            prof_col = prof_col.child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .text_color(th.muted)
+                    .child("No cached TTS voice profiles found for this book yet."),
+            );
+        } else {
+            for (i, p) in info.profiles.iter().enumerate() {
+                let p_pct = if p.total_sentences > 0 {
+                    ((p.cached_clips as f64 / p.total_sentences as f64) * 100.0).round() as u32
+                } else {
+                    0
+                };
+                let bid = book_id.clone();
+                let pid = p.profile_id.clone();
+                prof_col = prof_col.child(
+                    div()
+                        .id(("audio-dash-prof", i))
+                        .p(px(10.0))
+                        .rounded(px(9.0))
+                        .bg(if p.preferred {
+                            with_alpha(th.teal, 0.14)
+                        } else {
+                            th.mantle
+                        })
+                        .border_1()
+                        .border_color(if p.preferred { th.teal } else { th.hairline })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(th.text)
+                                        .child(p.label.clone()),
+                                )
+                                .child(div().text_size(th.sz(11.0)).text_color(th.muted).child(
+                                    format!(
+                                        "{} / {} sentences ({p_pct}%) · {}",
+                                        p.cached_clips,
+                                        p.total_sentences,
+                                        p.ext.to_uppercase()
+                                    ),
+                                )),
+                        )
+                        .child(if p.preferred {
+                            pill_badge("Active", th.teal, th.teal_ink, th.dark).into_any_element()
+                        } else {
+                            button(
+                                ("audio-dash-use", i),
+                                "Use for book",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_book_audio_profile(bid.clone(), pid.clone(), cx);
+                            }))
+                            .into_any_element()
+                        }),
+                );
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        card(th)
+                            .flex_1()
+                            .p(px(12.0))
+                            .child(kicker("CACHED CLIPS", th.muted))
+                            .child(
+                                div()
+                                    .text_size(th.sz(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.text)
+                                    .child(format!("{} ({pct}%)", info.cached_files)),
+                            ),
+                    )
+                    .child(
+                        card(th)
+                            .flex_1()
+                            .p(px(12.0))
+                            .child(kicker("SENTENCES", th.muted))
+                            .child(
+                                div()
+                                    .text_size(th.sz(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.text)
+                                    .child(info.total_sentences.to_string()),
+                            ),
+                    )
+                    .child(
+                        card(th)
+                            .flex_1()
+                            .p(px(12.0))
+                            .child(kicker("ON DISK", th.muted))
+                            .child(
+                                div()
+                                    .text_size(th.sz(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.text)
+                                    .child(format!("{mb:.1} MB")),
+                            ),
+                    ),
+            )
+            .child(kicker("SAVED VOICE PROFILES FOR THIS BOOK", th.muted))
+            .child(prof_col)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(6.0))
+                    .border_t_1()
+                    .border_color(th.hairline)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                toggle_switch("hbook-inc-book", app.hbook_export_include_book, th)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hbook_export_include_book =
+                                            !this.hbook_export_include_book;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(th.sz(12.0))
+                                    .text_color(th.text)
+                                    .child("Include book file in .hbook export"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                button(
+                                    "audio-dash-hbook",
+                                    "Export .hbook…",
+                                    Some(Icon::Export),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(30.0))
+                                .px(px(12.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let inc = this.hbook_export_include_book;
+                                        this.export_book_hbook(inc, cx);
+                                    },
+                                )),
+                            )
+                            .when(info.total_bytes > 0, |row| {
+                                row.child(
+                                    button(
+                                        "audio-dash-clear",
+                                        "Clear audio",
+                                        Some(Icon::Trash),
+                                        ButtonVariant::Danger,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(30.0))
+                                    .px(px(12.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.clear_book_audio_dashboard(
+                                                book_id_clear.clone(),
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .py(px(20.0))
+            .text_size(th.sz(12.5))
+            .text_color(th.muted)
+            .child("No book open.")
+            .into_any_element()
+    };
+
+    let title = app
+        .audio_dashboard
+        .as_ref()
+        .map(|d| format!("Book Audio — {}", d.book_title))
+        .unwrap_or_else(|| "Book Audio Dashboard".to_owned());
+
+    div()
+        .w(th.sz(640.0))
+        .max_w_full()
+        .rounded(px(14.0))
+        .bg(th.base)
+        .border_1()
+        .border_color(th.hairline)
+        .shadow(th.popover_shadow())
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .p(px(20.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(th.sz(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.text)
+                        .child(title),
+                )
+                .child(
+                    icon_button("audio-dash-close", Icon::X, false, None, th).on_click(
+                        cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)),
+                    ),
+                ),
+        )
+        .child(body)
 }
 
 static STYLE_STORE_CACHE: std::sync::Mutex<
@@ -7156,6 +8784,7 @@ fn render_settings_path(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan_settings.mode = PlanMode::Read;
                             let _ = this.plan_settings.save();
+                            crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                             this.trigger_library_recompute(cx);
                         })),
                     )
@@ -7169,6 +8798,7 @@ fn render_settings_path(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan_settings.mode = PlanMode::Study;
                             let _ = this.plan_settings.save();
+                            crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                             this.trigger_library_recompute(cx);
                         })),
                     ),
@@ -7188,6 +8818,7 @@ fn render_settings_path(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan_settings.objective = PlanObjective::Peak;
                             let _ = this.plan_settings.save();
+                            crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                             this.trigger_library_recompute(cx);
                         })),
                     )
@@ -7201,6 +8832,7 @@ fn render_settings_path(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan_settings.objective = PlanObjective::Total;
                             let _ = this.plan_settings.save();
+                            crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                             this.trigger_library_recompute(cx);
                         })),
                     ),
@@ -7213,6 +8845,7 @@ fn render_settings_path(
                     |this, _, _, cx| {
                         this.plan_settings.keep_series = !this.plan_settings.keep_series;
                         let _ = this.plan_settings.save();
+                        crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                         this.trigger_library_recompute(cx);
                     },
                 )),
@@ -7221,8 +8854,8 @@ fn render_settings_path(
             .child(setting_row(
                 "Marking a book read: share learned",
                 format!(
-                    "Take top {}% of words appearing ≥{}× in the book (enter numbers directly or step)",
-                    ps.read_percent, ps.read_min_count
+                    "Top {}% of words ≥{}× per book, plus words ≥{}× across read books (updates already-read books)",
+                    ps.read_percent, ps.read_min_count, ps.read_min_count
                 ),
                 div()
                     .flex()
@@ -7235,9 +8868,8 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_percent =
                                     this.plan_settings.read_percent.saturating_sub(5).max(1);
-                                let _ = this.plan_settings.save();
                                 this.sync_numeric_inputs(cx);
-                                this.trigger_library_recompute(cx);
+                                this.on_read_rule_changed(0, cx);
                             })),
                     )
                     .child(div().w(th.sz(54.0)).child(rp_pct_el))
@@ -7248,9 +8880,8 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_percent =
                                     (this.plan_settings.read_percent + 5).min(100);
-                                let _ = this.plan_settings.save();
                                 this.sync_numeric_inputs(cx);
-                                this.trigger_library_recompute(cx);
+                                this.on_read_rule_changed(0, cx);
                             })),
                     )
                     .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("%"))
@@ -7268,9 +8899,8 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_min_count =
                                     this.plan_settings.read_min_count.saturating_sub(1).max(1);
-                                let _ = this.plan_settings.save();
                                 this.sync_numeric_inputs(cx);
-                                this.trigger_library_recompute(cx);
+                                this.on_read_rule_changed(0, cx);
                             })),
                     )
                     .child(div().w(th.sz(52.0)).child(rp_min_el))
@@ -7281,9 +8911,8 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_min_count =
                                     (this.plan_settings.read_min_count + 1).min(999);
-                                let _ = this.plan_settings.save();
                                 this.sync_numeric_inputs(cx);
-                                this.trigger_library_recompute(cx);
+                                this.on_read_rule_changed(0, cx);
                             })),
                     )
                     .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("×")),
@@ -7323,6 +8952,7 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.duchinese_out = DuChineseOut::Nothing;
                                 let _ = this.plan_settings.save();
+                                crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                                 this.trigger_library_recompute(cx);
                             })),
                         )
@@ -7336,6 +8966,7 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.duchinese_out = DuChineseOut::Articles;
                                 let _ = this.plan_settings.save();
+                                crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                                 this.trigger_library_recompute(cx);
                             })),
                         )
@@ -7349,6 +8980,7 @@ fn render_settings_path(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.duchinese_out = DuChineseOut::All;
                                 let _ = this.plan_settings.save();
+                                crate::sync_backend::touch_sync_settings(&["reading_plan"]);
                                 this.trigger_library_recompute(cx);
                             })),
                         ),
@@ -7395,6 +9027,7 @@ fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                         this.store.settings.shortcuts.clear();
                         this.capturing_shortcut = None;
                         let _ = this.store.settings.save();
+                        crate::sync_backend::touch_sync_settings(&["shortcuts"]);
                         this.push_toast("Reset all shortcuts to defaults", cx);
                     })),
                 )
@@ -7452,6 +9085,9 @@ fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.store.settings.shortcuts.remove(sid);
                                             let _ = this.store.settings.save();
+                                            crate::sync_backend::touch_sync_settings(&[
+                                                "shortcuts",
+                                            ]);
                                             cx.notify();
                                         }))
                                         .child("Reset"),
@@ -8748,4 +10384,407 @@ impl Render for DraggedDictGhost {
             .text_size(px(13.0))
             .child(d.title.clone())
     }
+}
+
+fn render_anki_card_preview_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let close_btn = icon_button("anki-prev-close", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.anki_card_preview = None;
+            this.close_active_modal(Some(window), cx);
+        }))
+        .into_any_element();
+
+    let Some(prev) = &app.anki_card_preview else {
+        return modal_frame(
+            560.0,
+            None,
+            "Anki card preview",
+            None,
+            close_btn,
+            div().into_any_element(),
+            None,
+            th,
+        );
+    };
+
+    let mut fields_col = div().flex().flex_col().gap(px(10.0));
+    let mut hidden_empty = 0usize;
+    for (fi, (fname, ent)) in prev.fields.iter().enumerate() {
+        let is_empty = ent.read(cx).value.trim().is_empty();
+        if is_empty && !prev.show_empty && fi > 0 {
+            hidden_empty += 1;
+            continue;
+        }
+        fields_col = fields_col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(th.sz(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.subtext1)
+                        .child(fname.clone())
+                        .when(fi == 0, |d| {
+                            d.child(pill_badge("Duplicate key", th.mauve, th.mauve_ink, th.dark))
+                        }),
+                )
+                .child(text_input(ent, th, window, cx)),
+        );
+    }
+
+    let dup_badge = match prev.duplicate_status {
+        None => pill_badge("Checking duplicates…", th.surface1, th.muted, th.dark),
+        Some(true) => pill_badge("Duplicate exists in Anki", th.peach, th.peach_ink, th.dark),
+        Some(false) => pill_badge("No duplicate found", th.green, th.green_ink, th.dark),
+    };
+
+    let body = div()
+        .id("anki-prev-scroll")
+        .max_h(px(460.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.subtext1)
+                        .child(format!(
+                            "Deck: {} · Note type: {}",
+                            if prev.deck.is_empty() {
+                                "(default)"
+                            } else {
+                                &prev.deck
+                            },
+                            if prev.model.is_empty() {
+                                "(default)"
+                            } else {
+                                &prev.model
+                            }
+                        )),
+                )
+                .child(dup_badge),
+        )
+        .child(fields_col)
+        .when(hidden_empty > 0 || prev.show_empty, |d| {
+            d.child(
+                button(
+                    "anki-prev-toggle-empty",
+                    if prev.show_empty {
+                        "Hide empty fields".to_owned()
+                    } else {
+                        format!("Show {hidden_empty} empty field(s)")
+                    },
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .h(th.sz(26.0))
+                .px(px(8.0))
+                .text_size(th.sz(11.5))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(p) = this.anki_card_preview.as_mut() {
+                        p.show_empty = !p.show_empty;
+                        cx.notify();
+                    }
+                })),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(th.sz(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.subtext1)
+                        .child("Tags (space-separated)"),
+                )
+                .child(text_input(&prev.tags_input, th, window, cx)),
+        )
+        .when(prev.duplicate_status == Some(true), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(with_alpha(th.peach, 0.14))
+                    .border_1()
+                    .border_color(with_alpha(th.peach, 0.40))
+                    .child(
+                        div()
+                            .text_size(th.sz(12.0))
+                            .text_color(th.text)
+                            .child("Force add even though a duplicate exists"),
+                    )
+                    .child(
+                        toggle_switch("anki-prev-force", prev.force_add, th).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(p) = this.anki_card_preview.as_mut() {
+                                    p.force_add = !p.force_add;
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+            )
+        })
+        .when_some(prev.error.clone(), |d, err| {
+            d.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(with_alpha(th.red, 0.14))
+                    .text_size(th.sz(12.0))
+                    .text_color(th.red_ink)
+                    .child(err),
+            )
+        });
+
+    let blocked = prev.submitting || (prev.duplicate_status == Some(true) && !prev.force_add);
+    let footer = div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            button(
+                "anki-prev-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Secondary,
+                prev.submitting,
+                th,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.anki_card_preview = None;
+                this.close_active_modal(Some(window), cx);
+            })),
+        )
+        .child(
+            button(
+                "anki-prev-add",
+                if prev.submitting {
+                    "Adding…"
+                } else if prev.duplicate_status == Some(true) && prev.force_add {
+                    "Force add card"
+                } else {
+                    "Add card"
+                },
+                Some(Icon::Cards),
+                ButtonVariant::Primary,
+                blocked,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.submit_anki_card_preview(cx);
+            })),
+        );
+
+    modal_frame(
+        600.0,
+        None,
+        format!(
+            "Anki card preview — {}",
+            if prev.headword.is_empty() {
+                &prev.book_word
+            } else {
+                &prev.headword
+            }
+        ),
+        None,
+        close_btn,
+        body.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
+}
+
+fn render_book_analysis_options_modal(
+    app: &YeduApp,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let close_btn = icon_button("bao-close", Icon::X, false, None, th)
+        .on_click(cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)))
+        .into_any_element();
+
+    let mut lang_row = div().flex().flex_wrap().gap(px(6.0));
+    for (i, &choice) in hanstat::extract::LanguageChoice::ALL.iter().enumerate() {
+        let active = app.book_opts_lang == choice;
+        lang_row = lang_row.child(
+            button(
+                ("bao-lang", i),
+                choice.label(),
+                if active { Some(Icon::Check) } else { None },
+                if active {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                false,
+                th,
+            )
+            .h(th.sz(28.0))
+            .px(px(10.0))
+            .text_size(th.sz(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.book_opts_lang = choice;
+                cx.notify();
+            })),
+        );
+    }
+
+    let mut seg_row = div().flex().flex_wrap().gap(px(6.0));
+    for (i, (lbl, seg)) in [
+        ("Jieba (built-in)", hanstat::segment::SegmenterKind::Jieba),
+        ("LTP neural", hanstat::segment::SegmenterKind::Ltp),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let active = app.book_opts_seg == Some(seg);
+        seg_row = seg_row.child(
+            button(
+                ("bao-seg", i),
+                lbl,
+                if active { Some(Icon::Check) } else { None },
+                if active {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                false,
+                th,
+            )
+            .h(th.sz(28.0))
+            .px(px(10.0))
+            .text_size(th.sz(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.book_opts_seg = Some(seg);
+                cx.notify();
+            })),
+        );
+    }
+
+    let mut enc_row = div().flex().flex_wrap().gap(px(6.0));
+    for (i, &enc) in hanstat::extract::EncodingChoice::ALL.iter().enumerate() {
+        let active = app.book_opts_enc == enc;
+        enc_row = enc_row.child(
+            button(
+                ("bao-enc", i),
+                enc.label(),
+                if active { Some(Icon::Check) } else { None },
+                if active {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                false,
+                th,
+            )
+            .h(th.sz(28.0))
+            .px(px(10.0))
+            .text_size(th.sz(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.book_opts_enc = enc;
+                cx.notify();
+            })),
+        );
+    }
+
+    let body = div()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(kicker("BOOK LANGUAGE OVERRIDE", th.subtext1))
+                .child(lang_row),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(kicker("CHINESE SEGMENTER", th.subtext1))
+                .child(seg_row),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(kicker("TXT ENCODING", th.subtext1))
+                .child(enc_row),
+        );
+
+    let footer = div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            button(
+                "bao-cancel",
+                "Cancel",
+                None,
+                ButtonVariant::Ghost,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx))),
+        )
+        .child(
+            button(
+                "bao-save",
+                "Save & Reanalyse",
+                Some(Icon::ArrowClockwise),
+                ButtonVariant::Primary,
+                false,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.save_book_analysis_options(cx);
+            })),
+        );
+
+    modal_frame(
+        560.0,
+        None,
+        "Per-book analysis options",
+        None,
+        close_btn,
+        body.into_any_element(),
+        Some(footer.into_any_element()),
+        th,
+    )
 }

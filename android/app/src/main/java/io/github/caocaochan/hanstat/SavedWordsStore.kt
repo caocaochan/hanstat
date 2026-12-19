@@ -156,7 +156,10 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
     @Synchronized
     fun rekeyBook(oldId: String, newId: String) {
         if (oldId.isBlank() || newId.isBlank() || oldId == newId) return
-        val cv = ContentValues().apply { put("book_id", newId) }
+        val cv = ContentValues().apply {
+            put("book_id", newId)
+            put("updated_at", System.currentTimeMillis().coerceAtLeast(1L))
+        }
         writableDatabase.update("saved_words", cv, "book_id = ?", arrayOf(oldId))
     }
 

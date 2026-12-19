@@ -198,6 +198,62 @@ pub(crate) fn load_profile_words(path: &Path) -> Option<ProfileWords> {
     load_profile(path).map(|p| (p.words, p.names))
 }
 
+#[derive(Serialize, Deserialize)]
+struct PersistedPositions {
+    version: u32,
+    sections: Vec<(Option<String>, u64, u64)>,
+    words: Vec<Vec<(u32, u32)>>,
+}
+
+fn positions_sidecar_path(profile_path: &Path) -> std::path::PathBuf {
+    let mut s = profile_path.as_os_str().to_os_string();
+    s.push(".pos");
+    std::path::PathBuf::from(s)
+}
+
+fn save_positions(profile_path: &Path, pos: &hanstat_reading_core::plan::BookPositions) {
+    let payload = PersistedPositions {
+        version: PROFILE_VERSION,
+        sections: pos
+            .sections
+            .iter()
+            .map(|s| (s.href.clone(), s.start, s.words))
+            .collect(),
+        words: pos.words.clone(),
+    };
+    let Ok(json) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    let Ok(compressed) = zstd::bulk::compress(&json, 3) else {
+        return;
+    };
+    let target = positions_sidecar_path(profile_path);
+    let _ = fs::write(&target, compressed);
+}
+
+fn load_positions(profile_path: &Path) -> Option<hanstat_reading_core::plan::BookPositions> {
+    let raw = fs::read(positions_sidecar_path(profile_path)).ok()?;
+    let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
+    let p: PersistedPositions = serde_json::from_slice(&decoded).ok()?;
+    if p.version != PROFILE_VERSION {
+        return None;
+    }
+    Some(hanstat_reading_core::plan::BookPositions {
+        sections: p
+            .sections
+            .into_iter()
+            .map(
+                |(href, start, words)| hanstat_reading_core::plan::PosSection {
+                    href,
+                    start,
+                    words,
+                },
+            )
+            .collect(),
+        words: p.words,
+    })
+}
+
 fn load_profile(path: &Path) -> Option<PersistedProfile> {
     let raw = fs::read(path).ok()?;
     let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
@@ -290,15 +346,29 @@ pub fn build_and_save_book_profile(
     let mut words: FxHashMap<String, u32> = FxHashMap::default();
     let mut total_characters = 0u32;
     let mut total_words = 0u32;
+    let mut pos_sections = Vec::with_capacity(sections.len());
+    let mut word_sec_hits: FxHashMap<String, Vec<(u32, u32)>> = FxHashMap::default();
+    let mut running_start = 0u64;
 
-    for sec in sections {
+    for (sec_idx, sec) in sections.into_iter().enumerate() {
+        let sec_w = u64::from(sec.total_words);
+        pos_sections.push(hanstat_reading_core::plan::PosSection {
+            href: None,
+            start: running_start,
+            words: sec_w,
+        });
+        running_start += sec_w;
         total_characters = total_characters.saturating_add(sec.total_chars);
         total_words = total_words.saturating_add(sec.total_words);
         for (ch, n) in sec.chars {
             *chars.entry(ch).or_default() += n;
         }
         for (w, n) in sec.words {
-            *words.entry(w).or_default() += n;
+            *words.entry(w.clone()).or_default() += n;
+            word_sec_hits
+                .entry(w)
+                .or_default()
+                .push((sec_idx as u32, n));
         }
     }
 
@@ -309,6 +379,15 @@ pub fn build_and_save_book_profile(
 
     let mut word_vec: Vec<(String, u32)> = words.into_iter().collect();
     word_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let pos_words: Vec<Vec<(u32, u32)>> = word_vec
+        .iter()
+        .map(|(w, _)| word_sec_hits.remove(w).unwrap_or_default())
+        .collect();
+    let book_positions = hanstat_reading_core::plan::BookPositions {
+        sections: pos_sections,
+        words: pos_words,
+    };
 
     let profile = PersistedProfile {
         version: PROFILE_VERSION,
@@ -321,6 +400,7 @@ pub fn build_and_save_book_profile(
     };
 
     save_profile(Path::new(&cache_path), &profile)?;
+    save_positions(Path::new(&cache_path), &book_positions);
     Ok(summarize_profile(&profile, &matcher))
 }
 
@@ -410,7 +490,7 @@ fn plan_reading_path(
     options: &ReadingPathOptions,
 ) -> Option<PlannedPath> {
     let effective_min = options.min_count.max(1);
-    let effective_pct = options.read_percent.clamp(10, 100);
+    let effective_pct = options.read_percent.clamp(1, 100);
     let target_percent = f64::from(options.target_percent.clamp(50.0, 100.0));
     let lookahead = options.lookahead.clamp(0.0, 10.0);
     let fixed_words = options.fixed_words.filter(|&n| n > 0);
@@ -440,13 +520,14 @@ fn plan_reading_path(
         } else {
             input.title.clone()
         };
+        let positions = load_positions(Path::new(&input.profile_path));
         profiles.push(BookProfile {
             id: input.book_id.clone(),
             title,
             segmenter: String::new(),
             words: prof.words,
             names,
-            positions: None,
+            positions,
         });
         kept_inputs.push(input);
     }

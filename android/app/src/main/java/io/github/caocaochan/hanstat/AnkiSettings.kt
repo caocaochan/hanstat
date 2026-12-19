@@ -98,6 +98,11 @@ internal fun AnkiSettingsScreen(
             }
             AnkiConnectionState.Ready -> {
                 val cardShape = RoundedCornerShape(16.dp)
+                AnalysisCheckRow(
+                    "Enable AnkiDroid integration",
+                    "Count AnkiDroid review statuses toward known words and enable + card creation in the dictionary popup",
+                    anki.config.enabled,
+                ) { on -> offlineLibrary.updateAnkiConfig { it.copy(enabled = on) } }
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -160,6 +165,10 @@ internal fun AnkiSourcesAndDestination(
         else -> BookLanguage.Simplified
     }
     var markerTargetField by remember { mutableStateOf<String?>(null) }
+    var showMarkerRef by rememberSaveable { mutableStateOf(false) }
+    var pickDestDeck by rememberSaveable { mutableStateOf(false) }
+    var pickDestModel by rememberSaveable { mutableStateOf(false) }
+    var pickerQuery by remember { mutableStateOf("") }
     val config = anki.config
 
     SectionHeading("Words to count")
@@ -240,59 +249,50 @@ internal fun AnkiSourcesAndDestination(
     )
 
     val profile = config.profile(editingBookLang)
-    if (editingLang != "zh" && profile.isEmpty && !config.chinese.isEmpty) {
-        TextButton(onClick = {
-            offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { c.chinese.copy() } }
-        }) { Text("Copy from Chinese") }
+    val copyCandidates = listOf(
+        BookLanguage.Simplified to "Chinese",
+        BookLanguage.Korean to "Korean",
+        BookLanguage.Japanese to "Japanese",
+        BookLanguage.English to "English",
+        BookLanguage.German to "German",
+        BookLanguage.French to "French",
+        BookLanguage.Spanish to "Spanish",
+    ).filter { (langOpt, _) -> langOpt != editingBookLang && !config.profile(langOpt).isEmpty }
+    if (copyCandidates.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((srcLang, srcLabel) in copyCandidates) {
+                TextButton(onClick = {
+                    val src = config.profile(srcLang)
+                    offlineLibrary.updateAnkiConfig { c ->
+                        c.withProfile(editingBookLang) { cur ->
+                            // Preserve destination language's own deck if already set.
+                            src.copy(
+                                deckId = cur.deckId.takeIf { it > 0L } ?: src.deckId,
+                                deckName = cur.deckName.ifBlank { src.deckName },
+                            )
+                        }
+                    }
+                }) { Text("Copy from $srcLabel") }
+            }
+        }
     }
 
     if (anki.decks.isNotEmpty()) {
         val selectedDeck = anki.decks.firstOrNull { it.id == profile.deckId }?.name
             ?: profile.deckName.ifBlank { "Not set" }
-        YeduDropdown(
-            label = "Deck",
-            options = listOf("Not set") + anki.decks.map { it.name },
-            selected = selectedDeck,
-            onSelect = { chosen ->
-                if (chosen == "Not set") {
-                    offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(deckId = -1L, deckName = "") } }
-                } else {
-                    anki.decks.firstOrNull { it.name == chosen }?.let { found ->
-                        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(deckId = found.id, deckName = found.name) } }
-                    }
-                }
-            },
-        )
+        ActionRow("Deck", selectedDeck) {
+            pickerQuery = ""
+            pickDestDeck = true
+        }
     }
 
     if (anki.models.isNotEmpty()) {
         val selectedModel = anki.models.firstOrNull { it.id == profile.modelId }
             ?: anki.models.firstOrNull { it.name == profile.modelName }
-        YeduDropdown(
-            label = "Note type",
-            options = listOf("Not set") + anki.models.map { it.name },
-            selected = selectedModel?.name ?: "Not set",
-            onSelect = { chosen ->
-                if (chosen == "Not set") {
-                    offlineLibrary.updateAnkiConfig { c ->
-                        c.withProfile(editingBookLang) { it.copy(modelId = -1L, modelName = "", fields = emptyList()) }
-                    }
-                } else {
-                    val found = anki.models.firstOrNull { it.name == chosen }
-                    if (found != null) {
-                        offlineLibrary.updateAnkiConfig { c ->
-                            c.withProfile(editingBookLang) {
-                                it.copy(
-                                    modelId = found.id,
-                                    modelName = found.name,
-                                    fields = ankiDefaultFields(found.fields),
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-        )
+        ActionRow("Note type", selectedModel?.name ?: "Not set") {
+            pickerQuery = ""
+            pickDestModel = true
+        }
 
         if (selectedModel != null && selectedModel.fields.isNotEmpty()) {
             val fieldMap = remember(profile.fields, selectedModel.fields) {
@@ -376,6 +376,129 @@ internal fun AnkiSourcesAndDestination(
         profile.quickAdd,
     ) { on ->
         offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(quickAdd = on) } }
+    }
+
+    ActionRow(
+        if (showMarkerRef) "Hide marker reference" else "Marker reference",
+        "${ANKI_STANDARD_MARKERS.size} placeholders",
+    ) { showMarkerRef = !showMarkerRef }
+    if (showMarkerRef) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(p.mantle)
+                .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (info in ANKI_STANDARD_MARKERS) {
+                Text(info.marker, style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                Text(info.description, style = MaterialTheme.typography.bodySmall, color = p.muted)
+            }
+        }
+    }
+
+    if (pickDestDeck) {
+        val q = pickerQuery.trim().lowercase()
+        val filtered = anki.decks.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+        AlertDialog(
+            onDismissRequest = { pickDestDeck = false },
+            title = { Text("Choose deck") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pickerQuery,
+                        onValueChange = { pickerQuery = it },
+                        placeholder = { Text("Filter decks…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        item {
+                            Text(
+                                "Not set",
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    offlineLibrary.updateAnkiConfig { c ->
+                                        c.withProfile(editingBookLang) { it.copy(deckId = -1L, deckName = "") }
+                                    }
+                                    pickDestDeck = false
+                                }.padding(vertical = 10.dp),
+                                color = p.muted,
+                            )
+                        }
+                        items(filtered, key = { it.id }) { deck ->
+                            Text(
+                                deck.name,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    offlineLibrary.updateAnkiConfig { c ->
+                                        c.withProfile(editingBookLang) { it.copy(deckId = deck.id, deckName = deck.name) }
+                                    }
+                                    pickDestDeck = false
+                                }.padding(vertical = 10.dp),
+                                color = if (deck.id == profile.deckId) p.accentText else p.text,
+                            )
+                            HorizontalDivider(color = p.border.copy(alpha = 0.35f))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickDestDeck = false }) { Text("Close") } },
+        )
+    }
+
+    if (pickDestModel) {
+        val q = pickerQuery.trim().lowercase()
+        val filtered = anki.models.filter { q.isEmpty() || it.name.lowercase().contains(q) }
+        AlertDialog(
+            onDismissRequest = { pickDestModel = false },
+            title = { Text("Choose note type") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pickerQuery,
+                        onValueChange = { pickerQuery = it },
+                        placeholder = { Text("Filter note types…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        item {
+                            Text(
+                                "Not set",
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    offlineLibrary.updateAnkiConfig { c ->
+                                        c.withProfile(editingBookLang) { it.copy(modelId = -1L, modelName = "", fields = emptyList()) }
+                                    }
+                                    pickDestModel = false
+                                }.padding(vertical = 10.dp),
+                                color = p.muted,
+                            )
+                        }
+                        items(filtered, key = { it.id }) { model ->
+                            Text(
+                                model.name,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    offlineLibrary.updateAnkiConfig { c ->
+                                        c.withProfile(editingBookLang) {
+                                            it.copy(
+                                                modelId = model.id,
+                                                modelName = model.name,
+                                                fields = ankiDefaultFields(model.fields),
+                                            )
+                                        }
+                                    }
+                                    pickDestModel = false
+                                }.padding(vertical = 10.dp),
+                                color = if (model.id == profile.modelId) p.accentText else p.text,
+                            )
+                            HorizontalDivider(color = p.border.copy(alpha = 0.35f))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickDestModel = false }) { Text("Close") } },
+        )
     }
 
     markerTargetField?.let { targetField ->

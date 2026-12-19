@@ -33,7 +33,8 @@ internal const val DropboxAudioFolder = "/audio"
 internal const val DropboxAssetsFontsFolder = "/assets/fonts"
 internal const val DropboxAssetsVnBgFolder = "/assets/vn-backgrounds"
 internal const val DropboxAssetsGoalSoundFolder = "/assets/goal-sound"
-internal const val DropboxAssetsDictsFolder = "/assets/dictionaries"
+internal const val DropboxAssetsDictsFolder = "/assets/dicts"
+internal const val DropboxLegacyAndroidDictsFolder = "/assets/dictionaries"
 internal const val DropboxMaxStateBytes = 16 * 1024 * 1024L
 internal const val DropboxStateSidecarThresholdBytes = 12 * 1024 * 1024
 internal const val DropboxMaxFontBytes = 32L * 1024 * 1024
@@ -617,6 +618,29 @@ internal object DropboxSyncClient {
         val text = String(resp, Charsets.UTF_8)
         if (code == 409 && text.contains("not_found")) return
         throw IOException("Dropbox delete failed for $path (HTTP $code).")
+    }
+
+    /** Move a file via `/2/files/move_v2`. Returns `true` if moved, `false` on conflict/not_found. */
+    fun movePath(accessToken: String, fromPath: String, toPath: String): Boolean {
+        val body = JSONObject()
+            .put("from_path", fromPath)
+            .put("to_path", toPath)
+            .put("autorename", false)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val (code, resp) = postBytesWithRetry(
+            url = "https://api.dropboxapi.com/2/files/move_v2",
+            headers = mapOf(
+                "Authorization" to "Bearer $accessToken",
+                "Content-Type" to "application/json",
+            ),
+            body = body,
+        )
+        if (code == 401) throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
+        if (code in 200..299) return true
+        val text = String(resp, Charsets.UTF_8)
+        if (code == 409 && (text.contains("not_found") || text.contains("conflict"))) return false
+        throw IOException("Dropbox move failed from $fromPath to $toPath (HTTP $code).")
     }
 
     private fun postBytesWithRetry(

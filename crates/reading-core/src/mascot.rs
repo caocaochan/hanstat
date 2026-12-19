@@ -468,6 +468,12 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
     }
 }
 
+/// Whether `design` plays a musical instrument during the idle `ROW_FLUTE` animation
+/// (floating music notes) vs brandishing a weapon/staff (pixel-art weapon glints).
+pub const fn is_musical_design(design: u8) -> bool {
+    matches!(design, 1 | 2 | 6 | 15 | 23 | 24 | 32 | 36 | 38)
+}
+
 pub fn goal_met_text(design: u8) -> &'static str {
     if is_japanese(design) {
         GOAL_MET_TEXT_JP

@@ -354,12 +354,12 @@ pub fn render_vocab_modal(
     }
 
     let content: Div = match app.vocab_page {
-        VocabPage::Overview => render_overview(app, lang, th, cx),
+        VocabPage::Overview => render_overview(app, lang, th, window, cx),
         VocabPage::Levels => render_levels(app, lang, th, cx),
         VocabPage::Lists => render_lists(app, lang, th, cx),
         VocabPage::Manual => render_manual(app, lang, th, window, cx),
         VocabPage::Learned => render_learned(app, lang, th, window, cx),
-        VocabPage::LookedUp => render_looked_up(app, lang, th, cx),
+        VocabPage::LookedUp => render_looked_up(app, lang, th, window, cx),
         VocabPage::Names => render_names(app, lang, th, window, cx),
     };
 
@@ -412,7 +412,13 @@ pub fn render_vocab_modal(
     )
 }
 
-fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_overview(
+    app: &YeduApp,
+    lang: Lang,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let ko = !lang.is_zh();
     let (level_words, list_words, marked_words, read_books): (
         usize,
@@ -454,7 +460,14 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
         for &b in &app.store.known.tocfl {
             lvl += known::tocfl_count(b);
         }
-        let lst: usize = app.store.known.lists.iter().map(|l| l.words.len()).sum();
+        let lst: usize = app
+            .store
+            .known
+            .lists
+            .iter()
+            .filter(|l| l.enabled)
+            .map(|l| l.words.len())
+            .sum();
         let mrk = app.store.known.marked.len();
         let rbs = app
             .store
@@ -709,7 +722,7 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
                             anki_s.match_across_scripts = this.fold_trad_simp;
                             let _ = anki_s.save();
                             invalidate_anki_view_cache();
-                            this.trigger_library_recompute(cx);
+                            this.trigger_read_rule_reconcile(false, 0, true, cx);
                             this.push_toast(
                                 if this.fold_trad_simp {
                                     "Enabled Traditional ↔ Simplified matching"
@@ -723,6 +736,231 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
                 ),
         );
     }
+
+    if lang.is_ko() {
+        col = col.child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(th.sz(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.text)
+                                .child("Match Korean dictionary forms"),
+                        )
+                        .child(
+                            div()
+                                .text_size(th.sz(12.0))
+                                .text_color(th.muted)
+                                .child("Match inflected/particle-attached Korean words against dictionary stems when Kiwi morphology is unavailable."),
+                        ),
+                )
+                .child(
+                    toggle_switch("vocab-ko-forms", app.store.known.match_korean_forms, th)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.known.match_korean_forms =
+                                !this.store.known.match_korean_forms;
+                            let _ = this.store.known.save();
+                            crate::reader_state::invalidate_word_mark_cache();
+                            this.trigger_library_recompute(cx);
+                        })),
+                ),
+        );
+    }
+
+    // Unified searchable "All Known Words" browser across all sources with 1-tap unmark.
+    let all_q = app.vocab_all_search_input.read(cx).value.trim().to_owned();
+    let all_ql = all_q.to_lowercase();
+    let all_qf =
+        (lang.is_zh() && app.fold_trad_simp && !all_q.is_empty()).then(|| anki::fold(&all_q, true));
+    let mut all_rows: Vec<(String, &'static str, bool)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut push_all = |w: &str, src: &'static str, removable: bool| {
+        let t = w.trim();
+        if t.is_empty() {
+            return;
+        }
+        let key = if lang.is_zh() && app.fold_trad_simp {
+            anki::fold(t, true)
+        } else {
+            t.to_owned()
+        };
+        if !seen.insert(key) {
+            return;
+        }
+        if matches_vocab_query(t, &all_q, &all_ql, all_qf.as_deref())
+            || src.to_lowercase().contains(&all_ql)
+        {
+            all_rows.push((t.to_owned(), src, removable));
+        }
+    };
+    if let Some(k) = app.reader_knowledge[lang].as_ref() {
+        for (w, st) in &k.words {
+            if matches!(st, anki::Status::Mature | anki::Status::Young) {
+                push_all(w, "Anki", false);
+            }
+        }
+    }
+    if ko {
+        let lw = app.store.known.lang_words_or_empty(lang);
+        for w in &lw.marked {
+            push_all(w, "Manual", true);
+        }
+        for l in lw.lists.iter().filter(|l| l.enabled) {
+            for w in &l.words {
+                push_all(w, "List", true);
+            }
+        }
+        for w in app.store.known.learned_reading_words(lang, false, false) {
+            push_all(&w, "Reading", true);
+        }
+        for (lvl, w) in self::level_words(lang) {
+            if lw.levels.contains(&lvl) {
+                push_all(w, "Level", true);
+            }
+        }
+    } else {
+        for w in &app.store.known.marked {
+            push_all(w, "Manual", true);
+        }
+        for l in app.store.known.lists.iter().filter(|l| l.enabled) {
+            for w in &l.words {
+                push_all(w, "List", true);
+            }
+        }
+        for w in app
+            .store
+            .known
+            .learned_reading_words(Lang::Zh, app.fold_trad_simp, false)
+        {
+            push_all(&w, "Reading", true);
+        }
+        for (src, w) in app.store.known.sourced_words(app.fold_trad_simp) {
+            if matches!(src, known::WordSource::Levels) {
+                push_all(w, "Level", true);
+            }
+        }
+    }
+    all_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let shown_n = all_rows.len();
+    let row_arc = std::sync::Arc::new(all_rows);
+    let th_c = *th;
+    let ent_c = cx.entity().clone();
+    let row_h = (36.0 * th.ui_scale).round();
+    let list_h = ((shown_n as f32) * row_h).min(280.0 * th.ui_scale);
+    let all_browser_body: gpui::AnyElement =
+        if shown_n == 0 {
+            div()
+                .py(px(6.0))
+                .text_size(th.sz(12.5))
+                .text_color(th.muted)
+                .child(if all_q.is_empty() {
+                    "No known words yet for this language."
+                } else {
+                    "No known words match your search."
+                })
+                .into_any_element()
+        } else {
+            bind_nested_uniform_list_scroll(
+                gpui::uniform_list("vocab-all-known-list", shown_n, move |range, _win, _cx| {
+                    let mut out = Vec::with_capacity(range.len());
+                    for i in range {
+                        let Some((word, src, removable)) = row_arc.get(i) else {
+                            continue;
+                        };
+                        let w_rm = word.clone();
+                        let ent_rm = ent_c.clone();
+                        out.push(
+                            div()
+                                .w_full()
+                                .pb(px(4.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .bg(th_c.mantle)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(th_c.sz(13.0))
+                                                        .text_color(th_c.text)
+                                                        .truncate()
+                                                        .child(word.clone()),
+                                                )
+                                                .child(pill_badge(
+                                                    *src,
+                                                    th_c.surface1,
+                                                    th_c.subtext1,
+                                                    th_c.dark,
+                                                )),
+                                        )
+                                        .when(*removable, |d| {
+                                            d.child(
+                                                button(
+                                                    ("all-unmark", i),
+                                                    "Unmark",
+                                                    None,
+                                                    ButtonVariant::Ghost,
+                                                    false,
+                                                    &th_c,
+                                                )
+                                                .h(th_c.sz(22.0))
+                                                .px(px(7.0))
+                                                .text_size(th_c.sz(11.0))
+                                                .on_click(move |_, _, cx| {
+                                                    ent_rm.update(cx, |this, cx| {
+                                                        this.mark_word_unknown(&w_rm, lang, cx);
+                                                    });
+                                                }),
+                                            )
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    out
+                })
+                .h(px(list_h.max(row_h)))
+                .w_full(),
+                app.vocab_all_scroll.clone(),
+            )
+            .into_any_element()
+        };
+
+    col = col.child(
+        card(th)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(kicker(
+                format!("ALL KNOWN WORDS ({})", fmt_int(shown_n as u64)),
+                th.muted,
+            ))
+            .child(text_input(&app.vocab_all_search_input, th, window, cx))
+            .child(all_browser_body),
+    );
 
     col
 }
@@ -855,6 +1093,52 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
                 })),
             );
         }
+        quick = quick
+            .child(
+                button(
+                    "ko-lvl-all",
+                    "Select all",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .h(th.sz(24.0))
+                .px(px(8.0))
+                .text_size(th.sz(11.5))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store
+                        .known
+                        .lang_words_mut(lang)
+                        .expect("not Chinese")
+                        .levels = level_list(lang).to_vec();
+                    let _ = this.store.known.save();
+                    this.trigger_library_recompute(cx);
+                })),
+            )
+            .child(
+                button(
+                    "ko-lvl-clear",
+                    "Clear all",
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .h(th.sz(24.0))
+                .px(px(8.0))
+                .text_size(th.sz(11.5))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store
+                        .known
+                        .lang_words_mut(lang)
+                        .expect("not Chinese")
+                        .levels
+                        .clear();
+                    let _ = this.store.known.save();
+                    this.trigger_library_recompute(cx);
+                })),
+            );
         return div().flex().flex_col().gap(px(16.0)).child(
             card(th)
                 .p(px(18.0))
@@ -1123,6 +1407,83 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             })),
         );
 
+    let zh_quick_row = |prefix: &'static str, bands: &'static [u8], curr: ZhCurriculum| {
+        let mut r = div().flex().flex_wrap().gap(px(5.0));
+        for &b in bands {
+            r = r.child(
+                button(
+                    (prefix, b as usize),
+                    format!("Up to {b}"),
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .h(th.sz(24.0))
+                .px(px(8.0))
+                .text_size(th.sz(11.5))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let target: Vec<u8> = bands.iter().copied().filter(|&x| x <= b).collect();
+                    match curr {
+                        ZhCurriculum::Hsk3_2025 => this.store.known.levels = target,
+                        ZhCurriculum::Hsk3_2021 => this.store.known.hsk2021 = target,
+                        ZhCurriculum::Hsk2 => this.store.known.hsk2 = target,
+                        ZhCurriculum::Tocfl => this.store.known.tocfl = target,
+                    }
+                    let _ = this.store.known.save();
+                    this.trigger_library_recompute(cx);
+                })),
+            );
+        }
+        r.child(
+            button(
+                (prefix, 98usize),
+                "Select all",
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .h(th.sz(24.0))
+            .px(px(8.0))
+            .text_size(th.sz(11.5))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let target = bands.to_vec();
+                match curr {
+                    ZhCurriculum::Hsk3_2025 => this.store.known.levels = target,
+                    ZhCurriculum::Hsk3_2021 => this.store.known.hsk2021 = target,
+                    ZhCurriculum::Hsk2 => this.store.known.hsk2 = target,
+                    ZhCurriculum::Tocfl => this.store.known.tocfl = target,
+                }
+                let _ = this.store.known.save();
+                this.trigger_library_recompute(cx);
+            })),
+        )
+        .child(
+            button(
+                (prefix, 99usize),
+                "Clear all",
+                None,
+                ButtonVariant::Ghost,
+                false,
+                th,
+            )
+            .h(th.sz(24.0))
+            .px(px(8.0))
+            .text_size(th.sz(11.5))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match curr {
+                    ZhCurriculum::Hsk3_2025 => this.store.known.levels.clear(),
+                    ZhCurriculum::Hsk3_2021 => this.store.known.hsk2021.clear(),
+                    ZhCurriculum::Hsk2 => this.store.known.hsk2.clear(),
+                    ZhCurriculum::Tocfl => this.store.known.tocfl.clear(),
+                }
+                let _ = this.store.known.save();
+                this.trigger_library_recompute(cx);
+            })),
+        )
+    };
+
     let active_card = match active_curr {
         ZhCurriculum::Hsk3_2025 => card(th)
             .p(px(18.0))
@@ -1131,28 +1492,48 @@ fn render_levels(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yed
             .gap(px(10.0))
             .child(kicker("HSK 3.0 (2025 SYLLABUS)", th.subtext1))
             .child(hsk30)
-            .child(hsk30_upto),
+            .child(hsk30_upto)
+            .child(zh_quick_row(
+                "zh-all-25",
+                &known::BANDS,
+                ZhCurriculum::Hsk3_2025,
+            )),
         ZhCurriculum::Hsk3_2021 => card(th)
             .p(px(18.0))
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(kicker("HSK 3.0 (2021 STANDARD)", th.subtext1))
-            .child(hsk2021),
+            .child(hsk2021)
+            .child(zh_quick_row(
+                "zh-all-21",
+                &known::BANDS,
+                ZhCurriculum::Hsk3_2021,
+            )),
         ZhCurriculum::Hsk2 => card(th)
             .p(px(18.0))
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(kicker("HSK 2.0 (2012)", th.subtext1))
-            .child(hsk20),
+            .child(hsk20)
+            .child(zh_quick_row(
+                "zh-all-h2",
+                &known::HSK2_LEVELS,
+                ZhCurriculum::Hsk2,
+            )),
         ZhCurriculum::Tocfl => card(th)
             .p(px(18.0))
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(kicker("TOCFL (2024 TRADITIONAL)", th.subtext1))
-            .child(tocfl),
+            .child(tocfl)
+            .child(zh_quick_row(
+                "zh-all-tc",
+                &known::TOCFL_LEVELS,
+                ZhCurriculum::Tocfl,
+            )),
     };
 
     div()
@@ -1206,7 +1587,9 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
     } else {
         for (i, list) in lists.iter().enumerate() {
             let path_rm = list.path.clone();
+            let path_tog = list.path.clone();
             let name_rm = list.name.clone();
+            let list_enabled = list.enabled;
             c = c.child(
                 div()
                     .flex()
@@ -1221,18 +1604,46 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
                             .flex()
                             .items_center()
                             .gap(px(10.0))
+                            .child(toggle_switch(("tog-wlist", i), list_enabled, th).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if ko {
+                                        if let Some(l) = this
+                                            .store
+                                            .known
+                                            .lang_words_mut(lang)
+                                            .expect("not Chinese")
+                                            .lists
+                                            .iter_mut()
+                                            .find(|l| l.path == path_tog)
+                                        {
+                                            l.enabled = !l.enabled;
+                                        }
+                                    } else if let Some(l) = this
+                                        .store
+                                        .known
+                                        .lists
+                                        .iter_mut()
+                                        .find(|l| l.path == path_tog)
+                                    {
+                                        l.enabled = !l.enabled;
+                                    }
+                                    let _ = this.store.known.save();
+                                    this.trigger_library_recompute(cx);
+                                }),
+                            ))
                             .child(
                                 div()
                                     .text_size(th.sz(13.0))
-                                    .text_color(th.text)
+                                    .text_color(if list_enabled { th.text } else { th.muted })
                                     .child(list.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(th.sz(12.0))
-                                    .text_color(th.muted)
-                                    .child(format!("{} words", fmt_int(list.words.len() as u64))),
-                            ),
+                            .child(div().text_size(th.sz(12.0)).text_color(th.muted).child(
+                                format!(
+                                    "{} words{}",
+                                    fmt_int(list.words.len() as u64),
+                                    if list_enabled { "" } else { " (disabled)" }
+                                ),
+                            )),
                     )
                     .child(
                         button(
@@ -1696,19 +2107,21 @@ fn render_manual(
                                             }
                                             this.vocab_clear_armed = false;
                                             if ko {
-                                                this.store
+                                                let lw = this
+                                                    .store
                                                     .known
                                                     .lang_words_mut(lang)
-                                                    .expect("not Chinese")
-                                                    .marked
-                                                    .clear();
+                                                    .expect("not Chinese");
+                                                lw.marked.clear();
+                                                lw.unknown.clear();
                                             } else {
                                                 this.store.known.marked.clear();
+                                                this.store.known.unknown.clear();
                                             }
                                             let _ = this.store.known.save();
                                             this.trigger_library_recompute(cx);
                                             this.push_toast(
-                                                "Cleared all manually marked words",
+                                                "Cleared all manual known and unknown marks",
                                                 cx,
                                             );
                                         },
@@ -1938,12 +2351,43 @@ fn render_learned(
 
     let mut root = div().flex().flex_col().gap(px(14.0)).child(c);
 
-    // Show words taught by books marked read + across-books words (with option to exclude or export)
-    let learned_words = app
+    // Show words taught by books marked read + across-books words (with search, source attribution, exclude, and export)
+    let learned_all = app
         .store
         .known
         .learned_reading_words(lang, app.fold_trad_simp, false);
-    if !learned_words.is_empty() {
+    if !learned_all.is_empty() {
+        let lrn_q = app
+            .vocab_learned_search_input
+            .read(cx)
+            .value
+            .trim()
+            .to_owned();
+        let lrn_ql = lrn_q.to_lowercase();
+        let lrn_qf = (lang.is_zh() && app.fold_trad_simp && !lrn_q.is_empty())
+            .then(|| anki::fold(&lrn_q, true));
+        let mut word_source_book: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for rb in app.store.known.read.iter().filter(|b| b.lang() == lang) {
+            for w in &rb.words {
+                word_source_book
+                    .entry(w.clone())
+                    .or_insert_with(|| rb.title.clone());
+            }
+        }
+        let learned_words: Vec<String> = learned_all
+            .iter()
+            .filter(|w| {
+                if lrn_q.is_empty() {
+                    return true;
+                }
+                matches_vocab_query(w, &lrn_q, &lrn_ql, lrn_qf.as_deref())
+                    || word_source_book
+                        .get(*w)
+                        .is_some_and(|t| t.to_lowercase().contains(&lrn_ql))
+            })
+            .cloned()
+            .collect();
         let (inner_card_w, _) = modal_chip_metrics(window, th);
         let learned_style = ChipListStyle {
             bg: th.mantle,
@@ -1952,19 +2396,82 @@ fn render_learned(
             icon: th.muted,
             font_base: 12.5,
         };
-        let chips = render_packed_chip_list(
-            app,
-            "vocab-learned-words-list",
-            "lrn-w",
-            "lrn-w-ex",
-            learned_words.clone(),
-            inner_card_w,
-            340.0 * th.ui_scale,
-            learned_style,
-            ChipRemoveAction::LearnedExclude(lang),
-            th,
-            cx,
-        );
+        let chips = if lrn_q.is_empty() {
+            render_packed_chip_list(
+                app,
+                "vocab-learned-words-list",
+                "lrn-w",
+                "lrn-w-ex",
+                learned_words.clone(),
+                inner_card_w,
+                340.0 * th.ui_scale,
+                learned_style,
+                ChipRemoveAction::LearnedExclude(lang),
+                th,
+                cx,
+            )
+        } else {
+            let mut rows = div().flex().flex_col().gap(px(4.0));
+            for (i, w) in learned_words.iter().take(60).enumerate() {
+                let src = word_source_book
+                    .get(w)
+                    .map(String::as_str)
+                    .unwrap_or("Across books");
+                let w_ex = w.clone();
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(th.mantle)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(13.0))
+                                        .text_color(th.text)
+                                        .child(w.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.0))
+                                        .text_color(th.muted)
+                                        .child(format!("from {src}")),
+                                ),
+                        )
+                        .child(
+                            button(
+                                ("lrn-f-ex", i),
+                                "Exclude",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(22.0))
+                            .px(px(6.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    apply_chip_remove(
+                                        this,
+                                        ChipRemoveAction::LearnedExclude(lang),
+                                        &w_ex,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
+                );
+            }
+            rows.into_any_element()
+        };
         root = root.child(
             card(th)
                 .p(px(16.0))
@@ -1979,8 +2486,9 @@ fn render_learned(
                         .gap(px(8.0))
                         .child(kicker(
                             format!(
-                                "WORDS LEARNED FROM READING ({} · CLICK × TO EXCLUDE)",
-                                fmt_int(learned_words.len() as u64)
+                                "WORDS LEARNED FROM READING ({} / {} · CLICK × TO EXCLUDE)",
+                                fmt_int(learned_words.len() as u64),
+                                fmt_int(learned_all.len() as u64)
                             ),
                             th.muted,
                         ))
@@ -2027,6 +2535,7 @@ fn render_learned(
                                 ),
                         ),
                 )
+                .child(text_input(&app.vocab_learned_search_input, th, window, cx))
                 .child(chips),
         );
     }
@@ -2090,12 +2599,33 @@ fn render_learned(
     root
 }
 
-fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_looked_up(
+    app: &YeduApp,
+    lang: Lang,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let ko = !lang.is_zh();
     let mut lookups = rs::lookups(lang);
     lookups.sort_by_key(|l| std::cmp::Reverse(l.count));
     let min_c = app.lookup_min_count;
     let hide_known = app.lookup_hide_known;
+    let lu_q = app
+        .vocab_looked_search_input
+        .read(cx)
+        .value
+        .trim()
+        .to_owned();
+    let lu_ql = lu_q.to_lowercase();
+    let lu_qf =
+        (lang.is_zh() && app.fold_trad_simp && !lu_q.is_empty()).then(|| anki::fold(&lu_q, true));
+    let book_titles: std::collections::HashMap<String, String> = app
+        .store
+        .history
+        .all()
+        .map(|e| (e.id.clone(), e.title.clone()))
+        .collect();
     let marked_set: std::collections::HashSet<&str> = if ko {
         app.store
             .known
@@ -2112,78 +2642,89 @@ fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<
             && (!hide_known
                 || (!marked_set.contains(l.word.as_str())
                     && app.word_known_state(&l.word, lang) == crate::app::WordKnownState::Unknown))
+            && (lu_q.is_empty()
+                || matches_vocab_query(&l.word, &lu_q, &lu_ql, lu_qf.as_deref())
+                || book_titles
+                    .get(&l.book)
+                    .is_some_and(|t| t.to_lowercase().contains(&lu_ql)))
     });
 
-    let mut c = card(th).p(px(18.0)).flex().flex_col().gap(px(10.0)).child(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(kicker(
-                format!("LOOKED UP WORDS ({})", lookups.len()),
-                th.muted,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        segmented_track(th)
-                            .child(segmented_item("lu-m1", "1×+", min_c == 1, th).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.lookup_min_count = 1;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(segmented_item("lu-m2", "2×+", min_c == 2, th).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.lookup_min_count = 2;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(segmented_item("lu-m3", "3×+", min_c == 3, th).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.lookup_min_count = 3;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(segmented_item("lu-m5", "5×+", min_c == 5, th).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.lookup_min_count = 5;
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        button(
-                            "lu-hide-known",
-                            if hide_known {
-                                "Hiding known"
-                            } else {
-                                "Hide known"
-                            },
-                            None,
-                            if hide_known {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Secondary
-                            },
-                            false,
-                            th,
+    let mut c = card(th)
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(kicker(
+                    format!("LOOKED UP WORDS ({})", lookups.len()),
+                    th.muted,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            segmented_track(th)
+                                .child(segmented_item("lu-m1", "1×+", min_c == 1, th).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.lookup_min_count = 1;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(segmented_item("lu-m2", "2×+", min_c == 2, th).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.lookup_min_count = 2;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(segmented_item("lu-m3", "3×+", min_c == 3, th).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.lookup_min_count = 3;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(segmented_item("lu-m5", "5×+", min_c == 5, th).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.lookup_min_count = 5;
+                                        cx.notify();
+                                    }),
+                                )),
                         )
-                        .h(th.sz(26.0))
-                        .px(px(9.0))
-                        .text_size(th.sz(11.5))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.lookup_hide_known = !this.lookup_hide_known;
-                            cx.notify();
-                        })),
-                    ),
-            ),
-    );
+                        .child(
+                            button(
+                                "lu-hide-known",
+                                if hide_known {
+                                    "Hiding known"
+                                } else {
+                                    "Hide known"
+                                },
+                                None,
+                                if hide_known {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lookup_hide_known = !this.lookup_hide_known;
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(text_input(&app.vocab_looked_search_input, th, window, cx));
 
     if lookups.is_empty() {
         c = c.child(
@@ -2193,7 +2734,25 @@ fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<
                 .child("No lookup history matches the current filter."),
         );
     } else {
-        let row_data: std::sync::Arc<Vec<(String, u32, bool)>> = std::sync::Arc::new(
+        let fmt_unix_day = |secs: u64| -> String {
+            if secs == 0 {
+                return String::new();
+            }
+            let days = (secs / 86_400) as i64;
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z.rem_euclid(146_097) as u64;
+            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+            let y = yoe as i64 + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            let year = if m <= 2 { y + 1 } else { y };
+            format!("{year:04}-{m:02}-{d:02}")
+        };
+        type LookupRowData = (String, u32, bool, String, String);
+        let row_data: std::sync::Arc<Vec<LookupRowData>> = std::sync::Arc::new(
             lookups
                 .iter()
                 .map(|l| {
@@ -2201,6 +2760,8 @@ fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<
                         l.word.clone(),
                         l.count,
                         marked_set.contains(l.word.as_str()),
+                        book_titles.get(&l.book).cloned().unwrap_or_default(),
+                        fmt_unix_day(l.last),
                     )
                 })
                 .collect(),
@@ -2214,14 +2775,23 @@ fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<
             gpui::uniform_list("vocab-looked-up-list", total, move |range, _win, _cx| {
                 let mut out = Vec::with_capacity(range.len());
                 for i in range {
-                    let Some((word, count, is_marked)) = row_data.get(i) else {
+                    let Some((word, count, is_marked, book_title, last_date)) = row_data.get(i)
+                    else {
                         continue;
                     };
                     let w_mark = word.clone();
+                    let w_unmark = word.clone();
                     let w_forget = word.clone();
                     let is_marked = *is_marked;
                     let ent_mark = ent.clone();
+                    let ent_unmark = ent.clone();
                     let ent_forget = ent.clone();
+                    let meta_text = match (book_title.is_empty(), last_date.is_empty()) {
+                        (false, false) => format!("{count}× · {book_title} · {last_date}"),
+                        (false, true) => format!("{count}× · {book_title}"),
+                        (true, false) => format!("{count}× · {last_date}"),
+                        (true, true) => format!("{count}×"),
+                    };
                     out.push(
                         div()
                             .w_full()
@@ -2253,10 +2823,11 @@ fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<
                                             )
                                             .child(
                                                 div()
-                                                    .flex_none()
-                                                    .text_size(th_c.sz(11.5))
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(th_c.sz(11.0))
                                                     .text_color(th_c.muted)
-                                                    .child(format!("{count}×")),
+                                                    .child(meta_text),
                                             )
                                             .when(is_marked, |d| {
                                                 d.child(pill_badge(
@@ -2273,6 +2844,28 @@ fn render_looked_up(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
+                                            .when(is_marked, |d| {
+                                                d.child(
+                                                    button(
+                                                        ("lu-unmark", i),
+                                                        "Unmark",
+                                                        None,
+                                                        ButtonVariant::Ghost,
+                                                        false,
+                                                        &th_c,
+                                                    )
+                                                    .h(th_c.sz(26.0))
+                                                    .px(th_c.sz(8.0))
+                                                    .text_size(th_c.sz(11.5))
+                                                    .on_click(move |_, _, cx| {
+                                                        ent_unmark.update(cx, |this, cx| {
+                                                            this.mark_word_unknown(
+                                                                &w_unmark, lang, cx,
+                                                            );
+                                                        });
+                                                    }),
+                                                )
+                                            })
                                             .when(!is_marked, |d| {
                                                 d.child(
                                                     button(
@@ -2518,8 +3111,19 @@ fn render_names(
                     .h(th.sz(32.0))
                     .px(px(12.0))
                     .on_click(cx.listener(move |this, _, win, cx| {
-                        let text = this.add_word_input.read(cx).value.trim().to_owned();
-                        if this.add_vocab_name(&text, lang, cx) {
+                        let raw = this.add_word_input.read(cx).value.clone();
+                        let terms: Vec<&str> = raw
+                            .split(['\n', '\r', ',', '、', ';', '\t'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        let mut added = 0usize;
+                        for term in terms {
+                            if this.add_vocab_name(term, lang, cx) {
+                                added += 1;
+                            }
+                        }
+                        if added > 0 {
                             this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
                         }
                     })),

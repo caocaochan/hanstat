@@ -114,6 +114,13 @@ internal fun ReaderContents(
             }
         }
     }
+    val audioBadges by produceState<Map<Int, String>>(emptyMap(), book.id, native) {
+        value = if (native == null) emptyMap() else withContext(Dispatchers.IO) {
+            runCatching {
+                BookAudioStore(context).chapterAudioBadges(native.reader, book.id, book.chapters.size.coerceAtLeast(charCounts.size))
+            }.getOrDefault(emptyMap())
+        }
+    }
     val tocTitleFont = if (book.language == BookLanguage.Simplified || book.language == BookLanguage.Traditional) {
         LocalChineseUiFont.current
     } else {
@@ -204,10 +211,11 @@ internal fun ReaderContents(
                 val index = tocStart + offset
                 val isCurrent = index == currentChapter
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
+                val audioBadge = audioBadges[index]
                 if (BuildConfig.EREADER_BUILD) {
                     CompactTocRow(
                         title = book.chapters[index].title,
-                        countLabel = count?.let { nf.format(it) },
+                        countLabel = listOfNotNull(audioBadge?.let { "♪" }, count?.let { nf.format(it) }).joinToString(" ").ifEmpty { null },
                         isCurrent = isCurrent,
                         indentDp = 0,
                         titleFontFamily = tocTitleFont,
@@ -216,6 +224,7 @@ internal fun ReaderContents(
                 } else {
                     val detail = listOfNotNull(
                         if (isCurrent) "Current chapter" else null,
+                        audioBadge?.let { "♪ $it" },
                         count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(
@@ -233,10 +242,11 @@ internal fun ReaderContents(
                 val index = entry.spine.toInt()
                 val isCurrent = entryIndex == currentEntry
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
+                val audioBadge = audioBadges[index]
                 if (BuildConfig.EREADER_BUILD) {
                     CompactTocRow(
                         title = native?.shownLabel(entry.label) ?: entry.label,
-                        countLabel = count?.let { nf.format(it) },
+                        countLabel = listOfNotNull(audioBadge?.let { "♪" }, count?.let { nf.format(it) }).joinToString(" ").ifEmpty { null },
                         isCurrent = isCurrent,
                         indentDp = 12 * entry.depth.toInt().coerceIn(0, 4),
                         titleFontFamily = tocTitleFont,
@@ -245,6 +255,7 @@ internal fun ReaderContents(
                 } else {
                     val detail = listOfNotNull(
                         if (isCurrent) "Current chapter" else null,
+                        audioBadge?.let { "♪ $it" },
                         count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(

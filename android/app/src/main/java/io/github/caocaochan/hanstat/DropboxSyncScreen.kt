@@ -380,6 +380,9 @@ internal fun DropboxSyncScreen(
                             SyncOptionChip("Reading speeds", prefs.readingSpeeds) { model.updatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
                             SyncOptionChip("Custom columns", prefs.customColumns) { model.updatePrefs { it.copy(customColumns = !it.customColumns) } }
                             SyncOptionChip("Skip hapax", prefs.skipHapax) { model.updatePrefs { it.copy(skipHapax = !it.skipHapax) } }
+                            SyncOptionChip("TTS prefs", prefs.ttsPrefs) { model.updatePrefs { it.copy(ttsPrefs = !it.ttsPrefs) } }
+                            SyncOptionChip("Style ratings", prefs.bookStyleRatings) { model.updatePrefs { it.copy(bookStyleRatings = !it.bookStyleRatings) } }
+                            SyncOptionChip("User dict", prefs.userDictOverrides) { model.updatePrefs { it.copy(userDictOverrides = !it.userDictOverrides) } }
                         }
                         Text("Optional (opt-in)", style = MaterialTheme.typography.labelMedium, color = p.muted)
                         FlowRow(
@@ -388,6 +391,9 @@ internal fun DropboxSyncScreen(
                         ) {
                             SyncOptionChip("Layout across devices", prefs.syncLayoutAcrossFormFactors) {
                                 model.updatePrefs { it.copy(syncLayoutAcrossFormFactors = !it.syncLayoutAcrossFormFactors) }
+                            }
+                            if (!BuildConfig.EREADER_BUILD) {
+                                SyncOptionChip("App theme", prefs.appAppearance) { model.updatePrefs { it.copy(appAppearance = !it.appAppearance) } }
                             }
                             SyncOptionChip("Mascot & sound", prefs.mascotSound) { model.updatePrefs { it.copy(mascotSound = !it.mascotSound) } }
                             SyncOptionChip("Column layout", prefs.columnLayout) { model.updatePrefs { it.copy(columnLayout = !it.columnLayout) } }

@@ -1,10 +1,11 @@
 use crate::ReaderError;
 use hanstat_reading_core::dropbox::{self, CloudAudioPack, DeviceCloudState};
 use hanstat_reading_core::lan::{
-    self, AnalysisOverridesSync, BookFormat, CatalogueRegistrySync, Choice, CustomColumnsSync,
-    CustomThemesSync, GoalHistorySync, HiddenRecentSync, LastingTalesSync, LocalSyncTombstones,
-    LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, Receipt, SavedItem,
-    SavedWordsSync, SettingsChoice, SyncTombstones, VocabularyConfig,
+    self, AnalysisOverridesSync, BookFormat, BookStyleRatingsSync, CatalogueRegistrySync, Choice,
+    CustomColumnsSync, CustomThemesSync, GoalHistorySync, HiddenRecentSync, LastingTalesSync,
+    LocalSyncTombstones, LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, Receipt,
+    SavedItem, SavedWordsSync, SettingsChoice, SyncTombstones, UserDictOverridesSync,
+    VocabularyConfig,
 };
 use hanstat_reading_core::pake::{self, ClientHandshake};
 use std::collections::BTreeMap;
@@ -84,6 +85,11 @@ pub struct DropboxConstants {
     pub books_folder: String,
     pub audio_folder: String,
     pub voices_folder: String,
+    pub assets_fonts_folder: String,
+    pub assets_vn_bg_folder: String,
+    pub assets_goal_sound_folder: String,
+    pub assets_dicts_folder: String,
+    pub legacy_android_dicts_folder: String,
     pub max_state_bytes: u64,
     pub default_audio_pack_max_bytes: u64,
     pub max_cloud_audio_pack_bytes: u64,
@@ -353,6 +359,7 @@ pub fn sync_local_tombstones_mutate_json(
         "voice_deleted" => state.record_voice_deleted(&arg1, ts_ms),
         "session_deleted" => state.record_session_deleted(&arg1, ts_ms),
         "audio_deleted" => state.record_audio_deleted(&arg1, &arg2, ts_ms),
+        "asset_deleted" => state.record_asset_deleted(&arg1, &arg2, ts_ms),
         "book_rekeyed" => state.record_book_rekeyed(&arg1, &arg2, ts_ms),
         other => return Err(str_err(&format!("Unknown tombstone action: {other}"))),
     }
@@ -533,6 +540,30 @@ pub fn sync_merge_saved_words_json(
 }
 
 #[uniffi::export]
+pub fn sync_merge_book_style_ratings_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: BookStyleRatingsSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: BookStyleRatingsSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn sync_merge_user_dict_overrides_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: UserDictOverridesSync = serde_json::from_str(&local_json).map_err(json_err)?;
+    let incoming: UserDictOverridesSync = serde_json::from_str(&incoming_json).map_err(json_err)?;
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
 pub fn sync_validate_receipt_json(
     receipt_json: String,
     agreed_choices_json: String,
@@ -558,6 +589,11 @@ pub fn dropbox_constants() -> DropboxConstants {
         books_folder: dropbox::BOOKS_FOLDER.to_owned(),
         audio_folder: dropbox::AUDIO_FOLDER.to_owned(),
         voices_folder: dropbox::VOICES_FOLDER.to_owned(),
+        assets_fonts_folder: dropbox::ASSETS_FONTS_FOLDER.to_owned(),
+        assets_vn_bg_folder: dropbox::ASSETS_VN_BG_FOLDER.to_owned(),
+        assets_goal_sound_folder: dropbox::ASSETS_GOAL_SOUND_FOLDER.to_owned(),
+        assets_dicts_folder: dropbox::ASSETS_DICTS_FOLDER.to_owned(),
+        legacy_android_dicts_folder: dropbox::LEGACY_ANDROID_DICTS_FOLDER.to_owned(),
         max_state_bytes: dropbox::MAX_STATE_BYTES,
         default_audio_pack_max_bytes: dropbox::DEFAULT_AUDIO_PACK_MAX_BYTES,
         max_cloud_audio_pack_bytes: dropbox::MAX_CLOUD_AUDIO_PACK_BYTES,

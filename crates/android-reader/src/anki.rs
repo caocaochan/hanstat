@@ -29,10 +29,17 @@ pub struct AnkiMarkerEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiUtf16Range {
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct AnkiClozeSplit {
     pub prefix: String,
     pub body: String,
     pub suffix: String,
+    pub multi_span_html: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -77,6 +84,9 @@ pub struct AnkiTemplateInput {
     pub cloze_prefix: String,
     pub cloze_body: String,
     pub cloze_suffix: String,
+    pub multi_span_html: String,
+    pub scripts_simp: String,
+    pub scripts_trad: String,
     pub book_title: String,
     pub word_audio_tag: String,
     pub sentence_audio_tag: String,
@@ -138,6 +148,54 @@ pub fn anki_extract_sentence_cloze_utf16(
         prefix: c.prefix,
         body: c.body,
         suffix: c.suffix,
+        multi_span_html: c.multi_span_html.unwrap_or_default(),
+    }
+}
+
+/// UTF-16 multi-span cloze extraction (used for German separable verbs and
+/// English phrasal verbs so every matched span is bolded in `{sentence}`).
+#[uniffi::export]
+pub fn anki_extract_multi_span_cloze_utf16(
+    text: String,
+    utf16_offset: u32,
+    match_chars: u32,
+    fallback_word: String,
+    lang: String,
+    extra_utf16_ranges: Vec<AnkiUtf16Range>,
+) -> AnkiClozeSplit {
+    let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let _ = match_chars;
+    let u16_to_byte = |u: u32| -> usize {
+        let mut seen = 0u32;
+        for (b, ch) in text.char_indices() {
+            if seen >= u {
+                return b;
+            }
+            seen += ch.len_utf16() as u32;
+        }
+        text.len()
+    };
+    let byte_off = u16_to_byte(utf16_offset);
+    let byte_spans: Vec<std::ops::Range<usize>> = extra_utf16_ranges
+        .into_iter()
+        .filter_map(|r| {
+            let s = u16_to_byte(r.start);
+            let e = u16_to_byte(r.end);
+            (s < e).then_some(s..e)
+        })
+        .collect();
+    let c = anki_template::extract_surrounding_cloze_for_lang(
+        &text,
+        Some(byte_off),
+        &fallback_word,
+        l,
+        &byte_spans,
+    );
+    AnkiClozeSplit {
+        prefix: c.prefix,
+        body: c.body,
+        suffix: c.suffix,
+        multi_span_html: c.multi_span_html.unwrap_or_default(),
     }
 }
 
@@ -186,8 +244,8 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
         inflection_trace: input.inflection_trace,
         unlisted: input.unlisted,
         lang,
-        scripts_simp: None,
-        scripts_trad: None,
+        scripts_simp: (!input.scripts_simp.is_empty()).then_some(input.scripts_simp),
+        scripts_trad: (!input.scripts_trad.is_empty()).then_some(input.scripts_trad),
         forms: input.forms,
         typed_reading: input.typed_reading,
         typed_definition: input.typed_definition,
@@ -215,7 +273,7 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
             body: input.cloze_body,
             suffix: input.cloze_suffix,
             sentence_byte_range: None,
-            multi_span_html: None,
+            multi_span_html: (!input.multi_span_html.is_empty()).then_some(input.multi_span_html),
         },
         book_title: input.book_title,
     };
@@ -250,6 +308,9 @@ mod tests {
             cloze_prefix: "En la ".into(),
             cloze_body: "casas".into(),
             cloze_suffix: ".".into(),
+            multi_span_html: String::new(),
+            scripts_simp: String::new(),
+            scripts_trad: String::new(),
             book_title: "Platero y yo".into(),
             word_audio_tag: String::new(),
             sentence_audio_tag: String::new(),

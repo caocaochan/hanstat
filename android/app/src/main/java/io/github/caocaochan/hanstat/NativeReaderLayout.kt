@@ -13,6 +13,14 @@ internal data class NativeRubyRun(
     val baseStart: Int,
     val baseEnd: Int,
     val reading: String,
+    val generated: Boolean = false,
+)
+
+private data class ParagraphRuby(
+    val start: Int,
+    val end: Int,
+    val reading: String,
+    val generated: Boolean,
 )
 
 /** Part of a line set in its own look (the book's inline CSS); [start]/[end] index the line's text. */
@@ -403,6 +411,11 @@ internal object NativeReaderLayoutEngine {
         val koBreaks: KoreanLineBreaks,
         val koIndent: KoreanParagraphIndent,
         val fontWeightBoost: Boolean,
+        val furiganaMode: JapaneseFuriganaMode,
+        val knownJaVersion: Int,
+        val latinHyphenation: LatinHyphenationMode,
+        val latinOpticalMargins: Boolean,
+        val forceSpread: Boolean,
     )
 
     @Volatile
@@ -442,6 +455,7 @@ internal object NativeReaderLayoutEngine {
         heightPx: Int,
         fontScale: Float,
         layout: ReaderLayout,
+        knownJaVersion: Int = 0,
     ) = CacheKey(
         chapterRef = System.identityHashCode(chapter),
         title = chapter.title,
@@ -468,6 +482,11 @@ internal object NativeReaderLayoutEngine {
         koBreaks = layout.koBreaks,
         koIndent = layout.koIndent,
         fontWeightBoost = einkFontWeightBoost,
+        furiganaMode = if (language == BookLanguage.Japanese) layout.furiganaMode else JapaneseFuriganaMode.Off,
+        knownJaVersion = if (language == BookLanguage.Japanese && layout.furiganaMode == JapaneseFuriganaMode.UnknownOnly) knownJaVersion else 0,
+        latinHyphenation = if (language.isLatin) layout.latinHyphenation else LatinHyphenationMode.Auto,
+        latinOpticalMargins = if (language.isLatin) layout.latinOpticalMargins else true,
+        forceSpread = layout.forceSpread,
     )
 
     fun cachedLayout(
@@ -478,8 +497,9 @@ internal object NativeReaderLayoutEngine {
         heightPx: Int,
         fontScale: Float,
         layout: ReaderLayout,
+        knownJaVersion: Int = 0,
     ): LaidOutChapter? {
-        val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout)
+        val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout, knownJaVersion)
         return synchronized(cache) { cache[key] }
     }
 
@@ -492,12 +512,14 @@ internal object NativeReaderLayoutEngine {
         density: Float,
         fontScale: Float,
         layout: ReaderLayout,
+        knownJapaneseWords: List<String> = emptyList(),
+        knownJaVersion: Int = 0,
     ): LaidOutChapter {
-        val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout)
+        val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout, knownJaVersion)
         synchronized(cache) {
             cache[key]?.let { return it }
         }
-        val built = computeLayout(language, chapter, fullPageBitmap, widthPx, heightPx, density, fontScale, layout)
+        val built = computeLayout(language, chapter, fullPageBitmap, widthPx, heightPx, density, fontScale, layout, knownJapaneseWords)
         val maxEntries = if (BuildConfig.EREADER_BUILD) 2 else 8
         synchronized(cache) {
             cache[key] = built
@@ -509,6 +531,48 @@ internal object NativeReaderLayoutEngine {
         return built
     }
 
+    private fun mergeParagraphReadings(
+        language: BookLanguage,
+        paragraph: String,
+        bookRuby: List<ReaderRuby>,
+        layout: ReaderLayout,
+        knownJapaneseWords: List<String>,
+    ): List<ParagraphRuby> {
+        if (!layout.showRuby) return emptyList()
+        val bookRuns = bookRuby.mapNotNull { r ->
+            val off = r.offset ?: paragraph.indexOf(r.base).takeIf { it >= 0 }
+            if (off != null && off + r.base.length <= paragraph.length) {
+                ParagraphRuby(off, off + r.base.length, r.reading, r.generated)
+            } else null
+        }
+        if (language != BookLanguage.Japanese || layout.furiganaMode == JapaneseFuriganaMode.Off) {
+            return bookRuns
+        }
+        val loaded = runCatching { io.github.caocaochan.hanstat.readerbridge.sudachiModelLoaded() }.getOrDefault(false)
+        if (!loaded) return bookRuns
+        val generated = runCatching {
+            io.github.caocaochan.hanstat.readerbridge.japaneseGenerateFuriganaUtf16(
+                text = paragraph,
+                knownWords = if (layout.furiganaMode == JapaneseFuriganaMode.UnknownOnly) knownJapaneseWords else emptyList(),
+                mode = layout.furiganaMode.prefValue,
+                bookRubyStarts = bookRuns.map { it.start.toUInt() },
+                bookRubyEnds = bookRuns.map { it.end.toUInt() },
+            )
+        }.getOrDefault(emptyList())
+        if (generated.isEmpty()) return bookRuns
+        val merged = ArrayList<ParagraphRuby>(bookRuns.size + generated.size)
+        merged.addAll(bookRuns)
+        for (g in generated) {
+            val s = g.start.toInt()
+            val e = g.end.toInt()
+            if (s in 0 until e && e <= paragraph.length && g.reading.isNotEmpty()) {
+                merged.add(ParagraphRuby(s, e, g.reading, generated = true))
+            }
+        }
+        merged.sortBy { it.start }
+        return merged
+    }
+
     private fun computeLayout(
         language: BookLanguage,
         chapter: ReaderChapter,
@@ -518,6 +582,7 @@ internal object NativeReaderLayoutEngine {
         density: Float,
         fontScale: Float,
         layout: ReaderLayout,
+        knownJapaneseWords: List<String>,
     ): LaidOutChapter {
         val marginH = layout.effectiveMarginH * density
         val marginV = layout.effectiveMarginV * density
@@ -552,7 +617,7 @@ internal object NativeReaderLayoutEngine {
         val continuous = layout.continuousScroll && !layout.vertical
         val widthDp = widthPx / density
         val spreadMinDp = maxOf(720f, ceil(32f * layout.fontSize * fontScale) + 48f + 2f * layout.effectiveMarginH)
-        val useSpread = layout.spread && !layout.vertical && !continuous && widthDp >= spreadMinDp
+        val useSpread = layout.spread && !layout.vertical && !continuous && (layout.forceSpread || widthDp >= spreadMinDp)
         val pagesPerView = if (useSpread) 2 else 1
         val maxContentW = when {
             layout.effectiveMaxLineWidthDp > 0 && !useSpread -> layout.effectiveMaxLineWidthDp * density
@@ -561,14 +626,14 @@ internal object NativeReaderLayoutEngine {
         }
         val contentW = min(availW, maxContentW)
         val marginLeft = ((widthPx - contentW) / 2f).coerceAtLeast(marginH)
-        val columnGap = if (useSpread) 48f * density else 0f
+        val columnGap = if (useSpread) (if (layout.forceSpread && widthDp < spreadMinDp) 24f else 48f) * density else 0f
         val pageWidth = ((contentW - columnGap) / pagesPerView).coerceAtLeast(1f)
         val pageHeight = availH
 
         return if (layout.vertical) {
-            layoutVertical(language, chapter, pageWidth, pageHeight, marginLeft, marginV, bodyPx, layout)
+            layoutVertical(language, chapter, pageWidth, pageHeight, marginLeft, marginV, bodyPx, layout, knownJapaneseWords)
         } else {
-            layoutHorizontal(language, chapter, pagesPerView, pageWidth, pageHeight, columnGap, marginLeft, marginV, bodyPx, layout, continuous)
+            layoutHorizontal(language, chapter, pagesPerView, pageWidth, pageHeight, columnGap, marginLeft, marginV, bodyPx, layout, continuous, knownJapaneseWords)
         }
     }
 
@@ -584,6 +649,7 @@ internal object NativeReaderLayoutEngine {
         bodyPx: Float,
         layout: ReaderLayout,
         continuous: Boolean = false,
+        knownJapaneseWords: List<String> = emptyList(),
     ): LaidOutChapter {
         val locale = Locale.forLanguageTag(language.tag)
         // One Paint per look the book's CSS asks for (size, weight, slant, letter spacing).
@@ -882,12 +948,13 @@ internal object NativeReaderLayoutEngine {
             // CSS letter spacing also follows the last character; centring goes by the ink.
             val trailing = (look.letterSpacing * fontSize).coerceAtLeast(0f)
 
-            val readings = if (layout.showRuby) {
-                chapter.rubyByParagraph[index].orEmpty().mapNotNull { r ->
-                    val off = r.offset ?: paragraph.indexOf(r.base).takeIf { it >= 0 }
-                    if (off != null) Triple(off, off + r.base.length, r.reading) else null
-                }
-            } else emptyList()
+            val readings = mergeParagraphReadings(
+                language = language,
+                paragraph = paragraph,
+                bookRuby = chapter.rubyByParagraph[index].orEmpty(),
+                layout = layout,
+                knownJapaneseWords = knownJapaneseWords,
+            )
 
             // Inline runs in other looks: the paragraph cut into (start, end, look) pieces, measured once.
             val spans = style?.runs.orEmpty().filter { it.end > it.start && it.start >= 0 && it.end <= paragraph.length }
@@ -934,8 +1001,8 @@ internal object NativeReaderLayoutEngine {
                 else -> layout.koBreaks
             }
             val keepRanges = buildList<IntRange> {
-                for ((rs, re, _) in readings) {
-                    if (re > rs) add(rs until re)
+                for (r in readings) {
+                    if (r.end > r.start) add(r.start until r.end)
                 }
                 // KLREQ §7.1.4 #6: bind sup/sub to its preceding base character.
                 for (span in spans) {
@@ -966,12 +1033,18 @@ internal object NativeReaderLayoutEngine {
                 keep = keepRanges,
                 japanese = language == BookLanguage.Japanese,
                 latinLang = EastAsianTypography.latinLangCode(language),
+                latinHyphenMode = layout.latinHyphenation.code,
+                latinOpticalMargins = layout.latinOpticalMargins,
             )
 
             // Pre-split any ruby whose base wraps across multiple lines (JLREQ §3.3.7).
             val rubyByLine = Array<MutableList<NativeRubyRun>>(composedLines.size) { ArrayList() }
             if (readings.isNotEmpty() && composedLines.isNotEmpty()) {
-                for ((rs, re, rt) in readings) {
+                for (pr in readings) {
+                    val rs = pr.start
+                    val re = pr.end
+                    val rt = pr.reading
+                    val gen = pr.generated
                     val hits = ArrayList<Triple<Int, Int, Float>>()
                     val spansPerLine = ArrayList<Pair<Int, Int>>()
                     for (li in composedLines.indices) {
@@ -987,7 +1060,7 @@ internal object NativeReaderLayoutEngine {
                     if (hits.size == 1) {
                         val li = hits[0].first
                         val (bs, be) = spansPerLine[0]
-                        rubyByLine[li].add(NativeRubyRun(bs, be, rt))
+                        rubyByLine[li].add(NativeRubyRun(bs, be, rt, gen))
                     } else if (hits.size > 1) {
                         val parts = io.github.caocaochan.hanstat.readerbridge.typesetSplitRuby(
                             rt,
@@ -998,7 +1071,7 @@ internal object NativeReaderLayoutEngine {
                             if (part.isNotEmpty()) {
                                 val li = hits[hi].first
                                 val (bs, be) = spansPerLine[hi]
-                                rubyByLine[li].add(NativeRubyRun(bs, be, part))
+                                rubyByLine[li].add(NativeRubyRun(bs, be, part, gen))
                             }
                         }
                     }
@@ -1274,6 +1347,7 @@ internal object NativeReaderLayoutEngine {
         marginTop: Float,
         bodyPx: Float,
         layout: ReaderLayout,
+        knownJapaneseWords: List<String> = emptyList(),
     ): LaidOutChapter {
         val locale = Locale.forLanguageTag(language.tag)
         val paints = HashMap<TextStyleLook, Paint>()
@@ -1481,12 +1555,13 @@ internal object NativeReaderLayoutEngine {
                 ((style?.insetStart ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
             val bottomPad = ((style?.insetEnd ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
 
-            val readings = if (layout.showRuby) {
-                chapter.rubyByParagraph[index].orEmpty().mapNotNull { r ->
-                    val off = r.offset ?: paragraph.indexOf(r.base).takeIf { it >= 0 }
-                    if (off != null) Triple(off, off + r.base.length, r.reading) else null
-                }
-            } else emptyList()
+            val readings = mergeParagraphReadings(
+                language = language,
+                paragraph = paragraph,
+                bookRuby = chapter.rubyByParagraph[index].orEmpty(),
+                layout = layout,
+                knownJapaneseWords = knownJapaneseWords,
+            )
 
             val spans = style?.runs.orEmpty().filter { it.end > it.start && it.start >= 0 && it.end <= paragraph.length }
             val pieces: List<StyledSpan>? = if (spans.isEmpty()) null else buildList {
@@ -1516,8 +1591,8 @@ internal object NativeReaderLayoutEngine {
                 else -> layout.koBreaks
             }
             val keepRanges = buildList<IntRange> {
-                for ((rs, re, _) in readings) {
-                    if (re > rs) add(rs until re)
+                for (r in readings) {
+                    if (r.end > r.start) add(r.start until r.end)
                 }
                 for (span in spans) {
                     if (span.look.valign != 0 && span.start > 0 && span.end <= paragraph.length) {
@@ -1547,7 +1622,11 @@ internal object NativeReaderLayoutEngine {
             // Pre-split any ruby whose base wraps across multiple columns (JLREQ §3.3.7).
             val rubyByCol = Array<MutableList<NativeRubyRun>>(composedCols.size) { ArrayList() }
             if (readings.isNotEmpty() && composedCols.isNotEmpty()) {
-                for ((rs, re, rt) in readings) {
+                for (pr in readings) {
+                    val rs = pr.start
+                    val re = pr.end
+                    val rt = pr.reading
+                    val gen = pr.generated
                     val hits = ArrayList<Triple<Int, Int, Float>>()
                     val spansPerCol = ArrayList<Pair<Int, Int>>()
                     for (ci in composedCols.indices) {
@@ -1563,7 +1642,7 @@ internal object NativeReaderLayoutEngine {
                     if (hits.size == 1) {
                         val ci = hits[0].first
                         val (bs, be) = spansPerCol[0]
-                        rubyByCol[ci].add(NativeRubyRun(bs, be, rt))
+                        rubyByCol[ci].add(NativeRubyRun(bs, be, rt, gen))
                     } else if (hits.size > 1) {
                         val parts = io.github.caocaochan.hanstat.readerbridge.typesetSplitRuby(
                             rt,
@@ -1574,7 +1653,7 @@ internal object NativeReaderLayoutEngine {
                             if (part.isNotEmpty()) {
                                 val ci = hits[hi].first
                                 val (bs, be) = spansPerCol[hi]
-                                rubyByCol[ci].add(NativeRubyRun(bs, be, part))
+                                rubyByCol[ci].add(NativeRubyRun(bs, be, part, gen))
                             }
                         }
                     }

@@ -173,6 +173,54 @@ pub fn book_direction(chapters: &[ChapterView]) -> Option<Direction> {
     })
 }
 
+/// Like [`book_direction`], but when the loaded chapters (e.g. a short cover or frontmatter)
+/// don't carry enough Chinese to classify the script, probes up to 200 KB of unloaded EPUB
+/// spine chapters so the 简↔繁 toggle is still immediately available.
+pub fn book_direction_probing_epub(
+    chapters: &[ChapterView],
+    epub: Option<&std::sync::Arc<hanstat_reading_core::epub::Epub>>,
+) -> Option<Direction> {
+    if let Some(dir) = book_direction(chapters) {
+        return Some(dir);
+    }
+    let epub = epub?;
+    const PROBE_BUDGET_BYTES: usize = 200 * 1024;
+    let mut probed = Vec::new();
+    let mut total_bytes = 0usize;
+    for ch in chapters {
+        if total_bytes >= PROBE_BUDGET_BYTES {
+            break;
+        }
+        if ch.loaded {
+            for p in ch
+                .original
+                .as_ref()
+                .map_or(&ch.paragraphs, |o| &o.paragraphs)
+            {
+                total_bytes += p.len();
+                probed.push(p.clone());
+            }
+            continue;
+        }
+        if let Some(href) = ch.spine_href.as_deref()
+            && let Some(bytes) = epub.read(href)
+        {
+            let slice = &bytes[..bytes
+                .len()
+                .min(PROBE_BUDGET_BYTES.saturating_sub(total_bytes))];
+            let text = String::from_utf8_lossy(slice).into_owned();
+            total_bytes += text.len();
+            probed.push(text);
+        }
+    }
+    hanstat_reading_core::script::detect_direction(probed.iter().map(String::as_str)).map(|d| {
+        match d {
+            hanstat_reading_core::script::ScriptDirection::S2tw => Direction::S2tw,
+            hanstat_reading_core::script::ScriptDirection::Tw2s => Direction::Tw2s,
+        }
+    })
+}
+
 fn to_core_dir(d: Direction) -> hanstat_reading_core::script::ScriptDirection {
     match d {
         Direction::S2tw => hanstat_reading_core::script::ScriptDirection::S2tw,
@@ -539,6 +587,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         }
     }
 

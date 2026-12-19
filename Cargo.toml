@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1219.0"
+version = "2026.1219.1"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -92,6 +92,8 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2
 # src/desktop/app_icon.rs: the window's icon.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+# src/reader/tts/system.rs: Windows WinRT offline speech synthesis (OneCore/SAPI voices).
+windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_Com"] }
 # src/desktop/app_icon.rs: the window's HWND, for its icon (GPUI's own version).
 raw-window-handle = "0.6.2"
 
@@ -115,7 +117,8 @@ security-framework = "3.7.0"
 # src/desktop/app_icon.rs: the Dock icon (versions already in the tree via wry/winit).
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray"] }
 
 # src/jjwxc: JJWXC downloads. Sign-in and VIP chapters need JJWXC's own
 # scripts, so they run in a WebView in a helper process (`--jjwxc-web`):
@@ -126,6 +129,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 ab_glyph = "0.2.32"
 md-5 = "0.11"
+# src/desktop/media_controls.rs: OS media controls (Windows SMTC, macOS Now Playing, Linux MPRIS).
+souvlaki = "0.8"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 winit = "0.30.13"

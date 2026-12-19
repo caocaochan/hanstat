@@ -50,6 +50,7 @@ pub fn sprite_logical_size(settings: &Settings, scale_factor: f32) -> (f32, f32)
 }
 
 /// Built-in goal-met speech text matching `assets/goal-met.opus`.
+#[allow(dead_code)]
 pub const GOAL_MET_TEXT: &str = core_mascot::GOAL_MET_TEXT;
 const GOAL_MET_OPUS: &[u8] = include_bytes!("../../assets/goal-met.opus");
 
@@ -1064,6 +1065,29 @@ pub fn add_custom_line_blocking(
                     format!("Local ({})", tts_cfg.active_local_voice_name()),
                 ))
             }
+            crate::tts_engine::TtsSource::System => {
+                let (f32s, rate) = hanstat::tts_core::system::synth_pcm(
+                    &text,
+                    (!tts_cfg.system_voice.is_empty()).then_some(tts_cfg.system_voice.as_str()),
+                    tts_cfg.active_slot.lang(),
+                    tts_cfg.active_slot == crate::tts_engine::VoiceLangSlot::Traditional,
+                )?;
+                let resampled = if rate == hanstat::tts_core::opus::RATE {
+                    f32s
+                } else {
+                    hanstat::tts_core::audio::resample(&f32s, rate, hanstat::tts_core::opus::RATE)
+                };
+                let i16s: Vec<i16> = resampled
+                    .iter()
+                    .map(|x| (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+                    .collect();
+                let vname = if tts_cfg.system_voice.is_empty() {
+                    "default".to_owned()
+                } else {
+                    tts_cfg.system_voice.clone()
+                };
+                Ok((i16s, format!("system:{vname}"), format!("System ({vname})")))
+            }
         };
 
         match pcm_res {
@@ -1267,19 +1291,23 @@ pub fn play_opus_bytes_bg(bytes: Vec<u8>) {
 /// if made for the current settings, otherwise built-in `assets/goal-met.opus`),
 /// returning `(spoken_text, duration_secs, voice)`.
 pub fn play_goal_met_voice(
+    design: MascotDesign,
     goal_sound_voice: Option<&str>,
     goal_sound_text: &str,
     goal_sound_made: &str,
     play_sound: bool,
 ) -> (String, f64, Option<Arc<MascotVoice>>) {
+    let default_text = core_mascot::goal_met_text(design.number());
     let trimmed = goal_sound_text.trim();
     let custom_text = if trimmed.is_empty() {
-        GOAL_MET_TEXT
+        default_text
     } else {
         trimmed
     };
     let custom_key = goal_sound_voice.map(|v| format!("{v}\n{custom_text}"));
-    let use_made = custom_key.as_deref() == Some(goal_sound_made) && !goal_sound_made.is_empty();
+    let use_file = goal_sound_voice == Some("file");
+    let use_made =
+        use_file || (custom_key.as_deref() == Some(goal_sound_made) && !goal_sound_made.is_empty());
     let custom_path = hanstat::models::app_dir().join("goal-sound.opus");
 
     if use_made && let Ok(bytes) = hanstat::saver::read(&custom_path) {
@@ -1290,7 +1318,140 @@ pub fn play_goal_met_voice(
 
     let secs = clip_secs(GOAL_MET_OPUS).clamp(2.5, 6.0);
     let voice = play_sound.then(|| play_opus_bytes_voice(GOAL_MET_OPUS.to_vec()));
-    (GOAL_MET_TEXT.to_owned(), secs, voice)
+    (default_text.to_owned(), secs, voice)
+}
+
+/// Import an arbitrary audio file (`.opus`, `.ogg`, `.wav`, `.mp3`) as the custom daily-goal sound,
+/// transcoding to 24 kHz Opus (`goal-sound.opus`) so it plays reliably and syncs with Android.
+pub fn import_custom_goal_sound_file(path: &std::path::Path) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read audio file: {e}"))?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let opus_bytes = if ext == "opus" {
+        let _ = hanstat::tts_core::opus::decode(bytes.clone())
+            .map_err(|e| format!("Invalid Opus audio: {e}"))?;
+        bytes
+    } else {
+        let (samples, rate) = if ext == "wav" {
+            hanstat::tts_core::system::decode_wav_mono(&bytes)?
+        } else if ext == "ogg" {
+            hanstat::tts_core::opus::decode(bytes)
+                .map_err(|e| format!("Could not decode Ogg/Opus: {e}"))?
+        } else {
+            hanstat::tts_core::audio::decode_mp3(bytes)
+                .map_err(|e| format!("Could not decode audio: {e}"))?
+        };
+        if samples.is_empty() {
+            return Err("Audio file contained no samples".to_owned());
+        }
+        let resampled = if rate == hanstat::tts_core::opus::RATE {
+            samples
+        } else {
+            hanstat::tts_core::audio::resample(&samples, rate, hanstat::tts_core::opus::RATE)
+        };
+        let max_samples = (hanstat::tts_core::opus::RATE as usize) * 12;
+        let i16s: Vec<i16> = resampled
+            .iter()
+            .take(max_samples)
+            .map(|x| (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+            .collect();
+        hanstat::tts_core::opus::encode(&i16s)?
+    };
+    let dest = hanstat::models::app_dir().join("goal-sound.opus");
+    hanstat::saver::write(&dest, opus_bytes).map_err(|e| format!("Could not save goal sound: {e}"))
+}
+
+/// Synthesise custom daily-goal cheer text using the active TTS engine and save to `goal-sound.opus`.
+pub fn synthesize_goal_sound_blocking(
+    text: &str,
+    tts_cfg: &crate::tts_engine::TtsConfig,
+) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Enter cheer text first".to_owned());
+    }
+    let (pcm, voice_id): (Vec<i16>, String) = match tts_cfg.source {
+        crate::tts_engine::TtsSource::Azure => {
+            let key = hanstat::tts_core::key::load()
+                .ok()
+                .flatten()
+                .ok_or_else(|| "Azure Speech key not configured".to_owned())?;
+            let voice = tts_cfg.active_azure_voice().to_owned();
+            let mp3 = hanstat::tts_core::azure::Azure::new(&tts_cfg.region, &key)
+                .synth(trimmed, &voice, 0)
+                .map_err(|e| e.to_string())?;
+            let (f32s, rate) = crate::tts_engine::decode_mp3_mono(mp3)?;
+            let resampled = if rate == hanstat::tts_core::opus::RATE {
+                f32s
+            } else {
+                hanstat::tts_core::audio::resample(&f32s, rate, hanstat::tts_core::opus::RATE)
+            };
+            let i16s = resampled
+                .iter()
+                .map(|x| (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+                .collect();
+            (i16s, format!("azure:{voice}"))
+        }
+        crate::tts_engine::TtsSource::Local => {
+            let ls = hanstat::tts_core::local::LocalSettings {
+                speaker: tts_cfg.local_speaker.clone(),
+                designed: tts_cfg.local_designed.clone(),
+                instruct: tts_cfg.local_instruct.clone(),
+                temperature: tts_cfg.local_temperature,
+                top_k: tts_cfg.local_top_k,
+                top_p: tts_cfg.local_top_p,
+                repetition_penalty: tts_cfg.local_repetition_penalty,
+                chunk_chars: tts_cfg.local_chunk_chars,
+                parallel: tts_cfg.local_parallel,
+                ..hanstat::tts_core::local::LocalSettings::default()
+            };
+            let pcm = hanstat::tts_core::local::preview(trimmed, &ls)?;
+            let v = if let Some(d) = &tts_cfg.local_designed {
+                format!("designed:{d}")
+            } else {
+                format!("speaker:{}", tts_cfg.local_speaker)
+            };
+            (pcm, v)
+        }
+        crate::tts_engine::TtsSource::System => {
+            let (f32s, rate) = hanstat::tts_core::system::synth_pcm(
+                trimmed,
+                (!tts_cfg.system_voice.is_empty()).then_some(tts_cfg.system_voice.as_str()),
+                tts_cfg.active_slot.lang(),
+                tts_cfg.active_slot == crate::tts_engine::VoiceLangSlot::Traditional,
+            )?;
+            let resampled = if rate == hanstat::tts_core::opus::RATE {
+                f32s
+            } else {
+                hanstat::tts_core::audio::resample(&f32s, rate, hanstat::tts_core::opus::RATE)
+            };
+            let i16s = resampled
+                .iter()
+                .map(|x| (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+                .collect();
+            let vname = if tts_cfg.system_voice.is_empty() {
+                "default"
+            } else {
+                tts_cfg.system_voice.as_str()
+            };
+            (i16s, format!("system:{vname}"))
+        }
+    };
+    if pcm.is_empty() {
+        return Err("TTS returned empty audio".to_owned());
+    }
+    let ogg = hanstat::tts_core::opus::encode(&pcm)?;
+    let dest = hanstat::models::app_dir().join("goal-sound.opus");
+    hanstat::saver::write(&dest, ogg).map_err(|e| format!("Could not save goal sound: {e}"))?;
+    Ok(voice_id)
+}
+
+pub fn clear_custom_goal_sound() {
+    let dest = hanstat::models::app_dir().join("goal-sound.opus");
+    let _ = std::fs::remove_file(dest);
 }
 
 /// Play the bundled goal-met celebratory clip (`assets/goal-met.opus`).

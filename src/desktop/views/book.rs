@@ -186,10 +186,46 @@ pub fn render_book(
                     YeduApp::export_book_unknown_txt,
                 ))
                 .child(item(
+                    "bexp-tsv",
+                    "Study list TSV…",
+                    Icon::Export,
+                    |app, cx| {
+                        let Some(fa) = app.full_analysis.as_ref() else {
+                            return;
+                        };
+                        let title = fa.report.title.clone().unwrap_or_else(|| "book".to_owned());
+                        let lang = fa.book.lang;
+                        let rows: Vec<(String, u64, String)> = fa
+                            .report
+                            .word_freq
+                            .iter()
+                            .filter(|(w, _)| !fa.knowledge.word(w).is_known())
+                            .map(|(w, c)| {
+                                let lvl = hanstat_reading_core::vocab::word_level_badges(w, lang)
+                                    .join(" / ");
+                                (w.clone(), *c as u64, lvl)
+                            })
+                            .collect();
+                        app.export_study_list_tsv(&title, &rows, cx);
+                    },
+                ))
+                .child(item(
                     "bexp-cpy",
                     "Copy unique words",
                     Icon::Copy,
                     YeduApp::copy_book_unique_words,
+                ))
+                .child(item(
+                    "bexp-cpy-chars",
+                    "Copy unique characters",
+                    Icon::Copy,
+                    YeduApp::copy_book_unique_chars,
+                ))
+                .child(item(
+                    "bexp-epub-copy",
+                    "Save book copy (.epub/.txt)…",
+                    Icon::FloppyDisk,
+                    YeduApp::export_book_epub_copy,
                 ));
         }
         menu
@@ -233,6 +269,23 @@ pub fn render_book(
                         this.trigger_book_analysis(cx);
                     }))
                 }),
+            )
+            .child(
+                button(
+                    "book-analysis-opts",
+                    "Analysis options…",
+                    Some(Icon::Gear),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_more_open = false;
+                    this.open_book_analysis_options(cx);
+                })),
             )
             .child(
                 button(
@@ -594,6 +647,14 @@ pub fn render_book(
         .map(|a| a.book.sections.len())
         .unwrap_or(open.chapters.len());
     let sug_count = full.as_ref().map(|a| a.suggestions.len()).unwrap_or(0);
+    let grammar_count = full.as_ref().map(|a| a.report.grammar.len()).unwrap_or(0);
+    let notes_count = full.as_ref().map(|a| a.report.notes.len()).unwrap_or(0);
+    let from_reading_count = app
+        .store
+        .known
+        .read_book(&open.id)
+        .map(|rb| rb.words.len())
+        .unwrap_or(0);
 
     let tabs = div()
         .flex()
@@ -641,6 +702,49 @@ pub fn render_book(
                 cx.notify();
             })),
         )
+        .when(open.lang.is_ko() || grammar_count > 0, |d| {
+            d.child(
+                sub_tab(
+                    "btab-grammar",
+                    "Grammar",
+                    (grammar_count > 0).then(|| fmt_int(grammar_count as u64)),
+                    app.book_tab == BookTab::Grammar,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_tab = BookTab::Grammar;
+                    cx.notify();
+                })),
+            )
+        })
+        .child(
+            sub_tab(
+                "btab-from-reading",
+                "From reading",
+                (from_reading_count > 0).then(|| fmt_int(from_reading_count as u64)),
+                app.book_tab == BookTab::FromReading,
+                &th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.book_tab = BookTab::FromReading;
+                cx.notify();
+            })),
+        )
+        .when(notes_count > 0, |d| {
+            d.child(
+                sub_tab(
+                    "btab-notes",
+                    "Notes",
+                    Some(notes_count.to_string()),
+                    app.book_tab == BookTab::Notes,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_tab = BookTab::Notes;
+                    cx.notify();
+                })),
+            )
+        })
         .child(
             sub_tab(
                 "btab-sections",
@@ -654,29 +758,30 @@ pub fn render_book(
                 cx.notify();
             })),
         )
-        .when(!open.lang.is_ko(), |d| {
-            d.child(
-                sub_tab(
-                    "btab-names",
-                    "Name suggestions",
-                    (sug_count > 0).then(|| sug_count.to_string()),
-                    app.book_tab == BookTab::Suggestions,
-                    &th,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.book_tab = BookTab::Suggestions;
-                    cx.notify();
-                })),
+        .child(
+            sub_tab(
+                "btab-names",
+                "Name suggestions",
+                (sug_count > 0).then(|| sug_count.to_string()),
+                app.book_tab == BookTab::Suggestions,
+                &th,
             )
-        });
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.book_tab = BookTab::Suggestions;
+                cx.notify();
+            })),
+        );
 
     let body = if let Some(analysis) = full {
         match app.book_tab {
-            BookTab::Overview => render_full_overview(app, &analysis, &th, cx),
+            BookTab::Overview => render_full_overview(app, &analysis, &th, window, cx),
             BookTab::Words => render_full_words(app, &analysis, &th, window, cx),
             BookTab::Characters => render_full_chars(app, &analysis, &th, window, cx),
+            BookTab::Grammar => render_korean_grammar(&analysis, &th),
+            BookTab::FromReading => render_from_reading(app, &analysis, &th, cx),
+            BookTab::Notes => render_analysis_notes(&analysis, &th),
             BookTab::Sections => render_full_sections(&analysis, &th, cx),
-            BookTab::Suggestions => render_name_suggestions(app, &analysis, &th, cx),
+            BookTab::Suggestions => render_name_suggestions(app, &analysis, &th, window, cx),
         }
     } else {
         card(&th)
@@ -794,6 +899,7 @@ fn render_full_overview(
     app: &YeduApp,
     a: &FullBookAnalysis,
     th: &YeduTheme,
+    window: &mut Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let r = &a.report;
@@ -831,19 +937,25 @@ fn render_full_overview(
     let curve_pts = &a.overview.curve_pts;
     let total_w = r.words_total.max(1) as f64;
 
-    // Word length distribution bar chart
+    // Word length distribution bar chart (5 buckets: 1/2/3/4/5+ by running tokens + unique count tooltip)
     let wl_labels = ["1 ch", "2 ch", "3 ch", "4 ch", "5+ ch"];
     let wl_bars: Vec<BarItem> = wl_labels
         .iter()
-        .zip(r.word_length_tokens)
-        .map(|(&lbl, count)| {
+        .enumerate()
+        .map(|(i, &lbl)| {
+            let count = r.word_length_tokens[i];
+            let uniq = a.overview.word_length_unique[i];
             let pct = (count as f64 / total_w) * 100.0;
             BarItem {
                 label: SharedString::from(lbl),
                 value: count as f32,
                 color: th.blue,
                 tooltip_title: Some(format!("{lbl} words")),
-                tooltip_detail: Some(format!("{} tokens ({pct:.1}%)", fmt_int(count))),
+                tooltip_detail: Some(format!(
+                    "{} tokens ({pct:.1}%) · {} unique",
+                    fmt_int(count),
+                    fmt_int(uniq)
+                )),
                 book_id: None,
                 drill_day: None,
             }
@@ -1081,9 +1193,33 @@ fn render_full_overview(
         );
     }
 
-    // Precomputed coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)
+    // Precomputed coverage milestones (top book words + unknown remaining for 80 / 90 / 95 / 98 / 99%)
     let mut ms_row = div().flex().flex_wrap().items_start().gap(px(4.0));
     for (idx, (pct, words_needed)) in a.overview.milestones.into_iter().enumerate() {
+        let rem_unknown = a.overview.unknown_milestones.map(|u| u[idx].1);
+        let tip_lines = match rem_unknown {
+            Some(0) => vec![
+                format!(
+                    "Top {} most frequent words in this book cover {pct}%.",
+                    fmt_int(words_needed)
+                ),
+                format!("Already reached ({pct}%+ known)."),
+            ],
+            Some(u) => vec![
+                format!(
+                    "Top {} most frequent words in this book cover {pct}%.",
+                    fmt_int(words_needed)
+                ),
+                format!(
+                    "Learn +{} more frequent unknown words to reach {pct}%.",
+                    fmt_int(u)
+                ),
+            ],
+            None => vec![format!(
+                "Knowing the top {} most frequent unique words in this book covers {pct}% of all word occurrences.",
+                fmt_int(words_needed)
+            )],
+        };
         ms_row = ms_row.child(
             div()
                 .id(("book-ms", pct as usize))
@@ -1094,10 +1230,7 @@ fn render_full_overview(
                 .when(idx > 0, |d| d.border_l_1().border_color(th.hairline))
                 .tooltip(rich_tip(
                     format!("{pct}% cumulative word coverage"),
-                    vec![format!(
-                        "Knowing the top {} most frequent unique words in this book covers {pct}% of all word occurrences.",
-                        fmt_int(words_needed)
-                    )],
+                    tip_lines,
                     None,
                     th.dark,
                 ))
@@ -1117,7 +1250,19 @@ fn render_full_overview(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.mauve_ink)
                         .child(format!("{} words", fmt_int(words_needed))),
-                ),
+                )
+                .when_some(rem_unknown, |d, u| {
+                    d.child(
+                        div()
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .text_color(if u == 0 { th.green_ink } else { th.subtext1 })
+                            .child(if u == 0 {
+                                "✓ Reached".to_owned()
+                            } else {
+                                format!("+{} unknown", fmt_int(u))
+                            }),
+                    )
+                }),
         );
     }
 
@@ -1205,6 +1350,438 @@ fn render_full_overview(
                         cx,
                     )),
             ),
+    )
+    .child({
+        let book_id = a.id.clone();
+        let series_ov = app.store.settings.book_series.get(&book_id);
+        let series_label = series_ov
+            .and_then(|s| s.series.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| match series_ov.and_then(|o| o.series_index_tenths) {
+                Some(t) if t > 0 => {
+                    if t % 10 == 0 {
+                        format!("{s} · #{}", t / 10)
+                    } else {
+                        format!("{s} · #{:.1}", t as f32 / 10.0)
+                    }
+                }
+                _ => s.to_owned(),
+            })
+            .unwrap_or_else(|| "Not in a series".to_owned());
+        let bid_ser = book_id.clone();
+        let mut cf_rows = div().flex().flex_wrap().items_center().gap(px(10.0));
+        for (fi, f) in app.store.columns.fields.iter().enumerate() {
+            let fid = f.id;
+            let fty = f.ty;
+            let val = app.store.columns.value(&book_id, fid).cloned();
+            let editing = app
+                .lib_editing_cell
+                .as_ref()
+                .is_some_and(|(bid, id)| bid == &book_id && *id == fid);
+            let bid_c = book_id.clone();
+            let control = if editing {
+                let inp = app.lib_cell_input.update(cx, |i, cx| {
+                    i.render_with_theme(th, window, cx).into_any_element()
+                });
+                let bid_save = book_id.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(div().w(th.sz(140.0)).child(inp))
+                    .child(
+                        button(("ov-cf-save", fi), "Save", None, ButtonVariant::Primary, false, th)
+                            .h(th.sz(24.0))
+                            .px(px(7.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let raw = this.lib_cell_input.read(cx).value.clone();
+                                let parsed = hanstat_reading_core::columns::parse_value(fty, &raw);
+                                this.store.columns.set_value(&bid_save, fid, parsed);
+                                this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                let _ = this.store.columns.save();
+                                this.lib_editing_cell = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                match fty {
+                    hanstat::library_columns::FieldType::YesNo => {
+                        let yes = matches!(val, Some(hanstat::library_columns::Value::Yes(true)));
+                        button(
+                            ("ov-cf-yn", fi),
+                            if yes { "Yes ✓" } else { "No" },
+                            None,
+                            if yes {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            false,
+                            th,
+                        )
+                        .h(th.sz(24.0))
+                        .px(px(8.0))
+                        .text_size(th.sz(11.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cur = matches!(
+                                this.store.columns.value(&bid_c, fid),
+                                Some(hanstat::library_columns::Value::Yes(true))
+                            );
+                            this.store.columns.set_value(
+                                &bid_c,
+                                fid,
+                                Some(hanstat::library_columns::Value::Yes(!cur)),
+                            );
+                            this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                            let _ = this.store.columns.save();
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    }
+                    hanstat::library_columns::FieldType::Rating => {
+                        let cur_stars = match val {
+                            Some(hanstat::library_columns::Value::Stars(n)) => n,
+                            _ => 0,
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .children((1u8..=5).map(|st| {
+                                let bid_s = bid_c.clone();
+                                div()
+                                    .id(("ov-cf-star", fi * 10 + st as usize))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_size(th.sz(13.0))
+                                    .text_color(if st <= cur_stars { th.yellow } else { th.muted })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = if cur_stars == st {
+                                            None
+                                        } else {
+                                            Some(hanstat::library_columns::Value::Stars(st))
+                                        };
+                                        this.store.columns.set_value(&bid_s, fid, next);
+                                        this.store.columns_rev =
+                                            this.store.columns_rev.wrapping_add(1);
+                                        let _ = this.store.columns.save();
+                                        cx.notify();
+                                    }))
+                                    .child(if st <= cur_stars { "★" } else { "☆" })
+                            }))
+                            .into_any_element()
+                    }
+                    _ => {
+                        let shown = val
+                            .as_ref()
+                            .map(hanstat_reading_core::columns::format_value)
+                            .unwrap_or_else(|| "Set…".to_owned());
+                        let cur_str = val
+                            .as_ref()
+                            .map(hanstat_reading_core::columns::format_value)
+                            .unwrap_or_default();
+                        button(("ov-cf-ed", fi), shown, None, ButtonVariant::Secondary, false, th)
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(th.sz(11.0))
+                            .on_click(cx.listener(move |this, _, win, cx| {
+                                this.lib_editing_cell = Some((bid_c.clone(), fid));
+                                let init = cur_str.clone();
+                                this.lib_cell_input.update(cx, |i, _cx| {
+                                    i.set_value(init);
+                                    i.focus(win);
+                                });
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
+                }
+            };
+            cf_rows = cf_rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(th.mantle)
+                    .border_1()
+                    .border_color(th.hairline)
+                    .child(
+                        div()
+                            .text_size(th.sz(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.muted)
+                            .child(format!("{}:", f.name)),
+                    )
+                    .child(control),
+            );
+        }
+        card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(kicker("SERIES & CUSTOM FIELDS", th.subtext1))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(12.5))
+                                    .text_color(th.text)
+                                    .child(series_label),
+                            )
+                            .child(
+                                button(
+                                    "ov-edit-series",
+                                    "Edit series…",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit_book_series(&bid_ser, cx);
+                                })),
+                            ),
+                    ),
+            )
+            .when(!app.store.columns.fields.is_empty(), |d| d.child(cf_rows))
+    })
+    .when(!a.suggestions.is_empty(), |d| {
+        let n_sug = a.suggestions.len();
+        d.child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(kicker("NAME SUGGESTIONS DETECTED", th.peach_ink))
+                        .child(
+                            div()
+                                .text_size(th.sz(12.5))
+                                .text_color(th.subtext1)
+                                .child(format!(
+                                    "{n_sug} likely proper name(s) were split or flagged — adding them improves coverage accuracy."
+                                )),
+                        ),
+                )
+                .child(
+                    button(
+                        "ov-review-names",
+                        format!("Review {n_sug} suggestions ›"),
+                        Some(Icon::User),
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.book_tab = BookTab::Suggestions;
+                        cx.notify();
+                    })),
+                ),
+        )
+    })
+    .when(!a.report.grammar.is_empty(), |d| {
+        let top_g: Vec<(String, u32)> = a.report.grammar.iter().take(8).cloned().collect();
+        let total_g = a.report.grammar.len();
+        d.child(
+            card(th)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(kicker("KOREAN GRAMMAR PATTERNS", th.subtext1))
+                        .child(
+                            button(
+                                "ov-view-grammar",
+                                format!("View all {total_g} ›"),
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.book_tab = BookTab::Grammar;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(top_g.into_iter().map(|(pat, cnt)| {
+                            pill_badge(
+                                format!("{pat} · {cnt}×"),
+                                th.blue,
+                                th.blue_ink,
+                                th.dark,
+                            )
+                        })),
+                ),
+        )
+    })
+    .child({
+        let total_units = a.report.han_total.max(1) as f64;
+        let base_cpm = app
+            .store
+            .settings
+            .effective_cpm_of(a.book.lang, None)
+            .max(30.0) as u32;
+        let sim_cpm = app.book_sim_cpm.unwrap_or(base_cpm).clamp(30, 1500);
+        let prog = app
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == a.id)
+            .map(|b| b.progress.clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        let total_secs = (total_units / sim_cpm as f64) * 60.0;
+        let rem_secs = total_secs * (1.0 - prog as f64);
+        let unit_rate = match a.book.lang.spec().count_unit {
+            hanstat_reading_core::lang::CountUnit::Syllables => "syl/min",
+            hanstat_reading_core::lang::CountUnit::Words => "wpm",
+            _ => "chars/min",
+        };
+        card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(kicker("READING SPEED SIMULATOR", th.subtext1))
+                    .child(
+                        div()
+                            .text_size(th.sz(13.0))
+                            .text_color(th.text)
+                            .child(format!(
+                                "At {sim_cpm} {unit_rate}: {} total · {} remaining",
+                                fmt_duration(total_secs),
+                                fmt_duration(rem_secs)
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        button("sim-m50", "−50", None, ButtonVariant::Secondary, sim_cpm <= 50, th)
+                            .h(th.sz(26.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.book_sim_cpm = Some(sim_cpm.saturating_sub(50).max(30));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("sim-m10", "−10", None, ButtonVariant::Secondary, sim_cpm <= 30, th)
+                            .h(th.sz(26.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.book_sim_cpm = Some(sim_cpm.saturating_sub(10).max(30));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("sim-p10", "+10", None, ButtonVariant::Secondary, sim_cpm >= 1500, th)
+                            .h(th.sz(26.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.book_sim_cpm = Some((sim_cpm + 10).min(1500));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("sim-p50", "+50", None, ButtonVariant::Secondary, sim_cpm >= 1500, th)
+                            .h(th.sz(26.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.book_sim_cpm = Some((sim_cpm + 50).min(1500));
+                                cx.notify();
+                            })),
+                    )
+                    .when(app.book_sim_cpm.is_some(), |row| {
+                        row.child(
+                            button("sim-rst", "Reset", None, ButtonVariant::Ghost, false, th)
+                                .h(th.sz(26.0))
+                                .px(px(7.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.book_sim_cpm = None;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+    })
+    .when(
+        a.path.to_string_lossy().to_lowercase().contains("duru")
+            || a.report
+                .title
+                .as_deref()
+                .is_some_and(|t| t.contains("두루") || t.to_lowercase().contains("duru")),
+        |d| {
+            d.child(
+                card(th)
+                    .p(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(th.sz(12.0))
+                            .text_color(th.muted)
+                            .child("두루책방 (Duru Library) — free leveled Korean picture books published by Enuma & Duru."),
+                    )
+                    .child(
+                        button("ov-duru-link", "duru.or.kr ↗", None, ButtonVariant::Ghost, false, th)
+                            .h(th.sz(26.0))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url("https://duru.or.kr");
+                            })),
+                    ),
+            )
+        },
     )
 }
 
@@ -1463,6 +2040,8 @@ fn render_full_words(
         let word_mark = word.clone();
         let word_unmark = word.clone();
         let word_lookup = word.clone();
+        let word_name = word.clone();
+        let level_badges = hanstat_reading_core::vocab::word_level_badges(word, book_lang);
 
         table = table.child(
             div()
@@ -1487,7 +2066,7 @@ fn render_full_words(
                         .overflow_hidden()
                         .flex()
                         .items_center()
-                        .gap(th.sz(12.0))
+                        .gap(th.sz(8.0))
                         .child(
                             div()
                                 .min_w_0()
@@ -1496,6 +2075,12 @@ fn render_full_words(
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
                                 .child(word.clone()),
+                        )
+                        .children(
+                            level_badges
+                                .into_iter()
+                                .take(2)
+                                .map(|lvl| pill_badge(lvl, th.blue, th.blue_ink, th.dark)),
                         )
                         .child(div().w(th.sz(72.0)).flex_shrink_0().child(progress_bar(
                             count as f32 / max_c,
@@ -1573,6 +2158,30 @@ fn render_full_words(
                                 },
                             )),
                         )
+                        .when(!st.is_known(), |row| {
+                            row.child(
+                                button(
+                                    ("bw-name", i),
+                                    "+ Name",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(th.sz(6.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .tooltip(tip(
+                                    "Treat as a proper name (exclude from unknown words)",
+                                    th.dark,
+                                ))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.add_user_name(&word_name, cx);
+                                    },
+                                )),
+                            )
+                        })
                         .child(if !st.is_known() {
                             button(
                                 ("bw-mark", i),
@@ -1888,10 +2497,22 @@ fn render_full_chars(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(gpui::rems(1.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(th.text)
-                        .child(ch.to_string()),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(1.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.text)
+                                .child(ch.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .text_color(th.muted)
+                                .child(format!("U+{:04X}", ch as u32)),
+                        ),
                 )
                 .child(
                     div()
@@ -2118,10 +2739,267 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
     table
 }
 
+fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
+    if a.report.grammar.is_empty() {
+        return placeholder_message(
+            Icon::Books,
+            "No grammar patterns recorded",
+            "Reanalyse this Korean book with Kiwi enabled to extract particle and ending grammar patterns.",
+            None,
+            th,
+        );
+    }
+    let total_hits: u64 = a
+        .report
+        .grammar
+        .iter()
+        .map(|(_, c)| *c as u64)
+        .sum::<u64>()
+        .max(1);
+    let mut table = card(th).flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .py(px(10.0))
+            .bg(with_alpha(th.mantle, 0.72))
+            .border_b_1()
+            .border_color(th.hairline)
+            .text_size(gpui::rems(11.0 / 16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.muted)
+            .child(div().w(th.sz(52.0)).flex_shrink_0().child("#"))
+            .child(div().flex_1().min_w_0().child("GRAMMAR PATTERN"))
+            .child(
+                div()
+                    .w(th.sz(100.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("COUNT"),
+            )
+            .child(
+                div()
+                    .w(th.sz(80.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("SHARE"),
+            ),
+    );
+    for (i, (pat, cnt)) in a.report.grammar.iter().take(250).enumerate() {
+        let pct = (*cnt as f64 / total_hits as f64) * 100.0;
+        table = table.child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(16.0))
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(with_alpha(th.hairline, 0.45))
+                .child(
+                    div()
+                        .w(th.sz(52.0))
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(th.sz(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(pat.clone()),
+                )
+                .child(
+                    div()
+                        .w(th.sz(100.0))
+                        .text_right()
+                        .text_size(th.sz(12.5))
+                        .text_color(th.subtext1)
+                        .child(fmt_int(*cnt as u64)),
+                )
+                .child(
+                    div()
+                        .w(th.sz(80.0))
+                        .text_right()
+                        .text_size(th.sz(11.5))
+                        .text_color(th.muted)
+                        .child(format!("{pct:.2}%")),
+                ),
+        );
+    }
+    table
+}
+
+fn render_from_reading(
+    app: &YeduApp,
+    a: &FullBookAnalysis,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let rb = app.store.known.read_book(&a.id);
+    let min_c = app.plan_settings.read_min_count.max(1);
+    let pct = app.plan_settings.read_percent.clamp(1, 100);
+    let book_lang = a.book.lang;
+    let words: Vec<(String, u32)> = if let Some(mark) = rb
+        && !mark.words.is_empty()
+    {
+        let freq: std::collections::HashMap<&str, u32> = a
+            .report
+            .word_freq
+            .iter()
+            .map(|(w, c)| (w.as_str(), *c))
+            .collect();
+        mark.words
+            .iter()
+            .map(|w| (w.clone(), freq.get(w.as_str()).copied().unwrap_or(0)))
+            .collect()
+    } else {
+        let mut eligible: Vec<(String, u32)> = a
+            .report
+            .word_freq
+            .iter()
+            .filter(|(w, c)| *c >= min_c && !a.knowledge.word(w).is_known())
+            .map(|(w, c)| (w.clone(), *c))
+            .collect();
+        let take_n =
+            ((eligible.len() as f64 * (pct as f64 / 100.0)).round() as usize).min(eligible.len());
+        eligible.truncate(take_n);
+        eligible
+    };
+    let banner = card(th)
+        .p(px(14.0))
+        .mb(px(10.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(th.sz(12.5))
+                .text_color(th.subtext1)
+                .child(if rb.is_some() {
+                    format!("Marked read — {} words credited from reading this book.", fmt_int(words.len() as u64))
+                } else {
+                    format!("Preview: marking this book read (≥{min_c}× · top {pct}%) would credit {} words.", fmt_int(words.len() as u64))
+                }),
+        );
+    if words.is_empty() {
+        return div()
+            .flex()
+            .flex_col()
+            .child(banner)
+            .child(placeholder_message(
+                Icon::BookOpen,
+                "No words from reading yet",
+                "Mark this book as read or adjust the read-mark threshold in Vocabulary settings.",
+                None,
+                th,
+            ));
+    }
+    let mut table = card(th).flex().flex_col();
+    for (i, (w, c)) in words.iter().take(200).enumerate() {
+        let wm = w.clone();
+        let known = a.knowledge.word(w).is_known();
+        table = table.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(16.0))
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(with_alpha(th.hairline, 0.45))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(th.sz(40.0))
+                                .text_size(th.sz(11.5))
+                                .text_color(th.muted)
+                                .child(format!("{}", i + 1)),
+                        )
+                        .child(
+                            div()
+                                .text_size(th.sz(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.text)
+                                .child(w.clone()),
+                        )
+                        .when(*c > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .child(format!("{c}×")),
+                            )
+                        }),
+                )
+                .child(if known {
+                    pill_badge("Known", th.green, th.green_ink, th.dark).into_any_element()
+                } else {
+                    button(
+                        ("fr-mk", i),
+                        "+ Known",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(24.0))
+                    .px(px(8.0))
+                    .text_size(th.sz(11.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.mark_word_known_for(&wm, book_lang, cx);
+                    }))
+                    .into_any_element()
+                }),
+        );
+    }
+    div().flex().flex_col().child(banner).child(table)
+}
+
+fn render_analysis_notes(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
+    if a.report.notes.is_empty() {
+        return placeholder_message(
+            Icon::Info,
+            "No analysis notes",
+            "No special notes or warnings were emitted while analysing this book.",
+            None,
+            th,
+        );
+    }
+    let mut box_el = card(th)
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(kicker("ANALYSIS NOTES", th.subtext1));
+    for note in &a.report.notes {
+        box_el = box_el.child(
+            div()
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(8.0))
+                .bg(th.mantle)
+                .border_1()
+                .border_color(th.hairline)
+                .text_size(th.sz(12.5))
+                .text_color(th.subtext1)
+                .child(note.clone()),
+        );
+    }
+    box_el
+}
+
 fn render_name_suggestions(
     app: &YeduApp,
     a: &FullBookAnalysis,
     th: &YeduTheme,
+    window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
     if a.suggestions.is_empty() {
@@ -2133,6 +3011,137 @@ fn render_name_suggestions(
             th,
         );
     }
+
+    let raw_q = app.book_sug_search.read(cx).value.trim().to_lowercase();
+    let search_bar = app.book_sug_search.update(cx, |i, cx| {
+        i.render_with_theme(th, window, cx).into_any_element()
+    });
+    let filtered: Vec<&hanstat::discover::Candidate> = a
+        .suggestions
+        .iter()
+        .filter(|c| raw_q.is_empty() || c.word.to_lowercase().contains(&raw_q))
+        .collect();
+    let sel_words: Vec<String> = a
+        .suggestions
+        .iter()
+        .filter(|c| app.book_sug_selected.contains(&c.word))
+        .map(|c| c.word.clone())
+        .collect();
+    let sel_occ: u64 = a
+        .suggestions
+        .iter()
+        .filter(|c| app.book_sug_selected.contains(&c.word))
+        .map(|c| c.occurrences as u64)
+        .sum();
+    let lift_pct = (sel_occ as f64 / a.report.words_total.max(1) as f64) * 100.0;
+    let rec_words: Vec<String> = a
+        .suggestions
+        .iter()
+        .filter(|c| c.recommended)
+        .map(|c| c.word.clone())
+        .collect();
+    let all_filtered_words: Vec<String> = filtered.iter().map(|c| c.word.clone()).collect();
+
+    let toolbar = card(th)
+        .p(px(12.0))
+        .mb(px(12.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().w(th.sz(220.0)).child(search_bar))
+                .child(
+                    button(
+                        "sug-tick-best",
+                        format!("Tick best guesses ({})", rec_words.len()),
+                        Some(Icon::CheckCircle),
+                        ButtonVariant::Secondary,
+                        rec_words.is_empty(),
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(px(9.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        for w in &rec_words {
+                            this.book_sug_selected.insert(w.clone());
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    button(
+                        "sug-sel-all",
+                        "Select shown",
+                        None,
+                        ButtonVariant::Ghost,
+                        all_filtered_words.is_empty(),
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        for w in &all_filtered_words {
+                            this.book_sug_selected.insert(w.clone());
+                        }
+                        cx.notify();
+                    })),
+                )
+                .when(!sel_words.is_empty(), |row| {
+                    row.child(
+                        button(
+                            "sug-sel-clr",
+                            "Clear",
+                            None,
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(px(8.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.book_sug_selected.clear();
+                            cx.notify();
+                        })),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(!sel_words.is_empty(), |row| {
+                    let bulk = sel_words.clone();
+                    row.child(pill_badge(
+                        format!("+{lift_pct:.2}% projected coverage"),
+                        th.green,
+                        th.green_ink,
+                        th.dark,
+                    ))
+                    .child(
+                        button(
+                            "sug-add-sel",
+                            format!("Add selected ({})", sel_words.len()),
+                            Some(Icon::User),
+                            ButtonVariant::Primary,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(px(10.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.add_selected_user_names(bulk.clone(), cx);
+                        })),
+                    )
+                }),
+        );
 
     let limit = app.book_sug_limit.max(80);
     let mut table = card(th).flex().flex_col().child(
@@ -2147,7 +3156,8 @@ fn render_name_suggestions(
             .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
-            .child(div().w(th.sz(48.0)).flex_shrink_0().child("#"))
+            .child(div().w(th.sz(36.0)).flex_shrink_0().child("SEL"))
+            .child(div().w(th.sz(44.0)).flex_shrink_0().child("#"))
             .child(div().flex_1().min_w_0().child("SUGGESTED NAME / TERM"))
             .child(
                 div()
@@ -2177,8 +3187,10 @@ fn render_name_suggestions(
             ),
     );
 
-    for (i, cand) in a.suggestions.iter().take(limit).enumerate() {
+    for (i, cand) in filtered.iter().take(limit).enumerate() {
         let word_add = cand.word.clone();
+        let word_tog = cand.word.clone();
+        let checked = app.book_sug_selected.contains(&cand.word);
         table = table.child(
             div()
                 .flex()
@@ -2188,8 +3200,33 @@ fn render_name_suggestions(
                 .border_b_1()
                 .border_color(with_alpha(th.hairline, 0.45))
                 .child(
+                    div().w(th.sz(36.0)).flex_shrink_0().child(
+                        div()
+                            .id(("sug-chk", i))
+                            .w(th.sz(18.0))
+                            .h(th.sz(18.0))
+                            .rounded(px(4.0))
+                            .bg(if checked { th.mauve } else { th.surface0 })
+                            .border_1()
+                            .border_color(if checked { th.mauve } else { th.surface2 })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.book_sug_selected.remove(&word_tog) {
+                                    this.book_sug_selected.insert(word_tog.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .when(checked, |d| {
+                                d.child(icon(Icon::Check, 11.0, true, th.on_accent))
+                            }),
+                    ),
+                )
+                .child(
                     div()
-                        .w(th.sz(48.0))
+                        .w(th.sz(44.0))
                         .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
@@ -2199,11 +3236,20 @@ fn render_name_suggestions(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(gpui::rems(15.0 / 16.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(th.text)
-                        .child(cand.word.clone()),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(gpui::rems(15.0 / 16.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.text)
+                                .child(cand.word.clone()),
+                        )
+                        .when(cand.recommended, |d| {
+                            d.child(pill_badge("Best guess", th.peach, th.peach_ink, th.dark))
+                        }),
                 )
                 .child(
                     div()
@@ -2251,8 +3297,8 @@ fn render_name_suggestions(
         );
     }
 
-    if a.suggestions.len() > limit {
-        let rem = a.suggestions.len() - limit;
+    if filtered.len() > limit {
+        let rem = filtered.len() - limit;
         table = table.child(
             div().p(px(12.0)).flex().justify_center().child(
                 button(
@@ -2272,5 +3318,5 @@ fn render_name_suggestions(
         );
     }
 
-    table
+    div().flex().flex_col().child(toolbar).child(table)
 }

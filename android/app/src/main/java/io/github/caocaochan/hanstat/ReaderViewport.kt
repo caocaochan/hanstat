@@ -119,7 +119,10 @@ internal fun ReaderViewport(
     chapter: ReaderChapter,
     offset: Int,
     match: IntRange?,
+    allSearchMatches: List<IntRange> = emptyList(),
     lookupHighlights: List<IntRange> = emptyList(),
+    knownJapaneseWords: List<String> = emptyList(),
+    knownJapaneseVersion: Int = 0,
     savedHighlights: List<IntRange>,
     spokenHighlight: IntRange?,
     vocabulary: VocabularyOverlay,
@@ -167,19 +170,19 @@ internal fun ReaderViewport(
         // A new font choice or ink weight boost lays the pages out again.
         val fontKey = "${ReaderTypefaces.key(layout.font, language)}|boost=${einkSettings.fontWeightBoost}"
         val syncLaidOut = remember(
-            chapterReady, language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout, fontKey,
+            chapterReady, language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout, fontKey, knownJapaneseVersion,
         ) {
             if (!chapterReady || widthPx <= 0 || heightPx <= 0) null
             else if (fullPageDrawable != null && syncBitmap == null) null
             else NativeReaderLayoutEngine.cachedLayout(
-                language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout,
+                language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout, knownJapaneseVersion,
             )
         }
         val asyncLaidOut by produceState(
             initialValue = syncLaidOut,
             key1 = Triple(chapterReady, chapter, language),
             key2 = Triple(widthPx, heightPx, density.fontScale),
-            key3 = layout to fontKey,
+            key3 = Triple(layout, fontKey, knownJapaneseVersion),
         ) {
             if (!chapterReady || widthPx <= 0 || heightPx <= 0) {
                 value = null
@@ -202,15 +205,17 @@ internal fun ReaderViewport(
                     density = density.density,
                     fontScale = density.fontScale,
                     layout = layout,
+                    knownJapaneseWords = knownJapaneseWords,
+                    knownJaVersion = knownJapaneseVersion,
                 )
             }
         }
         val laidOut = syncLaidOut ?: asyncLaidOut
-        LaunchedEffect(nextChapter, laidOut, language, widthPx, heightPx, density.fontScale, layout, fontKey) {
+        LaunchedEffect(nextChapter, laidOut, language, widthPx, heightPx, density.fontScale, layout, fontKey, knownJapaneseVersion) {
             val next = nextChapter ?: return@LaunchedEffect
             if (laidOut == null || widthPx <= 0 || heightPx <= 0) return@LaunchedEffect
             if (NativeReaderLayoutEngine.cachedLayout(
-                    language, next, next.source?.illustration, widthPx, heightPx, density.fontScale, layout,
+                    language, next, next.source?.illustration, widthPx, heightPx, density.fontScale, layout, knownJapaneseVersion,
                 ) != null
             ) return@LaunchedEffect
             withContext(Dispatchers.Default) {
@@ -223,6 +228,8 @@ internal fun ReaderViewport(
                     density = density.density,
                     fontScale = density.fontScale,
                     layout = layout,
+                    knownJapaneseWords = knownJapaneseWords,
+                    knownJaVersion = knownJapaneseVersion,
                 )
             }
         }
@@ -271,6 +278,7 @@ internal fun ReaderViewport(
                             font = layout.font,
                             palette = palette,
                             match = match,
+                            allSearchMatches = allSearchMatches,
                             lookupHighlights = lookupHighlights,
                             saved = savedHighlights,
                             spoken = spokenHighlight,
@@ -385,6 +393,7 @@ internal class NativePageView(context: Context) : View(context) {
     private var pageIndex = 0
     private var lastReportedPage: ReaderPage? = null
     private var matchRange: IntRange? = null
+    private var allSearchMatchRanges: List<IntRange> = emptyList()
     private var lookupHighlightRanges: List<IntRange> = emptyList()
     private var savedHighlights: List<IntRange> = emptyList()
     private var spokenHighlight: IntRange? = null
@@ -839,6 +848,7 @@ internal class NativePageView(context: Context) : View(context) {
         font: ReaderFont,
         palette: YeduPalette,
         match: IntRange?,
+        allSearchMatches: List<IntRange> = emptyList(),
         saved: List<IntRange>,
         spoken: IntRange?,
         vocabulary: VocabularyOverlay,
@@ -865,6 +875,7 @@ internal class NativePageView(context: Context) : View(context) {
             lookupHighlights
         }
         val highlightsChanged = staticContentChanged || matchRange != match ||
+            allSearchMatchRanges != allSearchMatches ||
             lookupHighlightRanges != effectiveLookupHighlights || savedHighlights != saved ||
             spokenHighlight != spoken
         if (staticContentChanged) clearRenderNodeCaches()
@@ -897,6 +908,7 @@ internal class NativePageView(context: Context) : View(context) {
         youngArgb = words[3].toArgb()
         greenArgb = words[4].toArgb()
         matchRange = match
+        allSearchMatchRanges = allSearchMatches
         lookupHighlightRanges = effectiveLookupHighlights
         savedHighlights = saved
         spokenHighlight = spoken
@@ -1173,11 +1185,23 @@ internal class NativePageView(context: Context) : View(context) {
                 drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
             }
         }
+        if (allSearchMatchRanges.isNotEmpty()) {
+            for (span in allSearchMatchRanges) {
+                if (span == match) continue
+                if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                if (BuildConfig.EREADER_BUILD) {
+                    drawMonochromeBoxHighlight(canvas, line, span.first, span.last + 1, strokeDp = 1.0f, dashed = true)
+                } else {
+                    fillPaint.color = withAlpha(lookupHighlightArgb, 0.28f)
+                    drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                }
+            }
+        }
         if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
             if (BuildConfig.EREADER_BUILD) {
                 drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
             } else {
-                fillPaint.color = withAlpha(searchMatchArgb, 0.34f)
+                fillPaint.color = withAlpha(searchMatchArgb, 0.44f)
                 drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
             }
         }
@@ -1348,10 +1372,14 @@ internal class NativePageView(context: Context) : View(context) {
                         val placed = typesetPlaceRuby(runInputs, lineLo, lineHi)
                         val prevAlign = rubyPaint.textAlign
                         rubyPaint.textAlign = Paint.Align.LEFT
+                        val bookRubyArgb = if (BuildConfig.EREADER_BUILD) textArgb else withAlpha(textArgb, 0.90f)
+                        val genRubyArgb = if (BuildConfig.EREADER_BUILD) mutedArgb else withAlpha(mutedArgb, 0.90f)
                         for (ri in orderedRuns.indices) {
-                            if (orderedRuns[ri].baseEnd > visEnd) continue
+                            val run = orderedRuns[ri]
+                            if (run.baseEnd > visEnd) continue
                             val xs = placed.getOrNull(ri) ?: continue
                             val chars = charLists[ri]
+                            rubyPaint.color = if (run.generated) genRubyArgb else bookRubyArgb
                             for (ci in chars.indices) {
                                 val rx = xs.getOrNull(ci) ?: continue
                                 canvas.drawText(chars[ci], rx, rubyBaseline, rubyPaint)
@@ -2194,8 +2222,12 @@ internal class NativePageView(context: Context) : View(context) {
             val placed = typesetPlaceRuby(runInputs, colLo, colHi)
             val prevAlign = rubyPaint.textAlign
             rubyPaint.textAlign = Paint.Align.CENTER
+            val bookRubyArgb = if (BuildConfig.EREADER_BUILD) textArgb else withAlpha(textArgb, 0.90f)
+            val genRubyArgb = if (BuildConfig.EREADER_BUILD) mutedArgb else withAlpha(mutedArgb, 0.90f)
             for (ri in orderedRuns.indices) {
-                if (orderedRuns[ri].baseEnd > visEnd) continue
+                val run = orderedRuns[ri]
+                if (run.baseEnd > visEnd) continue
+                rubyPaint.color = if (run.generated) genRubyArgb else bookRubyArgb
                 val ys = placed.getOrNull(ri) ?: continue
                 val chars = charLists[ri]
                 val advs = runInputs[ri].advances

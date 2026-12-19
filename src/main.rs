@@ -23,6 +23,8 @@ mod icons;
 mod lastingtales;
 #[path = "desktop/mascot.rs"]
 mod mascot;
+#[path = "desktop/media_controls.rs"]
+mod media_controls;
 #[path = "desktop/motion.rs"]
 mod motion;
 #[path = "desktop/quote_export.rs"]

@@ -37,6 +37,30 @@ impl WordHighlightMode {
     }
 }
 
+/// Bitmask for per-status Anki highlight filtering in `WordHighlightMode::ByAnkiStatus`.
+pub const HL_STATUS_NOT_IN_ANKI: u8 = 1 << 0;
+pub const HL_STATUS_NEW: u8 = 1 << 1;
+pub const HL_STATUS_LEARNING: u8 = 1 << 2;
+pub const HL_STATUS_YOUNG: u8 = 1 << 3;
+pub const HL_STATUS_MATURE: u8 = 1 << 4;
+pub const HL_STATUS_DEFAULT: u8 =
+    HL_STATUS_NOT_IN_ANKI | HL_STATUS_NEW | HL_STATUS_LEARNING | HL_STATUS_YOUNG;
+
+pub fn highlight_status_visible(status: hanstat::anki::Status, mask: u8) -> bool {
+    use hanstat::anki::Status;
+    match status {
+        Status::NotInAnki => (mask & HL_STATUS_NOT_IN_ANKI) != 0,
+        Status::New => (mask & HL_STATUS_NEW) != 0,
+        Status::Learning => (mask & HL_STATUS_LEARNING) != 0,
+        Status::Young => (mask & HL_STATUS_YOUNG) != 0,
+        Status::Mature | Status::Listed => (mask & HL_STATUS_MATURE) != 0,
+    }
+}
+
+fn default_hl_status_mask() -> u8 {
+    HL_STATUS_DEFAULT
+}
+
 /// Active tab inside the slide-in Reader Contents drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContentsTab {
@@ -254,7 +278,10 @@ impl BookmarksStore {
         excerpt: String,
     ) -> bool {
         let list = self.bookmarks.entry(book_id.to_owned()).or_default();
-        if let Some(pos) = list.iter().position(|b| b.chapter == chapter) {
+        if let Some(pos) = list
+            .iter()
+            .position(|b| b.chapter == chapter && b.start.abs_diff(offset) <= 64)
+        {
             let removed = list.remove(pos);
             let lan_item = Self::to_lan_bookmark(&removed);
             let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
@@ -280,6 +307,109 @@ impl BookmarksStore {
             self.save_book(book_id);
             true
         }
+    }
+
+    pub fn update_note(&mut self, book_id: &str, item_id: &str, note: String) -> bool {
+        let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+        let trimmed = note.trim().to_owned();
+        if let Some(list) = self.bookmarks.get_mut(book_id)
+            && let Some(item) = list.iter_mut().find(|b| b.id == item_id)
+        {
+            item.note = trimmed;
+            item.updated_at = now_ms;
+            self.save_book(book_id);
+            return true;
+        }
+        if let Some(list) = self.passages.get_mut(book_id)
+            && let Some(item) = list.iter_mut().find(|p| p.id == item_id)
+        {
+            item.note = trimmed;
+            item.updated_at = now_ms;
+            self.save_book(book_id);
+            return true;
+        }
+        false
+    }
+
+    pub fn find_item(&self, book_id: &str, item_id: &str) -> Option<&SavedItem> {
+        self.bookmarks
+            .get(book_id)
+            .and_then(|l| l.iter().find(|b| b.id == item_id))
+            .or_else(|| {
+                self.passages
+                    .get(book_id)
+                    .and_then(|l| l.iter().find(|p| p.id == item_id))
+            })
+    }
+
+    pub fn remove_passage_by_id(&mut self, book_id: &str, item_id: &str) -> bool {
+        if let Some(list) = self.passages.get_mut(book_id)
+            && let Some(pos) = list.iter().position(|p| p.id == item_id)
+        {
+            let removed = list.remove(pos);
+            let lan_item = Self::to_lan_passage(&removed);
+            let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
+            let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+                ts.record_saved_item_deleted_item(book_id, &lan_item, now_ms);
+            });
+            self.save_book(book_id);
+            return true;
+        }
+        false
+    }
+
+    /// Return `(item_id, byte_range_in_para)` for all saved passages falling inside `para_idx` of `chapter`.
+    pub fn saved_passage_byte_ranges_for_para(
+        &self,
+        book_id: &str,
+        chapter: usize,
+        ch_view: &crate::store::ChapterView,
+        para_idx: usize,
+    ) -> Vec<(String, Range<usize>)> {
+        let Some(list) = self.passages.get(book_id) else {
+            return Vec::new();
+        };
+        let Some(para_text) = ch_view.paragraphs.get(para_idx) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let para_u16_start = ch_view.utf16_for_para_byte(para_idx, 0);
+        let para_u16_end = para_u16_start.saturating_add(para_text.encode_utf16().count() as u32);
+        for ps in list {
+            if ps.chapter != chapter {
+                continue;
+            }
+            if ps.end > ps.start && ps.end > para_u16_start && ps.start < para_u16_end {
+                let s_u16 = ps.start.max(para_u16_start) - para_u16_start;
+                let e_u16 = ps.end.min(para_u16_end) - para_u16_start;
+                let (mut sb, mut eb) = (0usize, para_text.len());
+                let mut acc = 0u32;
+                let mut found_s = false;
+                for (bi, ch) in para_text.char_indices() {
+                    if !found_s && acc >= s_u16 {
+                        sb = bi;
+                        found_s = true;
+                    }
+                    if acc >= e_u16 {
+                        eb = bi;
+                        break;
+                    }
+                    acc += ch.len_utf16() as u32;
+                }
+                if sb < eb {
+                    out.push((ps.id.clone(), sb..eb));
+                    continue;
+                }
+            }
+            // Fallback for passages saved without exact UTF-16 offsets: match excerpt substring.
+            let ex = ps.excerpt.trim();
+            if !ex.is_empty()
+                && let Some(pos) = para_text.find(ex)
+            {
+                out.push((ps.id.clone(), pos..pos + ex.len()));
+            }
+        }
+        out
     }
 
     #[allow(dead_code)]
@@ -316,6 +446,8 @@ impl BookmarksStore {
         self.save_book(book_id);
     }
 
+    /// Remove a saved passage by index (legacy helper kept for callers/tests).
+    #[allow(dead_code)]
     pub fn remove_passage(&mut self, book_id: &str, idx: usize) {
         if let Some(list) = self.passages.get_mut(book_id)
             && idx < list.len()
@@ -440,6 +572,12 @@ pub fn find_search_byte_ranges_for_lang(
                 ranges.extend(lemma);
                 return merge_search_ranges(ranges);
             }
+        }
+    } else if lang.is_latin() && !text.is_empty() && !raw_query.trim().is_empty() {
+        let lemma = hanstat_reading_core::search::find_european_lemma_ranges(lang, text, raw_query);
+        if !lemma.is_empty() {
+            ranges.extend(lemma);
+            return merge_search_ranges(ranges);
         }
     }
     ranges
@@ -1274,6 +1412,60 @@ impl BottomBarConfig {
     }
 }
 
+/// Per-book display overrides stored inside `reader.json` (synced / remembered per book ID).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookDisplayOverride {
+    pub size: Option<f32>,
+    pub line_spacing: Option<f32>,
+    pub theme: Option<String>,
+    pub vertical: Option<bool>,
+}
+
+impl BookDisplayOverride {
+    pub fn is_empty(&self) -> bool {
+        self.size.is_none()
+            && self.line_spacing.is_none()
+            && self.theme.is_none()
+            && self.vertical.is_none()
+    }
+}
+
+/// Persisted Quote Export dialog preferences in `reader.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedQuotePrefs {
+    pub theme: String,
+    pub direction: String,
+    pub ratio: String,
+    pub style: String,
+    pub quote_font: Option<String>,
+    pub title_font: Option<String>,
+    pub show_chapter: bool,
+    pub show_date: bool,
+    pub show_seal: bool,
+}
+
+impl Default for SavedQuotePrefs {
+    fn default() -> Self {
+        Self {
+            theme: "follow".to_owned(),
+            direction: "follow".to_owned(),
+            ratio: "portrait".to_owned(),
+            style: "classic".to_owned(),
+            quote_font: None,
+            title_font: None,
+            show_chapter: true,
+            show_date: true,
+            show_seal: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Drop-in representation of `%LOCALAPPDATA%\hanstat\reader.json`.
 /// Unknown fields (`tts`, `words`, `positions`, `quote_*`, etc.) are preserved
 /// round-trip so existing users never lose any Reader setting.
@@ -1283,6 +1475,10 @@ pub struct ReaderPrefs {
     pub serif: Option<String>,
     pub sans: Option<String>,
     pub kai: Option<String>,
+    /// Separate Traditional Chinese (zh-Hant) font slots (fall back to `serif`/`sans`/`kai`).
+    pub zh_hant_serif: Option<String>,
+    pub zh_hant_sans: Option<String>,
+    pub zh_hant_kai: Option<String>,
     pub ko_serif: Option<String>,
     pub ko_sans: Option<String>,
     pub ja_serif: Option<String>,
@@ -1300,6 +1496,11 @@ pub struct ReaderPrefs {
     pub size: f32,
     pub line_spacing: f32,
     pub paragraph_spacing: Option<f32>,
+    /// Honor EPUB CSS `margin-top` / `reader_gap` paragraph spacing instead of fixed gap.
+    pub use_book_paragraph_spacing: bool,
+    /// Show `<ruby>` pronunciation guides (book ruby & generated furigana).
+    #[serde(default = "default_true")]
+    pub show_ruby: bool,
     pub squeeze_punct: bool,
     pub latin_gap: bool,
     /// Where Korean lines break (KLREQ §7.1), as on Android.
@@ -1307,15 +1508,32 @@ pub struct ReaderPrefs {
     /// First-line indentation for Korean paragraphs (KLREQ §7.2), as on Android.
     pub ko_indent: hanstat_reading_core::typeset::KoIndent,
     pub margins: f32,
+    /// Independent horizontal margin scale (`0.5..=2.0`; falls back to `margins`).
+    pub margins_h: Option<f32>,
+    /// Independent vertical margin scale (`0.5..=2.0`; falls back to `margins`).
+    pub margins_v: Option<f32>,
     pub page_width: Option<f32>,
     pub page_height: Option<f32>,
     pub spread: bool,
     pub vertical: bool,
+    /// Combine Visual Novel card presentation with vertical right-to-left CJK columns.
+    pub vn_vertical: bool,
     pub mouse_wheel: bool,
     pub click_margins: bool,
     pub bottom_bar: BottomBarConfig,
     pub vn: crate::vn::VnSettings,
     pub theme: String,
+    /// Follow the main app theme palette for Reader pages instead of a fixed theme ID.
+    pub follow_app_theme: bool,
+    /// Per-book display overrides (keyed by book ID).
+    pub book_overrides: std::collections::BTreeMap<String, BookDisplayOverride>,
+    /// Persisted Quote Export dialog options.
+    pub quote_prefs: Option<SavedQuotePrefs>,
+    /// Render reader word highlights as underlines instead of background tints.
+    pub highlight_underline: bool,
+    /// Bitmask of Anki statuses shown when `ByAnkiStatus` highlights are active.
+    #[serde(default = "default_hl_status_mask")]
+    pub highlight_statuses: u8,
     /// Focus mode: auto-hide the Reader top bar while reading and reveal it on top-edge hover.
     pub autohide_bar: bool,
     pub search_keep_open: bool,
@@ -1333,6 +1551,9 @@ impl Default for ReaderPrefs {
             serif: None,
             sans: None,
             kai: None,
+            zh_hant_serif: None,
+            zh_hant_sans: None,
+            zh_hant_kai: None,
             ko_serif: None,
             ko_sans: None,
             ja_serif: None,
@@ -1347,20 +1568,30 @@ impl Default for ReaderPrefs {
             size: 20.0,
             line_spacing: 1.75,
             paragraph_spacing: None,
+            use_book_paragraph_spacing: false,
+            show_ruby: true,
             squeeze_punct: true,
             latin_gap: true,
             ko_breaks: hanstat_reading_core::typeset::KoBreaks::Auto,
             ko_indent: hanstat_reading_core::typeset::KoIndent::None,
             margins: 1.0,
+            margins_h: None,
+            margins_v: None,
             page_width: None,
             page_height: None,
             spread: true,
             vertical: false,
+            vn_vertical: false,
             mouse_wheel: true,
             click_margins: true,
             bottom_bar: BottomBarConfig::default(),
             vn: crate::vn::VnSettings::default(),
             theme: "catppuccin-mocha".to_owned(),
+            follow_app_theme: false,
+            book_overrides: std::collections::BTreeMap::new(),
+            quote_prefs: None,
+            highlight_underline: false,
+            highlight_statuses: HL_STATUS_DEFAULT,
             autohide_bar: false,
             search_keep_open: false,
             official_forms: false,
@@ -1707,10 +1938,10 @@ pub fn paginate_chapter_with_ko_indent(
         cur_h += title_h + para_gap;
     }
 
-    // Japanese and Latin books follow their own CSS margins, indents, and page breaks.
+    // Follow EPUB page breaks for all languages (removing the ja||latin restriction).
     let own_layout = lang.is_ja() || lang.is_latin();
     for (bi, blk) in chapter.blocks.iter().enumerate() {
-        if own_layout && !cur_items.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
+        if !cur_items.is_empty() && chapter.page_breaks.binary_search(&bi).is_ok() {
             flush_page(
                 &mut pages,
                 &mut cur_items,
@@ -1826,28 +2057,70 @@ pub fn paginate_chapter_with_ko_indent(
                 let mut remaining = text.to_owned();
                 let mut cur_byte_offset = 0usize;
                 let mut indent = true;
+                let para_lay = chapter.layout_of(*para_idx);
+                let para_line_h = if para_lay.line_height > 0.0 {
+                    let raw = (font_size * para_lay.line_height.clamp(1.0, 3.0)).max(16.0);
+                    let step = (line_h * 0.5).max(8.0);
+                    (raw / step).round().max(1.0) * step
+                } else {
+                    line_h
+                };
+                let extra_before = if cur_items.is_empty() {
+                    0.0
+                } else {
+                    let from_em = para_lay.space_before * font_size;
+                    let from_pct = para_lay.space_before_pct * usable_h;
+                    let from_gap = if para_lay.reader_gap {
+                        para_gap * 0.75
+                    } else {
+                        0.0
+                    };
+                    from_em.max(from_pct).max(from_gap)
+                };
+                let extra_pad = (para_lay.pad_top + para_lay.pad_bottom) * font_size;
                 let (first_em, usable_w) = if lang.is_ja() {
-                    let l = chapter.layout_of(*para_idx);
                     (
                         chapter.ja_indent_em(*para_idx),
-                        (usable_w - (l.start_em + l.end_em) * font_size).max(font_size * 4.0),
+                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
+                            .max(font_size * 4.0),
                     )
                 } else if lang.is_latin() {
-                    let l = chapter.layout_of(*para_idx);
                     (
                         chapter.latin_indent_em(*para_idx),
-                        (usable_w - (l.start_em + l.end_em) * font_size).max(font_size * 4.0),
+                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
+                            .max(font_size * 4.0),
                     )
                 } else if lang.is_ko() {
-                    (chapter.ko_indent_em(*para_idx, ko_indent), usable_w)
+                    (
+                        chapter.ko_indent_em(*para_idx, ko_indent),
+                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
+                            .max(font_size * 4.0),
+                    )
                 } else {
-                    (2.04, usable_w)
+                    (
+                        2.04,
+                        (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
+                            .max(font_size * 4.0),
+                    )
                 };
+                if extra_before > 0.0 && !cur_items.is_empty() {
+                    if cur_h + extra_before + para_line_h * 2.0 > usable_h {
+                        flush_page(
+                            &mut pages,
+                            &mut cur_items,
+                            &mut cur_h,
+                            &mut cur_chars,
+                            &mut total_before,
+                        );
+                    } else {
+                        cur_h += extra_before;
+                    }
+                }
                 let indent_em = |indent: bool| if indent { first_em } else { 0.0 };
                 while !remaining.is_empty() {
                     let lines_needed =
                         estimate_wrapped_lines(&remaining, indent_em(indent), usable_w, font_size);
-                    let needed_h = lines_needed as f32 * line_h;
+                    let needed_h = lines_needed as f32 * para_line_h + extra_pad;
                     if cur_h + needed_h <= usable_h {
                         if !*uncounted {
                             cur_chars += count_counted_chars(&remaining, lang);
@@ -1864,12 +2137,11 @@ pub fn paginate_chapter_with_ko_indent(
                         break;
                     }
 
-                    let avail_h = usable_h - cur_h;
-                    let mut avail_lines = (avail_h / line_h).floor() as usize;
-                    // `latinreq` §5.1–§5.2 widow control: avoid leaving a 1-line widow on the next page
-                    // when pulling 1 line back still leaves ≥ 2 lines (no orphan) on this page.
-                    if lang.is_latin()
-                        && avail_lines >= 3
+                    let avail_h = (usable_h - cur_h - extra_pad).max(0.0);
+                    let mut avail_lines = (avail_h / para_line_h).floor() as usize;
+                    // Cross-language widow/orphan prevention: never leave a 1-line widow on the next page
+                    // when pulling 1 line back still leaves >= 2 lines on this page.
+                    if avail_lines >= 3
                         && lines_needed >= 4
                         && lines_needed.saturating_sub(avail_lines) == 1
                     {
@@ -2034,6 +2306,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         let pages = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
         assert!(
@@ -2070,6 +2343,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         let pages = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
         assert_eq!(pages.len(), 1);
@@ -2124,6 +2398,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         let hits = search_chapters(&[ch], "花城");
         assert_eq!(hits.len(), 1200);
@@ -2171,6 +2446,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         let pages = paginate_chapter(&ch, Lang::Zh, 480.0, 320.0, 20.0, 1.75, None);
         assert!(pages.len() >= 2);
@@ -2327,6 +2603,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         let pages = paginate_chapter(&ch, Lang::Ja, 640.0, 560.0, 20.0, 1.75, None);
         assert_eq!(pages.len(), 2, "the break starts a page");
@@ -2340,10 +2617,10 @@ mod tests {
         ch.layout[2].start_em = 0.0;
         let wide = paginate_chapter(&ch, Lang::Ja, 640.0, 140.0, 20.0, 1.75, None);
         assert_eq!(wide.len(), 2);
-        // Chinese ignores the book's breaks and margins, as before.
+        // Chinese also follows EPUB page breaks now (unified across all languages).
         ch.paragraphs[0] = "汉字的句子。".into();
         let zh = paginate_chapter(&ch, Lang::Zh, 640.0, 560.0, 20.0, 1.75, None);
-        assert_eq!(zh.len(), 1);
+        assert_eq!(zh.len(), 2);
     }
 
     #[test]
@@ -2462,6 +2739,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         // First body paragraph after heading gets 0 indent; second body paragraph gets 1.25 em.
         assert_eq!(ch.latin_indent_em(0), 0.0);
@@ -2547,6 +2825,7 @@ mod tests {
             counted_to_source: Vec::new(),
             source_len: 0,
             original: None,
+            ..Default::default()
         };
         let tight = paginate_chapter(&ch, Lang::Zh, 480.0, 460.0, 20.0, 1.75, Some(0.0));
         let loose = paginate_chapter(&ch, Lang::Zh, 480.0, 460.0, 20.0, 1.75, Some(2.0));

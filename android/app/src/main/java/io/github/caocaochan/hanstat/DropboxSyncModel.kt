@@ -521,10 +521,13 @@ internal class DropboxSyncModel(
         }
         val cloudFiles = cloudBookPaths.keys.toMutableSet()
 
-        val audioPaths = DropboxSyncClient.listFolderPaths(access, DropboxAudioFolder, recursive = true)
-        val cloudAudioPaths = audioPaths.mapTo(hashSetOf()) { it.lowercase() }
-
         val prefs = currentConfig.prefs
+        val audioPaths = if (prefs.audio) {
+            DropboxSyncClient.listFolderPaths(access, DropboxAudioFolder, recursive = true)
+        } else {
+            emptyList()
+        }
+        val cloudAudioPaths = audioPaths.mapTo(hashSetOf()) { it.lowercase() }
         var booksDownloaded = 0
         var booksUploaded = 0
         var audioDownloaded = 0
@@ -776,6 +779,10 @@ internal class DropboxSyncModel(
                 columnLayout = desired.columnLayout && remote.settings.columnLayoutJson != null,
                 shortcuts = desired.shortcuts && remote.settings.shortcutsJson != null,
                 dictManifest = desired.dictManifest && remote.settings.dictManifestJson != null,
+                ttsPrefs = desired.ttsPrefs && remote.settings.ttsPrefsJson != null,
+                bookStyleRatings = desired.bookStyleRatings && remote.settings.bookStyleRatingsJson != null,
+                userDictOverrides = desired.userDictOverrides && remote.settings.userDictOverridesJson != null,
+                appAppearance = desired.appAppearance && remote.settings.appAppearanceJson != null,
             )
             if (choice.any) {
                 val applied = runCatching {
@@ -791,12 +798,21 @@ internal class DropboxSyncModel(
 
         // 3. Auto-download missing audio packs for local books (skipping audio cleared by tombstone).
         if (prefs.audio) {
+            val bookRemoteUpdatedMs = linkedMapOf<String, Long>()
+            for (remote in remotes) {
+                val rMs = remote.updatedAt * 1000L
+                for (bid in remote.books.keys) {
+                    val prev = bookRemoteUpdatedMs[bid] ?: 0L
+                    if (rMs > prev) bookRemoteUpdatedMs[bid] = rMs
+                }
+            }
             for ((bookId, packMap) in mergedAudioPacks) {
                 if (bookId !in localBooks) continue
                 val localAudio = library.collectBookAudioFiles(bookId)
+                val remoteMtimeMs = bookRemoteUpdatedMs[bookId] ?: 0L
                 for (pack in packMap.values) {
                     val needPack = pack.files.isEmpty() || pack.files.any { rel ->
-                        rel !in localAudio && !mergedTombstones.synced.isAudioDeleted(bookId, rel, 0L)
+                        rel !in localAudio && !mergedTombstones.synced.isAudioDeleted(bookId, rel, remoteMtimeMs)
                     }
                     if (!needPack) continue
                     val packPath = DropboxSyncClient.cloudAudioPackPath(bookId, pack.hash)
@@ -936,30 +952,35 @@ internal class DropboxSyncModel(
         }
 
         // 4b. Opt-IN Dropbox binary asset sync (Decision D4: fonts, VN backgrounds, goal sound).
+        val latestTombstones = library.tombstonesStore.load()
         var assetsSynced = 0
         if (prefs.customFonts) {
             assetsSynced += syncDropboxAssetFolder(
                 access = access,
+                kind = "font",
                 remoteFolder = DropboxAssetsFontsFolder,
                 localDir = File(appContext.filesDir, "fonts"),
                 allowedExts = setOf("ttf", "otf", "woff2", "ttc"),
                 maxFileBytes = DropboxMaxFontBytes,
+                tombstones = latestTombstones.synced,
             )
         }
         if (prefs.vnBackgrounds) {
             assetsSynced += syncDropboxAssetFolder(
                 access = access,
+                kind = "vn_bg",
                 remoteFolder = DropboxAssetsVnBgFolder,
                 localDir = File(appContext.filesDir, "vn-backgrounds"),
                 allowedExts = setOf("jpg", "jpeg", "png", "webp"),
                 maxFileBytes = DropboxMaxVnBgBytes,
+                tombstones = latestTombstones.synced,
             )
         }
         if (prefs.mascotSound) {
             assetsSynced += syncDropboxGoalSound(access)
         }
         if (prefs.dictBundles) {
-            val (dlDicts, ulDicts) = syncDropboxDictBundles(access)
+            val (dlDicts, ulDicts) = syncDropboxDictBundles(access, latestTombstones.synced)
             if (dlDicts > 0) {
                 runCatching { library.reloadDictionariesFromDisk() }
             }
@@ -967,7 +988,6 @@ internal class DropboxSyncModel(
         }
 
         // 5. Export refreshed local state (after applying non-conflicting remote updates) and upload our own device file.
-        val latestTombstones = library.tombstonesStore.load()
         val exportedBooks = linkedMapOf<String, CloudBookState>()
         val exportedPlaceRevisions = linkedMapOf<String, String>()
         for (book in cappedBooks) {
@@ -1114,11 +1134,13 @@ internal class DropboxSyncModel(
 
     private fun syncDropboxAssetFolder(
         access: String,
+        kind: String,
         remoteFolder: String,
         localDir: File,
         allowedExts: Set<String>,
         maxFileBytes: Long,
         maxFiles: Int = 64,
+        tombstones: LanSyncTombstones = LanSyncTombstones(),
     ): Int {
         var count = 0
         localDir.mkdirs()
@@ -1128,6 +1150,10 @@ internal class DropboxSyncModel(
         val remoteByLower = linkedMapOf<String, Pair<String, Long>>()
         for ((pDisp, sz) in remoteEntries) {
             val fname = pDisp.substringAfterLast('/')
+            if (tombstones.isAssetDeleted(kind, fname)) {
+                runCatching { DropboxSyncClient.deletePath(access, pDisp) }
+                continue
+            }
             val ext = fname.substringAfterLast('.', "").lowercase()
             if (isSafeAssetFilename(fname) && ext in allowedExts && sz in 1L..maxFileBytes) {
                 remoteByLower[fname.lowercase()] = pDisp to sz
@@ -1137,6 +1163,7 @@ internal class DropboxSyncModel(
         localDir.listFiles()?.forEach { f ->
             if (!f.isFile) return@forEach
             val fname = f.name
+            if (tombstones.isAssetDeleted(kind, fname)) return@forEach
             val ext = fname.substringAfterLast('.', "").lowercase()
             val sz = f.length()
             if (isSafeAssetFilename(fname) && ext in allowedExts && sz in 1L..maxFileBytes) {
@@ -1183,25 +1210,81 @@ internal class DropboxSyncModel(
                 val tmp = File(localFile.parentFile, ".tmp-goal-sound.opus")
                 val ok = runCatching {
                     DropboxSyncClient.downloadToFile(access, remote.first, tmp, DropboxMaxGoalSoundBytes)
+                    if (localFile.exists()) localFile.delete()
                     tmp.renameTo(localFile)
                 }.getOrDefault(false)
                 if (ok) 1 else { tmp.delete(); 0 }
+            }
+            localSz != null && remote != null && localSz != remote.second -> {
+                // Replace when local and remote sizes differ: prefer newer remote if mascot_sound
+                // was updated remotely, otherwise upload local replacement.
+                val tmp = File(localFile.parentFile, ".tmp-goal-sound.opus")
+                if (remote.second in 1L..DropboxMaxGoalSoundBytes && localFile.lastModified() == 0L) {
+                    val ok = runCatching {
+                        DropboxSyncClient.downloadToFile(access, remote.first, tmp, DropboxMaxGoalSoundBytes)
+                        if (localFile.exists()) localFile.delete()
+                        tmp.renameTo(localFile)
+                    }.getOrDefault(false)
+                    if (ok) 1 else { tmp.delete(); 0 }
+                } else if (localSz in 1L..DropboxMaxGoalSoundBytes) {
+                    if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, localFile) }.isSuccess) 1 else 0
+                } else {
+                    0
+                }
             }
             else -> 0
         }
     }
 
-    private fun syncDropboxDictBundles(access: String): Pair<Int, Int> {
+    private fun migrateLegacyDropboxDictFolder(access: String) {
+        val prefs = appContext.getSharedPreferences("dropbox_sync_migrations", android.content.Context.MODE_PRIVATE)
+        if (prefs.getBoolean("migrated_dicts_folder_v1", false)) return
+        val legacyEntries = runCatching {
+            DropboxSyncClient.listFolderEntriesWithSize(access, DropboxLegacyAndroidDictsFolder, recursive = false)
+        }.getOrDefault(emptyList())
+        if (legacyEntries.isEmpty()) {
+            prefs.edit().putBoolean("migrated_dicts_folder_v1", true).apply()
+            return
+        }
+        var allHandled = true
+        for ((fromPath, _) in legacyEntries) {
+            val fname = fromPath.substringAfterLast('/')
+            if (!DictBundleSyncHelper.isSafeFileName(fname)) continue
+            val toPath = "$DropboxAssetsDictsFolder/$fname"
+            val moved = runCatching { DropboxSyncClient.movePath(access, fromPath, toPath) }.getOrNull()
+            if (moved == false) {
+                // Destination already exists in `/assets/dicts`; remove the legacy duplicate.
+                runCatching { DropboxSyncClient.deletePath(access, fromPath) }
+            } else if (moved == null) {
+                allHandled = false
+            }
+        }
+        if (allHandled) {
+            runCatching { DropboxSyncClient.deletePath(access, DropboxLegacyAndroidDictsFolder) }
+            prefs.edit().putBoolean("migrated_dicts_folder_v1", true).apply()
+        }
+    }
+
+    private fun syncDropboxDictBundles(
+        access: String,
+        tombstones: LanSyncTombstones = LanSyncTombstones(),
+    ): Pair<Int, Int> {
+        migrateLegacyDropboxDictFolder(access)
         var downloaded = 0
         var uploaded = 0
         val dictRoot = File(appContext.filesDir, "dictionaries")
         val localBundles = DictBundleSyncHelper.collectLocalBundles(dictRoot)
+            .filterKeys { !tombstones.isAssetDeleted("dict", it) }
         val remoteEntries = runCatching {
             DropboxSyncClient.listFolderEntriesWithSize(access, DropboxAssetsDictsFolder, recursive = false)
         }.getOrDefault(emptyList())
         val remoteBySlug = linkedMapOf<String, Pair<String, Long>>()
         for ((path, sz) in remoteEntries) {
             val fname = path.substringAfterLast('/')
+            if (tombstones.isAssetDeleted("dict", fname)) {
+                runCatching { DropboxSyncClient.deletePath(access, path) }
+                continue
+            }
             if (DictBundleSyncHelper.isSafeFileName(fname) && fname.endsWith(".zip", ignoreCase = true) &&
                 sz in 1L..DropboxMaxDictBundleBytes
             ) {

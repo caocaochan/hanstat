@@ -11,6 +11,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import io.github.caocaochan.hanstat.readerbridge.AudiobookExportResult
+import io.github.caocaochan.hanstat.readerbridge.AudiobookScanInfo
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.HbookImportResult
 import io.github.caocaochan.hanstat.readerbridge.HbookInspectInfo
@@ -31,6 +32,7 @@ import io.github.caocaochan.hanstat.readerbridge.inspectHbook
 import io.github.caocaochan.hanstat.readerbridge.matchNativeSentenceClip
 import io.github.caocaochan.hanstat.readerbridge.parseAzureVoicesJson
 import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
+import io.github.caocaochan.hanstat.readerbridge.scanAudiobookSourcesForBook
 import io.github.caocaochan.hanstat.readerbridge.scanBookAudio
 import io.github.caocaochan.hanstat.readerbridge.validAzureRegion as rustValidAzureRegion
 import java.io.File
@@ -65,6 +67,28 @@ internal data class AzureVoiceInfo(
         }
 }
 
+internal val CURATED_AZURE_REGIONS: List<String> = listOf(
+    "eastus",
+    "westus2",
+    "eastasia",
+    "southeastasia",
+    "japaneast",
+    "koreacentral",
+    "westeurope",
+    "uksouth",
+)
+
+internal fun voicePreviewSentenceFor(language: BookLanguage): String = when (language) {
+    BookLanguage.Simplified -> "夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。"
+    BookLanguage.Traditional -> "夏夜的風輕輕吹過窗台，遠處的燈火如同散落的星辰。"
+    BookLanguage.Korean -> "여름밤 바람이 창가를 스치고, 멀리 불빛이 별처럼 반짝입니다."
+    BookLanguage.Japanese -> "夏の夜の風が窓辺をそっと吹き抜け、遠くの灯りが星のように瞬いている。"
+    BookLanguage.English -> "The evening rain softened over the rooftops as she opened the book to the first chapter."
+    BookLanguage.German -> "Der Abendregen fiel leise auf die Dächer, als sie das Buch im ersten Kapitel aufschlug."
+    BookLanguage.French -> "La pluie du soir tombait doucement sur les toits tandis qu’elle ouvrait le livre au premier chapitre."
+    BookLanguage.Spanish -> "La lluvia de la tarde caía suavemente sobre los tejados mientras ella abría el libro por el primer capítulo."
+}
+
 internal data class ReadAloudConfig(
     val azureRegion: String = "",
     val azureKey: String = "",
@@ -82,8 +106,10 @@ internal data class ReadAloudConfig(
     val systemTtsLocaleEs: String = "",
     val azureRate: Int = 0,
     val azureRateKo: Int = 0,
+    val azureRates: Map<BookLanguage, Int> = emptyMap(),
     val playbackSpeed: Float = 1.0f,
     val playbackSpeedKo: Float = 1.0f,
+    val playbackSpeeds: Map<BookLanguage, Float> = emptyMap(),
     val pauseOnLookup: Boolean = true,
     val preferNativeAudio: Boolean = true,
 ) {
@@ -102,10 +128,30 @@ internal data class ReadAloudConfig(
     }
 
     fun rateFor(language: BookLanguage): Int =
-        if (language == BookLanguage.Korean) azureRateKo.coerceIn(-50, 100) else azureRate.coerceIn(-50, 100)
+        (azureRates[language] ?: if (language == BookLanguage.Korean) azureRateKo else azureRate).coerceIn(-50, 100)
 
     fun speedFor(language: BookLanguage): Float =
-        if (language == BookLanguage.Korean) playbackSpeedKo.coerceIn(0.5f, 2.5f) else playbackSpeed.coerceIn(0.5f, 2.5f)
+        (playbackSpeeds[language] ?: if (language == BookLanguage.Korean) playbackSpeedKo else playbackSpeed).coerceIn(0.5f, 2.5f)
+
+    fun withRateFor(language: BookLanguage, rate: Int): ReadAloudConfig {
+        val clamped = rate.coerceIn(-50, 100)
+        val nextMap = azureRates + (language to clamped)
+        return copy(
+            azureRate = if (language == BookLanguage.Simplified) clamped else azureRate,
+            azureRateKo = if (language == BookLanguage.Korean) clamped else azureRateKo,
+            azureRates = nextMap,
+        )
+    }
+
+    fun withSpeedFor(language: BookLanguage, speed: Float): ReadAloudConfig {
+        val clamped = speed.coerceIn(0.5f, 2.5f)
+        val nextMap = playbackSpeeds + (language to clamped)
+        return copy(
+            playbackSpeed = if (language == BookLanguage.Simplified) clamped else playbackSpeed,
+            playbackSpeedKo = if (language == BookLanguage.Korean) clamped else playbackSpeedKo,
+            playbackSpeeds = nextMap,
+        )
+    }
 }
 
 internal fun validAzureRegion(region: String): Boolean = rustValidAzureRegion(region)
@@ -236,6 +282,16 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         val koRate = if (prefs.contains("azure_rate_ko")) prefs.getInt("azure_rate_ko", baseRate).coerceIn(-50, 100) else baseRate
         val baseSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.5f)
         val koSpeed = if (prefs.contains("playback_speed_ko")) prefs.getFloat("playback_speed_ko", baseSpeed).coerceIn(0.5f, 2.5f) else baseSpeed
+        val rateMap = linkedMapOf<BookLanguage, Int>()
+        val speedMap = linkedMapOf<BookLanguage, Float>()
+        for (lang in BookLanguage.entries) {
+            val rKey = "azure_rate_lang_${lang.tag}"
+            val sKey = "playback_speed_lang_${lang.tag}"
+            val fallbackR = if (lang == BookLanguage.Korean) koRate else baseRate
+            val fallbackS = if (lang == BookLanguage.Korean) koSpeed else baseSpeed
+            rateMap[lang] = (if (prefs.contains(rKey)) prefs.getInt(rKey, fallbackR) else fallbackR).coerceIn(-50, 100)
+            speedMap[lang] = (if (prefs.contains(sKey)) prefs.getFloat(sKey, fallbackS) else fallbackS).coerceIn(0.5f, 2.5f)
+        }
         return ReadAloudConfig(
             azureRegion = prefs.getString("azure_region", "").orEmpty(),
             azureKey = decryptedKey,
@@ -249,10 +305,12 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             voiceEs = prefs.getString("voice_es", "es-ES-ElviraNeural").orEmpty().ifBlank { "es-ES-ElviraNeural" },
             systemTtsEngine = prefs.getString("system_tts_engine", "").orEmpty().trim(),
             systemTtsLocaleEs = prefs.getString("system_tts_locale_es", "").orEmpty().trim(),
-            azureRate = baseRate,
-            azureRateKo = koRate,
-            playbackSpeed = baseSpeed,
-            playbackSpeedKo = koSpeed,
+            azureRate = rateMap[BookLanguage.Simplified] ?: baseRate,
+            azureRateKo = rateMap[BookLanguage.Korean] ?: koRate,
+            azureRates = rateMap,
+            playbackSpeed = speedMap[BookLanguage.Simplified] ?: baseSpeed,
+            playbackSpeedKo = speedMap[BookLanguage.Korean] ?: koSpeed,
+            playbackSpeeds = speedMap,
             pauseOnLookup = prefs.getBoolean("pause_on_lookup", true),
             preferNativeAudio = prefs.getBoolean("prefer_native_audio", true),
         )
@@ -280,10 +338,14 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_es", config.voiceEs.trim())
             putString("system_tts_engine", config.systemTtsEngine.trim())
             putString("system_tts_locale_es", config.systemTtsLocaleEs.trim())
-            putInt("azure_rate", config.azureRate.coerceIn(-50, 100))
-            putInt("azure_rate_ko", config.azureRateKo.coerceIn(-50, 100))
-            putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))
-            putFloat("playback_speed_ko", config.playbackSpeedKo.coerceIn(0.5f, 2.5f))
+            putInt("azure_rate", config.rateFor(BookLanguage.Simplified))
+            putInt("azure_rate_ko", config.rateFor(BookLanguage.Korean))
+            putFloat("playback_speed", config.speedFor(BookLanguage.Simplified))
+            putFloat("playback_speed_ko", config.speedFor(BookLanguage.Korean))
+            for (lang in BookLanguage.entries) {
+                putInt("azure_rate_lang_${lang.tag}", config.rateFor(lang))
+                putFloat("playback_speed_lang_${lang.tag}", config.speedFor(lang))
+            }
             putBoolean("pause_on_lookup", config.pauseOnLookup)
             putBoolean("prefer_native_audio", config.preferNativeAudio)
         }
@@ -394,6 +456,35 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         }
     }
 
+    /** Per-spine audio badge labels for TOC rows (e.g. `"Native"` or `"Audio"` / `"N/M"`). */
+    fun chapterAudioBadges(reader: ReaderBook, bookId: String, spineCount: Int): Map<Int, String> {
+        val dir = bookAudioDir(bookId)
+        if (!dir.isDirectory) return emptyMap()
+        val out = LinkedHashMap<Int, String>()
+        val nativeDir = File(dir, "native")
+        val hasAnyClips = dir.listFiles().orEmpty().any { f ->
+            f.isFile && (f.name.endsWith(".mp3", true) || f.name.endsWith(".opus", true)) && f.length() > 0L
+        }
+        val preferred = runCatching { scan(reader, bookId).preferredProfileId }.getOrNull()
+        for (spine in 0 until spineCount) {
+            val nativeFile = File(nativeDir, "$spine.mp3")
+            if (nativeFile.isFile && nativeFile.length() > 0L) {
+                out[spine] = "Native audio"
+                continue
+            }
+            if (!hasAnyClips) continue
+            val sents = runCatching { chapterSentences(reader, spine, bookId, preferred) }.getOrDefault(emptyList())
+            if (sents.isEmpty()) continue
+            val cached = sents.count { !it.clipPath.isNullOrBlank() }
+            if (cached == sents.size) {
+                out[spine] = "Audio ready"
+            } else if (cached > 0) {
+                out[spine] = "$cached/${sents.size} audio"
+            }
+        }
+        return out
+    }
+
     fun saveNativeChapterAudio(
         bookId: String,
         spine: Int,
@@ -431,12 +522,12 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         book: ImportedBook,
         spine: Int?,
         sentenceText: String,
-        destFile: File,
+        destDir: File,
+        baseName: String,
         config: ReadAloudConfig,
-    ): Boolean {
+    ): File? {
         val clean = sentenceText.trim()
-        if (clean.isEmpty()) return false
-        val cleanCompact = clean.filterNot { it.isWhitespace() }
+        if (clean.isEmpty()) return null
 
         // 1. Prefer native chapter narration (DuChinese / SMIL) when enabled and spine is known.
         if (spine != null && spine >= 0) {
@@ -447,17 +538,19 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
                         val clips = native?.clips.orEmpty()
                         val matched = if (clips.isNotEmpty()) matchNativeSentenceClip(clips, clean) else null
                         if (matched != null && matched.audioPath.lowercase().endsWith(".mp3") && matched.endMs > matched.beginMs) {
+                            val destFile = File(destDir, "$baseName.mp3")
                             val ok = extractMp3Clip(
                                 srcPath = matched.audioPath,
                                 startMs = matched.beginMs,
                                 endMs = matched.endMs,
                                 destPath = destFile.absolutePath,
                             )
-                            if (ok) return@use true
+                            if (ok && destFile.isFile && destFile.length() > 64L) return@use destFile
                         }
                     }
 
-                    // 2. Fallback to cached `.hbook` / preferred-profile TTS clip for this sentence.
+                    // 2. Fallback to cached `.hbook` / preferred-profile TTS clip for this sentence,
+                    // preserving its true container extension (`.opus` vs `.mp3`).
                     val preferred = preferredVoiceProfile(book.id)
                     val sents = chapterSentences(reader, spine, book.id, preferred)
                     val matchedSent = sents.firstOrNull { s ->
@@ -468,23 +561,27 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
                     if (!cachedPath.isNullOrBlank()) {
                         val f = File(cachedPath)
                         if (f.isFile && f.length() > 64L) {
+                            val ext = f.extension.lowercase().ifBlank { "mp3" }
+                            val destFile = File(destDir, "$baseName.$ext")
                             f.copyTo(destFile, overwrite = true)
-                            return@use true
+                            return@use destFile
                         }
                     }
-                    false
+                    null
                 }
-            }.getOrDefault(false)
-            if (extracted) return true
+            }.getOrNull()
+            if (extracted != null) return extracted
         }
 
         // 3. Direct lookup against active Azure voice/rate cache (e.g. when spine is unavailable).
         val activeClip = azureClipFile(book.id, config.voiceFor(book.language), config.rateFor(book.language), clean)
         if (activeClip.isFile && activeClip.length() > 64L) {
+            val ext = activeClip.extension.lowercase().ifBlank { "mp3" }
+            val destFile = File(destDir, "$baseName.$ext")
             activeClip.copyTo(destFile, overwrite = true)
-            return true
+            return destFile
         }
-        return false
+        return null
     }
 
     fun exportAudiobook(
@@ -674,6 +771,31 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             conn.disconnect()
         }
     }
+
+    fun voicePreviewCacheDir(): File = File(appContext.cacheDir, "voice-previews").apply { mkdirs() }
+
+    /** Synthesize or load a cached audition clip for [language] under `cacheDir/voice-previews/`. */
+    fun prepareAzureVoicePreview(config: ReadAloudConfig, language: BookLanguage): File {
+        val voice = config.voiceFor(language)
+        val rate = config.rateFor(language)
+        val sentence = voicePreviewSentenceFor(language)
+        val filename = azureClipFilename(voice, rate, sentence)
+        val dest = File(voicePreviewCacheDir(), filename)
+        if (dest.isFile && dest.length() > 0L) return dest
+        return synthesizeAzureSentence(config.azureRegion, config.azureKey, voice, rate, sentence, dest)
+    }
+
+    fun scanAudiobookSources(
+        reader: ReaderBook,
+        bookId: String,
+        fallbackAzureVoice: String?,
+        fallbackAzureRate: Int,
+    ): AudiobookScanInfo = scanAudiobookSourcesForBook(
+        book = reader,
+        audioDir = bookAudioDir(bookId).absolutePath,
+        fallbackAzureVoice = fallbackAzureVoice,
+        fallbackAzureRate = fallbackAzureRate,
+    )
 
     companion object {
         private const val AZURE_KEY_ALIAS = "yedu-azure-tts-key"

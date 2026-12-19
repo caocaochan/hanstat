@@ -194,6 +194,7 @@ pub struct CoverageMilestone {
     pub target_percent: u32,
     pub words_needed: u32,
     pub already_reached: bool,
+    pub total_book_words: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -230,8 +231,10 @@ pub struct BookAnalysisReport {
     pub coverage_milestones: Vec<CoverageMilestone>,
     /// Breakdown of words by Anki card status (unique words and running occurrences).
     pub anki_breakdown: AnkiBreakdown,
-    /// Unique word counts by character length: [1-char, 2-char, 3-char, 4+-char].
+    /// Unique word counts by character length: [1-char, 2-char, 3-char, 4-char, 5+-char].
     pub word_length_counts: Vec<u32>,
+    /// Running token counts by character length: [1-char, 2-char, 3-char, 4-char, 5+-char].
+    pub word_length_tokens: Vec<u32>,
 }
 
 #[uniffi::export]
@@ -245,6 +248,249 @@ pub fn pinyin_tone_spans(reading: String, headword: String) -> Vec<PinyinToneSpa
 #[uniffi::export]
 pub fn warm_vocab_tables() {
     vocab::warm_tables();
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct LevelBarSegment {
+    pub label: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct BookLevelBar {
+    pub title: String,
+    pub note: String,
+    pub segments: Vec<LevelBarSegment>,
+}
+
+/// Computes language-appropriate curriculum & frequency level breakdowns (JLPT,
+/// Jiten Novel Frequency, KANJIDIC2 School Grade, CEFR, HSK 3.0, TOCFL, NIKL)
+/// for Book Overview stacked bars and PNG cards.
+#[uniffi::export]
+pub fn compute_book_level_bars(
+    lang: String,
+    words: Vec<AnalyzedWordRow>,
+    chars: Vec<AnalyzedCharRow>,
+) -> Vec<BookLevelBar> {
+    let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+    let mut bars = Vec::new();
+    match l {
+        Lang::Ja => {
+            let mut jlpt = [0u64; 6]; // [N5, N4, N3, N2, N1, Other]
+            let mut jiten = [0u64; 6]; // [Top 1k, 1k-3k, 3k-10k, 10k-30k, 30k+, Unlisted]
+            for w in &words {
+                let c = u64::from(w.count);
+                match hanstat_analysis::japanese::level_or_frequency_band(&w.word) {
+                    Some((lvl, _)) if (1..=5).contains(&lvl) => jlpt[(lvl - 1) as usize] += c,
+                    _ => jlpt[5] += c,
+                }
+                match hanstat_analysis::japanese::jiten_rank_for_headword(&w.word) {
+                    Some(r) if r <= 1_000 => jiten[0] += c,
+                    Some(r) if r <= 3_000 => jiten[1] += c,
+                    Some(r) if r <= 10_000 => jiten[2] += c,
+                    Some(r) if r <= 30_000 => jiten[3] += c,
+                    Some(_) => jiten[4] += c,
+                    None => jiten[5] += c,
+                }
+            }
+            if jlpt.iter().take(5).sum::<u64>() > 0 {
+                bars.push(BookLevelBar {
+                    title: "JLPT level (running words)".to_owned(),
+                    note: "Exact JLPT + Jiten frequency fallback".to_owned(),
+                    segments: ["N5", "N4", "N3", "N2", "N1", "Other"]
+                        .into_iter()
+                        .zip(jlpt)
+                        .filter(|(_, n)| *n > 0)
+                        .map(|(lbl, count)| LevelBarSegment {
+                            label: lbl.to_owned(),
+                            count,
+                        })
+                        .collect(),
+                });
+            }
+            if jiten.iter().take(5).sum::<u64>() > 0 {
+                bars.push(BookLevelBar {
+                    title: "Jiten Novel frequency (running words)".to_owned(),
+                    note: "Ranked across Japanese light novels & fiction".to_owned(),
+                    segments: ["≤1k", "1k–3k", "3k–10k", "10k–30k", "30k+", "Unlisted"]
+                        .into_iter()
+                        .zip(jiten)
+                        .filter(|(_, n)| *n > 0)
+                        .map(|(lbl, count)| LevelBarSegment {
+                            label: lbl.to_owned(),
+                            count,
+                        })
+                        .collect(),
+                });
+            }
+            let mut grades = [0u64; 9]; // G1..G6, Joyo, Jinmei, Other
+            for ch_row in &chars {
+                let Some(ch) = ch_row.character.chars().next() else {
+                    continue;
+                };
+                if !('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+                    continue;
+                }
+                let c = u64::from(ch_row.count);
+                match hanstat_analysis::japanese::kanji_grade(ch) {
+                    Some(g @ 1..=6) => grades[(g - 1) as usize] += c,
+                    Some(8) => grades[6] += c,
+                    Some(9 | 10) => grades[7] += c,
+                    _ => grades[8] += c,
+                }
+            }
+            if grades.iter().sum::<u64>() > 0 {
+                bars.push(BookLevelBar {
+                    title: "KANJIDIC2 school grade (kanji occurrences)".to_owned(),
+                    note: "Grades 1–6, secondary Jōyō, and Jinmeiyō".to_owned(),
+                    segments: [
+                        "G1", "G2", "G3", "G4", "G5", "G6", "Jōyō", "Jinmei", "Other",
+                    ]
+                    .into_iter()
+                    .zip(grades)
+                    .filter(|(_, n)| *n > 0)
+                    .map(|(lbl, count)| LevelBarSegment {
+                        label: lbl.to_owned(),
+                        count,
+                    })
+                    .collect(),
+                });
+            }
+        }
+        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+            let mut cefr = [0u64; 7]; // A1, A2, B1, B2, C1, C2, Other
+            for w in &words {
+                let c = u64::from(w.count);
+                let badges = vocab::word_level_badges(&w.word, l);
+                let slot = badges
+                    .iter()
+                    .find_map(|b| {
+                        if b.contains("A1") {
+                            Some(0)
+                        } else if b.contains("A2") {
+                            Some(1)
+                        } else if b.contains("B1") {
+                            Some(2)
+                        } else if b.contains("B2") {
+                            Some(3)
+                        } else if b.contains("C1") {
+                            Some(4)
+                        } else if b.contains("C2") {
+                            Some(5)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(6);
+                cefr[slot] += c;
+            }
+            if cefr.iter().take(6).sum::<u64>() > 0 {
+                bars.push(BookLevelBar {
+                    title: "CEFR level (running words)".to_owned(),
+                    note: format!("{} curriculum breakdown", l.name()),
+                    segments: ["A1", "A2", "B1", "B2", "C1", "C2", "Other"]
+                        .into_iter()
+                        .zip(cefr)
+                        .filter(|(_, n)| *n > 0)
+                        .map(|(lbl, count)| LevelBarSegment {
+                            label: lbl.to_owned(),
+                            count,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        Lang::Zh => {
+            let mut hsk = [0u64; 8]; // HSK 1..7, Other
+            for w in &words {
+                let c = u64::from(w.count);
+                let badges = vocab::word_level_badges(&w.word, l);
+                let slot = badges
+                    .iter()
+                    .find_map(|b| {
+                        let s = b.strip_prefix("HSK ")?;
+                        match s.chars().next()? {
+                            '1' => Some(0),
+                            '2' => Some(1),
+                            '3' => Some(2),
+                            '4' => Some(3),
+                            '5' => Some(4),
+                            '6' => Some(5),
+                            '7' | '8' | '9' => Some(6),
+                            _ => None,
+                        }
+                    })
+                    .unwrap_or(7);
+                hsk[slot] += c;
+            }
+            if hsk.iter().take(7).sum::<u64>() > 0 {
+                bars.push(BookLevelBar {
+                    title: "HSK 3.0 level (running words)".to_owned(),
+                    note: "Bands 1–6 and 7–9".to_owned(),
+                    segments: [
+                        "HSK 1",
+                        "HSK 2",
+                        "HSK 3",
+                        "HSK 4",
+                        "HSK 5",
+                        "HSK 6",
+                        "HSK 7–9",
+                        "Other",
+                    ]
+                    .into_iter()
+                    .zip(hsk)
+                    .filter(|(_, n)| *n > 0)
+                    .map(|(lbl, count)| LevelBarSegment {
+                        label: lbl.to_owned(),
+                        count,
+                    })
+                    .collect(),
+                });
+            }
+        }
+        Lang::Ko => {
+            let mut nikl = [0u64; 4]; // Beginner, Intermediate, Advanced, Other
+            for w in &words {
+                let c = u64::from(w.count);
+                let badges = vocab::word_level_badges(&w.word, l);
+                let slot = badges
+                    .iter()
+                    .find_map(|b| {
+                        if b.contains("초급") || b.contains("Beginner") || b.contains("1") {
+                            Some(0)
+                        } else if b.contains("중급")
+                            || b.contains("Intermediate")
+                            || b.contains("2")
+                        {
+                            Some(1)
+                        } else if b.contains("고급") || b.contains("Advanced") || b.contains("3")
+                        {
+                            Some(2)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(3);
+                nikl[slot] += c;
+            }
+            if nikl.iter().take(3).sum::<u64>() > 0 {
+                bars.push(BookLevelBar {
+                    title: "NIKL / TOPIK level (running words)".to_owned(),
+                    note: "Beginner, Intermediate, Advanced".to_owned(),
+                    segments: ["Beginner", "Intermediate", "Advanced", "Other"]
+                        .into_iter()
+                        .zip(nikl)
+                        .filter(|(_, n)| *n > 0)
+                        .map(|(lbl, count)| LevelBarSegment {
+                            label: lbl.to_owned(),
+                            count,
+                        })
+                        .collect(),
+                });
+            }
+        }
+    }
+    bars
 }
 
 #[uniffi::export]
@@ -346,6 +592,13 @@ pub struct VocabMatcher {
     pub(crate) seg_user: PerLang<Vec<String>>,
     /// Chinese imported word lists (join tokens the model split).
     pub(crate) seg_known_zh: Vec<String>,
+    /// Cached Chinese reader cutter (LTP when cached & preferred) keyed by script variant.
+    zh_cutter: std::sync::Mutex<
+        Option<(
+            hanstat_reading_core::script::Variant,
+            reader_words::ChineseCutter,
+        )>,
+    >,
     seg_digest: String,
     pub(crate) skip_hapax: bool,
 }
@@ -561,6 +814,7 @@ impl VocabMatcher {
             entries,
             seg_user,
             seg_known_zh,
+            zh_cutter: std::sync::Mutex::new(None),
             seg_digest,
             skip_hapax: input.skip_hapax,
         })
@@ -819,12 +1073,53 @@ impl VocabMatcher {
     }
 
     fn highlight_chinese(&self, text: &str, mode: u8, out: &mut Vec<HighlightSpan>) {
-        let marks = reader_words::highlight_chinese_jieba(
-            text,
-            &self.tables[Lang::Zh],
-            &self.names[Lang::Zh],
-            |st| highlight_code(mode, st.into()).is_some(),
-        );
+        use hanstat_analysis::segment::SegmenterKind;
+        use hanstat_reading_core::script::{TABLES, Variant, classify};
+
+        let kind = crate::analysis::current_kind();
+        let mut marks_opt: Option<Vec<reader_words::HighlightMark>> = None;
+        if kind == SegmenterKind::Ltp {
+            let (mut tr, mut si) = (0u64, 0u64);
+            for c in text.chars() {
+                tr += TABLES.trad_only.contains(&c) as u64;
+                si += TABLES.simp_only.contains(&c) as u64;
+            }
+            let variant = match classify(tr, si) {
+                Variant::Unknown if tr > si => Variant::Traditional,
+                Variant::Unknown if si > tr => Variant::Simplified,
+                v => v,
+            };
+            let mut guard = self.zh_cutter.lock().unwrap_or_else(|e| e.into_inner());
+            let need_build = !matches!(&*guard, Some((v, _)) if *v == variant);
+            if need_build {
+                if let Ok(cutter) = reader_words::ChineseCutter::new(
+                    SegmenterKind::Ltp,
+                    &self.seg_user[Lang::Zh],
+                    &self.seg_known_zh,
+                    None,
+                    &[],
+                    variant,
+                ) {
+                    *guard = Some((variant, cutter));
+                }
+            }
+            if let Some((_, cutter)) = guard.as_ref() {
+                marks_opt = Some(cutter.highlight(
+                    text,
+                    &self.tables[Lang::Zh],
+                    &self.names[Lang::Zh],
+                    |st| highlight_code(mode, st.into()).is_some(),
+                ));
+            }
+        }
+        let marks = marks_opt.unwrap_or_else(|| {
+            reader_words::highlight_chinese_jieba(
+                text,
+                &self.tables[Lang::Zh],
+                &self.names[Lang::Zh],
+                |st| highlight_code(mode, st.into()).is_some(),
+            )
+        });
         out.extend(
             reader_words::marks_to_utf16(text, &marks)
                 .into_iter()
@@ -964,7 +1259,7 @@ pub(crate) fn highlight_code(mode: u8, status: WordKnowledgeStatus) -> Option<u8
                 WordKnowledgeStatus::Unknown => Some(0),
                 WordKnowledgeStatus::AnkiNew => Some(1),
                 WordKnowledgeStatus::AnkiLearning => Some(2),
-                WordKnowledgeStatus::KnownListed => Some(3),
+                WordKnowledgeStatus::KnownListed => None,
                 WordKnowledgeStatus::AnkiYoung => Some(3),
                 WordKnowledgeStatus::AnkiMature => Some(4),
             }
@@ -979,6 +1274,46 @@ pub(crate) type AnkiWords = PerLang<Vec<(String, Status)>>;
 /// The last [`anki_words`] result and what it was made from: the matcher is
 /// rebuilt on every mark, the Anki notes change only on a sync.
 static ANKI_WORDS: std::sync::Mutex<Option<(u64, Arc<AnkiWords>)>> = std::sync::Mutex::new(None);
+
+/// Narrow untagged Latin-script Anki fields to the most plausible European
+/// language(s) when unmistakable orthographic or article markers are present
+/// (so e.g. `der Hund` or `español` does not pollute English/French tables).
+fn infer_european_anki_langs(text: &str) -> &'static [Lang] {
+    const ALL_EU: &[Lang] = &[Lang::En, Lang::De, Lang::Fr, Lang::Es];
+    const DE_ONLY: &[Lang] = &[Lang::De];
+    const FR_ONLY: &[Lang] = &[Lang::Fr];
+    const ES_ONLY: &[Lang] = &[Lang::Es];
+
+    let trimmed = text.trim();
+    if trimmed.contains(['ß', 'ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü']) {
+        return DE_ONLY;
+    }
+    if trimmed.contains(['ñ', 'Ñ', '¿', '¡']) {
+        return ES_ONLY;
+    }
+    if trimmed.contains(['ç', 'Ç', 'œ', 'Œ', 'ê', 'è', 'î', 'ô', 'û', 'à', 'ù']) {
+        return FR_ONLY;
+    }
+    let lower = trimmed.to_lowercase();
+    let first = lower.split_whitespace().next().unwrap_or("");
+    if matches!(
+        first,
+        "der" | "die" | "das" | "ein" | "eine" | "einen" | "einem"
+    ) && lower.contains(' ')
+    {
+        return DE_ONLY;
+    }
+    if (matches!(first, "le" | "les" | "des" | "une" | "du" | "au" | "aux") && lower.contains(' '))
+        || lower.starts_with("l'")
+        || lower.starts_with("l’")
+    {
+        return FR_ONLY;
+    }
+    if matches!(first, "el" | "los" | "las" | "una" | "unos" | "unas") && lower.contains(' ') {
+        return ES_ONLY;
+    }
+    ALL_EU
+}
 
 /// The words AnkiDroid's notes hold, by the desktop's rules
 /// (`anki::Collection::knowledge`): each field cleaned of HTML, cloze,
@@ -1054,22 +1389,11 @@ pub(crate) fn anki_words(
                     .chars()
                     .any(|c| c.is_ascii_alphabetic() || c.is_alphabetic())
             {
-                for eu in [Lang::En, Lang::De, Lang::Fr, Lang::Es] {
-                    let cleaned = vocab::normalize_european_list_entry(eu, &text);
-                    if cleaned.is_empty() {
-                        continue;
-                    }
-                    if !cleaned.chars().any(char::is_whitespace) {
-                        out[eu].push((cleaned, status));
-                    } else {
-                        for tok in
-                            cleaned.split(|c: char| !c.is_alphabetic() && c != '\'' && c != '-')
-                        {
-                            let t = tok.trim_matches(['\'', '-']);
-                            if !t.is_empty() {
-                                out[eu].push((vocab::normalize_european_list_entry(eu, t), status));
-                            }
-                        }
+                let targets: &[Lang] = infer_european_anki_langs(&text);
+                for &eu in targets {
+                    let (keys, _) = hanstat_analysis::european::anki_field_keys(eu, &text);
+                    for k in keys {
+                        out[eu].push((k, status));
                     }
                 }
             }
@@ -1510,8 +1834,10 @@ impl BookAnalysisSession {
         };
         let mut word_rows = Vec::with_capacity(word_vec.len().min(limit));
         let mut unknown_counts: Vec<u32> = Vec::new();
+        let mut all_counted_desc: Vec<u32> = Vec::new();
         let mut anki_breakdown = AnkiBreakdown::default();
-        let mut word_length_counts = vec![0u32; 4];
+        let mut word_length_counts = vec![0u32; 5];
+        let mut word_length_tokens = vec![0u32; 5];
         // Names are left out of the coverage, as on the desktop Overview:
         // the user's, the analysis's own and Kiwi's proper nouns.
         let names = matcher.book_names(self.book_names(), self.lang);
@@ -1520,7 +1846,9 @@ impl BookAnalysisSession {
         for (w, count) in word_vec {
             let char_len = w.chars().count();
             if char_len > 0 {
-                word_length_counts[(char_len - 1).min(3)] += 1;
+                let bucket = (char_len - 1).min(4);
+                word_length_counts[bucket] += 1;
+                word_length_tokens[bucket] = word_length_tokens[bucket].saturating_add(count);
             }
             let status = matcher.status_of(&w, self.lang);
             let name = !status.is_known() && names.marks(&w);
@@ -1530,6 +1858,7 @@ impl BookAnalysisSession {
             }
             let counted = (!matcher.skip_hapax || count > 1) && !name;
             if counted {
+                all_counted_desc.push(count);
                 counted_total_words = counted_total_words.saturating_add(count);
                 counted_unique_words += 1;
                 match status {
@@ -1583,8 +1912,12 @@ impl BookAnalysisSession {
         } else {
             unique_words.saturating_sub(name_unique)
         };
-        let coverage_milestones =
-            compute_coverage_milestones(eff_total_words, known_word_occurrences, &unknown_counts);
+        let coverage_milestones = compute_coverage_milestones(
+            eff_total_words,
+            known_word_occurrences,
+            &unknown_counts,
+            &all_counted_desc,
+        );
 
         let char_rows = char_vec
             .into_iter()
@@ -1611,6 +1944,7 @@ impl BookAnalysisSession {
             coverage_milestones,
             anki_breakdown,
             word_length_counts,
+            word_length_tokens,
         }
     }
 
@@ -1784,6 +2118,7 @@ fn compute_coverage_milestones(
     total_words: u32,
     known_occ: u32,
     unknown_counts_desc: &[u32],
+    all_counts_desc: &[u32],
 ) -> Vec<CoverageMilestone> {
     const TARGETS: [u32; 5] = [80, 90, 95, 98, 99];
     if total_words == 0 {
@@ -1793,6 +2128,7 @@ fn compute_coverage_milestones(
                 target_percent: t,
                 words_needed: 0,
                 already_reached: true,
+                total_book_words: 0,
             })
             .collect();
     }
@@ -1801,12 +2137,22 @@ fn compute_coverage_milestones(
         .into_iter()
         .map(|target| {
             let goal = ((f64::from(target) / 100.0) * total_f).ceil() as u64;
+            let mut total_acc = 0u64;
+            let mut total_book_words = 0u32;
+            for &c in all_counts_desc {
+                total_acc += u64::from(c);
+                total_book_words += 1;
+                if total_acc >= goal {
+                    break;
+                }
+            }
             let mut acc = u64::from(known_occ);
             if acc >= goal {
                 return CoverageMilestone {
                     target_percent: target,
                     words_needed: 0,
                     already_reached: true,
+                    total_book_words,
                 };
             }
             let mut needed = 0u32;
@@ -1821,6 +2167,7 @@ fn compute_coverage_milestones(
                 target_percent: target,
                 words_needed: needed,
                 already_reached: false,
+                total_book_words,
             }
         })
         .collect()
@@ -2185,7 +2532,8 @@ mod tests {
         assert_eq!(rep.words.len(), rep.unique_words as usize);
         assert_eq!(rep.characters.len(), rep.unique_characters as usize);
         assert_eq!(rep.coverage_milestones.len(), 5);
-        assert_eq!(rep.word_length_counts.len(), 4);
+        assert_eq!(rep.word_length_counts.len(), 5);
+        assert_eq!(rep.word_length_tokens.len(), 5);
         assert!(rep.anki_breakdown.young_unique >= 1);
 
         let wcsv = session.words_csv(matcher.clone(), vec![]);

@@ -77,6 +77,8 @@ internal data class AnkiCardProfile(
  * per-language destinations and Yomitan field templates for new cards from the reader.
  */
 internal data class AnkiDroidConfig(
+    /** Master Anki integration toggle (when off, Anki cards are excluded from vocab & popup mining). */
+    val enabled: Boolean = true,
     val scanDecks: List<AnkiDeckInfo> = emptyList(),
     val scanNoteTypes: List<AnkiScanNoteType> = emptyList(),
     val includeSuspended: Boolean = false,
@@ -338,6 +340,7 @@ internal class AnkiDroidStore(
         val spanish = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("spanish")) else AnkiCardProfile()
 
         return AnkiDroidConfig(
+            enabled = prefs.getBoolean("anki_enabled", true),
             includeSuspended = prefs.getBoolean("include_suspended", false),
             matureByStability = prefs.getBoolean("mature_by_stability", false),
             matureStabilityDays = prefs.getInt("mature_stability_days", 21).coerceIn(1, 365),
@@ -374,6 +377,7 @@ internal class AnkiDroidStore(
             put("spanish", serializeProfile(config.spanish))
         }
         prefs.edit {
+            putBoolean("anki_enabled", config.enabled)
             putString("scan_sources", sources.toString())
             putString("card_profiles", profiles.toString())
             putBoolean("include_suspended", config.includeSuspended)
@@ -534,12 +538,14 @@ internal class AnkiDroidStore(
         val prefix = "$deckPrefix$suspendedPrefix"
         val matureThreshold = config.matureStabilityDays.coerceIn(1, 365)
         val mature = if (config.matureByStability) {
-            queryWords("${prefix}is:review prop:s>=$matureThreshold")
+            (queryWords("${prefix}is:review prop:s>=$matureThreshold") +
+                queryWords("${prefix}is:review -prop:s>=0 prop:ivl>=21")).distinct()
         } else {
             queryWords("${prefix}is:review prop:ivl>=21")
         }
         val young = if (config.matureByStability) {
-            queryWords("${prefix}is:review prop:s<$matureThreshold")
+            (queryWords("${prefix}is:review prop:s<$matureThreshold") +
+                queryWords("${prefix}is:review -prop:s>=0 prop:ivl<21")).distinct()
         } else {
             queryWords("${prefix}is:review prop:ivl<21")
         }

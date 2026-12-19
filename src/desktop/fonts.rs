@@ -285,6 +285,9 @@ pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFont
         prefs.serif.as_deref(),
         prefs.sans.as_deref(),
         prefs.kai.as_deref(),
+        prefs.zh_hant_serif.as_deref(),
+        prefs.zh_hant_sans.as_deref(),
+        prefs.zh_hant_kai.as_deref(),
         prefs.ko_serif.as_deref(),
         prefs.ko_sans.as_deref(),
         prefs.ja_serif.as_deref(),
@@ -716,6 +719,169 @@ pub fn resolve_slot_gpui_font(
         .find(|f| f.name.eq_ignore_ascii_case(&name))
         .map(|f| f.render_family().to_owned())
         .unwrap_or(name)
+}
+
+/// Script-aware font slot lookup supporting independent `zh-Hans` vs `zh-Hant` slots
+/// (when a `zh-Hant` slot is unset, falls back to the base `zh-Hans` slot).
+pub fn slot_pref_for_script(
+    prefs: &ReaderPrefs,
+    slot: ReaderFontSlot,
+    lang: Lang,
+    traditional: bool,
+) -> Option<&str> {
+    if lang.is_zh() && traditional {
+        let hant = match slot {
+            ReaderFontSlot::Serif => prefs.zh_hant_serif.as_deref(),
+            ReaderFontSlot::Sans => prefs.zh_hant_sans.as_deref(),
+            ReaderFontSlot::Kai => prefs.zh_hant_kai.as_deref(),
+        }
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+        return hant.or_else(|| slot_pref(prefs, slot, Lang::Zh));
+    }
+    slot_pref(prefs, slot, lang)
+}
+
+/// Mutable reference to the configured font slot for `(lang, traditional)` (`zh-Hans` vs `zh-Hant` distinct).
+pub fn slot_pref_mut_for_script(
+    prefs: &mut ReaderPrefs,
+    slot: ReaderFontSlot,
+    lang: Lang,
+    traditional: bool,
+) -> &mut Option<String> {
+    if lang.is_zh() && traditional {
+        return match slot {
+            ReaderFontSlot::Serif => &mut prefs.zh_hant_serif,
+            ReaderFontSlot::Sans => &mut prefs.zh_hant_sans,
+            ReaderFontSlot::Kai => &mut prefs.zh_hant_kai,
+        };
+    }
+    slot_pref_mut(prefs, slot, lang)
+}
+
+pub fn chosen_slot_font_name_for_script(
+    prefs: &ReaderPrefs,
+    families: &[ReaderFontFamily],
+    slot: ReaderFontSlot,
+    lang: Lang,
+    traditional: bool,
+) -> String {
+    slot_pref_for_script(prefs, slot, lang, traditional)
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_font_for_slot(families, slot, lang))
+}
+
+pub fn resolve_slot_gpui_font_for_script(
+    prefs: &ReaderPrefs,
+    families: &[ReaderFontFamily],
+    slot: ReaderFontSlot,
+    lang: Lang,
+    traditional: bool,
+) -> String {
+    let name = chosen_slot_font_name_for_script(prefs, families, slot, lang, traditional);
+    families
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(&name))
+        .map(|f| f.render_family().to_owned())
+        .unwrap_or(name)
+}
+
+pub fn active_reader_font_for_script(
+    prefs: &ReaderPrefs,
+    families: &[ReaderFontFamily],
+    lang: Lang,
+    traditional: bool,
+) -> String {
+    resolve_slot_gpui_font_for_script(prefs, families, active_body_slot(prefs), lang, traditional)
+}
+
+pub fn active_reader_weight_for_script(
+    prefs: &ReaderPrefs,
+    families: &[ReaderFontFamily],
+    lang: Lang,
+    traditional: bool,
+) -> u16 {
+    let name = chosen_slot_font_name_for_script(
+        prefs,
+        families,
+        active_body_slot(prefs),
+        lang,
+        traditional,
+    );
+    let saved = prefs.body_weight_for(&name);
+    families
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(&name))
+        .map(|f| f.resolve_weight(saved))
+        .unwrap_or_else(|| saved.unwrap_or(400))
+}
+
+/// Directory for user-imported and app-downloaded reader fonts (`%LOCALAPPDATA%\hanstat\fonts`).
+pub fn user_fonts_dir() -> PathBuf {
+    hanstat::models::app_dir().join("fonts")
+}
+
+/// Sample glyphs shown in font picker preview thumbnails.
+pub fn font_preview_sample(lang: Lang, traditional: bool) -> &'static str {
+    match (lang, traditional) {
+        (Lang::Zh, true) => "夜讀 · 春江花月",
+        (Lang::Zh, false) => "夜读 · 春江花月",
+        (Lang::Ja, _) => "夜読 · 桜と風",
+        (Lang::Ko, _) => "밤독서 · 한글",
+        (Lang::En, _) => "Aa Bb · Reading",
+        (Lang::De, _) => "Äöüß · Lesen",
+        (Lang::Fr, _) => "Éèç · Lecture",
+        (Lang::Es, _) => "Ñáé · Lectura",
+    }
+}
+
+impl ReaderFontFamily {
+    /// True when at least one face of this family lives inside the app's user fonts folder
+    /// (and can therefore be safely deleted from inside the app).
+    pub fn is_user_imported(&self) -> bool {
+        let dir = user_fonts_dir();
+        !self.paths.is_empty() && self.paths.iter().all(|p| p.starts_with(&dir))
+    }
+}
+
+/// Import a user-selected `.ttf`/`.otf`/`.ttc`/`.otc` file into `user_fonts_dir()`.
+/// Returns the imported file path on success.
+pub fn import_user_font_file(src: &Path) -> Result<PathBuf, String> {
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") {
+        return Err("Unsupported font file (expected .ttf, .otf, .ttc, or .otc)".to_owned());
+    }
+    let fname = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid font filename".to_owned())?;
+    let dir = user_fonts_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create fonts folder: {e}"))?;
+    let dest = dir.join(fname);
+    std::fs::copy(src, &dest).map_err(|e| format!("Failed to copy font file: {e}"))?;
+    Ok(dest)
+}
+
+/// Remove all files of a user-imported font family from `user_fonts_dir()`.
+/// Refuses to delete system fonts outside `user_fonts_dir()`.
+pub fn remove_user_font_family(fam: &ReaderFontFamily) -> Result<usize, String> {
+    let dir = user_fonts_dir();
+    let mut removed = 0usize;
+    for p in &fam.paths {
+        if p.starts_with(&dir) && p.exists() {
+            std::fs::remove_file(p)
+                .map_err(|e| format!("Failed to remove {}: {e}", p.display()))?;
+            removed += 1;
+        }
+    }
+    if removed == 0 {
+        return Err("Only user-imported fonts can be removed.".to_owned());
+    }
+    Ok(removed)
 }
 
 fn match_gpui_name(

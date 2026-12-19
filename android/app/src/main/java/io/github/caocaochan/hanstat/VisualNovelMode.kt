@@ -130,6 +130,8 @@ internal data class VnSettings(
     val clickToAdvance: Boolean = true,
     val sceneIllustrations: Boolean = true,
     val voiceOnStep: Boolean = false,
+    /** Max VN text card width in dp (480–1100; default 720). */
+    val cardWidthDp: Int = 720,
 ) {
     val backgroundId: String get() = background.ifEmpty { if (sceneIllustrations) "chapter" else "desk" }
 }
@@ -166,6 +168,7 @@ internal class VnSettingsStore(context: Context, bookKey: String? = null) {
             clickToAdvance = prefs.getBoolean("vn_click_to_advance", true),
             sceneIllustrations = prefs.getBoolean("vn_scene_illustrations", true),
             voiceOnStep = prefs.getBoolean("vn_voice_on_step", false),
+            cardWidthDp = prefs.getInt("vn_card_width_dp", 720).coerceIn(480, 1100),
         )
     }
 
@@ -186,6 +189,7 @@ internal class VnSettingsStore(context: Context, bookKey: String? = null) {
             putBoolean("vn_click_to_advance", settings.clickToAdvance)
             putBoolean("vn_scene_illustrations", settings.sceneIllustrations)
             putBoolean("vn_voice_on_step", settings.voiceOnStep)
+            putInt("vn_card_width_dp", settings.cardWidthDp.coerceIn(480, 1100))
         }
     }
 }
@@ -534,8 +538,10 @@ private fun VnScene(
 
 internal class VnViewportController {
     var autoRunning by mutableStateOf(false)
+    var cardHidden by mutableStateOf(false)
     var stepForward: (() -> Unit)? = null
     var stepBackward: (() -> Unit)? = null
+    var toggleCardHidden: (() -> Unit)? = null
 }
 
 @Composable
@@ -578,6 +584,10 @@ internal fun VisualNovelViewport(
     val safeIndex = slideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
     val current = slides.getOrNull(safeIndex)
     var cardHidden by remember(chapter) { mutableStateOf(false) }
+    LaunchedEffect(cardHidden) { controller?.cardHidden = cardHidden }
+    SideEffect {
+        controller?.toggleCardHidden = { cardHidden = !cardHidden }
+    }
     val effectiveTypewriter = settings.typewriter && !BuildConfig.EREADER_BUILD
     var revealChars by remember(safeIndex, current, effectiveTypewriter, chapter) {
         mutableIntStateOf(
@@ -807,7 +817,8 @@ internal fun VisualNovelViewport(
                 }
 
                 val split = moon && wide && stageImage != null
-                val panelWidth = if (split) maxWidth * .52f else minOf(880.dp, maxWidth)
+                val maxCardW = settings.cardWidthDp.coerceIn(480, 1100).dp
+                val panelWidth = if (split) maxWidth * .52f else minOf(maxCardW, maxWidth)
                 val screenHeight = maxHeight
                 val panelShape = RoundedCornerShape(6.dp, 23.dp, 6.dp, 23.dp)
                 val lineHeight = layout.fontSize * layout.effectiveLineSpacing
@@ -1280,6 +1291,8 @@ internal fun VnSettingsPanel(
     onChange: (VnSettings) -> Unit,
     onExitVn: () -> Unit,
     onBack: () -> Unit,
+    autoRunning: Boolean = false,
+    onToggleAuto: ((Boolean) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     SectionHeading("Visual Novel options", "Back", onBack)
@@ -1287,6 +1300,9 @@ internal fun VnSettingsPanel(
     VnToggleRow("Speaker nameplates", settings.nameplates) { onChange(settings.copy(nameplates = it)) }
     if (!BuildConfig.EREADER_BUILD) {
         VnToggleRow("Scene transitions", settings.transitions) { onChange(settings.copy(transitions = it)) }
+    }
+    if (onToggleAuto != null) {
+        VnToggleRow("Auto-advance active", autoRunning) { onToggleAuto(it) }
     }
     Text("Auto-advance", style = MaterialTheme.typography.labelLarge, color = p.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1334,6 +1350,17 @@ internal fun VnSettingsPanel(
     }
     VnToggleRow("Tap card or stage to advance", settings.clickToAdvance) { onChange(settings.copy(clickToAdvance = it)) }
     VnToggleRow("Speak each line and pause", settings.voiceOnStep) { onChange(settings.copy(voiceOnStep = it)) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Card width · ${settings.cardWidthDp} dp", color = p.text, modifier = Modifier.weight(1f))
+        TextButton(
+            { onChange(settings.copy(cardWidthDp = (settings.cardWidthDp - 40).coerceAtLeast(480))) },
+            enabled = settings.cardWidthDp > 480,
+        ) { Text("−") }
+        TextButton(
+            { onChange(settings.copy(cardWidthDp = (settings.cardWidthDp + 40).coerceAtMost(1100))) },
+            enabled = settings.cardWidthDp < 1100,
+        ) { Text("+") }
+    }
     Button(onClick = onExitVn, modifier = Modifier.fillMaxWidth()) { Text("Switch back to Pages") }
 }
 

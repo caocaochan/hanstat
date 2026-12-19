@@ -208,8 +208,8 @@ internal class LibraryMetadataStore(context: Context) {
                 .mapNotNull { token -> ShelfColumn.entries.firstOrNull { it.name == token } }
                 .toSet()
         }
-        val minCount = prefs.getInt("read_min_count", 10).coerceIn(1, 50)
-        val percent = prefs.getInt("read_percent", 90).coerceIn(10, 100)
+        val minCount = prefs.getInt("read_min_count", 10).coerceIn(1, 999)
+        val percent = prefs.getInt("read_percent", 90).coerceIn(1, 100)
         return ShelfPreferences(sort, sortAscending, cols, minCount, percent)
     }
 
@@ -230,8 +230,8 @@ internal class LibraryMetadataStore(context: Context) {
 
     fun saveReadRule(minCount: Int, percent: Int) {
         prefs.edit {
-            putInt("read_min_count", minCount.coerceIn(1, 50))
-            putInt("read_percent", percent.coerceIn(10, 100))
+            putInt("read_min_count", minCount.coerceIn(1, 999))
+            putInt("read_percent", percent.coerceIn(1, 100))
         }
     }
 
@@ -744,16 +744,48 @@ internal class LibraryMetadataStore(context: Context) {
 
     fun exportReadingPlanSyncJson(settingsUpdatedAt: Long): JSONObject {
         val p = loadReadingPathPlan()
+        val nowMs = System.currentTimeMillis().coerceAtLeast(1L)
+        val storedExcluded = runCatching { JSONObject(prefs.getString("reading_plan_excluded_marks", "{}") ?: "{}") }
+            .getOrDefault(JSONObject())
         val excluded = JSONObject()
-        p.excludedByLang.values.forEach { set ->
-            set.forEach { bid ->
-                if (bid.length == 64) excluded.put(bid, JSONObject().put("value", true).put("at", 1L))
+        val excludedByLang = JSONObject()
+        val allActiveIds = hashSetOf<String>()
+        for ((lang, set) in p.excludedByLang) {
+            val langObj = JSONObject()
+            val storedLang = storedExcluded.optJSONObject(lang) ?: JSONObject()
+            for (bid in set) {
+                if (bid.length != 64) continue
+                allActiveIds.add(bid)
+                val prev = storedLang.optJSONObject(bid)
+                val at = if (prev != null && prev.optBoolean("value", false)) {
+                    prev.optLong("at", nowMs).coerceAtLeast(1L)
+                } else {
+                    nowMs
+                }
+                val mark = JSONObject().put("value", true).put("at", at)
+                langObj.put(bid, mark)
+                excluded.put(bid, mark)
+            }
+            // Emit `value: false` tombstones for books previously excluded in this language.
+            val prevKeys = storedLang.keys()
+            while (prevKeys.hasNext()) {
+                val bid = prevKeys.next()
+                if (bid.length != 64 || bid in set) continue
+                val prev = storedLang.optJSONObject(bid) ?: continue
+                val at = if (prev.optBoolean("value", false)) nowMs else prev.optLong("at", nowMs).coerceAtLeast(1L)
+                val mark = JSONObject().put("value", false).put("at", at)
+                langObj.put(bid, mark)
+                if (!excluded.has(bid)) excluded.put(bid, mark)
+            }
+            if (langObj.length() > 0) {
+                excludedByLang.put(lang, langObj)
             }
         }
+        prefs.edit { putString("reading_plan_excluded_marks", excludedByLang.toString()) }
         val manualOrder = JSONObject()
         p.manualOrderByLang.values.forEach { list ->
             list.forEachIndexed { idx, bid ->
-                if (bid.length == 64) manualOrder.put(bid, JSONObject().put("rank", idx).put("at", 1L))
+                if (bid.length == 64) manualOrder.put(bid, JSONObject().put("rank", idx).put("at", nowMs))
             }
         }
         return JSONObject()
@@ -763,7 +795,7 @@ internal class LibraryMetadataStore(context: Context) {
             .put("target_pct_tenths", (p.targetPercent * 10f).toInt().coerceIn(0, 1000))
             .put("learn_words", p.fixedWordsCount)
             .put("incidental", p.incidentalLearning)
-            .put("lookahead", p.lookahead.toInt().coerceIn(0, 100))
+            .put("lookahead", (p.lookahead * 10f).toInt().coerceIn(0, 500))
             .put("read_percent", p.retentionPercent)
             .put("read_min_count", p.minMeetings)
             .put("keep_series", p.keepSeries)
@@ -771,11 +803,16 @@ internal class LibraryMetadataStore(context: Context) {
             .apply {
                 if (settingsUpdatedAt > 0L) put("settings_updated_at", settingsUpdatedAt)
                 if (excluded.length() > 0) put("excluded", excluded)
+                if (excludedByLang.length() > 0) put("excluded_by_lang", excludedByLang)
                 if (manualOrder.length() > 0) put("manual_order", manualOrder)
             }
     }
 
-    fun mergeReadingPlanSyncJson(incoming: JSONObject, localUpdatedAt: Long): Boolean = synchronized(lock) {
+    fun mergeReadingPlanSyncJson(
+        incoming: JSONObject,
+        localUpdatedAt: Long,
+        bookLangById: Map<String, String> = emptyMap(),
+    ): Boolean = synchronized(lock) {
         val localJson = exportReadingPlanSyncJson(localUpdatedAt)
         val res = syncMergeReadingPlanJson(localJson.toString(), incoming.toString())
         if (!res.changed) return false
@@ -783,20 +820,73 @@ internal class LibraryMetadataStore(context: Context) {
         val cur = loadReadingPathPlan()
         val mode = merged.optString("mode", "")
         val obj = merged.optString("objective", "")
-        val excludedObj = merged.optJSONObject("excluded")
         val nextExcluded = cur.excludedByLang.mapValues { it.value.toMutableSet() }.toMutableMap()
-        if (excludedObj != null) {
-            val keys = excludedObj.keys()
-            while (keys.hasNext()) {
-                val bid = keys.next()
-                val mark = excludedObj.optJSONObject(bid) ?: continue
-                val isExcl = mark.optBoolean("value", false)
-                if (isExcl) {
-                    nextExcluded.getOrPut("zh") { linkedSetOf() }.add(bid)
-                } else {
-                    nextExcluded.values.forEach { it.remove(bid) }
+        val excludedByLangObj = merged.optJSONObject("excluded_by_lang")
+        if (excludedByLangObj != null && excludedByLangObj.length() > 0) {
+            val langKeys = excludedByLangObj.keys()
+            while (langKeys.hasNext()) {
+                val lang = langKeys.next()
+                val booksObj = excludedByLangObj.optJSONObject(lang) ?: continue
+                val bKeys = booksObj.keys()
+                while (bKeys.hasNext()) {
+                    val bid = bKeys.next()
+                    val mark = booksObj.optJSONObject(bid) ?: continue
+                    if (mark.optBoolean("value", false)) {
+                        nextExcluded.getOrPut(lang) { linkedSetOf() }.add(bid)
+                    } else {
+                        nextExcluded[lang]?.remove(bid)
+                    }
                 }
             }
+            prefs.edit { putString("reading_plan_excluded_marks", excludedByLangObj.toString()) }
+        } else {
+            val excludedObj = merged.optJSONObject("excluded")
+            if (excludedObj != null) {
+                val keys = excludedObj.keys()
+                while (keys.hasNext()) {
+                    val bid = keys.next()
+                    val mark = excludedObj.optJSONObject(bid) ?: continue
+                    val targetLang = bookLangById[bid] ?: "zh"
+                    if (mark.optBoolean("value", false)) {
+                        nextExcluded.getOrPut(targetLang) { linkedSetOf() }.add(bid)
+                    } else {
+                        nextExcluded.values.forEach { it.remove(bid) }
+                    }
+                }
+            }
+        }
+        val nextManualOrder = cur.manualOrderByLang.mapValues { it.value.toMutableList() }.toMutableMap()
+        val manualObj = merged.optJSONObject("manual_order")
+        if (manualObj != null && manualObj.length() > 0) {
+            val rankedByLang = linkedMapOf<String, MutableList<Pair<Int, String>>>()
+            val mKeys = manualObj.keys()
+            while (mKeys.hasNext()) {
+                val bid = mKeys.next()
+                val mark = manualObj.optJSONObject(bid) ?: continue
+                if (!mark.has("rank") || mark.isNull("rank")) continue
+                val rank = mark.optInt("rank", -1)
+                if (rank < 0) continue
+                val lang = bookLangById[bid] ?: "zh"
+                rankedByLang.getOrPut(lang) { mutableListOf() }.add(rank to bid)
+            }
+            for ((lang, list) in rankedByLang) {
+                nextManualOrder[lang] = list.sortedBy { it.first }.map { it.second }.toMutableList()
+            }
+        }
+        val rawLookahead = merged.optInt("lookahead", -1)
+        val mergedLookahead = when {
+            rawLookahead < 0 -> cur.lookahead
+            rawLookahead <= 5 -> rawLookahead.toFloat()
+            else -> (rawLookahead / 10f).coerceIn(0f, 5f)
+        }
+        val mergedDuchineseOut = if (merged.has("duchinese_out")) {
+            if (merged.optBoolean("duchinese_out", false)) {
+                cur.duchineseOut.takeIf { it != "nothing" } ?: "articles"
+            } else {
+                "nothing"
+            }
+        } else {
+            cur.duchineseOut
         }
         val next = cur.copy(
             studyBeforeBook = if (mode.isNotEmpty()) mode == "study" else cur.studyBeforeBook,
@@ -805,10 +895,13 @@ internal class LibraryMetadataStore(context: Context) {
             targetPercent = merged.optInt("target_pct_tenths", 0).takeIf { it > 0 }?.let { it / 10f } ?: cur.targetPercent,
             fixedWordsCount = merged.optInt("learn_words", 0).takeIf { it > 0 } ?: cur.fixedWordsCount,
             incidentalLearning = merged.optBoolean("incidental", cur.incidentalLearning),
-            retentionPercent = merged.optInt("read_percent", cur.retentionPercent).coerceIn(10, 100),
-            minMeetings = merged.optInt("read_min_count", cur.minMeetings).coerceIn(1, 50),
+            lookahead = mergedLookahead,
+            retentionPercent = merged.optInt("read_percent", cur.retentionPercent).coerceIn(1, 100),
+            minMeetings = merged.optInt("read_min_count", cur.minMeetings).coerceIn(1, 999),
             keepSeries = merged.optBoolean("keep_series", cur.keepSeries),
+            duchineseOut = mergedDuchineseOut,
             excludedByLang = nextExcluded.mapValues { it.value.toSet() },
+            manualOrderByLang = nextManualOrder.mapValues { it.value.toList() },
         )
         saveReadingPathPlan(next)
         true
@@ -924,8 +1017,8 @@ internal class LibraryMetadataStore(context: Context) {
             lookahead = obj.optDouble("lookahead", 2.0).toFloat().coerceIn(0f, 10f),
             incidentalLearning = obj.optBoolean("incidental_learning", false),
             keepSeries = obj.optBoolean("keep_series", false),
-            minMeetings = obj.optInt("min_meetings", defaultMin).coerceIn(1, 50),
-            retentionPercent = obj.optInt("retention_percent", defaultPct).coerceIn(10, 100),
+            minMeetings = obj.optInt("min_meetings", defaultMin).coerceIn(1, 999),
+            retentionPercent = obj.optInt("retention_percent", defaultPct).coerceIn(1, 100),
             excludedByLang = excludedByLang,
             manualOrderByLang = manualOrderByLang,
             duchineseOut = obj.optString("duchinese_out", "articles"),

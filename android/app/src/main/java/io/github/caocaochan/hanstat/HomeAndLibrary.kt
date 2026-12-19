@@ -26,6 +26,7 @@ import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,16 +115,44 @@ internal fun HomeScreen(
     syncActive: Boolean = false,
     lastingTalesSummary: (String) -> String? = { null },
     onOpenLastingTales: ((ImportedBook) -> Unit)? = null,
+    loadDailyTotalsForLang: (suspend (String, Long, Long) -> Map<Long, DailyReading>)? = null,
+    loadTodaySummaryForLang: (suspend (String?, Long, Boolean) -> TodayReadingSummary)? = null,
+    knownWordCount: Int = 0,
+    bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
+    styleWeight: Float = 1.0f,
+    onEditGoal: (() -> Unit)? = null,
+    onOpenAnki: (() -> Unit)? = null,
+    onOpenVocab: (() -> Unit)? = null,
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
     var confirmDeleteBook by remember { mutableStateOf<ImportedBook?>(null) }
     val todayDate = LocalDate.ofEpochDay(localReadingDayEpoch(trackerSettings.dayStartHour))
-    val yearDays = remember(todayDate.year) {
-        List(todayDate.lengthOfYear()) { LocalDate.ofYearDay(todayDate.year, it + 1) }
+    val visibleBooks = remember(library.books, hiddenRecentIds) { library.books.filterNot { it.id in hiddenRecentIds } }
+    val current = visibleBooks.firstOrNull() ?: library.continuingBook?.takeIf { it.id !in hiddenRecentIds }
+    val activeHomeLang = current?.language ?: library.books.firstOrNull()?.language ?: BookLanguage.Simplified
+    val activeHomeLangCode = activeHomeLang.dictCode
+    // Rolling 36-week heatmap (252 days ending today, aligned to Monday start, matching Desktop).
+    val heatmapDays = remember(todayDate) {
+        val rawStart = todayDate.minusWeeks(35)
+        val mondayStart = rawStart.minusDays((rawStart.dayOfWeek.value - 1).toLong())
+        val count = (java.time.temporal.ChronoUnit.DAYS.between(mondayStart, todayDate).toInt() + 1).coerceAtLeast(1)
+        List(count) { mondayStart.plusDays(it.toLong()) }
     }
     val combinedTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, readBooks, trackerSettings, todayDate) {
         val timed = loadCombinedDailyTotals?.invoke(0L, todayDate.toEpochDay()) ?: emptyMap()
         value = withDatedBooks(timed, readBooks, trackerSettings.dayStartHour, trackerSettings.goalListening, todayDate.toEpochDay())
+    }
+    val langHeatmapTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, readBooks, trackerSettings, todayDate, activeHomeLangCode) {
+        val startEp = heatmapDays.first().toEpochDay()
+        val timed = loadDailyTotalsForLang?.invoke(activeHomeLangCode, startEp, todayDate.toEpochDay())
+            ?: loadCombinedDailyTotals?.invoke(startEp, todayDate.toEpochDay())
+            ?: emptyMap()
+        val langReadBooks = readBooks.filter { normalizeVocabLang(it.lang) == normalizeVocabLang(activeHomeLangCode) }
+        value = withDatedBooks(timed, langReadBooks, trackerSettings.dayStartHour, trackerSettings.goalListening, todayDate.toEpochDay())
+    }
+    val langTodayStats by produceState(todayStats, statsVersion, trackerSettings, todayDate, activeHomeLangCode, todayStats) {
+        value = loadTodaySummaryForLang?.invoke(activeHomeLangCode, todayDate.toEpochDay(), trackerSettings.goalListening)
+            ?: todayStats
     }
     fun effectiveCpmFor(book: LibraryBook): Int {
         val manual = trackerSettings.manualCpm(book.language)
@@ -137,8 +166,6 @@ internal fun HomeScreen(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 740.dp
-        val visibleBooks = library.books.filterNot { it.id in hiddenRecentIds }
-        val current = visibleBooks.firstOrNull() ?: library.continuingBook?.takeIf { it.id !in hiddenRecentIds }
         val koreanText = current?.imported?.takeIf { it.isKoreanTxt }
         val heading by produceState<String?>(null, koreanText, sourcePosition) {
             value = if (koreanText == null) null else withContext(Dispatchers.IO) {
@@ -172,11 +199,55 @@ internal fun HomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 10.dp else 20.dp),
         ) {
+            item {
+                val p = LocalYedu.current
+                val hour = remember { java.time.LocalTime.now().hour }
+                val greeting = when {
+                    hour < 5 -> "Late-night reading"
+                    hour < 12 -> "Good morning"
+                    hour < 18 -> "Good afternoon"
+                    else -> "Good evening"
+                }
+                val dateLabel = remember(todayDate) {
+                    todayDate.format(DateTimeFormatter.ofPattern("EEEE, d MMM"))
+                }
+                val bookCount = library.books.size
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            greeting,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.text,
+                        )
+                        Text(
+                            dateLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.muted,
+                        )
+                    }
+                    Text(
+                        text = if (bookCount == 1) "1 book in your Library ›" else "$bookCount books in your Library ›",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.accentText,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onLibrary)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
             if (current != null) {
                 item {
                     val lastReadLabel = places[current.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
                     val timeLeft = timeLeftFor(current)
                     val covPct = shelfSummaries[current.id]?.coveragePercent
+                    val styleInfo = bookStyleRatings[current.id]
+                    val diffBand = effectiveDifficultyBand(covPct, styleInfo?.styleOffset ?: 0.0, styleWeight)
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             ContinueCard(
@@ -185,6 +256,7 @@ internal fun HomeScreen(
                                 lastReadLabel = lastReadLabel,
                                 timeLeftLabel = timeLeft,
                                 coveragePercent = covPct,
+                                difficultyBand = diffBand,
                                 onContinue = { onContinue(current) },
                                 onOverview = { onBook(current) },
                                 onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
@@ -195,7 +267,15 @@ internal fun HomeScreen(
                                 onLastingTales = current.imported?.let { imp -> onOpenLastingTales?.let { fn -> { fn(imp) } } },
                                 modifier = Modifier.weight(1.35f).then(snow?.ridge(0) ?: Modifier),
                             )
-                            TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f).then(snow?.ridge(1) ?: Modifier))
+                            TodayCard(
+                                goal = readingGoal,
+                                stats = langTodayStats,
+                                trackerSettings = trackerSettings,
+                                language = activeHomeLang,
+                                onActivity = onActivity,
+                                onEditGoal = onEditGoal,
+                                modifier = Modifier.weight(1f).then(snow?.ridge(1) ?: Modifier),
+                            )
                         }
                     } else ContinueCard(
                         modifier = snow?.ridge(0) ?: Modifier,
@@ -204,6 +284,7 @@ internal fun HomeScreen(
                         lastReadLabel = lastReadLabel,
                         timeLeftLabel = timeLeft,
                         coveragePercent = covPct,
+                        difficultyBand = diffBand,
                         onContinue = { onContinue(current) },
                         onOverview = { onBook(current) },
                         onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
@@ -218,13 +299,36 @@ internal fun HomeScreen(
                 item {
                     YeduCard(modifier = snow?.ridge(0) ?: Modifier) {
                         SectionHeading("Start reading")
-                        Text("Add an EPUB or TXT to your library.", color = LocalYedu.current.muted)
-                        Button(onImport) { Text("Add a book") }
+                        Text(
+                            "Import EPUB or TXT books, connect your Anki vocabulary, or set your curriculum levels to see instant coverage.",
+                            color = LocalYedu.current.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(onImport) { Text("Add books") }
+                            if (onOpenAnki != null) {
+                                FilledTonalButton(onClick = onOpenAnki) { Text("Connect Anki") }
+                            }
+                            if (onOpenVocab != null) {
+                                OutlinedButton(onClick = onOpenVocab) { Text("Vocabulary levels") }
+                            }
+                        }
                     }
                 }
             }
             if (!wide || current == null) item {
-                TodayCard(readingGoal, todayStats, trackerSettings, onActivity, snow?.ridge(1) ?: Modifier)
+                TodayCard(
+                    goal = readingGoal,
+                    stats = langTodayStats,
+                    trackerSettings = trackerSettings,
+                    language = activeHomeLang,
+                    onActivity = onActivity,
+                    onEditGoal = onEditGoal,
+                    modifier = snow?.ridge(1) ?: Modifier,
+                )
             }
             // Up to 8 recently read books (excluding the Continue card's book), arranged in consistent rows.
             val recent = visibleBooks.filter { it.id != current?.id }.take(8)
@@ -246,7 +350,7 @@ internal fun HomeScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .combinedClickable(
-                                                onClick = { onBook(book) },
+                                                onClick = { onContinue(book) },
                                                 onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
                                             )
                                             .semantics(mergeDescendants = true) {
@@ -275,8 +379,10 @@ internal fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         val timeLeft = timeLeftFor(book)
+                                        val covPct = shelfSummaries[book.id]?.coveragePercent
                                         val sub = buildString {
                                             if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
+                                            if (covPct != null) append(" · ${covPct.roundToInt()}% known")
                                             if (timeLeft != null) append(" · $timeLeft")
                                             else if (ageLabel != null) append(" · $ageLabel")
                                         }
@@ -312,7 +418,7 @@ internal fun HomeScreen(
             val finishedCount = library.books.count { it.imported?.read == true }
             val effSecs = allTimeTotals.effectiveSeconds(trackerSettings.goalListening)
             val effChars = allTimeTotals.effectiveChars(trackerSettings.goalListening) + combinedTotals.values.sumOf { it.manualChars }
-            if (effSecs > 0 || effChars > 0 || finishedCount > 0) {
+            if (effSecs > 0 || effChars > 0 || finishedCount > 0 || knownWordCount > 0) {
                 item {
                     AllTimeCard(
                         modifier = snow?.ridge(3) ?: Modifier,
@@ -320,21 +426,23 @@ internal fun HomeScreen(
                         chars = effChars,
                         booksFinished = finishedCount,
                         readingDays = if (combinedTotals.isEmpty()) allTimeTotals.readingDays else combinedTotals.values.count { heatLevel(it, trackerSettings.goalListening) > 0 },
+                        knownWords = knownWordCount,
                         onActivity = onActivity,
                     )
                 }
             }
-            if (loadCombinedDailyTotals != null && (combinedTotals.isNotEmpty() || effSecs > 0)) {
+            if ((loadDailyTotalsForLang != null || loadCombinedDailyTotals != null) && (langHeatmapTotals.isNotEmpty() || combinedTotals.isNotEmpty() || effSecs > 0)) {
                 item {
                     HomeYearHeatmapCard(
                         modifier = snow?.ridge(2) ?: Modifier,
-                        days = yearDays,
+                        days = heatmapDays,
                         today = todayDate,
+                        languageLabel = activeHomeLang.label,
                         goal = readingGoal,
                         charGoal = trackerSettings.dailyGoalChars,
                         goalListening = trackerSettings.goalListening,
                         goalForDay = trackerSettings::goalForDay,
-                        totals = combinedTotals,
+                        totals = langHeatmapTotals,
                         onActivity = onActivity,
                     )
                 }
@@ -512,11 +620,106 @@ internal fun estimateBookTimeLeftLabel(totalChars: Int, progressPercent: Int, cp
     }
 }
 
+internal enum class BookDifficultyBand(val label: String) {
+    Easy("Easy"),
+    Moderate("Moderate"),
+    Challenging("Challenging"),
+    Hard("Hard"),
+    VeryHard("Very hard"),
+}
+
+internal fun effectiveDifficultyBand(
+    coveragePercent: Float?,
+    styleOffset: Double = 0.0,
+    styleWeight: Float = 1.0f,
+): BookDifficultyBand? {
+    val cov = coveragePercent ?: return null
+    val eff = (cov - styleOffset * styleWeight).coerceIn(0.0, 100.0)
+    return when {
+        eff >= 98.0 -> BookDifficultyBand.Easy
+        eff >= 95.0 -> BookDifficultyBand.Moderate
+        eff >= 90.0 -> BookDifficultyBand.Challenging
+        eff >= 80.0 -> BookDifficultyBand.Hard
+        else -> BookDifficultyBand.VeryHard
+    }
+}
+
+@Composable
+internal fun difficultyBandColor(band: BookDifficultyBand): Color {
+    val p = LocalYedu.current
+    return when (band) {
+        BookDifficultyBand.Easy -> p.green
+        BookDifficultyBand.Moderate -> p.tealText
+        BookDifficultyBand.Challenging -> p.accentText
+        BookDifficultyBand.Hard -> p.peach
+        BookDifficultyBand.VeryHard -> p.red
+    }
+}
+
+private val coverAuraColorCache = java.util.concurrent.ConcurrentHashMap<String, Color>()
+
+@Composable
+private fun rememberCoverAuraColor(coverFile: java.io.File?, fallback: Color): Color {
+    val path = coverFile?.path
+    val cached = remember(path) { path?.let { coverAuraColorCache[it] } }
+    val extracted by produceState(cached, path) {
+        if (path == null) {
+            value = null
+        } else if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
+                    val bmp = android.graphics.BitmapFactory.decodeFile(path, opts) ?: return@runCatching null
+                    try {
+                        var rSum = 0.0
+                        var gSum = 0.0
+                        var bSum = 0.0
+                        var wSum = 0.0
+                        val stepX = (bmp.width / 16).coerceAtLeast(1)
+                        val stepY = (bmp.height / 16).coerceAtLeast(1)
+                        var y = 0
+                        while (y < bmp.height) {
+                            var x = 0
+                            while (x < bmp.width) {
+                                val px = bmp.getPixel(x, y)
+                                val r = android.graphics.Color.red(px)
+                                val g = android.graphics.Color.green(px)
+                                val b = android.graphics.Color.blue(px)
+                                val maxC = maxOf(r, g, b)
+                                val minC = minOf(r, g, b)
+                                val sat = if (maxC == 0) 0.0 else (maxC - minC).toDouble() / maxC.toDouble()
+                                val w = 0.15 + sat * sat * 2.5
+                                rSum += r * w
+                                gSum += g * w
+                                bSum += b * w
+                                wSum += w
+                                x += stepX
+                            }
+                            y += stepY
+                        }
+                        if (wSum <= 0.0) null
+                        else Color(
+                            red = (rSum / wSum / 255.0).toFloat().coerceIn(0f, 1f),
+                            green = (gSum / wSum / 255.0).toFloat().coerceIn(0f, 1f),
+                            blue = (bSum / wSum / 255.0).toFloat().coerceIn(0f, 1f),
+                            alpha = 1f,
+                        ).also { coverAuraColorCache[path] = it }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+    return extracted ?: fallback
+}
+
 @Composable
 private fun HomeYearHeatmapCard(
     modifier: Modifier,
     days: List<LocalDate>,
     today: LocalDate,
+    languageLabel: String,
     goal: Int,
     charGoal: Int,
     goalListening: Boolean,
@@ -526,7 +729,7 @@ private fun HomeYearHeatmapCard(
 ) {
     val dateTitle = remember { DateTimeFormatter.ofPattern("d MMM") }
     YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
-        SectionHeading("${today.year} reading · All languages", "Activity ›", onActivity)
+        SectionHeading("Last 36 weeks · $languageLabel", "Activity ›", onActivity)
         ActivityYearHeatmap(
             days = days,
             today = today,
@@ -598,16 +801,20 @@ private fun AllTimeCard(
     chars: Int,
     booksFinished: Int,
     readingDays: Int,
+    knownWords: Int = 0,
     onActivity: () -> Unit,
 ) {
     val p = LocalYedu.current
     YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
         SectionHeading("All-time reading", "Stats ›", onActivity)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))
             Metric(formatCompactCount(chars.toLong()), "Characters", Modifier.weight(1f))
             Metric(formatCount(booksFinished), "Finished", Modifier.weight(1f), p.tealText)
             Metric(formatCount(readingDays), "Days", Modifier.weight(1f))
+            if (knownWords > 0) {
+                Metric(formatCompactCount(knownWords.toLong()), "Known words", Modifier.weight(1f), p.accentText)
+            }
         }
     }
 }
@@ -621,6 +828,7 @@ private fun ContinueCard(
     lastReadLabel: String? = null,
     timeLeftLabel: String? = null,
     coveragePercent: Float? = null,
+    difficultyBand: BookDifficultyBand? = null,
     onOverview: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)? = null,
     onHideRecent: (() -> Unit)? = null,
@@ -633,13 +841,14 @@ private fun ContinueCard(
     val surface = LocalYeduSurface.current
     var menuOpen by remember(book.id) { mutableStateOf(false) }
     val hasMenu = book.imported != null && (onOverview != null || onToggleRead != null || onHideRecent != null || onResetData != null || onDelete != null)
+    val auraBase = rememberCoverAuraColor(book.imported?.coverFile, p.accent)
     YeduCard(
         modifier = modifier,
-        auraColor = p.accent.copy(alpha = if (p.dark) 0.14f else 0.10f),
+        auraColor = auraBase.copy(alpha = if (p.dark) 0.16f else 0.11f),
         verticalSpacing = if (surface.eink) 10.dp else 14.dp,
     ) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-            Cover(book, Modifier.width(if (surface.eink) 78.dp else 88.dp).clickable(enabled = onOverview != null) { onOverview?.invoke() })
+            Cover(book, Modifier.width(if (surface.eink) 78.dp else 88.dp).clickable { onContinue() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -650,6 +859,9 @@ private fun ContinueCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (difficultyBand != null) {
+                        StatusBadge(difficultyBand.label, accent = difficultyBandColor(difficultyBand))
+                    }
                     if (coveragePercent != null) {
                         StatusBadge("${coveragePercent.roundToInt()}% known", accent = p.tealText)
                     }
@@ -751,7 +963,9 @@ private fun TodayCard(
     goal: Int,
     stats: TodayReadingSummary,
     trackerSettings: ReadingTrackerSettings,
+    language: BookLanguage = BookLanguage.Simplified,
     onActivity: () -> Unit,
+    onEditGoal: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
@@ -760,13 +974,18 @@ private fun TodayCard(
     val effChars = stats.effectiveChars(trackerSettings.goalListening)
     val timeGoal = trackerSettings.dailyGoalMinutes
     val charGoal = trackerSettings.dailyGoalChars
+    val unitPlural = when {
+        language == BookLanguage.Korean -> "syllables"
+        language.isLatin -> "words"
+        else -> "chars"
+    }
     val ringPrimary = when {
         effSecs in 1..59 -> "${effSecs}s"
         else -> "${effSecs / 60}m"
     }
     val ringSub = if (timeGoal > 0) "of ${timeGoal}m" else "today"
     val charsLabel = nf.format(effChars)
-    val charsSub = if (charGoal > 0) "of ${nf.format(charGoal)} chars" else "characters read"
+    val charsSub = if (charGoal > 0) "of ${nf.format(charGoal)} $unitPlural" else "$unitPlural read"
     val streakLabel = if (stats.streakDays == 1) "1-day streak" else "${stats.streakDays}-day streak"
     val streakFull = if (stats.longestStreakDays > stats.streakDays) "$streakLabel · best ${stats.longestStreakDays}" else streakLabel
     val progress = dailyGoalProgress(effSecs, effChars, timeGoal, charGoal)
@@ -788,9 +1007,28 @@ private fun TodayCard(
                 goalMet = (timeGoal > 0 || charGoal > 0) && progress >= 1f,
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("TODAY", style = kickerStyle(), color = p.muted, modifier = Modifier.weight(1f))
-                    Text("Activity ›", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "TODAY · ${language.label.uppercase()}",
+                        style = kickerStyle(),
+                        color = p.muted,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onEditGoal != null) {
+                        Text(
+                            "Edit goal…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.accentText,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onEditGoal)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    } else {
+                        Text("Activity ›", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                    }
                 }
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(charsLabel, style = MaterialTheme.typography.titleLarge.tabular(), color = p.text)
@@ -801,6 +1039,15 @@ private fun TodayCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+                if (stats.listenSecondsToday > 0) {
+                    Text(
+                        "${formatReadingDuration(stats.secondsToday)} read · ${formatReadingDuration(stats.listenSecondsToday)} listen",
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = p.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 StatusBadge(
@@ -861,6 +1108,14 @@ internal fun LibraryScreen(
     measuredCpmByLang: Map<String, Int?> = emptyMap(),
     readingPathContent: (@Composable () -> Unit)? = null,
     cataloguesContent: (@Composable () -> Unit)? = null,
+    bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
+    styleWeight: Float = 1.0f,
+    batchReanalysing: Boolean = false,
+    onReanalyzeBooks: ((List<ImportedBook>) -> Unit)? = null,
+    onReanalyzeAll: (() -> Unit)? = null,
+    onStopReanalysis: (() -> Unit)? = null,
+    onContinueBook: ((LibraryBook) -> Unit)? = null,
+    places: Map<String, ImportedPlace> = emptyMap(),
 ) {
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
@@ -868,6 +1123,8 @@ internal fun LibraryScreen(
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf(ShelfStatusFilter.All) }
     var coverageFilter by rememberSaveable { mutableStateOf(ShelfCoverageFilter.All) }
+    var difficultyFilter by rememberSaveable { mutableStateOf<BookDifficultyBand?>(null) }
+    var tableView by rememberSaveable { mutableStateOf(false) }
     var customSortColId by rememberSaveable { mutableStateOf<String?>(null) }
     var customFilterColId by rememberSaveable { mutableStateOf<String?>(null) }
     var customFilterValue by rememberSaveable { mutableStateOf("") }
@@ -877,10 +1134,12 @@ internal fun LibraryScreen(
     var selectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var confirmBulkReset by remember { mutableStateOf(false) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    var singleResetTarget by remember { mutableStateOf<ImportedBook?>(null) }
+    var singleDeleteTarget by remember { mutableStateOf<ImportedBook?>(null) }
     val selectedSet = remember(selectedIds) { selectedIds.toSet() }
     val importedById = remember(library.books) { library.books.mapNotNull { b -> b.imported?.let { b.id to it } }.toMap() }
     val hasImported = importedById.isNotEmpty()
-    val bulkCapable = hasImported && (onBulkMarkRead != null || onBulkResetStats != null || onBulkDelete != null)
+    val bulkCapable = hasImported && (onBulkMarkRead != null || onBulkResetStats != null || onBulkDelete != null || onReanalyzeBooks != null)
     val activeCustomSortCol = remember(customSortColId, customColumns.columns) {
         customColumns.columns.firstOrNull { it.id == customSortColId }
     }
@@ -890,6 +1149,7 @@ internal fun LibraryScreen(
     val activeFilterCount = (if (language != null) 1 else 0) +
         (if (statusFilter != ShelfStatusFilter.All) 1 else 0) +
         (if (coverageFilter != ShelfCoverageFilter.All) 1 else 0) +
+        (if (difficultyFilter != null) 1 else 0) +
         (if (activeCustomFilterCol != null && customFilterValue.isNotBlank()) 1 else 0)
 
     fun clearAllFilters() {
@@ -897,17 +1157,24 @@ internal fun LibraryScreen(
         language = null
         statusFilter = ShelfStatusFilter.All
         coverageFilter = ShelfCoverageFilter.All
+        difficultyFilter = null
         customFilterColId = null
         customFilterValue = ""
     }
 
-    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, series, summaries, bookSeconds, customColumns, activeCustomSortCol?.id, activeCustomFilterCol?.id, customFilterValue) {
+    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, difficultyFilter, series, summaries, bookSeconds, customColumns, activeCustomSortCol?.id, activeCustomFilterCol?.id, customFilterValue, bookStyleRatings, styleWeight, places, trackerSettings, measuredCpmByLang) {
         ShelfFilter(
             library.books, sort, sortAscending, query, language, statusFilter, coverageFilter,
             series, summaries, bookSeconds, customColumns,
             customSortColumnId = activeCustomSortCol?.id,
             customFilterColumnId = activeCustomFilterCol?.id,
             customFilterValue = customFilterValue,
+            difficultyFilter = difficultyFilter,
+            bookStyleRatings = bookStyleRatings,
+            styleWeight = styleWeight,
+            places = places,
+            trackerSettings = trackerSettings,
+            measuredCpmByLang = measuredCpmByLang,
         )
     }
     val initialMatch = remember(filter) {
@@ -944,7 +1211,8 @@ internal fun LibraryScreen(
     val libListState = rememberLazyListState()
     val libJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wideTableEligible = maxWidth >= 700.dp
         Column(Modifier.fillMaxSize()) {
             if (onSubTab != null && (readingPathContent != null || cataloguesContent != null)) {
                 Box(
@@ -1076,6 +1344,25 @@ internal fun LibraryScreen(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     ) { Text("Clear", color = p.accentText) }
                                 }
+                                if (wideTableEligible) {
+                                    TextButton(
+                                        onClick = { tableView = !tableView },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) { Text(if (tableView) "Cards" else "Table", color = p.accentText) }
+                                }
+                                if (hasImported && (onReanalyzeAll != null || onStopReanalysis != null)) {
+                                    if (batchReanalysing && onStopReanalysis != null) {
+                                        TextButton(
+                                            onClick = onStopReanalysis,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("Stop", color = p.red) }
+                                    } else if (onReanalyzeAll != null) {
+                                        TextButton(
+                                            onClick = onReanalyzeAll,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("Reanalyse all", color = p.accentText) }
+                                    }
+                                }
                                 if (bulkCapable) {
                                     TextButton(
                                         onClick = {
@@ -1128,6 +1415,16 @@ internal fun LibraryScreen(
                                                 },
                                             ) { Text("Unmark read") }
                                         }
+                                        onReanalyzeBooks?.let { fn ->
+                                            OutlinedButton(
+                                                enabled = selectedBooks.isNotEmpty() && !batchReanalysing,
+                                                onClick = {
+                                                    fn(selectedBooks)
+                                                    selecting = false
+                                                    selectedIds = emptyList()
+                                                },
+                                            ) { Text("Reanalyse (${selectedBooks.size})") }
+                                        }
                                         onBulkResetStats?.let {
                                             OutlinedButton(
                                                 enabled = selectedBooks.isNotEmpty(),
@@ -1178,7 +1475,94 @@ internal fun LibraryScreen(
                             )
                         }
                     }
-                    items(displayedBooks, key = { it.id }) { book ->
+                    if (wideTableEligible && tableView && displayedBooks.isNotEmpty()) {
+                        item(key = "lib-table-view") {
+                            val activeCols = remember(columns) {
+                                val list = ShelfColumn.entries.filter { it in columns && it != ShelfColumn.Title }
+                                if (list.isEmpty()) listOf(ShelfColumn.Language, ShelfColumn.Coverage, ShelfColumn.Difficulty, ShelfColumn.Progress) else list
+                            }
+                            val hScroll = rememberScrollState()
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(p.mantle)
+                                    .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                                    .horizontalScroll(hScroll),
+                            ) {
+                                Row(
+                                    Modifier.background(p.surface).padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Book", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(220.dp))
+                                    activeCols.forEach { col ->
+                                        Text(col.label, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    customColumns.columns.filter { it.showOnShelf }.forEach { cc ->
+                                        Text(cc.name, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                HorizontalDivider(color = p.border)
+                                displayedBooks.forEach { book ->
+                                    val summary = summaries[book.id]
+                                    val secs = bookSeconds[book.id] ?: 0
+                                    Row(
+                                        Modifier
+                                            .clickable { onBook(book) }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            book.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = p.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(220.dp),
+                                        )
+                                        activeCols.forEach { col ->
+                                            val cell = formatShelfColumnValue(
+                                                col = col,
+                                                book = book,
+                                                summary = summary,
+                                                secs = secs,
+                                                seriesLabel = series[book.id],
+                                                styleInfo = bookStyleRatings[book.id],
+                                                styleWeight = styleWeight,
+                                                place = places[book.id],
+                                                trackerSettings = trackerSettings,
+                                                measuredCpmByLang = measuredCpmByLang,
+                                            ) ?: "—"
+                                            Text(
+                                                cell,
+                                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                                color = p.text,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.width(110.dp),
+                                            )
+                                        }
+                                        customColumns.columns.filter { it.showOnShelf }.forEach { cc ->
+                                            val raw = customColumns.valueFor(book.id, cc.id)
+                                            val formatted = if (raw.isBlank()) "—" else cc.type.formatValue(raw)
+                                            Text(
+                                                formatted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = p.text,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.width(110.dp),
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+                    } else items(displayedBooks, key = { it.id }) { book ->
                         val shape = RoundedCornerShape(if (surface.eink) 8.dp else 14.dp)
                         val summary = summaries[book.id]
                         val secs = bookSeconds[book.id] ?: 0
@@ -1247,9 +1631,52 @@ internal fun LibraryScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (summary != null) {
-                                        DifficultyPill(summary.coveragePercent)
+                                        val sInfo = bookStyleRatings[book.id]
+                                        val band = effectiveDifficultyBand(summary.coveragePercent, sInfo?.styleOffset ?: 0.0, styleWeight)
+                                        if (band != null && sInfo != null) {
+                                            StatusBadge("${band.label} · ${summary.coveragePercent.roundToInt()}%", accent = difficultyBandColor(band))
+                                        } else {
+                                            DifficultyPill(summary.coveragePercent)
+                                        }
                                     } else if (imp == null) {
                                         StatusBadge("Sample", accent = p.muted)
+                                    }
+                                    if (!selecting && imp != null) {
+                                        var rowMenuOpen by remember(book.id) { mutableStateOf(false) }
+                                        Box {
+                                            GlyphButton(Glyph.More, "Book options") { rowMenuOpen = true }
+                                            DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
+                                                if (onContinueBook != null) {
+                                                    DropdownMenuItem(text = { Text("Read now") }, onClick = { rowMenuOpen = false; onContinueBook(book) })
+                                                }
+                                                DropdownMenuItem(text = { Text("Overview") }, onClick = { rowMenuOpen = false; onBook(book) })
+                                                onBulkMarkRead?.let { fn ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(if (imp.read) "Unmark read" else "Mark read") },
+                                                        onClick = { rowMenuOpen = false; fn(listOf(imp), !imp.read) },
+                                                    )
+                                                }
+                                                onReanalyzeBooks?.let { fn ->
+                                                    DropdownMenuItem(
+                                                        text = { Text("Reanalyse") },
+                                                        onClick = { rowMenuOpen = false; fn(listOf(imp)) },
+                                                    )
+                                                }
+                                                onBulkResetStats?.let {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Reset stats…") },
+                                                        onClick = { rowMenuOpen = false; singleResetTarget = imp },
+                                                    )
+                                                }
+                                                onBulkDelete?.let {
+                                                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                                                    DropdownMenuItem(
+                                                        text = { Text("Delete", color = p.red) },
+                                                        onClick = { rowMenuOpen = false; singleDeleteTarget = imp },
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 val subtitleParts = buildList {
@@ -1301,14 +1728,19 @@ internal fun LibraryScreen(
                                 }
                                 val extraDetails = buildList {
                                     columns.forEach { column ->
-                                        when (column) {
-                                            ShelfColumn.Format -> add(book.format)
-                                            ShelfColumn.Characters -> summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} chars") }
-                                            ShelfColumn.UniqueWords -> summary?.let { add("${formatCount(it.uniqueWords.toInt())} unique") }
-                                            ShelfColumn.UnknownWords -> summary?.let { add("${formatCount(it.unknownUniqueWords.toInt())} unknown") }
-                                            ShelfColumn.TimeRead -> if (secs > 0) add(formatReadingDuration(secs))
-                                            else -> Unit
-                                        }
+                                        if (column in setOf(ShelfColumn.Title, ShelfColumn.Language, ShelfColumn.Progress, ShelfColumn.Coverage, ShelfColumn.Series)) return@forEach
+                                        formatShelfColumnValue(
+                                            col = column,
+                                            book = book,
+                                            summary = summary,
+                                            secs = secs,
+                                            seriesLabel = series[book.id],
+                                            styleInfo = bookStyleRatings[book.id],
+                                            styleWeight = styleWeight,
+                                            place = places[book.id],
+                                            trackerSettings = trackerSettings,
+                                            measuredCpmByLang = measuredCpmByLang,
+                                        )?.let(::add)
                                     }
                                     addAll(customColumns.shelfLabelsFor(book.id))
                                 }.joinToString(" · ")
@@ -1381,6 +1813,24 @@ internal fun LibraryScreen(
                         label = { it.label },
                         onSelect = { statusFilter = it },
                     )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Difficulty (5-band)", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = difficultyFilter == null,
+                            onClick = { difficultyFilter = null },
+                            label = { Text("Any") },
+                        )
+                        BookDifficultyBand.entries.forEach { band ->
+                            FilterChip(
+                                selected = difficultyFilter == band,
+                                onClick = { difficultyFilter = band },
+                                label = { Text(band.label) },
+                            )
+                        }
+                    }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1604,6 +2054,89 @@ internal fun LibraryScreen(
             },
         )
     }
+    singleResetTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { singleResetTarget = null },
+            title = { Text("Reset reading data?") },
+            text = { Text("Clears saved reading position, time read, and characters read for “${target.title}”.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val b = target
+                    singleResetTarget = null
+                    onBulkResetStats?.invoke(listOf(b))
+                }) { Text("Reset", color = p.red) }
+            },
+            dismissButton = { TextButton(onClick = { singleResetTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    singleDeleteTarget?.let { target ->
+        AdaptiveDeleteBooksDialog(
+            titles = listOf(target.title),
+            syncActive = syncActive,
+            onDismiss = { singleDeleteTarget = null },
+            onConfirm = { deleteAllDevices ->
+                val b = target
+                singleDeleteTarget = null
+                onBulkDelete?.invoke(listOf(b), deleteAllDevices)
+            },
+        )
+    }
+}
+
+private fun formatShelfColumnValue(
+    col: ShelfColumn,
+    book: LibraryBook,
+    summary: ShelfBookSummary?,
+    secs: Int,
+    seriesLabel: String?,
+    styleInfo: BookStyleRatingInfo?,
+    styleWeight: Float,
+    place: ImportedPlace?,
+    trackerSettings: ReadingTrackerSettings,
+    measuredCpmByLang: Map<String, Int?>,
+): String? {
+    val imp = book.imported
+    val cpm = (trackerSettings.manualCpm(book.language).takeIf { it > 0 }
+        ?: measuredCpmByLang[book.language.dictCode]
+        ?: trackerSettings.fallbackSpeed(book.language)).coerceAtLeast(30)
+    return when (col) {
+        ShelfColumn.Title -> book.title
+        ShelfColumn.Language -> book.language.label
+        ShelfColumn.Format -> book.format
+        ShelfColumn.Series -> seriesLabel?.takeIf(String::isNotBlank)
+        ShelfColumn.ReadStatus -> if (imp?.read == true) "✓ Read" else "Unread"
+        ShelfColumn.Progress -> if (imp?.read == true) "100%" else "${book.progress}%"
+        ShelfColumn.Coverage -> summary?.let { "${it.coveragePercent.roundToInt()}% known" }
+        ShelfColumn.Difficulty -> effectiveDifficultyBand(summary?.coveragePercent, styleInfo?.styleOffset ?: 0.0, styleWeight)?.label
+        ShelfColumn.WritingStyle -> styleInfo?.let { "%.1f/9".format(it.score) }
+        ShelfColumn.Characters -> summary?.let { "${formatCompactCount(it.totalCharacters.toLong())} chars" }
+        ShelfColumn.Words -> summary?.let { "${formatCompactCount(it.totalWords.toLong())} words" }
+        ShelfColumn.UniqueWords -> summary?.let { "${formatCount(it.uniqueWords.toInt())} unique" }
+        ShelfColumn.UniqueChars -> summary?.let { "${formatCount(it.uniqueCharacters.toInt())} uniq chars" }
+        ShelfColumn.Words98 -> summary?.takeIf { it.wordsFor98 > 0u }?.let { "${formatCount(it.wordsFor98.toInt())} w@98%" }
+        ShelfColumn.KnownUnique -> summary?.takeIf { it.uniqueWords > 0u }?.let { "${(it.knownUniqueWords.toFloat() * 100f / it.uniqueWords.toFloat()).roundToInt()}% uniq" }
+        ShelfColumn.UnknownWords -> summary?.let { "${formatCount(it.unknownUniqueWords.toInt())} unknown" }
+        ShelfColumn.UnknownDensity -> summary?.takeIf { it.totalCharacters > 0u }?.let { "%.1f /1k".format(it.unknownUniqueWords.toDouble() * 1000.0 / it.totalCharacters.toDouble()) }
+        ShelfColumn.KnownChars -> summary?.takeIf { it.uniqueCharacters > 0u }?.let { "${formatCount(it.uniqueCharacters.toInt())} chars" }
+        ShelfColumn.EstTime -> summary?.takeIf { it.totalCharacters > 0u }?.let { estimateBookTimeLeftLabel(it.totalCharacters.toInt(), 0, cpm)?.removeSuffix(" left") }
+        ShelfColumn.TimeLeft -> if (imp?.read == true) null else summary?.let { estimateBookTimeLeftLabel(it.totalCharacters.toInt(), book.progress, cpm) }
+        ShelfColumn.TimeRead -> if (secs > 0) formatReadingDuration(secs) else null
+        ShelfColumn.CharsRead -> if (book.progress > 0 && summary != null) "${formatCompactCount((summary.totalCharacters.toLong() * book.progress) / 100L)} read" else null
+        ShelfColumn.TimeListened -> null
+        ShelfColumn.Speed -> if (secs >= 60 && summary != null && book.progress > 0) "${((summary.totalCharacters.toDouble() * book.progress / 100.0) / (secs / 60.0)).roundToInt()} cpm" else null
+        ShelfColumn.Sessions -> if (secs > 0) "1+" else null
+        ShelfColumn.DaysRead -> if (secs > 0) "1+" else null
+        ShelfColumn.FirstRead, ShelfColumn.LastRead -> place?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
+        ShelfColumn.Finished, ShelfColumn.DateRead -> if (imp?.read == true) "Read" else null
+        ShelfColumn.Analysed -> if (summary != null) "Analysed" else null
+        ShelfColumn.Segmenter -> when (book.language) {
+            BookLanguage.Korean -> "Kiwi"
+            BookLanguage.Japanese -> "Sudachi"
+            else -> if (book.language.isLatin) "Simple" else "LTP / Jieba"
+        }
+        ShelfColumn.Sections -> book.chapters.size.takeIf { it > 0 }?.let { "$it ch" }
+    }
 }
 
 private var lastShelfFilterMatch: Pair<ShelfFilter, List<LibraryBook>>? = null
@@ -1623,6 +2156,12 @@ internal data class ShelfFilter(
     val customSortColumnId: String? = null,
     val customFilterColumnId: String? = null,
     val customFilterValue: String = "",
+    val difficultyFilter: BookDifficultyBand? = null,
+    val bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
+    val styleWeight: Float = 1.0f,
+    val places: Map<String, ImportedPlace> = emptyMap(),
+    val trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
+    val measuredCpmByLang: Map<String, Int?> = emptyMap(),
 ) {
     fun apply(): List<LibraryBook> {
         val matchingIndices: Set<Int>? = if (query.isBlank()) {
@@ -1657,9 +2196,14 @@ internal data class ShelfFilter(
                 ShelfCoverageFilter.Mid -> cov != null && cov >= 90f
                 ShelfCoverageFilter.Low -> cov != null && cov < 90f
             }
+            val diffOk = difficultyFilter == null || effectiveDifficultyBand(
+                cov,
+                bookStyleRatings[book.id]?.styleOffset ?: 0.0,
+                styleWeight,
+            ) == difficultyFilter
             val filterCol = customFilterColumnId?.let { id -> customColumns.columns.firstOrNull { it.id == id } }
             val customOk = filterCol == null || customColumns.matchesTypedFilter(book.id, filterCol, customFilterValue)
-            langOk && queryOk && statusOk && covOk && customOk
+            langOk && queryOk && statusOk && covOk && diffOk && customOk
         }
         val sortCol = customSortColumnId?.let { id -> customColumns.columns.firstOrNull { it.id == id } }
         if (sortCol != null) {
@@ -1678,38 +2222,65 @@ internal data class ShelfFilter(
                 }
             }
         }
+        fun <T : Comparable<T>> sortByKey(selector: (LibraryBook) -> T): List<LibraryBook> =
+            if (sortAscending) filtered.sortedBy(selector) else filtered.sortedByDescending(selector)
         return when (sort) {
             ShelfSort.Recent -> if (sortAscending) filtered.reversed() else filtered
-            ShelfSort.Title -> if (sortAscending) {
-                filtered.sortedBy { it.title.lowercase() }
-            } else {
-                filtered.sortedByDescending { it.title.lowercase() }
+            ShelfSort.Title -> sortByKey { it.title.lowercase() }
+            ShelfSort.Language -> sortByKey { it.language.label }
+            ShelfSort.Coverage -> sortByKey { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
+            ShelfSort.Difficulty -> sortByKey {
+                val cov = summaries[it.id]?.coveragePercent?.toDouble() ?: it.coverageValue().toDouble()
+                val off = bookStyleRatings[it.id]?.styleOffset ?: 0.0
+                (cov - off * styleWeight)
             }
-            ShelfSort.Coverage -> if (sortAscending) {
-                filtered.sortedBy { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
-            } else {
-                filtered.sortedByDescending { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
+            ShelfSort.WritingStyle -> sortByKey { bookStyleRatings[it.id]?.score ?: -1.0 }
+            ShelfSort.Progress -> sortByKey { if (it.imported?.read == true) 100 else it.progress }
+            ShelfSort.Characters -> sortByKey { summaries[it.id]?.totalCharacters?.toLong() ?: -1L }
+            ShelfSort.Words -> sortByKey { summaries[it.id]?.totalWords?.toLong() ?: -1L }
+            ShelfSort.UniqueWords -> sortByKey { summaries[it.id]?.uniqueWords?.toLong() ?: -1L }
+            ShelfSort.UniqueChars -> sortByKey { summaries[it.id]?.uniqueCharacters?.toLong() ?: -1L }
+            ShelfSort.Words98 -> sortByKey { summaries[it.id]?.wordsFor98?.toLong() ?: -1L }
+            ShelfSort.KnownUnique -> sortByKey {
+                val s = summaries[it.id]
+                if (s != null && s.uniqueWords > 0u) s.knownUniqueWords.toFloat() / s.uniqueWords.toFloat() else -1f
             }
-            ShelfSort.Progress -> if (sortAscending) {
-                filtered.sortedBy { if (it.imported?.read == true) 100 else it.progress }
-            } else {
-                filtered.sortedByDescending { if (it.imported?.read == true) 100 else it.progress }
+            ShelfSort.UnknownWords -> sortByKey { summaries[it.id]?.unknownUniqueWords?.toLong() ?: -1L }
+            ShelfSort.UnknownDensity -> sortByKey {
+                val s = summaries[it.id]
+                if (s != null && s.totalCharacters > 0u) s.unknownUniqueWords.toDouble() * 1000.0 / s.totalCharacters.toDouble() else -1.0
             }
-            ShelfSort.Characters -> if (sortAscending) {
-                filtered.sortedBy { summaries[it.id]?.totalCharacters?.toLong() ?: Long.MAX_VALUE }
-            } else {
-                filtered.sortedByDescending { summaries[it.id]?.totalCharacters?.toLong() ?: -1L }
+            ShelfSort.KnownChars -> sortByKey { summaries[it.id]?.uniqueCharacters?.toLong() ?: -1L }
+            ShelfSort.EstTime -> sortByKey {
+                val s = summaries[it.id] ?: return@sortByKey -1.0
+                val cpm = (trackerSettings.manualCpm(it.language).takeIf { m -> m > 0 } ?: measuredCpmByLang[it.language.dictCode] ?: trackerSettings.fallbackSpeed(it.language)).coerceAtLeast(30)
+                s.totalCharacters.toDouble() / cpm.toDouble()
             }
-            ShelfSort.UnknownWords -> if (sortAscending) {
-                filtered.sortedBy { summaries[it.id]?.unknownUniqueWords?.toLong() ?: Long.MAX_VALUE }
-            } else {
-                filtered.sortedByDescending { summaries[it.id]?.unknownUniqueWords?.toLong() ?: -1L }
+            ShelfSort.TimeLeft -> sortByKey {
+                if (it.imported?.read == true) return@sortByKey 0.0
+                val s = summaries[it.id] ?: return@sortByKey -1.0
+                val cpm = (trackerSettings.manualCpm(it.language).takeIf { m -> m > 0 } ?: measuredCpmByLang[it.language.dictCode] ?: trackerSettings.fallbackSpeed(it.language)).coerceAtLeast(30)
+                s.totalCharacters.toDouble() * (100 - it.progress.coerceIn(0, 100)) / 100.0 / cpm.toDouble()
             }
-            ShelfSort.TimeRead -> if (sortAscending) {
-                filtered.sortedBy { bookSeconds[it.id] ?: 0 }
-            } else {
-                filtered.sortedByDescending { bookSeconds[it.id] ?: 0 }
+            ShelfSort.TimeRead -> sortByKey { bookSeconds[it.id] ?: 0 }
+            ShelfSort.CharsRead -> sortByKey {
+                val s = summaries[it.id]?.totalCharacters?.toLong() ?: 0L
+                (s * it.progress.coerceIn(0, 100)) / 100L
             }
+            ShelfSort.TimeListened -> sortByKey { 0 }
+            ShelfSort.Speed -> sortByKey {
+                val secs = bookSeconds[it.id] ?: 0
+                val s = summaries[it.id]?.totalCharacters?.toDouble() ?: 0.0
+                if (secs >= 60 && it.progress > 0) (s * it.progress / 100.0) / (secs / 60.0) else -1.0
+            }
+            ShelfSort.Sessions, ShelfSort.DaysRead -> sortByKey { bookSeconds[it.id] ?: 0 }
+            ShelfSort.FirstRead, ShelfSort.LastRead -> sortByKey { places[it.id]?.openedAt ?: 0L }
+            ShelfSort.Finished, ShelfSort.DateRead, ShelfSort.ReadStatus -> sortByKey { if (it.imported?.read == true) 1 else 0 }
+            ShelfSort.Analysed -> sortByKey { if (summaries[it.id] != null) 1 else 0 }
+            ShelfSort.Series -> sortByKey { series[it.id].orEmpty().lowercase() }
+            ShelfSort.Format -> sortByKey { it.format.lowercase() }
+            ShelfSort.Segmenter -> sortByKey { it.language.label }
+            ShelfSort.Sections -> sortByKey { it.chapters.size }
         }
     }
 }

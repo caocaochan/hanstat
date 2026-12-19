@@ -3254,6 +3254,150 @@ pub fn export_audiobook_mp3(
     )
 }
 
+// ---------------------------------------------------------------------------
+// Acoustic quiet-cut cue snapping & Shared Sleep Timer
+// ---------------------------------------------------------------------------
+
+/// Find the quietest sample index in `[approx - 50ms, approx]` so random-access
+/// jumps (e.g. DuChinese `.crd` cues) land in the pause just before a sentence's
+/// first syllable rather than cutting into the syllable itself.
+pub fn quiet_cut_before(pcm: &[f32], approx: usize, rate: u32) -> usize {
+    let hi = approx.min(pcm.len());
+    let lookback = ((rate as usize) * 50 / 1000).max(1);
+    let win = ((rate as usize) * 4 / 1000).max(16);
+    let lo = hi.saturating_sub(lookback);
+    if hi.saturating_sub(lo) <= win {
+        return hi;
+    }
+    let mut best_i = hi;
+    let mut best_e = f32::INFINITY;
+    let step = (win / 2).max(1);
+    let mut p = lo;
+    while p + win <= hi {
+        let e: f32 = pcm[p..p + win].iter().map(|s| s * s).sum();
+        // Prefer the latest quiet point (closest to speech onset) on near-ties.
+        if e <= best_e {
+            best_e = e;
+            best_i = p + win / 2;
+        }
+        p += step;
+    }
+    best_i.min(hi)
+}
+
+/// Convenience millisecond wrapper over [`quiet_cut_before`] for Media3 / cue snapping.
+pub fn quiet_cut_before_ms(pcm: &[f32], approx_ms: u64, rate: u32) -> u64 {
+    if rate == 0 || pcm.is_empty() {
+        return approx_ms;
+    }
+    let approx_sample = ((approx_ms as u128) * (rate as u128) / 1000) as usize;
+    let snapped = quiet_cut_before(pcm, approx_sample, rate);
+    ((snapped as u128) * 1000 / (rate as u128)) as u64
+}
+
+/// Duration (ms) of the gentle linear fade-out at sleep timer expiry.
+pub const SLEEP_TIMER_FADE_MS: u64 = 10_000;
+/// Standard sleep timer minute presets shared by Desktop and Android.
+pub const SLEEP_TIMER_PRESET_MINUTES: &[u32] = &[15, 30, 45, 60];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SleepTimerPreset {
+    #[default]
+    Off,
+    /// Countdown timer in minutes (`1..=180`).
+    Minutes(u32),
+    /// Pause automatically once the current chapter finishes.
+    EndOfChapter,
+}
+
+impl SleepTimerPreset {
+    pub fn clamped(self) -> Self {
+        match self {
+            Self::Off => Self::Off,
+            Self::Minutes(m) => Self::Minutes(m.clamp(1, 180)),
+            Self::EndOfChapter => Self::EndOfChapter,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Off => "Off".to_owned(),
+            Self::Minutes(m) => format!("{m} min"),
+            Self::EndOfChapter => "End of chapter".to_owned(),
+        }
+    }
+}
+
+/// Platform-independent runtime state of a Read Aloud sleep timer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SleepTimerState {
+    pub preset: SleepTimerPreset,
+    pub expires_at_ms: Option<u64>,
+}
+
+impl SleepTimerState {
+    pub fn arm(preset: SleepTimerPreset, now_ms: u64) -> Self {
+        let preset = preset.clamped();
+        let expires_at_ms = match preset {
+            SleepTimerPreset::Off | SleepTimerPreset::EndOfChapter => None,
+            SleepTimerPreset::Minutes(m) => Some(now_ms.saturating_add(u64::from(m) * 60_000)),
+        };
+        Self {
+            preset,
+            expires_at_ms,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.preset != SleepTimerPreset::Off
+    }
+
+    pub fn is_end_of_chapter(&self) -> bool {
+        self.preset == SleepTimerPreset::EndOfChapter
+    }
+
+    pub fn remaining_ms(&self, now_ms: u64) -> Option<u64> {
+        self.expires_at_ms.map(|exp| exp.saturating_sub(now_ms))
+    }
+
+    pub fn remaining_secs(&self, now_ms: u64) -> Option<u32> {
+        self.remaining_ms(now_ms).map(|ms| ms.div_ceil(1000) as u32)
+    }
+
+    pub fn is_expired(&self, now_ms: u64) -> bool {
+        self.expires_at_ms.is_some_and(|exp| now_ms >= exp)
+    }
+
+    /// Linear volume multiplier (`1.0` normally, ramping linearly to `0.0` over
+    /// the final [`SLEEP_TIMER_FADE_MS`] milliseconds before expiry).
+    pub fn fade_gain(&self, now_ms: u64) -> f32 {
+        let Some(rem) = self.remaining_ms(now_ms) else {
+            return 1.0;
+        };
+        if rem == 0 {
+            0.0
+        } else if rem < SLEEP_TIMER_FADE_MS {
+            (rem as f32 / SLEEP_TIMER_FADE_MS as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Compact countdown label for mini-bar & media notification badges.
+    pub fn badge_label(&self, now_ms: u64) -> Option<String> {
+        match self.preset {
+            SleepTimerPreset::Off => None,
+            SleepTimerPreset::EndOfChapter => Some("End of ch.".to_owned()),
+            SleepTimerPreset::Minutes(_) => {
+                let secs = self.remaining_secs(now_ms).unwrap_or(0);
+                let mins = secs / 60;
+                let rem = secs % 60;
+                Some(format!("{mins}:{rem:02}"))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3578,5 +3722,63 @@ mod tests {
         assert!(vtt_text.contains("Dr. Smith arrived early."));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quiet_cut_before_snaps_to_silent_pause_before_onset() {
+        let rate = 24_000u32;
+        // 100ms total: 0..60ms loud, 60..75ms silent gap, 75..100ms loud onset.
+        let n = (rate as usize) / 10;
+        let mut pcm = vec![0.4f32; n];
+        let gap_start = (rate as usize) * 60 / 1000;
+        let gap_end = (rate as usize) * 75 / 1000;
+        for s in &mut pcm[gap_start..gap_end] {
+            *s = 0.0;
+        }
+        let approx = (rate as usize) * 85 / 1000;
+        let cut = quiet_cut_before(&pcm, approx, rate);
+        assert!(
+            (gap_start..=gap_end).contains(&cut),
+            "expected cut inside [{gap_start}, {gap_end}], got {cut}"
+        );
+        let cut_ms = quiet_cut_before_ms(&pcm, 85, rate);
+        assert!((60..=75).contains(&cut_ms), "cut_ms={cut_ms}");
+    }
+
+    #[test]
+    fn sleep_timer_countdown_fade_and_end_of_chapter() {
+        let off = SleepTimerState::arm(SleepTimerPreset::Off, 1_000);
+        assert!(!off.is_active());
+        assert_eq!(off.fade_gain(1_000), 1.0);
+        assert_eq!(off.badge_label(1_000), None);
+
+        let eoc = SleepTimerState::arm(SleepTimerPreset::EndOfChapter, 1_000);
+        assert!(eoc.is_active());
+        assert!(eoc.is_end_of_chapter());
+        assert!(!eoc.is_expired(999_999));
+        assert_eq!(eoc.badge_label(1_000).as_deref(), Some("End of ch."));
+
+        // Clamping: 0 -> 1 min, 500 -> 180 min
+        assert_eq!(
+            SleepTimerPreset::Minutes(0).clamped(),
+            SleepTimerPreset::Minutes(1)
+        );
+        assert_eq!(
+            SleepTimerPreset::Minutes(500).clamped(),
+            SleepTimerPreset::Minutes(180)
+        );
+
+        let t = SleepTimerState::arm(SleepTimerPreset::Minutes(15), 10_000);
+        assert_eq!(t.remaining_secs(10_000), Some(900));
+        assert_eq!(t.badge_label(10_000).as_deref(), Some("15:00"));
+        assert!((t.fade_gain(10_000) - 1.0).abs() < 1e-6);
+
+        // 5 seconds left -> 0.5 gain
+        let exp = t.expires_at_ms.unwrap();
+        assert!((t.fade_gain(exp - 5_000) - 0.5).abs() < 1e-4);
+        assert_eq!(t.badge_label(exp - 5_000).as_deref(), Some("0:05"));
+        assert!(!t.is_expired(exp - 1));
+        assert!(t.is_expired(exp));
+        assert_eq!(t.fade_gain(exp), 0.0);
     }
 }

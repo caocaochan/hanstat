@@ -53,6 +53,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -225,6 +226,8 @@ internal fun SettingsDetail(
                     onSetAutoCheckUpdates = onSetDictAutoCheckUpdates,
                     onCheckUpdates = onCheckDictUpdates,
                     onApplyUpdate = onApplyDictUpdate,
+                    onUpdateAll = offlineLibrary::updateAllDictionaries,
+                    onImportCollection = { uri -> offlineLibrary.importDictionaryCollection(uri) },
                     activeLangCodes = activeLangCodes,
                 )
                 PopupDictionarySettingsSection(
@@ -600,25 +603,27 @@ private fun ReadingGoalAndSpeedSettings(
         settings.sessionSummaryPopup,
     ) { on -> onUpdate { it.copy(sessionSummaryPopup = on) } }
 
-    val idleOptions = listOf(1, 2, 3, 5, 10, 15)
-    AnalysisChoices(
-        "Pause after no input (minutes)",
-        idleOptions.map { "$it min" },
-        "${settings.idleMinutes} min",
-    ) { chosen ->
-        val mins = chosen.removeSuffix(" min").toIntOrNull() ?: 10
-        onUpdate { it.copy(idleMinutes = mins) }
+    var idleDraft by remember(settings.idleMinutes) { mutableFloatStateOf(settings.idleMinutes.coerceIn(1, 60).toFloat()) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Pause after no input", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text("${idleDraft.roundToInt()} min", color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
+    androidx.compose.material3.Slider(
+        state = rememberSyncedSliderState(idleDraft, 1f..60f),
+        onValueChange = { idleDraft = it.roundToInt().coerceIn(1, 60).toFloat() },
+        onValueChangeFinished = { onUpdate { it.copy(idleMinutes = idleDraft.roundToInt().coerceIn(1, 60)) } },
+    )
 
-    val dayStartOptions = listOf(0, 2, 3, 4, 5, 6)
-    AnalysisChoices(
-        "New reading day starts at",
-        dayStartOptions.map { "%02d:00".format(it) },
-        "%02d:00".format(settings.dayStartHour),
-    ) { chosen ->
-        val hr = chosen.substringBefore(':').toIntOrNull() ?: 4
-        onUpdate { it.copy(dayStartHour = hr) }
+    var dayStartDraft by remember(settings.dayStartHour) { mutableFloatStateOf(settings.dayStartHour.coerceIn(0, 23).toFloat()) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("New reading day starts at", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text("%02d:00".format(dayStartDraft.roundToInt()), color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
+    androidx.compose.material3.Slider(
+        state = rememberSyncedSliderState(dayStartDraft, 0f..23f, steps = 22),
+        onValueChange = { dayStartDraft = it.roundToInt().coerceIn(0, 23).toFloat() },
+        onValueChangeFinished = { onUpdate { it.copy(dayStartHour = dayStartDraft.roundToInt().coerceIn(0, 23)) } },
+    )
 
     SectionHeading("Data management")
     TextButton(onClick = { confirmReset = true }) {
@@ -792,6 +797,8 @@ private fun DictionarySettings(
     onSetAutoCheckUpdates: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onApplyUpdate: (InstalledDictionary, DictionaryUpdateInfo) -> Unit = { _, _ -> },
+    onUpdateAll: () -> Unit = {},
+    onImportCollection: (android.net.Uri) -> Unit = {},
     activeLangCodes: Set<String> = emptySet(),
 ) {
     val p = LocalYedu.current
@@ -1064,9 +1071,21 @@ private fun DictionarySettings(
             }
         }
     }
+    val collectionPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) onImportCollection(uri) }
+    val availUpdateCount = remember(dictionaries, dictUpdates) {
+        dictionaries.count { d -> dictUpdates[d.id]?.downloadUrl?.isNotBlank() == true }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onImport) {
             Text("Import Yomitan dictionary")
+        }
+        androidx.compose.material3.OutlinedButton(
+            enabled = installingDefaultDictId == null,
+            onClick = { collectionPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+        ) {
+            Text("Import collection (.json)")
         }
         if (dictionaries.isNotEmpty()) {
             androidx.compose.material3.OutlinedButton(
@@ -1074,6 +1093,14 @@ private fun DictionarySettings(
                 onClick = onCheckUpdates,
             ) {
                 Text(if (checkingDictUpdates) "Checking updates…" else "Check for updates")
+            }
+        }
+        if (availUpdateCount >= 2) {
+            Button(
+                enabled = !checkingDictUpdates && installingDefaultDictId == null,
+                onClick = onUpdateAll,
+            ) {
+                Text("Update all ($availUpdateCount)")
             }
         }
     }
@@ -1472,43 +1499,106 @@ private fun VoiceSettingsScreen(
         color = p.muted,
     )
 
-    SectionHeading("Playback")
+    var selectedLangSlot by rememberSaveable { mutableStateOf(BookLanguage.Simplified.name) }
+    val activeLang = remember(selectedLangSlot) {
+        BookLanguage.entries.firstOrNull { it.name == selectedLangSlot } ?: BookLanguage.Simplified
+    }
+    var previewBusy by remember { mutableStateOf(false) }
+    var previewStatus by remember { mutableStateOf<String?>(null) }
+    var previewPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+            previewPlayer = null
+        }
+    }
+    fun playVoicePreview(lang: BookLanguage) {
+        previewBusy = true
+        previewStatus = "Preparing ${lang.label} preview…"
+        scope.launch {
+            val fileRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val store = BookAudioStore(context)
+                    if (config.hasAzure) {
+                        store.prepareAzureVoicePreview(config, lang)
+                    } else {
+                        val synth = SystemTtsSynthesizer(context, config.systemTtsEngine, systemDefaultTtsPkg)
+                        try {
+                            synth.synthesizeToTempWav(
+                                voicePreviewSentenceFor(lang),
+                                lang,
+                                config.systemTtsLocaleEs,
+                            ) ?: throw java.io.IOException("Device TTS could not synthesize ${lang.label}.")
+                        } finally {
+                            synth.release()
+                        }
+                    }
+                }
+            }
+            previewBusy = false
+            fileRes.fold(
+                onSuccess = { file ->
+                    runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+                    val mp = android.media.MediaPlayer()
+                    runCatching {
+                        mp.setDataSource(file.absolutePath)
+                        mp.setOnCompletionListener {
+                            it.release()
+                            if (previewPlayer === it) previewPlayer = null
+                            previewStatus = null
+                        }
+                        mp.prepare()
+                        mp.start()
+                        previewPlayer = mp
+                        previewStatus = "Playing ${lang.label} preview…"
+                    }.onFailure { err ->
+                        runCatching { mp.release() }
+                        previewStatus = err.localizedMessage ?: "Could not play preview."
+                    }
+                },
+                onFailure = { err ->
+                    previewStatus = err.localizedMessage ?: "Preview failed."
+                },
+            )
+        }
+    }
+
+    SectionHeading("Playback (per language)")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        BookLanguage.entries.forEach { lang ->
+            FilterChip(
+                selected = activeLang == lang,
+                onClick = { selectedLangSlot = lang.name },
+                label = { Text(lang.label) },
+            )
+        }
+    }
+    val slotSpeed = config.speedFor(activeLang)
     NumericSliderHeader(
-        label = "Chinese playback speed",
-        displayValue = String.format(java.util.Locale.US, "%.2f×", config.playbackSpeed),
-        initialInput = String.format(java.util.Locale.US, "%.2f", config.playbackSpeed),
+        label = "${activeLang.label} playback speed",
+        displayValue = String.format(java.util.Locale.US, "%.2f×", slotSpeed),
+        initialInput = String.format(java.util.Locale.US, "%.2f", slotSpeed),
         rangeHint = "0.50–2.50×",
         min = 0.50f,
         max = 2.50f,
         step = 0.05f,
         allowDecimal = true,
-        onCommit = { v -> onUpdate { it.copy(playbackSpeed = v.coerceIn(0.50f, 2.50f)) } },
+        onCommit = { v -> onUpdate { it.withSpeedFor(activeLang, v.coerceIn(0.50f, 2.50f)) } },
     )
     androidx.compose.material3.Slider(
-        state = rememberSyncedSliderState(config.playbackSpeed.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
+        state = rememberSyncedSliderState(slotSpeed.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
         onValueChange = { v ->
             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
-            onUpdate { it.copy(playbackSpeed = snapped) }
+            onUpdate { it.withSpeedFor(activeLang, snapped) }
         },
     )
-    NumericSliderHeader(
-        label = "Korean playback speed",
-        displayValue = String.format(java.util.Locale.US, "%.2f×", config.playbackSpeedKo),
-        initialInput = String.format(java.util.Locale.US, "%.2f", config.playbackSpeedKo),
-        rangeHint = "0.50–2.50×",
-        min = 0.50f,
-        max = 2.50f,
-        step = 0.05f,
-        allowDecimal = true,
-        onCommit = { v -> onUpdate { it.copy(playbackSpeedKo = v.coerceIn(0.50f, 2.50f)) } },
-    )
-    androidx.compose.material3.Slider(
-        state = rememberSyncedSliderState(config.playbackSpeedKo.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
-        onValueChange = { v ->
-            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
-            onUpdate { it.copy(playbackSpeedKo = snapped) }
-        },
-    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.material3.OutlinedButton(
+            enabled = !previewBusy,
+            onClick = { playVoicePreview(activeLang) },
+        ) { Text(if (previewBusy) "Preparing…" else "Preview ${activeLang.label} voice") }
+        previewStatus?.let { Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall) }
+    }
     AnalysisCheckRow(
         "Prefer DuChinese / EPUB chapter audio",
         "Use native synced recordings (DuChinese, Slow Chinese, SMIL) before TTS",
@@ -1587,6 +1677,18 @@ private fun VoiceSettingsScreen(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
     )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        CURATED_AZURE_REGIONS.forEach { reg ->
+            FilterChip(
+                selected = regionDraft.trim().equals(reg, ignoreCase = true),
+                onClick = {
+                    regionDraft = reg
+                    onUpdate { it.copy(azureRegion = reg) }
+                },
+                label = { Text(reg) },
+            )
+        }
+    }
     OutlinedSecureTextField(
         state = keyState,
         label = { Text("Subscription key (encrypted with Android Keystore)") },
@@ -1748,40 +1850,23 @@ private fun VoiceSettingsScreen(
             },
         )
     }
+    val slotRate = config.rateFor(activeLang)
     NumericSliderHeader(
-        label = "Chinese Azure synthesis rate",
-        displayValue = if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",
-        initialInput = config.azureRate.toString(),
+        label = "${activeLang.label} Azure synthesis rate",
+        displayValue = if (slotRate > 0) "+${slotRate}%" else "${slotRate}%",
+        initialInput = slotRate.toString(),
         rangeHint = "-50% to +100%",
         min = -50f,
         max = 100f,
         step = 5f,
         allowDecimal = false,
-        onCommit = { v -> onUpdate { it.copy(azureRate = v.roundToInt().coerceIn(-50, 100)) } },
+        onCommit = { v -> onUpdate { it.withRateFor(activeLang, v.roundToInt().coerceIn(-50, 100)) } },
     )
     androidx.compose.material3.Slider(
-        state = rememberSyncedSliderState(config.azureRate.toFloat().coerceIn(-50f, 100f), -50f..100f),
+        state = rememberSyncedSliderState(slotRate.toFloat().coerceIn(-50f, 100f), -50f..100f),
         onValueChange = { v ->
             val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
-            onUpdate { it.copy(azureRate = snapped) }
-        },
-    )
-    NumericSliderHeader(
-        label = "Korean Azure synthesis rate",
-        displayValue = if (config.azureRateKo > 0) "+${config.azureRateKo}%" else "${config.azureRateKo}%",
-        initialInput = config.azureRateKo.toString(),
-        rangeHint = "-50% to +100%",
-        min = -50f,
-        max = 100f,
-        step = 5f,
-        allowDecimal = false,
-        onCommit = { v -> onUpdate { it.copy(azureRateKo = v.roundToInt().coerceIn(-50, 100)) } },
-    )
-    androidx.compose.material3.Slider(
-        state = rememberSyncedSliderState(config.azureRateKo.toFloat().coerceIn(-50f, 100f), -50f..100f),
-        onValueChange = { v ->
-            val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
-            onUpdate { it.copy(azureRateKo = snapped) }
+            onUpdate { it.withRateFor(activeLang, snapped) }
         },
     )
 }
@@ -2112,6 +2197,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             .putInt("mascot_night_end", next.nightEnd)
             .putInt("mascot_scale", next.scaleStep)
             .putBoolean("mascot_in_reader", next.inReader)
+            .putBoolean("mascot_goal_cheer", next.goalCheer)
             .putFloat("mascot_offset_x", next.offsetXDp)
             .putFloat("mascot_offset_y", next.offsetYDp)
             .apply()
@@ -2242,10 +2328,15 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         MinuteButton("to", m.nightEnd) { save(m.copy(nightEnd = it)) }
     }
     AnalysisCheckRow(
-        "Cheer in reader on daily goal",
-        "Slides in briefly to celebrate when you reach your daily reading goal",
+        "Show mascot in Reader",
+        "Keep the mascot visible in the reader corner while reading",
         m.inReader,
     ) { save(m.copy(inReader = it)) }
+    AnalysisCheckRow(
+        "Cheer on daily goal",
+        "Slide in briefly to celebrate when you reach your daily reading goal",
+        m.goalCheer,
+    ) { save(m.copy(goalCheer = it)) }
     Text(
         "Tip: drag the mascot on Home to move him to a custom corner.",
         color = p.muted,

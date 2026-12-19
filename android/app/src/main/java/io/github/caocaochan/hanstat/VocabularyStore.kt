@@ -469,6 +469,62 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    /**
+     * Re-applies `(percent, minCount)` across existing non-noWords read books (when [reselectWords]
+     * returns a new word list for a book) and recomputes across-books words for every language.
+     * Returns the updated [VocabularyState] if anything changed, or null when already up to date.
+     */
+    fun reapplyReadRule(
+        percent: Int,
+        minCount: Int,
+        reselectWords: ((ReadBookRecord) -> List<String>?)?,
+        across: (List<ReadBookRecord>, String, VocabularyState) -> List<String>,
+        markTimeFor: (ReadBookRecord, Long) -> Long = { rb, nowMs ->
+            maxOf(nowMs, ((rb.markedAt / 1000L) + 1L) * 1000L)
+        },
+    ): VocabularyState? = synchronized(lock) {
+        val cur = load()
+        val nowMs = System.currentTimeMillis()
+        var changed = false
+        val nextBooks = if (reselectWords != null) {
+            cur.readBooks.map { rb ->
+                if (rb.noWords) {
+                    rb
+                } else {
+                    val selected = reselectWords(rb)
+                    if (selected != null && (rb.percent != percent || rb.minCount != minCount || rb.words != selected)) {
+                        changed = true
+                        rb.copy(
+                            percent = percent,
+                            minCount = minCount,
+                            words = selected,
+                            markedAt = markTimeFor(rb, nowMs),
+                        )
+                    } else {
+                        rb
+                    }
+                }
+            }
+        } else {
+            cur.readBooks
+        }
+        var updated = cur.copy(readBooks = nextBooks)
+        val langs = (nextBooks.map { it.lang } + cur.acrossByLang.keys).distinct()
+        val nextAcross = cur.acrossByLang.toMutableMap()
+        for (code in langs) {
+            val fresh = across(nextBooks.filter { it.lang == code }, code, updated).distinct()
+            val prev = cur.across(code)
+            if (fresh != prev) {
+                changed = true
+                if (fresh.isEmpty()) nextAcross.remove(code) else nextAcross[code] = fresh
+            }
+        }
+        if (!changed) return null
+        updated = updated.copy(acrossByLang = nextAcross)
+        save(updated)
+        updated
+    }
+
     fun setTakenBack(word: String, lang: String, takenBack: Boolean): VocabularyState = synchronized(lock) {
         val clean = word.trim()
         if (clean.isEmpty()) return load()

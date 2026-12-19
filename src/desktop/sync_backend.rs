@@ -78,6 +78,7 @@ pub struct LanPollOutcome {
     pub need_bookmarks_reload: bool,
     pub need_saved_words_reload: bool,
     pub need_custom_themes_reload: bool,
+    pub need_tts_reload: bool,
     pub import_paths: Vec<PathBuf>,
     pub deleted_book_ids: Vec<String>,
     pub reset_book_ids: Vec<String>,
@@ -303,6 +304,7 @@ impl LanSyncServer {
             input.shelf,
             input.books_dir,
             input.audio_dir,
+            input.assets,
             hanstat::noop_repaint(),
         )?;
         self.pairing_uri = pairing.code.clone();
@@ -917,7 +919,12 @@ fn build_lan_snapshot(
         }
     }
     if prefs.reading_plan {
-        let rp = export_desktop_reading_plan();
+        let book_langs: BTreeMap<String, String> = store
+            .history
+            .all()
+            .map(|e| (e.id.clone(), e.stats.language.lang().tag().to_owned()))
+            .collect();
+        let rp = export_desktop_reading_plan(&book_langs);
         if rp.any() {
             offered_settings.reading_plan = Some(rp);
         }
@@ -976,6 +983,27 @@ fn build_lan_snapshot(
     if prefs.dict_bundles {
         offered_settings.dict_manifest = export_desktop_dict_manifest(ts.get("dict_manifest"));
     }
+    if prefs.tts_prefs {
+        offered_settings.tts_prefs = Some(export_desktop_tts_prefs(ts.get("tts_prefs")));
+    }
+    if prefs.book_style_ratings {
+        let ratings = export_desktop_book_style_ratings(&store.history);
+        if ratings.any() {
+            offered_settings.book_style_ratings = Some(ratings);
+        }
+    }
+    if prefs.user_dict_overrides {
+        let ud = export_desktop_user_dict_overrides();
+        if ud.any() {
+            offered_settings.user_dict_overrides = Some(ud);
+        }
+    }
+    if prefs.app_appearance {
+        offered_settings.app_appearance = Some(export_desktop_app_appearance(
+            &store.settings,
+            ts.get("app_appearance"),
+        ));
+    }
     offered_settings.updated_at = ts.0.updated_at;
     let offered_sessions = if prefs.sessions {
         reading_stats::export_sync_sessions()
@@ -1001,6 +1029,7 @@ fn build_lan_snapshot(
 fn collect_desktop_lan_assets(prefs: PeerSyncPrefs) -> Vec<LocalAssetOffer> {
     let mut out = Vec::new();
     let app_dir = hanstat::models::app_dir();
+    let tombstones = LocalSyncTombstones::load();
     let mut push_dir = |kind: &str, dir: PathBuf, exts: &[&str], max_bytes: u64| {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for ent in rd.flatten() {
@@ -1014,13 +1043,21 @@ fn collect_desktop_lan_assets(prefs: PeerSyncPrefs) -> Vec<LocalAssetOffer> {
                 let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                     continue;
                 };
+                let Ok(meta) = ent.metadata() else {
+                    continue;
+                };
+                let mtime_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis() as u64);
+                if tombstones.synced.is_asset_deleted(kind, name, mtime_ms) {
+                    continue;
+                }
                 let ext = name
                     .rsplit_once('.')
                     .map(|(_, e)| e.to_ascii_lowercase())
                     .unwrap_or_default();
-                let Ok(meta) = ent.metadata() else {
-                    continue;
-                };
                 if is_safe_asset_filename(name)
                     && exts.contains(&ext.as_str())
                     && meta.len() > 0
@@ -1054,6 +1091,15 @@ fn collect_desktop_lan_assets(prefs: PeerSyncPrefs) -> Vec<LocalAssetOffer> {
             dropbox::MAX_CLOUD_VN_BG_BYTES,
         );
     }
+    if prefs.audio {
+        push_dir(
+            "voice",
+            app_dir.join("voices"),
+            &["voice"],
+            dropbox::MAX_CLOUD_VOICE_BYTES,
+        );
+    }
+    drop(push_dir);
     if prefs.mascot_sound && out.len() < lan::MAX_LAN_ASSETS {
         let sound = app_dir.join("goal-sound.opus");
         if let Ok(meta) = sound.metadata()
@@ -1092,6 +1138,18 @@ fn collect_desktop_lan_assets(prefs: PeerSyncPrefs) -> Vec<LocalAssetOffer> {
                 continue;
             }
             let slug = hanstat::android_lan_core::transport::dict_bundle_slug(title);
+            let meta_mtime_ms = meta_path
+                .metadata()
+                .ok()
+                .and_then(|md| md.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            if tombstones
+                .synced
+                .is_asset_deleted("dict", &slug, meta_mtime_ms)
+            {
+                continue;
+            }
             if !seen_slugs.insert(slug.clone()) {
                 continue;
             }
@@ -1208,14 +1266,20 @@ fn build_transfer_plan(
                 let existing_audio = local
                     .map(|b| crate::tts_engine::collect_book_audio_files(&offer.id, &b.path))
                     .unwrap_or_default();
+                let offer_ts = offer
+                    .added_at
+                    .max(offer.place.as_ref().map_or(0, |p| p.updated_at));
                 offer
                     .audio_files
                     .iter()
                     .filter(|af| {
-                        existing_audio
-                            .get(&af.path)
-                            .and_then(|p| p.metadata().ok())
-                            .is_none_or(|m| m.len() != af.bytes)
+                        !tombstones
+                            .synced
+                            .is_audio_deleted(&offer.id, &af.path, offer_ts)
+                            && existing_audio
+                                .get(&af.path)
+                                .and_then(|p| p.metadata().ok())
+                                .is_none_or(|m| m.len() != af.bytes)
                     })
                     .map(|af| af.path.clone())
                     .collect()
@@ -1272,6 +1336,13 @@ fn build_transfer_plan(
         column_layout: proposal.download_settings.column_layout && allowed_settings.column_layout,
         shortcuts: proposal.download_settings.shortcuts && allowed_settings.shortcuts,
         dict_manifest: proposal.download_settings.dict_manifest && allowed_settings.dict_manifest,
+        tts_prefs: proposal.download_settings.tts_prefs && allowed_settings.tts_prefs,
+        book_style_ratings: proposal.download_settings.book_style_ratings
+            && allowed_settings.book_style_ratings,
+        user_dict_overrides: proposal.download_settings.user_dict_overrides
+            && allowed_settings.user_dict_overrides,
+        app_appearance: proposal.download_settings.app_appearance
+            && allowed_settings.app_appearance,
     };
     let take_scalar = |key: &str, allowed: bool, present: bool, downloaded: bool| -> bool {
         if !allowed || !present || downloaded {
@@ -1387,7 +1458,12 @@ fn build_transfer_plan(
         shortcuts: take_scalar(
             "shortcuts",
             allowed_settings.shortcuts,
-            proposal.upload_settings.shortcuts.is_some(),
+            proposal
+                .upload_settings
+                .shortcuts
+                .as_ref()
+                .and_then(lan::ShortcutsSync::effective_desktop)
+                .is_some(),
             download_settings.shortcuts,
         ),
         dict_manifest: take_scalar(
@@ -1395,6 +1471,22 @@ fn build_transfer_plan(
             allowed_settings.dict_manifest,
             proposal.upload_settings.dict_manifest.is_some(),
             download_settings.dict_manifest,
+        ),
+        tts_prefs: take_scalar(
+            "tts_prefs",
+            allowed_settings.tts_prefs,
+            proposal.upload_settings.tts_prefs.is_some(),
+            download_settings.tts_prefs,
+        ),
+        book_style_ratings: allowed_settings.book_style_ratings
+            && proposal.upload_settings.book_style_ratings.is_some(),
+        user_dict_overrides: allowed_settings.user_dict_overrides
+            && proposal.upload_settings.user_dict_overrides.is_some(),
+        app_appearance: take_scalar(
+            "app_appearance",
+            allowed_settings.app_appearance,
+            proposal.upload_settings.app_appearance.is_some(),
+            download_settings.app_appearance,
         ),
     };
     let asset_allowed = |kind: &str| match kind {
@@ -1528,6 +1620,25 @@ fn apply_lan_transfer(
             out.need_bookmarks_reload = true;
         }
     }
+    // Apply incoming single-session discard tombstones even if incoming sessions list is empty.
+    if !tombstones.synced.deleted_sessions.is_empty()
+        && reading_stats::prune_deleted_sessions(&tombstones.synced.deleted_sessions)
+    {
+        let _ = reading_stats::save();
+        out.need_recompute = true;
+    }
+    // Apply incoming rekeyed_books tombstones locally.
+    for (old_id, rk) in &tombstones.synced.rekeyed_books {
+        if store.history.find(old_id).is_some() && old_id != &rk.new_id {
+            out.rekeyed_books.push((old_id.clone(), rk.new_id.clone()));
+            out.need_recompute = true;
+        }
+    }
+    // Prune locally cached audio & synced assets superseded by incoming tombstones.
+    prune_local_audio_for_tombstones(&tombstones.synced);
+    if prune_local_assets_for_tombstones(&tombstones.synced) {
+        out.need_dict_reload = true;
+    }
 
     let offer_added_at: HashMap<&str, u64> = proposal_upload
         .iter()
@@ -1561,21 +1672,46 @@ fn apply_lan_transfer(
 
     let mut options_failed = BTreeSet::new();
     for (id, opts) in options {
+        let local_opts_ts = store
+            .settings
+            .book_inputs_updated
+            .get(&id)
+            .copied()
+            .unwrap_or(0);
+        if !lan::should_apply_scalar_setting(local_opts_ts, opts.updated_at) {
+            desktop.options.push(id);
+            continue;
+        }
         let before = store
             .settings
             .book_inputs
             .get(&id)
             .copied()
             .unwrap_or_default();
+        let before_ts = store.settings.book_inputs_updated.get(&id).copied();
         let input = hanstat::extract::InputOptions {
             encoding: opts.encoding,
             language: opts.language,
         };
         store.settings.set_inputs_for(&id, input);
+        if opts.updated_at > 0 {
+            store
+                .settings
+                .book_inputs_updated
+                .insert(id.clone(), opts.updated_at);
+        }
         match store.settings.save() {
             Ok(()) => desktop.options.push(id),
             Err(e) => {
                 store.settings.set_inputs_for(&id, before);
+                match before_ts {
+                    Some(t) => {
+                        store.settings.book_inputs_updated.insert(id.clone(), t);
+                    }
+                    None => {
+                        store.settings.book_inputs_updated.remove(&id);
+                    }
+                }
                 options_failed.insert(id);
                 desktop.errors.push(e);
             }
@@ -1583,10 +1719,39 @@ fn apply_lan_transfer(
     }
 
     let mut known_dirty = false;
+    let mut lan_settings_dirty = false;
     let now_secs = crate::store::now_unix();
     for (id, meta) in shelf {
         let mut applied_any = false;
         let mut failed = false;
+        if meta.series.is_some() || meta.series_cleared {
+            let local_ser_ts = store
+                .settings
+                .book_series
+                .get(&id)
+                .map_or(0, |s| s.updated_at);
+            if lan::should_apply_scalar_setting(local_ser_ts, meta.series_at) {
+                store.settings.book_series.insert(
+                    id.clone(),
+                    hanstat::settings::BookSeriesOverride {
+                        series: if meta.series_cleared {
+                            None
+                        } else {
+                            meta.series.clone()
+                        },
+                        series_index_tenths: if meta.series_cleared {
+                            None
+                        } else {
+                            meta.series_index_tenths
+                        },
+                        updated_at: meta.series_at,
+                    },
+                );
+                lan_settings_dirty = true;
+                applied_any = true;
+                out.need_recompute = true;
+            }
+        }
         if let Some(mut entry) = store.history.find(&id).cloned() {
             if let Some(title) = meta
                 .title
@@ -1595,15 +1760,30 @@ fn apply_lan_transfer(
                 .filter(|t| !t.is_empty())
                 && entry.title != title
             {
-                entry.title = title.to_owned();
-                match store.history.record(entry.clone(), false) {
-                    Ok(_) => {
-                        applied_any = true;
-                        out.need_recompute = true;
-                    }
-                    Err(e) => {
-                        desktop.errors.push(e);
-                        failed = true;
+                let local_title_ts = store
+                    .settings
+                    .book_titles_updated
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(0);
+                if lan::should_apply_scalar_setting(local_title_ts, meta.title_at) {
+                    entry.title = title.to_owned();
+                    match store.history.record(entry.clone(), false) {
+                        Ok(_) => {
+                            if meta.title_at > 0 {
+                                store
+                                    .settings
+                                    .book_titles_updated
+                                    .insert(id.clone(), meta.title_at);
+                                lan_settings_dirty = true;
+                            }
+                            applied_any = true;
+                            out.need_recompute = true;
+                        }
+                        Err(e) => {
+                            desktop.errors.push(e);
+                            failed = true;
+                        }
                     }
                 }
             }
@@ -1648,9 +1828,18 @@ fn apply_lan_transfer(
             known_dirty = true;
             applied_any = true;
         }
-        if !failed && (applied_any || meta.read.is_some() || meta.title.is_some()) {
+        if !failed
+            && (applied_any
+                || meta.read.is_some()
+                || meta.title.is_some()
+                || meta.series.is_some()
+                || meta.series_cleared)
+        {
             desktop.shelf.push(id);
         }
+    }
+    if lan_settings_dirty && let Err(e) = store.settings.save() {
+        desktop.errors.push(e);
     }
 
     for (id, items) in saved_items {
@@ -1860,7 +2049,12 @@ fn apply_lan_transfer(
     if plan.upload_settings.reading_plan
         && let Some(ref rp) = settings.reading_plan
     {
-        match merge_desktop_reading_plan(rp) {
+        let book_langs: BTreeMap<String, String> = store
+            .history
+            .all()
+            .map(|e| (e.id.clone(), e.stats.language.lang().tag().to_owned()))
+            .collect();
+        match merge_desktop_reading_plan(rp, &book_langs) {
             Ok(changed) => {
                 if changed {
                     out.need_recompute = true;
@@ -1891,7 +2085,10 @@ fn apply_lan_transfer(
             .map(|b| (b.id, (b.title, b.path)))
             .collect();
         let mut merged_cats = load_desktop_catalogue_registry(&local_books_map);
-        let (_, rekeys) = merged_cats.merge_with_rekeys(cats);
+        let (cats_changed, rekeys) = merged_cats.merge_with_rekeys(cats);
+        if cats_changed {
+            let _ = save_desktop_catalogue_registry(&merged_cats);
+        }
         let now_ms = now_unix_ms();
         for (loser, winner) in rekeys {
             tombstones.record_book_rekeyed(&loser, &winner, now_ms);
@@ -1961,6 +2158,40 @@ fn apply_lan_transfer(
         }
         desktop.settings.column_layout = true;
     }
+    if plan.upload_settings.tts_prefs
+        && let Some(ref tp) = settings.tts_prefs
+    {
+        if apply_desktop_tts_prefs(tp) {
+            out.need_tts_reload = true;
+        }
+        desktop.settings.tts_prefs = true;
+    }
+    if plan.upload_settings.book_style_ratings
+        && let Some(ref ratings) = settings.book_style_ratings
+    {
+        if merge_desktop_book_style_ratings(ratings) {
+            out.need_recompute = true;
+        }
+        desktop.settings.book_style_ratings = true;
+    }
+    if plan.upload_settings.user_dict_overrides
+        && let Some(ref ud) = settings.user_dict_overrides
+    {
+        if merge_desktop_user_dict_overrides(ud) {
+            out.need_recompute = true;
+        }
+        desktop.settings.user_dict_overrides = true;
+    }
+    if plan.upload_settings.app_appearance
+        && let Some(ref app_app) = settings.app_appearance
+    {
+        if apply_desktop_app_appearance(&mut store.settings, app_app)
+            && let Err(e) = store.settings.save()
+        {
+            desktop.errors.push(e);
+        }
+        desktop.settings.app_appearance = true;
+    }
 
     // Persist incoming scalar setting timestamps so subsequent syncs know what won.
     if !settings.updated_at.is_empty() {
@@ -1968,6 +2199,10 @@ fn apply_lan_transfer(
         for (choice_on, key) in [
             (desktop.settings.direction, "direction"),
             (desktop.settings.typography, "typography"),
+            (
+                desktop.settings.direction || desktop.settings.typography,
+                "layout:desktop",
+            ),
             (desktop.settings.theme, "theme"),
             (desktop.settings.dict_order, "dict_order"),
             (desktop.settings.dict_enabled, "dict_enabled"),
@@ -1981,6 +2216,9 @@ fn apply_lan_transfer(
             (desktop.settings.mascot_sound, "mascot_sound"),
             (desktop.settings.column_layout, "column_layout"),
             (desktop.settings.shortcuts, "shortcuts"),
+            (desktop.settings.dict_manifest, "dict_manifest"),
+            (desktop.settings.tts_prefs, "tts_prefs"),
+            (desktop.settings.app_appearance, "app_appearance"),
         ] {
             if choice_on && let Some(&rts) = settings.updated_at.get(key) {
                 ts.adopt(key, rts);
@@ -2682,6 +2920,7 @@ fn merge_vocabulary_config_with(
                 name: list.name,
                 path: PathBuf::new(),
                 words: list.words,
+                enabled: true,
                 id: list.id,
                 updated_at: list.updated_at,
                 word_added: list.word_added,
@@ -2773,6 +3012,7 @@ fn default_true_bool() -> bool {
 
 fn export_desktop_custom_themes() -> lan::CustomThemesSync {
     let themes = crate::theme::load_custom_themes();
+    let meta = crate::theme::load_custom_themes_meta();
     let items = themes
         .into_iter()
         .map(|t| {
@@ -2781,6 +3021,7 @@ fn export_desktop_custom_themes() -> lan::CustomThemesSync {
             let g = ((page_u32 >> 8) & 0xff) as f32;
             let b = (page_u32 & 0xff) as f32;
             let dark = (0.299 * r + 0.587 * g + 0.114 * b) < 128.0;
+            let updated_at = meta.updated_at.get(&t.id).copied().unwrap_or(1).max(1);
             lan::CustomThemeSync {
                 id: t.id,
                 name: t.name,
@@ -2798,13 +3039,13 @@ fn export_desktop_custom_themes() -> lan::CustomThemesSync {
                 red: t.red,
                 orange: t.orange,
                 words: t.words.to_vec(),
-                updated_at: 1,
+                updated_at,
             }
         })
         .collect();
     lan::CustomThemesSync {
         themes: items,
-        deleted: BTreeMap::new(),
+        deleted: meta.deleted,
     }
 }
 
@@ -2816,10 +3057,17 @@ fn merge_desktop_custom_themes(incoming: &lan::CustomThemesSync) -> Result<bool,
     if !local.merge(incoming) {
         return Ok(false);
     }
+    let mut next_meta = crate::theme::CustomThemesSyncMeta {
+        updated_at: BTreeMap::new(),
+        deleted: local.deleted.clone(),
+    };
     let specs: Vec<crate::theme::CustomThemeSpec> = local
         .themes
         .into_iter()
         .map(|t| {
+            next_meta
+                .updated_at
+                .insert(t.id.clone(), t.updated_at.max(1));
             let mut words = crate::theme::CustomThemeSpec::default().words;
             for (i, w) in t.words.into_iter().take(5).enumerate() {
                 words[i] = w;
@@ -2843,12 +3091,42 @@ fn merge_desktop_custom_themes(incoming: &lan::CustomThemesSync) -> Result<bool,
             }
         })
         .collect();
-    crate::theme::save_custom_themes(&specs)?;
+    crate::theme::save_custom_themes_raw(&specs)?;
+    let _ = crate::theme::save_custom_themes_meta(&next_meta);
     Ok(true)
 }
 
-fn export_desktop_reading_plan() -> lan::ReadingPlanSync {
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct ReadingPlanMarksFile {
+    excluded_by_lang: BTreeMap<String, BTreeMap<String, lan::BookBoolMark>>,
+    manual_order: BTreeMap<String, lan::ManualOrderMark>,
+}
+
+fn reading_plan_marks_path() -> PathBuf {
+    hanstat::models::app_dir().join("reading-plan-marks.json")
+}
+
+fn load_reading_plan_marks() -> ReadingPlanMarksFile {
+    std::fs::read_to_string(reading_plan_marks_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_reading_plan_marks(m: &ReadingPlanMarksFile) {
+    let p = reading_plan_marks_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(m) {
+        let _ = std::fs::write(&p, json);
+    }
+}
+
+fn export_desktop_reading_plan(book_langs: &BTreeMap<String, String>) -> lan::ReadingPlanSync {
     let (p, _) = hanstat::plan::Settings::load();
+    let mut marks = load_reading_plan_marks();
     let mode = match p.mode {
         hanstat::plan::Mode::Read => "read",
         hanstat::plan::Mode::Study => "study",
@@ -2857,11 +3135,58 @@ fn export_desktop_reading_plan() -> lan::ReadingPlanSync {
         hanstat::plan::Objective::Peak => "peak",
         hanstat::plan::Objective::Total => "total",
     };
+    let now_ms = now_unix_ms().max(1);
+    let left_out_set: HashSet<&str> = p.left_out.iter().map(String::as_str).collect();
+    let mut marks_dirty = false;
+    // Detect books newly un-excluded locally and record `value: false` tombstones.
+    for lang_map in marks.excluded_by_lang.values_mut() {
+        for (bid, mark) in lang_map.iter_mut() {
+            if mark.value && !left_out_set.contains(bid.as_str()) {
+                mark.value = false;
+                mark.at = now_ms;
+                marks_dirty = true;
+            }
+        }
+    }
     let mut excluded = BTreeMap::new();
     for bid in &p.left_out {
-        if lan::is_book_id(bid) {
-            excluded.insert(bid.clone(), lan::BookBoolMark { value: true, at: 1 });
+        if !lan::is_book_id(bid) {
+            continue;
         }
+        let lang_tag = book_langs
+            .get(bid)
+            .cloned()
+            .unwrap_or_else(|| "zh".to_owned());
+        let lang_map = marks.excluded_by_lang.entry(lang_tag).or_default();
+        let entry = lang_map.entry(bid.clone()).or_insert_with(|| {
+            marks_dirty = true;
+            lan::BookBoolMark {
+                value: true,
+                at: now_ms,
+            }
+        });
+        if !entry.value {
+            entry.value = true;
+            entry.at = now_ms;
+            marks_dirty = true;
+        }
+        excluded.insert(bid.clone(), *entry);
+    }
+    // Also mirror un-exclusion tombstones into flat `excluded` for older peers.
+    for lang_map in marks.excluded_by_lang.values() {
+        for (bid, &mark) in lang_map {
+            excluded
+                .entry(bid.clone())
+                .and_modify(|cur| {
+                    if mark.at > cur.at {
+                        *cur = mark;
+                    }
+                })
+                .or_insert(mark);
+        }
+    }
+    if marks_dirty {
+        save_reading_plan_marks(&marks);
     }
     lan::ReadingPlanSync {
         mode: mode.to_owned(),
@@ -2870,22 +3195,26 @@ fn export_desktop_reading_plan() -> lan::ReadingPlanSync {
         target_pct_tenths: (p.target * 10.0).round().clamp(0.0, 1000.0) as u16,
         learn_words: p.learn as u32,
         incidental: p.incidental_on,
-        lookahead: p.lookahead.round().clamp(0.0, 100.0) as u32,
+        lookahead: (p.lookahead * 10.0).round().clamp(0.0, 500.0) as u32,
         read_percent: p.read_percent,
         read_min_count: p.read_min_count,
         keep_series: p.keep_series,
         duchinese_out: p.duchinese_out != hanstat::plan::DuChineseOut::Nothing,
         settings_updated_at: SettingsSyncTimestamps::load().get("reading_plan"),
         excluded,
-        manual_order: BTreeMap::new(),
+        excluded_by_lang: marks.excluded_by_lang,
+        manual_order: marks.manual_order,
     }
 }
 
-fn merge_desktop_reading_plan(incoming: &lan::ReadingPlanSync) -> Result<bool, String> {
+fn merge_desktop_reading_plan(
+    incoming: &lan::ReadingPlanSync,
+    book_langs: &BTreeMap<String, String>,
+) -> Result<bool, String> {
     if !incoming.any() {
         return Ok(false);
     }
-    let mut local = export_desktop_reading_plan();
+    let mut local = export_desktop_reading_plan(book_langs);
     if !local.merge(incoming) {
         return Ok(false);
     }
@@ -2912,10 +3241,36 @@ fn merge_desktop_reading_plan(incoming: &lan::ReadingPlanSync) -> Result<bool, S
         p.learn = local.learn_words as usize;
     }
     p.incidental_on = local.incidental;
+    // `lookahead` is encoded in tenths (0..=50 -> 0.0..=5.0x) on v4, or legacy 0..=5 integers.
+    if local.lookahead > 0 {
+        p.lookahead = if local.lookahead <= 5 {
+            local.lookahead as f32
+        } else {
+            (local.lookahead as f32 / 10.0).clamp(0.0, 5.0)
+        };
+    }
     p.read_percent = local.read_percent.clamp(1, 100);
     p.read_min_count = local.read_min_count.max(1);
     p.keep_series = local.keep_series;
-    for (bid, mark) in &local.excluded {
+    p.duchinese_out = if local.duchinese_out {
+        hanstat::plan::DuChineseOut::Articles
+    } else {
+        hanstat::plan::DuChineseOut::Nothing
+    };
+    let mut merged_marks: BTreeMap<String, lan::BookBoolMark> = local.excluded.clone();
+    for lang_map in local.excluded_by_lang.values() {
+        for (bid, &mark) in lang_map {
+            merged_marks
+                .entry(bid.clone())
+                .and_modify(|cur| {
+                    if mark.at > cur.at {
+                        *cur = mark;
+                    }
+                })
+                .or_insert(mark);
+        }
+    }
+    for (bid, mark) in &merged_marks {
         if mark.value {
             if !p.left_out.contains(bid) {
                 p.left_out.push(bid.clone());
@@ -2924,14 +3279,39 @@ fn merge_desktop_reading_plan(incoming: &lan::ReadingPlanSync) -> Result<bool, S
             p.left_out.retain(|x| x != bid);
         }
     }
+    save_reading_plan_marks(&ReadingPlanMarksFile {
+        excluded_by_lang: local.excluded_by_lang.clone(),
+        manual_order: local.manual_order.clone(),
+    });
+    if local.settings_updated_at > 0 {
+        let mut ts = SettingsSyncTimestamps::load();
+        ts.adopt("reading_plan", local.settings_updated_at);
+        ts.merge_and_save();
+    }
     p.save()?;
     Ok(true)
+}
+
+fn catalogue_sync_cache_path() -> PathBuf {
+    hanstat::models::app_dir().join("catalogue-sync.json")
+}
+
+fn save_desktop_catalogue_registry(reg: &lan::CatalogueRegistrySync) -> Result<(), String> {
+    let p = catalogue_sync_cache_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let json = serde_json::to_string_pretty(reg).map_err(|e| e.to_string())?;
+    std::fs::write(&p, json).map_err(|e| e.to_string())
 }
 
 fn load_desktop_catalogue_registry(
     local_books: &BTreeMap<String, (String, PathBuf)>,
 ) -> lan::CatalogueRegistrySync {
-    let mut reg = lan::CatalogueRegistrySync::default();
+    let mut reg: lan::CatalogueRegistrySync = std::fs::read_to_string(catalogue_sync_cache_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
     let dc = hanstat::duchinese_core::store::Records::load();
     for rec in &dc.books {
         let Some((book_id, _)) = local_books.iter().find(|(_, (_, p))| {
@@ -2951,7 +3331,7 @@ fn load_desktop_catalogue_registry(
                 book_id: book_id.clone(),
                 chapter_count: rec.chapters.len() as u32,
                 has_audio: rec.audio,
-                updated_at: rec.added_at.max(rec.checked).saturating_mul(1000),
+                updated_at: rec.added_at.max(rec.checked).saturating_mul(1000).max(1),
                 options_json: String::new(),
             },
         );
@@ -2983,40 +3363,57 @@ fn export_desktop_reading_speeds(
     updated_at: u64,
 ) -> lan::ReadingSpeedsSync {
     let mut speeds = BTreeMap::new();
+    let mut cleared_speeds = Vec::new();
     if settings.cpm_by_hand {
         speeds.insert(
             "zh".to_owned(),
             settings.cpm.round().clamp(10.0, 5000.0) as u32,
         );
+    } else {
+        cleared_speeds.push("zh".to_owned());
     }
     if settings.ko_cpm_by_hand {
         speeds.insert(
             "ko".to_owned(),
             settings.ko_cpm.round().clamp(10.0, 5000.0) as u32,
         );
+    } else {
+        cleared_speeds.push("ko".to_owned());
     }
-    for (tag, ls) in &settings.speeds {
-        if ls.by_hand {
-            speeds.insert(tag.clone(), ls.cpm.round().clamp(10.0, 5000.0) as u32);
+    for lang in hanstat_reading_core::lang::Lang::ALL {
+        let tag = lang.tag();
+        if tag == "zh" || tag == "ko" {
+            continue;
+        }
+        if let Some(ls) = settings.speeds.get(tag)
+            && ls.by_hand
+        {
+            speeds.insert(tag.to_owned(), ls.cpm.round().clamp(10.0, 5000.0) as u32);
+        } else {
+            cleared_speeds.push(tag.to_owned());
         }
     }
+    let (plan_s, _) = hanstat::plan::Settings::load();
+    let (anki_s, _) = hanstat::anki::Settings::load();
     lan::ReadingSpeedsSync {
         speeds,
+        cleared_speeds,
         writing_style: if settings.writing_style {
             "on".to_owned()
         } else {
             "off".to_owned()
         },
         style_weight_hundredths: (settings.style_weight * 100.0).round().clamp(0.0, 1000.0) as u16,
-        match_script_variants: true,
-        read_mark_percent: 0,
-        read_mark_min_count: 0,
+        match_script_variants: anki_s.match_across_scripts,
+        read_mark_percent: plan_s.read_percent.clamp(1, 100),
+        read_mark_min_count: plan_s.read_min_count.clamp(1, 999),
         updated_at,
     }
 }
 
 fn export_desktop_anki_config(updated_at: u64) -> Option<lan::AnkiSyncConfig> {
     let popup = crate::dict_popup::PopupConfig::load();
+    let (anki_s, _) = hanstat::anki::Settings::load();
     let cards = &popup.anki;
     let mut profiles = BTreeMap::new();
     for lang in hanstat_reading_core::lang::Lang::ALL {
@@ -3031,6 +3428,10 @@ fn export_desktop_anki_config(updated_at: u64) -> Option<lan::AnkiSyncConfig> {
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
             .collect();
+        let scope_key = match p.duplicate_scope {
+            hanstat::anki_connect::DuplicateScope::Deck => "deck",
+            hanstat::anki_connect::DuplicateScope::Collection => "collection",
+        };
         profiles.insert(
             lang.tag().to_owned(),
             lan::AnkiCardProfileSync {
@@ -3038,27 +3439,40 @@ fn export_desktop_anki_config(updated_at: u64) -> Option<lan::AnkiSyncConfig> {
                 model_name: p.model.clone(),
                 fields,
                 tags,
-                duplicate_scope: format!("{:?}", p.duplicate_scope),
+                duplicate_scope: scope_key.to_owned(),
             },
         );
     }
-    if profiles.is_empty() {
+    let scan_decks: Vec<String> = anki_s.decks.iter().map(|d| d.name.clone()).collect();
+    let scan_note_types: Vec<lan::AnkiNoteTypeScanSync> = anki_s
+        .note_types
+        .iter()
+        .map(|nt| lan::AnkiNoteTypeScanSync {
+            note_type: nt.name.clone(),
+            fields: nt.fields.clone(),
+            lang: String::new(),
+        })
+        .collect();
+    if profiles.is_empty() && scan_decks.is_empty() && scan_note_types.is_empty() && updated_at == 0
+    {
         return None;
     }
     // Strictly excludes `cards.url` and `cards.key` (local AnkiConnect credentials stay local).
     Some(lan::AnkiSyncConfig {
+        scan_decks,
+        scan_note_types,
+        include_suspended: anki_s.include_suspended,
+        match_across_scripts: anki_s.match_across_scripts,
+        mature_by_stability: anki_s.mature_by_stability,
+        mature_stability_days: anki_s.mature_stability_days,
         profiles,
         updated_at,
-        ..Default::default()
     })
 }
 
 fn apply_desktop_anki_config(incoming: &lan::AnkiSyncConfig) -> Result<bool, String> {
-    if incoming.profiles.is_empty() {
-        return Ok(false);
-    }
     let mut popup = crate::dict_popup::PopupConfig::load();
-    let mut changed = false;
+    let mut popup_changed = false;
     for (tag, prof) in &incoming.profiles {
         let Some(lang) = hanstat_reading_core::lang::Lang::from_code(tag) else {
             continue;
@@ -3070,22 +3484,93 @@ fn apply_desktop_anki_config(incoming: &lan::AnkiSyncConfig) -> Result<bool, Str
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let new_tags = prof.tags.join(" ");
+        let new_scope = match prof.duplicate_scope.to_ascii_lowercase().as_str() {
+            "collection" => hanstat::anki_connect::DuplicateScope::Collection,
+            "deck" | "deck-root" | "deckroot" => hanstat::anki_connect::DuplicateScope::Deck,
+            _ => dst.duplicate_scope,
+        };
         if dst.deck != prof.deck_name
             || dst.model != prof.model_name
             || dst.fields != new_fields
             || dst.tags != new_tags
+            || dst.duplicate_scope != new_scope
         {
             dst.deck = prof.deck_name.clone();
             dst.model = prof.model_name.clone();
             dst.fields = new_fields;
             dst.tags = new_tags;
-            changed = true;
+            dst.duplicate_scope = new_scope;
+            popup_changed = true;
         }
     }
-    if changed {
-        popup.save();
+    if popup_changed {
+        popup.save_from_sync();
     }
-    Ok(changed)
+
+    let (mut anki_s, _) = hanstat::anki::Settings::load();
+    let mut anki_changed = false;
+    if anki_s.include_suspended != incoming.include_suspended {
+        anki_s.include_suspended = incoming.include_suspended;
+        anki_changed = true;
+    }
+    if anki_s.match_across_scripts != incoming.match_across_scripts {
+        anki_s.match_across_scripts = incoming.match_across_scripts;
+        anki_changed = true;
+    }
+    if anki_s.mature_by_stability != incoming.mature_by_stability {
+        anki_s.mature_by_stability = incoming.mature_by_stability;
+        anki_changed = true;
+    }
+    if incoming.mature_stability_days > 0
+        && anki_s.mature_stability_days != incoming.mature_stability_days
+    {
+        anki_s.mature_stability_days = incoming.mature_stability_days;
+        anki_changed = true;
+    }
+    if !incoming.scan_decks.is_empty() {
+        let cur_names: Vec<&str> = anki_s.decks.iter().map(|d| d.name.as_str()).collect();
+        let inc_names: Vec<&str> = incoming.scan_decks.iter().map(String::as_str).collect();
+        if cur_names != inc_names {
+            let id_by_name: HashMap<String, i64> = anki_s
+                .decks
+                .iter()
+                .map(|d| (d.name.clone(), d.id))
+                .collect();
+            anki_s.decks = incoming
+                .scan_decks
+                .iter()
+                .map(|name| hanstat::anki::DeckRef {
+                    id: id_by_name.get(name).copied().unwrap_or(0),
+                    name: name.clone(),
+                })
+                .collect();
+            anki_changed = true;
+        }
+    }
+    if !incoming.scan_note_types.is_empty() {
+        let id_by_name: HashMap<String, i64> = anki_s
+            .note_types
+            .iter()
+            .map(|n| (n.name.clone(), n.id))
+            .collect();
+        let next_nts: Vec<hanstat::anki::NoteTypeSel> = incoming
+            .scan_note_types
+            .iter()
+            .map(|nt| hanstat::anki::NoteTypeSel {
+                id: id_by_name.get(&nt.note_type).copied().unwrap_or(0),
+                name: nt.note_type.clone(),
+                fields: nt.fields.clone(),
+            })
+            .collect();
+        if anki_s.note_types != next_nts {
+            anki_s.note_types = next_nts;
+            anki_changed = true;
+        }
+    }
+    if anki_changed {
+        let _ = anki_s.save();
+    }
+    Ok(popup_changed || anki_changed)
 }
 
 fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSettings {
@@ -3098,6 +3583,12 @@ fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSettings {
                 .collect()
         })
         .unwrap_or_default();
+    let dict_root = hanstat::dict::root();
+    let collapsed_dicts: Vec<String> = hanstat::dict::manage::list(&dict_root)
+        .into_iter()
+        .filter(|(entry, _)| entry.collapsed)
+        .filter_map(|(_, meta)| meta.map(|m| m.title))
+        .collect();
     lan::PopupSyncSettings {
         show_counts: p.show_counts,
         show_lookups: p.show_lookups,
@@ -3105,16 +3596,16 @@ fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSettings {
         show_dict_names: p.show_dict_names,
         show_freq: p.show_freq,
         show_pitch: p.pitch_line,
-        show_kanji: true,
+        show_kanji: p.show_kanji,
         harmonic_freq: p.harmonic_freq,
         tone_colors: p.tone_colors,
         tone_rgb,
         pitch_colors: p.pitch_colors,
         gender_colors: p.gender_colors,
-        gender_palette: String::new(),
+        gender_palette: p.gender_palette,
         popup_theme_id: p.popup_theme,
         freq_sort_dict: p.freq_sort.unwrap_or_default(),
-        collapsed_dicts: Vec::new(),
+        collapsed_dicts,
         updated_at,
     }
 }
@@ -3136,10 +3627,15 @@ fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) -> bool {
     set_if!(p.show_dict_names, incoming.show_dict_names);
     set_if!(p.show_freq, incoming.show_freq);
     set_if!(p.pitch_line, incoming.show_pitch);
+    set_if!(p.show_kanji, incoming.show_kanji);
     set_if!(p.harmonic_freq, incoming.harmonic_freq);
     set_if!(p.tone_colors, incoming.tone_colors);
     set_if!(p.pitch_colors, incoming.pitch_colors);
     set_if!(p.gender_colors, incoming.gender_colors);
+    if !incoming.gender_palette.is_empty() && p.gender_palette != incoming.gender_palette {
+        p.gender_palette = incoming.gender_palette.clone();
+        changed = true;
+    }
     if !incoming.popup_theme_id.is_empty() && p.popup_theme != incoming.popup_theme_id {
         p.popup_theme = incoming.popup_theme_id.clone();
         changed = true;
@@ -3173,8 +3669,24 @@ fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) -> bool {
             changed = true;
         }
     }
+    // Apply synced collapsed dictionary titles into `dictionaries.json`.
+    let collapsed_keys: HashSet<String> = incoming
+        .collapsed_dicts
+        .iter()
+        .map(|t| lan::dict_title_key(t).to_owned())
+        .collect();
+    let dict_root = hanstat::dict::root();
+    for (entry, meta) in hanstat::dict::manage::list(&dict_root) {
+        if let Some(m) = meta {
+            let want = collapsed_keys.contains(lan::dict_title_key(&m.title));
+            if entry.collapsed != want {
+                let _ = hanstat::dict::manage::set_collapsed(&dict_root, &entry.id, want);
+                changed = true;
+            }
+        }
+    }
     if changed {
-        p.save();
+        p.save_from_sync();
     }
     changed
 }
@@ -3206,6 +3718,26 @@ pub fn apply_desktop_reading_speeds(
     rs_sync: &lan::ReadingSpeedsSync,
 ) -> bool {
     let mut dirty = false;
+    for tag in &rs_sync.cleared_speeds {
+        match tag.as_str() {
+            "zh" if settings.cpm_by_hand => {
+                settings.cpm_by_hand = false;
+                dirty = true;
+            }
+            "ko" if settings.ko_cpm_by_hand => {
+                settings.ko_cpm_by_hand = false;
+                dirty = true;
+            }
+            other => {
+                if let Some(ls) = settings.speeds.get_mut(other)
+                    && ls.by_hand
+                {
+                    ls.by_hand = false;
+                    dirty = true;
+                }
+            }
+        }
+    }
     for (tag, &cpm) in &rs_sync.speeds {
         if cpm == 0 {
             continue;
@@ -3247,6 +3779,31 @@ pub fn apply_desktop_reading_speeds(
             dirty = true;
         }
     }
+    // Apply synced script-variant matching & read-mark thresholds.
+    let (mut anki_s, _) = hanstat::anki::Settings::load();
+    if anki_s.match_across_scripts != rs_sync.match_script_variants {
+        anki_s.match_across_scripts = rs_sync.match_script_variants;
+        let _ = anki_s.save();
+        dirty = true;
+    }
+    let (mut plan_s, _) = hanstat::plan::Settings::load();
+    let mut plan_dirty = false;
+    if rs_sync.read_mark_percent > 0
+        && plan_s.read_percent != rs_sync.read_mark_percent.clamp(1, 100)
+    {
+        plan_s.read_percent = rs_sync.read_mark_percent.clamp(1, 100);
+        plan_dirty = true;
+    }
+    if rs_sync.read_mark_min_count > 0
+        && plan_s.read_min_count != rs_sync.read_mark_min_count.clamp(1, 999)
+    {
+        plan_s.read_min_count = rs_sync.read_mark_min_count.clamp(1, 999);
+        plan_dirty = true;
+    }
+    if plan_dirty {
+        let _ = plan_s.save();
+        dirty = true;
+    }
     dirty
 }
 
@@ -3271,10 +3828,13 @@ pub fn apply_desktop_shortcuts(
     settings: &mut hanstat::settings::Settings,
     sc: &lan::ShortcutsSync,
 ) -> bool {
-    settings.shortcuts = sc.shortcuts.clone();
-    settings.reader_shortcuts = sc
-        .reader_shortcuts
+    let Some((global_map, reader_map, _)) = sc.effective_desktop() else {
+        return false;
+    };
+    settings.shortcuts = global_map.clone();
+    settings.reader_shortcuts = reader_map
         .iter()
+        .filter(|(k, _)| !k.starts_with("android:"))
         .map(|(k, v)| {
             (
                 k.clone(),
@@ -3637,11 +4197,13 @@ fn sync_dropbox_asset_folder(
     rpc_agent: &ureq::Agent,
     content_agent: &ureq::Agent,
     auth: &str,
+    kind: &str,
     remote_folder: &str,
     local_dir: &std::path::Path,
     allowed_exts: &[&str],
     max_file_bytes: u64,
     max_files: usize,
+    tombstones: &lan::SyncTombstones,
 ) -> (usize, usize) {
     let mut downloaded = 0usize;
     let mut uploaded = 0usize;
@@ -3651,6 +4213,10 @@ fn sync_dropbox_asset_folder(
     let mut remote_by_lower: BTreeMap<String, (String, u64)> = BTreeMap::new();
     for (p_lower, p_disp, sz) in remote_entries {
         let fname = p_disp.rsplit('/').next().unwrap_or("");
+        if tombstones.is_asset_deleted(kind, fname, 0) {
+            let _ = dropbox_delete_path(rpc_agent, auth, &p_disp);
+            continue;
+        }
         let ext = fname
             .rsplit_once('.')
             .map(|(_, e)| e.to_ascii_lowercase())
@@ -3674,13 +4240,21 @@ fn sync_dropbox_asset_folder(
             let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
+            let Ok(meta) = ent.metadata() else {
+                continue;
+            };
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            if tombstones.is_asset_deleted(kind, fname, mtime_ms) {
+                continue;
+            }
             let ext = fname
                 .rsplit_once('.')
                 .map(|(_, e)| e.to_ascii_lowercase())
                 .unwrap_or_default();
-            let Ok(meta) = ent.metadata() else {
-                continue;
-            };
             if is_safe_asset_filename(fname)
                 && allowed_exts.contains(&ext.as_str())
                 && meta.len() > 0
@@ -3705,7 +4279,7 @@ fn sync_dropbox_asset_folder(
         let tmp = local_dir.join(format!(".tmp-{fname}"));
         if dropbox_download_to_file(content_agent, auth, remote_path, &tmp, max_file_bytes).is_ok()
         {
-            let _ = std::fs::rename(&tmp, &dest);
+            let _ = hanstat::android_lan_core::transport::atomic_replace_file(&tmp, &dest);
             downloaded += 1;
         } else {
             let _ = std::fs::remove_file(&tmp);
@@ -3730,6 +4304,7 @@ fn sync_dropbox_dict_bundles(
     rpc_agent: &ureq::Agent,
     content_agent: &ureq::Agent,
     auth: &str,
+    tombstones: &lan::SyncTombstones,
 ) -> (usize, usize) {
     let mut downloaded = 0usize;
     let mut uploaded = 0usize;
@@ -3747,6 +4322,16 @@ fn sync_dropbox_dict_bundles(
         let dir = root.join(&entry.id);
         if dir.join(hanstat::dict::format::META).is_file() {
             let slug = hanstat::android_lan_core::transport::dict_bundle_slug(title);
+            let meta_mtime_ms = dir
+                .join(hanstat::dict::format::META)
+                .metadata()
+                .ok()
+                .and_then(|md| md.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            if tombstones.is_asset_deleted("dict", &slug, meta_mtime_ms) {
+                continue;
+            }
             local_bundle_slugs.insert(slug, (entry.id.clone(), dir));
         }
     }
@@ -3756,6 +4341,10 @@ fn sync_dropbox_dict_bundles(
     let mut remote_slugs: BTreeMap<String, (String, u64)> = BTreeMap::new();
     for (p_lower, p_disp, sz) in remote_entries {
         let fname = p_lower.rsplit('/').next().unwrap_or("");
+        if tombstones.is_asset_deleted("dict", fname, 0) {
+            let _ = dropbox_delete_path(rpc_agent, auth, &p_disp);
+            continue;
+        }
         if is_safe_asset_filename(fname)
             && fname.ends_with(".zip")
             && sz > 0
@@ -3823,16 +4412,432 @@ fn export_desktop_shortcuts(
     settings: &hanstat::settings::Settings,
     updated_at: u64,
 ) -> lan::ShortcutsSync {
-    let reader_shortcuts = settings
+    let reader_shortcuts: BTreeMap<String, String> = settings
         .reader_shortcuts
         .iter()
+        .filter(|(k, _)| !k.starts_with("android:"))
         .map(|(k, v)| (k.clone(), v.join(",")))
         .collect();
     lan::ShortcutsSync {
         shortcuts: settings.shortcuts.clone(),
-        reader_shortcuts,
+        reader_shortcuts: reader_shortcuts.clone(),
+        desktop_shortcuts: Some(settings.shortcuts.clone()),
+        desktop_reader_shortcuts: Some(reader_shortcuts),
+        android_reader_shortcuts: None,
+        desktop_updated_at: updated_at,
+        android_updated_at: 0,
         updated_at,
     }
+}
+
+/// Delete locally cached book audio files superseded by incoming `deleted_audio` tombstones.
+fn prune_local_audio_for_tombstones(tombstones: &lan::SyncTombstones) {
+    for (bid, files) in &tombstones.deleted_audio {
+        let dir = crate::tts_engine::book_audio_cache_dir(bid);
+        if !dir.is_dir() {
+            continue;
+        }
+        let wild_ts = files.get("*").copied().unwrap_or(0);
+        let mut stack = vec![(dir.clone(), String::new())];
+        while let Some((cur, prefix)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for ent in rd.flatten() {
+                let path = ent.path();
+                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let rel = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if path.is_dir() {
+                    stack.push((path, rel));
+                } else if path.is_file() {
+                    let exact_ts = files.get(&rel).copied().unwrap_or(0);
+                    let del_ts = wild_ts.max(exact_ts);
+                    if del_ts == 0 {
+                        continue;
+                    }
+                    let mtime_ms = ent
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_millis() as u64);
+                    if del_ts > mtime_ms {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Delete locally stored synced binary assets (`font`, `vn_bg`, `goal_sound`, `dict`)
+/// superseded by incoming `deleted_assets` tombstones. Returns `true` if a dictionary was removed.
+fn prune_local_assets_for_tombstones(tombstones: &lan::SyncTombstones) -> bool {
+    let app_dir = hanstat::models::app_dir();
+    let mut dict_removed = false;
+    let file_mtime_ms = |p: &std::path::Path| -> u64 {
+        std::fs::metadata(p)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64)
+    };
+    for (kind, names) in &tombstones.deleted_assets {
+        match kind.as_str() {
+            "font" | "vn_bg" => {
+                let dir = if kind == "font" {
+                    app_dir.join("fonts")
+                } else {
+                    app_dir.join("vn-backgrounds")
+                };
+                for (name, &del_ts) in names {
+                    if !lan::is_valid_asset_tombstone_name(name) {
+                        continue;
+                    }
+                    let p = dir.join(name);
+                    if p.is_file() && del_ts > file_mtime_ms(&p) {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
+            "goal_sound" => {
+                let p = app_dir.join("goal-sound.opus");
+                if let Some(&del_ts) = names.get("goal-sound.opus")
+                    && p.is_file()
+                    && del_ts > file_mtime_ms(&p)
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+            "dict" => {
+                let root = hanstat::dict::root();
+                for (entry, meta) in hanstat::dict::manage::list(&root) {
+                    let Some(m) = meta else { continue };
+                    let slug = hanstat::android_lan_core::transport::dict_bundle_slug(&m.title);
+                    if let Some(&del_ts) = names.get(&slug) {
+                        let meta_path = root.join(&entry.id).join(hanstat::dict::format::META);
+                        if del_ts > file_mtime_ms(&meta_path)
+                            && hanstat::dict::manage::delete(&root, &entry.id).is_ok()
+                        {
+                            dict_removed = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    dict_removed
+}
+
+/// Export portable per-language TTS prefs (Azure voice, playback speed, Azure rate,
+/// `pause_for_popup`, `prefer_duchinese_audio`). Never exports API keys or engine choice.
+fn export_desktop_tts_prefs(updated_at: u64) -> lan::TtsPrefsSync {
+    let mut langs = BTreeMap::new();
+    for slot in crate::tts_engine::VoiceLangSlot::ALL {
+        let cfg = crate::tts_engine::TtsConfig::load_for_slot(slot);
+        let tag = match slot {
+            crate::tts_engine::VoiceLangSlot::Simplified => "zh-Hans",
+            crate::tts_engine::VoiceLangSlot::Traditional => "zh-Hant",
+            crate::tts_engine::VoiceLangSlot::Korean => "ko",
+            crate::tts_engine::VoiceLangSlot::Japanese => "ja",
+            crate::tts_engine::VoiceLangSlot::English => "en",
+            crate::tts_engine::VoiceLangSlot::German => "de",
+            crate::tts_engine::VoiceLangSlot::French => "fr",
+            crate::tts_engine::VoiceLangSlot::Spanish => "es",
+        };
+        let voice = match slot {
+            crate::tts_engine::VoiceLangSlot::Simplified => cfg.voice_zh,
+            crate::tts_engine::VoiceLangSlot::Traditional => cfg.voice_trad,
+            crate::tts_engine::VoiceLangSlot::Korean => cfg.voice_ko,
+            crate::tts_engine::VoiceLangSlot::Japanese => cfg.voice_ja,
+            crate::tts_engine::VoiceLangSlot::English => cfg.voice_en,
+            crate::tts_engine::VoiceLangSlot::German => cfg.voice_de,
+            crate::tts_engine::VoiceLangSlot::French => cfg.voice_fr,
+            crate::tts_engine::VoiceLangSlot::Spanish => cfg.voice_es,
+        };
+        langs.insert(
+            tag.to_owned(),
+            lan::TtsLangPrefsSync {
+                azure_voice: voice,
+                playback_speed_hundredths: (cfg.playback_speed * 100.0).round().clamp(50.0, 250.0)
+                    as u16,
+                azure_rate: cfg.azure_rate.clamp(-50, 100) as i16,
+                pause_for_popup: Some(cfg.pause_for_popup),
+                prefer_duchinese_audio: Some(cfg.prefer_duchinese_audio),
+            },
+        );
+    }
+    lan::TtsPrefsSync { langs, updated_at }
+}
+
+fn apply_desktop_tts_prefs(incoming: &lan::TtsPrefsSync) -> bool {
+    let mut any_changed = false;
+    for (tag, pref) in &incoming.langs {
+        let slot = match tag.as_str() {
+            "zh" | "zh-Hans" => crate::tts_engine::VoiceLangSlot::Simplified,
+            "zh-Hant" => crate::tts_engine::VoiceLangSlot::Traditional,
+            "ko" => crate::tts_engine::VoiceLangSlot::Korean,
+            "ja" => crate::tts_engine::VoiceLangSlot::Japanese,
+            "en" => crate::tts_engine::VoiceLangSlot::English,
+            "de" => crate::tts_engine::VoiceLangSlot::German,
+            "fr" => crate::tts_engine::VoiceLangSlot::French,
+            "es" => crate::tts_engine::VoiceLangSlot::Spanish,
+            _ => continue,
+        };
+        let mut cfg = crate::tts_engine::TtsConfig::load_for_slot(slot);
+        let mut changed = false;
+        if !pref.azure_voice.is_empty() {
+            let dst = match slot {
+                crate::tts_engine::VoiceLangSlot::Simplified => &mut cfg.voice_zh,
+                crate::tts_engine::VoiceLangSlot::Traditional => &mut cfg.voice_trad,
+                crate::tts_engine::VoiceLangSlot::Korean => &mut cfg.voice_ko,
+                crate::tts_engine::VoiceLangSlot::Japanese => &mut cfg.voice_ja,
+                crate::tts_engine::VoiceLangSlot::English => &mut cfg.voice_en,
+                crate::tts_engine::VoiceLangSlot::German => &mut cfg.voice_de,
+                crate::tts_engine::VoiceLangSlot::French => &mut cfg.voice_fr,
+                crate::tts_engine::VoiceLangSlot::Spanish => &mut cfg.voice_es,
+            };
+            if *dst != pref.azure_voice {
+                *dst = pref.azure_voice.clone();
+                changed = true;
+            }
+        }
+        if pref.playback_speed_hundredths >= 50 {
+            let sp = (f32::from(pref.playback_speed_hundredths) / 100.0).clamp(0.5, 2.5);
+            if (cfg.playback_speed - sp).abs() > 0.005 {
+                cfg.playback_speed = sp;
+                changed = true;
+            }
+        }
+        let rate = i32::from(pref.azure_rate.clamp(-50, 100));
+        if cfg.azure_rate != rate {
+            cfg.azure_rate = rate;
+            changed = true;
+        }
+        if let Some(p) = pref.pause_for_popup
+            && cfg.pause_for_popup != p
+        {
+            cfg.pause_for_popup = p;
+            changed = true;
+        }
+        if let Some(d) = pref.prefer_duchinese_audio
+            && cfg.prefer_duchinese_audio != d
+        {
+            cfg.prefer_duchinese_audio = d;
+            changed = true;
+        }
+        if changed {
+            cfg.save_from_sync();
+            any_changed = true;
+        }
+    }
+    any_changed
+}
+
+fn export_desktop_book_style_ratings(
+    history: &hanstat::history::History,
+) -> lan::BookStyleRatingsSync {
+    let (style_store, _) = hanstat::style::Store::load();
+    let settings = hanstat::settings::Settings::load();
+    let mut books = BTreeMap::new();
+    for entry in history.all() {
+        if let Some(rating) = style_store.get_for(&entry.id, entry.stats.language.lang()) {
+            let offset = hanstat::style::target_offset(rating.score, settings.style_weight);
+            books.insert(
+                entry.id.clone(),
+                lan::BookStyleRatingSync {
+                    score_hundredths: (rating.score * 100.0).round().clamp(100.0, 900.0) as u16,
+                    style_offset_hundredths: (offset * 100.0).round().clamp(-3000.0, 3000.0) as i16,
+                    updated_at: rating.rated.saturating_mul(1000).max(1),
+                },
+            );
+        }
+    }
+    lan::BookStyleRatingsSync { books }
+}
+
+fn merge_desktop_book_style_ratings(incoming: &lan::BookStyleRatingsSync) -> bool {
+    if !incoming.any() {
+        return false;
+    }
+    let (mut style_store, _) = hanstat::style::Store::load();
+    let mut changed = false;
+    for (bid, inc) in &incoming.books {
+        if !lan::is_book_id(bid) || inc.score_hundredths == 0 {
+            continue;
+        }
+        let inc_secs = (inc.updated_at / 1000).max(1);
+        let should = match style_store.get(bid) {
+            Some(cur) => inc_secs > cur.rated,
+            None => true,
+        };
+        if should {
+            style_store.insert(
+                bid.clone(),
+                hanstat::style::Rating {
+                    score: f32::from(inc.score_hundredths) / 100.0,
+                    samples: Vec::new(),
+                    method: hanstat::style::method().to_owned(),
+                    rated: inc_secs,
+                },
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = style_store.save();
+    }
+    changed
+}
+
+fn user_dict_overrides_sync_path() -> PathBuf {
+    hanstat::models::app_dir().join("user-dict-sync.json")
+}
+
+fn export_desktop_user_dict_overrides() -> lan::UserDictOverridesSync {
+    let mut sync: lan::UserDictOverridesSync =
+        std::fs::read_to_string(user_dict_overrides_sync_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+    let user_dict_path = hanstat::models::app_dir().join("user-dict.txt");
+    if let Ok(text) = std::fs::read_to_string(&user_dict_path) {
+        let now_ms = now_unix_ms().max(1);
+        let target = sync.entries.entry("zh".to_owned()).or_default();
+        let present: HashSet<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        for w in &present {
+            target.entry((*w).to_owned()).or_insert(lan::BookBoolMark {
+                value: true,
+                at: now_ms,
+            });
+        }
+        for (w, mark) in target.iter_mut() {
+            if mark.value && !present.contains(w.as_str()) {
+                mark.value = false;
+                mark.at = now_ms;
+            }
+        }
+    }
+    sync
+}
+
+fn merge_desktop_user_dict_overrides(incoming: &lan::UserDictOverridesSync) -> bool {
+    if !incoming.any() {
+        return false;
+    }
+    let mut local = export_desktop_user_dict_overrides();
+    if !local.merge(incoming) {
+        return false;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&local) {
+        let _ = std::fs::write(user_dict_overrides_sync_path(), json);
+    }
+    if let Some(zh_words) = local.entries.get("zh") {
+        let lines: Vec<&str> = zh_words
+            .iter()
+            .filter(|(_, m)| m.value)
+            .map(|(w, _)| w.as_str())
+            .collect();
+        let _ = std::fs::write(
+            hanstat::models::app_dir().join("user-dict.txt"),
+            lines.join("\n"),
+        );
+    }
+    true
+}
+
+fn export_desktop_app_appearance(
+    settings: &hanstat::settings::Settings,
+    updated_at: u64,
+) -> lan::AppAppearanceSync {
+    let app_theme = match settings.theme {
+        hanstat::settings::Theme::YeduSystem => "yedu_system",
+        hanstat::settings::Theme::YeduDay => "yedu_day",
+        hanstat::settings::Theme::YeduNight => "yedu_night",
+        hanstat::settings::Theme::System => "system",
+        hanstat::settings::Theme::Light => "light",
+        hanstat::settings::Theme::Frappe => "frappe",
+        hanstat::settings::Theme::Macchiato => "macchiato",
+        hanstat::settings::Theme::Dark => "dark",
+    };
+    lan::AppAppearanceSync {
+        app_theme: app_theme.to_owned(),
+        seasonal_effects: Some(settings.seasonal_effects),
+        mascot_pos_x_tenths: settings.mascot_pos.map(|[x, _]| (x * 10.0).round() as i32),
+        mascot_pos_y_tenths: settings.mascot_pos.map(|[_, y]| (y * 10.0).round() as i32),
+        mascot_scale_hundredths: Some(u16::from(settings.mascot_scale).clamp(50, 250)),
+        mascot_night_mins: Some(settings.mascot_night.min(1439)),
+        mascot_night_end_mins: Some(settings.mascot_night_end.min(1439)),
+        updated_at,
+    }
+}
+
+pub fn apply_desktop_app_appearance(
+    settings: &mut hanstat::settings::Settings,
+    app: &lan::AppAppearanceSync,
+) -> bool {
+    let mut dirty = false;
+    let parsed_theme = match app.app_theme.as_str() {
+        "yedu_system" => Some(hanstat::settings::Theme::YeduSystem),
+        "yedu_day" => Some(hanstat::settings::Theme::YeduDay),
+        "yedu_night" => Some(hanstat::settings::Theme::YeduNight),
+        "system" => Some(hanstat::settings::Theme::System),
+        "light" => Some(hanstat::settings::Theme::Light),
+        "frappe" => Some(hanstat::settings::Theme::Frappe),
+        "macchiato" => Some(hanstat::settings::Theme::Macchiato),
+        "dark" => Some(hanstat::settings::Theme::Dark),
+        _ => None,
+    };
+    if let Some(th) = parsed_theme
+        && settings.theme != th
+    {
+        settings.theme = th;
+        dirty = true;
+    }
+    if let Some(se) = app.seasonal_effects
+        && settings.seasonal_effects != se
+    {
+        settings.seasonal_effects = se;
+        dirty = true;
+    }
+    if let (Some(x), Some(y)) = (app.mascot_pos_x_tenths, app.mascot_pos_y_tenths) {
+        let pos = Some([x as f32 / 10.0, y as f32 / 10.0]);
+        if settings.mascot_pos != pos {
+            settings.mascot_pos = pos;
+            dirty = true;
+        }
+    }
+    if let Some(s) = app.mascot_scale_hundredths {
+        let scale = s.clamp(50, 250) as u8;
+        if settings.mascot_scale != scale {
+            settings.mascot_scale = scale;
+            dirty = true;
+        }
+    }
+    if let Some(m) = app.mascot_night_mins
+        && settings.mascot_night != m.min(1439)
+    {
+        settings.mascot_night = m.min(1439);
+        dirty = true;
+    }
+    if let Some(m) = app.mascot_night_end_mins
+        && settings.mascot_night_end != m.min(1439)
+    {
+        settings.mascot_night_end = m.min(1439);
+        dirty = true;
+    }
+    dirty
 }
 
 fn export_desktop_column_layout(cols: &Columns, updated_at: u64) -> lan::ColumnLayoutSync {
@@ -3850,7 +4855,7 @@ fn export_desktop_column_layout(cols: &Columns, updated_at: u64) -> lan::ColumnL
     }
 }
 
-pub const DROPBOX_CONFIG_VERSION: u32 = 3;
+pub const DROPBOX_CONFIG_VERSION: u32 = 4;
 
 /// Persisted Desktop Dropbox sync configuration (`dropbox/config.json`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -4072,12 +5077,14 @@ pub struct DropboxSyncOutcome {
     pub applied_mascot_sound: Option<lan::MascotSyncSettings>,
     pub applied_shortcuts: Option<lan::ShortcutsSync>,
     pub applied_column_layout: Option<lan::ColumnLayoutSync>,
+    pub applied_app_appearance: Option<lan::AppAppearanceSync>,
     pub need_dict_reload: bool,
     pub need_lt_reload: bool,
     pub need_bookmarks_reload: bool,
     pub need_voices_reload: bool,
     pub need_custom_themes_reload: bool,
     pub need_saved_words_reload: bool,
+    pub need_tts_reload: bool,
     pub need_recompute: bool,
 }
 
@@ -4745,6 +5752,11 @@ pub fn sync_dropbox_now_blocking(
             saved_merged += 1;
         }
     }
+    // Prune locally cached audio & synced binary assets superseded by incoming tombstones.
+    prune_local_audio_for_tombstones(&tombstones.synced);
+    if prune_local_assets_for_tombstones(&tombstones.synced) {
+        outcome.need_dict_reload = true;
+    }
 
     // Remove local books superseded by a global deletion tombstone.
     let locally_deleted: Vec<String> = local_books
@@ -5387,7 +6399,7 @@ pub fn sync_dropbox_now_blocking(
         }
         if prefs.reading_plan
             && let Some(ref rp) = rset.reading_plan
-            && merge_desktop_reading_plan(rp).unwrap_or(false)
+            && merge_desktop_reading_plan(rp, &BTreeMap::new()).unwrap_or(false)
         {
             outcome.need_recompute = true;
             settings_applied = true;
@@ -5419,6 +6431,7 @@ pub fn sync_dropbox_now_blocking(
         {
             let (changed, rekeys) = merged_catalogues.merge_with_rekeys(cats);
             if changed {
+                let _ = save_desktop_catalogue_registry(&merged_catalogues);
                 settings_applied = true;
             }
             let now_ms = now_unix_ms();
@@ -5479,10 +6492,11 @@ pub fn sync_dropbox_now_blocking(
         }
         if prefs.shortcuts
             && let Some(ref sc) = rset.shortcuts
-            && ts.should_apply("shortcuts", rts("shortcuts").max(sc.updated_at))
+            && let Some((_, _, d_ts)) = sc.effective_desktop()
+            && ts.should_apply("shortcuts", rts("shortcuts").max(d_ts))
         {
             outcome.applied_shortcuts = Some(sc.clone());
-            ts.adopt("shortcuts", rts("shortcuts").max(sc.updated_at));
+            ts.adopt("shortcuts", rts("shortcuts").max(d_ts));
             settings_applied = true;
         }
         if prefs.column_layout
@@ -5491,6 +6505,39 @@ pub fn sync_dropbox_now_blocking(
         {
             outcome.applied_column_layout = Some(cl.clone());
             ts.adopt("column_layout", rts("column_layout").max(cl.updated_at));
+            settings_applied = true;
+        }
+        // --- v4 categories ---
+        if prefs.tts_prefs
+            && let Some(ref tp) = rset.tts_prefs
+            && ts.should_apply("tts_prefs", rts("tts_prefs").max(tp.updated_at))
+        {
+            if apply_desktop_tts_prefs(tp) {
+                outcome.need_tts_reload = true;
+            }
+            ts.adopt("tts_prefs", rts("tts_prefs").max(tp.updated_at));
+            settings_applied = true;
+        }
+        if prefs.book_style_ratings
+            && let Some(ref ratings) = rset.book_style_ratings
+            && merge_desktop_book_style_ratings(ratings)
+        {
+            outcome.need_recompute = true;
+            settings_applied = true;
+        }
+        if prefs.user_dict_overrides
+            && let Some(ref ud) = rset.user_dict_overrides
+            && merge_desktop_user_dict_overrides(ud)
+        {
+            outcome.need_recompute = true;
+            settings_applied = true;
+        }
+        if prefs.app_appearance
+            && let Some(ref aa) = rset.app_appearance
+            && ts.should_apply("app_appearance", rts("app_appearance").max(aa.updated_at))
+        {
+            outcome.applied_app_appearance = Some(aa.clone());
+            ts.adopt("app_appearance", rts("app_appearance").max(aa.updated_at));
             settings_applied = true;
         }
     }
@@ -5868,7 +6915,7 @@ pub fn sync_dropbox_now_blocking(
         }
     }
     if prefs.reading_plan {
-        let rp = export_desktop_reading_plan();
+        let rp = export_desktop_reading_plan(&BTreeMap::new());
         if rp.any() {
             exported_settings.reading_plan = Some(rp);
         }
@@ -5922,6 +6969,28 @@ pub fn sync_dropbox_now_blocking(
     }
     if prefs.dict_bundles {
         exported_settings.dict_manifest = export_desktop_dict_manifest(ts.get("dict_manifest"));
+    }
+    if prefs.tts_prefs {
+        exported_settings.tts_prefs = Some(export_desktop_tts_prefs(ts.get("tts_prefs")));
+    }
+    if prefs.book_style_ratings {
+        let (hist, _) = hanstat::history::History::load();
+        let ratings = export_desktop_book_style_ratings(&hist);
+        if ratings.any() {
+            exported_settings.book_style_ratings = Some(ratings);
+        }
+    }
+    if prefs.user_dict_overrides {
+        let ud = export_desktop_user_dict_overrides();
+        if ud.any() {
+            exported_settings.user_dict_overrides = Some(ud);
+        }
+    }
+    if prefs.app_appearance {
+        exported_settings.app_appearance = Some(export_desktop_app_appearance(
+            &input.settings,
+            ts.get("app_appearance"),
+        ));
     }
     exported_settings.updated_at = ts.0.updated_at;
 
@@ -6065,11 +7134,13 @@ pub fn sync_dropbox_now_blocking(
             &rpc_agent,
             &content_agent,
             &auth_header,
+            "font",
             dropbox::ASSETS_FONTS_FOLDER,
             &hanstat::models::app_dir().join("fonts"),
             &["ttf", "otf", "woff2", "ttc"],
             dropbox::MAX_CLOUD_FONT_BYTES,
             64,
+            &tombstones.synced,
         );
         assets_synced += dl + ul;
     }
@@ -6078,11 +7149,13 @@ pub fn sync_dropbox_now_blocking(
             &rpc_agent,
             &content_agent,
             &auth_header,
+            "vn_bg",
             dropbox::ASSETS_VN_BG_FOLDER,
             &hanstat::models::app_dir().join("vn-backgrounds"),
             &["jpg", "jpeg", "png", "webp"],
             dropbox::MAX_CLOUD_VN_BG_BYTES,
             64,
+            &tombstones.synced,
         );
         assets_synced += dl + ul;
     }
@@ -6121,7 +7194,10 @@ pub fn sync_dropbox_now_blocking(
                 )
                 .is_ok()
                 {
-                    let _ = std::fs::rename(&tmp, &local_sound);
+                    let _ = hanstat::android_lan_core::transport::atomic_replace_file(
+                        &tmp,
+                        &local_sound,
+                    );
                     assets_synced += 1;
                 } else {
                     let _ = std::fs::remove_file(&tmp);
@@ -6153,7 +7229,10 @@ pub fn sync_dropbox_now_blocking(
                     )
                     .is_ok()
                     {
-                        let _ = std::fs::rename(&tmp, &local_sound);
+                        let _ = hanstat::android_lan_core::transport::atomic_replace_file(
+                            &tmp,
+                            &local_sound,
+                        );
                         assets_synced += 1;
                     } else {
                         let _ = std::fs::remove_file(&tmp);
@@ -6164,7 +7243,8 @@ pub fn sync_dropbox_now_blocking(
         }
     }
     if prefs.dict_bundles {
-        let (dl, ul) = sync_dropbox_dict_bundles(&rpc_agent, &content_agent, &auth_header);
+        let (dl, ul) =
+            sync_dropbox_dict_bundles(&rpc_agent, &content_agent, &auth_header, &tombstones.synced);
         if dl > 0 {
             outcome.need_dict_reload = true;
         }

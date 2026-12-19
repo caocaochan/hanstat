@@ -129,6 +129,8 @@ pub struct StyledTextSpan {
     pub opacity: f32,
     /// 0 = baseline, 1 = super, 2 = sub.
     pub valign: u8,
+    /// Optional inline font family override (e.g. CSS `font-family: kai` / `serif` / `sans`).
+    pub font_family: Option<SharedString>,
 }
 
 impl TypesetParagraph {
@@ -562,12 +564,15 @@ pub fn typeset_paragraph_cached_styled(
     let style_runs_hash = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for sp in spans {
-            if sp.italic || sp.bold || sp.small_caps {
+            if sp.italic || sp.bold || sp.small_caps || sp.font_family.is_some() {
                 sp.bytes.start.hash(&mut h);
                 sp.bytes.end.hash(&mut h);
                 sp.italic.hash(&mut h);
                 sp.bold.hash(&mut h);
                 sp.small_caps.hash(&mut h);
+                if let Some(fam) = &sp.font_family {
+                    fam.as_ref().hash(&mut h);
+                }
             }
         }
         h.finish()
@@ -629,7 +634,9 @@ pub fn measurement_text(text: &SharedString) -> SharedString {
 /// italic, bold, and OpenType `smcp` (small-caps) styles while keeping a single
 /// fast-path run when no inline face changes exist.
 fn build_text_runs(text: &str, base_font: &Font, spans: &[StyledTextSpan]) -> Vec<TextRun> {
-    let has_face_change = spans.iter().any(|s| s.italic || s.bold || s.small_caps);
+    let has_face_change = spans
+        .iter()
+        .any(|s| s.italic || s.bold || s.small_caps || s.font_family.is_some());
     if !has_face_change || text.is_empty() {
         return vec![TextRun {
             len: text.len(),
@@ -644,7 +651,7 @@ fn build_text_runs(text: &str, base_font: &Font, spans: &[StyledTextSpan]) -> Ve
     cuts.push(0);
     cuts.push(text.len());
     for sp in spans {
-        if sp.italic || sp.bold || sp.small_caps {
+        if sp.italic || sp.bold || sp.small_caps || sp.font_family.is_some() {
             let s = sp.bytes.start.min(text.len());
             let e = sp.bytes.end.min(text.len());
             if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
@@ -666,14 +673,21 @@ fn build_text_runs(text: &str, base_font: &Font, spans: &[StyledTextSpan]) -> Ve
         let mut italic = false;
         let mut bold = false;
         let mut small_caps = false;
+        let mut family_override: Option<SharedString> = None;
         for sp in spans {
             if sp.bytes.start <= a && sp.bytes.end >= b {
                 italic |= sp.italic;
                 bold |= sp.bold;
                 small_caps |= sp.small_caps;
+                if let Some(fam) = &sp.font_family {
+                    family_override = Some(fam.clone());
+                }
             }
         }
         let mut f = base_font.clone();
+        if let Some(fam) = family_override {
+            f.family = fam;
+        }
         if italic {
             f.style = FontStyle::Italic;
         }
@@ -1017,6 +1031,7 @@ fn measure_punct_class(
 
 /// Split a vertical-mode sequence of character cells into kinsoku-respecting columns
 /// (never starting a column with `NO_START`, never ending with `NO_END`, never splitting `——`/`……`).
+#[allow(dead_code)]
 pub fn split_vertical_ranges(chars: &[char], max_per_col: usize) -> Vec<Range<usize>> {
     let cap = max_per_col.max(4);
     let n = chars.len();

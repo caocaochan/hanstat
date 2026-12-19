@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +74,8 @@ internal data class QuoteOptions(
     val showAuthor: Boolean = true,
     val showChapter: Boolean = true,
     val showDate: Boolean = true,
+    /** Toggleable Bookplate double border + corner ticks + 夜读 colophon seal ornament. */
+    val showBookplate: Boolean = true,
 ) : Serializable
 
 internal class QuoteOptionsStore(context: Context) {
@@ -92,6 +95,7 @@ internal class QuoteOptionsStore(context: Context) {
             showAuthor = prefs.getBoolean("quote_show_author", true),
             showChapter = prefs.getBoolean("quote_show_chapter", true),
             showDate = prefs.getBoolean("quote_show_date", true),
+            showBookplate = prefs.getBoolean("quote_show_bookplate", true),
         )
     }
 
@@ -105,6 +109,7 @@ internal class QuoteOptionsStore(context: Context) {
             putBoolean("quote_show_author", options.showAuthor)
             putBoolean("quote_show_chapter", options.showChapter)
             putBoolean("quote_show_date", options.showDate)
+            putBoolean("quote_show_bookplate", options.showBookplate)
         }
     }
 }
@@ -121,6 +126,7 @@ private data class QuoteStyle(
     val showAuthor: Boolean,
     val showChapter: Boolean,
     val showDate: Boolean,
+    val showBookplate: Boolean = true,
 ) : Serializable
 
 private data class QuoteCard(
@@ -227,6 +233,7 @@ internal fun QuoteExportPanel(
         showAuthor = options.showAuthor,
         showChapter = options.showChapter,
         showDate = options.showDate,
+        showBookplate = options.showBookplate,
     )
     val quoteTypeface = remember(options.quoteFontFamily, readerLayout.font, book.language, installedFonts, ReaderTypefaces.version) {
         resolveQuoteTypeface(options.quoteFontFamily, readerLayout.font, book.language, installedFonts)
@@ -238,10 +245,13 @@ internal fun QuoteExportPanel(
             resolveQuoteTypeface(options.titleFontFamily, ReaderFont.Serif, book.language, installedFonts, preferWenkai = true)
         }
     }
-    val author = book.imported?.author?.trim().orEmpty()
+    val defaultAuthor = book.imported?.author?.trim().orEmpty()
     val today = remember { LocalDate.now().toString() }
-    val request = QuoteCard(text, book.title, author, chapter, today, book.language, style, quoteTypeface, titleTypeface)
-    val preview by produceState<QuotePreview?>(null, style, text, installedFonts) {
+    var customTitle by rememberSaveable(book.id) { mutableStateOf(book.title) }
+    var customAuthor by rememberSaveable(book.id) { mutableStateOf(defaultAuthor) }
+    var customDate by rememberSaveable(book.id) { mutableStateOf(today) }
+    val request = QuoteCard(text, customTitle.ifBlank { book.title }, customAuthor.trim(), chapter, customDate.trim(), book.language, style, quoteTypeface, titleTypeface)
+    val preview by produceState<QuotePreview?>(null, style, text, customTitle, customAuthor, customDate, installedFonts) {
         value = withContext(Dispatchers.Default) { QuotePreview(style, renderQuote(request)) }
     }
     val current = preview?.takeIf { it.key == style }
@@ -287,6 +297,49 @@ internal fun QuoteExportPanel(
         Text(if (showOptions) "Hide card options" else "Card options")
     }
     if (showOptions && canEdit) {
+        OutlinedTextField(
+            value = customTitle,
+            onValueChange = { customTitle = it },
+            label = { Text("Book title") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = customAuthor,
+            onValueChange = { customAuthor = it },
+            label = { Text("Author (optional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = customDate,
+            onValueChange = { customDate = it },
+            label = { Text("Date") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = options.showBookplate,
+                onClick = { changeOptions(options.copy(showBookplate = !options.showBookplate)) },
+                label = { Text("Bookplate & 夜读 seal") },
+            )
+            FilterChip(
+                selected = options.showAuthor,
+                onClick = { changeOptions(options.copy(showAuthor = !options.showAuthor)) },
+                label = { Text("Author") },
+            )
+            FilterChip(
+                selected = options.showChapter,
+                onClick = { changeOptions(options.copy(showChapter = !options.showChapter)) },
+                label = { Text("Chapter") },
+            )
+            FilterChip(
+                selected = options.showDate,
+                onClick = { changeOptions(options.copy(showDate = !options.showDate)) },
+                label = { Text("Date") },
+            )
+        }
         AnalysisChoices("Text direction", QuoteDirection.entries.map { it.label }, options.direction.label) { label ->
             changeOptions(options.copy(direction = QuoteDirection.entries.first { it.label == label }))
         }
@@ -347,12 +400,6 @@ internal fun QuoteExportPanel(
                 changeOptions(options.copy(titleFontFamily = fam))
             },
         )
-
-        if (author.isNotBlank()) {
-            AnalysisCheckRow("Include author ($author)", null, options.showAuthor) { changeOptions(options.copy(showAuthor = it)) }
-        }
-        AnalysisCheckRow("Include chapter title", null, options.showChapter) { changeOptions(options.copy(showChapter = it)) }
-        AnalysisCheckRow("Include date ($today)", null, options.showDate) { changeOptions(options.copy(showDate = it)) }
     }
     val bitmap = current?.bitmap
     when {
@@ -451,6 +498,24 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
         strokeWidth = 2f
     }
     canvas.drawRoundRect(26f, 26f, width - 26f, height - 26f, 24f, 24f, frame)
+    if (style.showBookplate) {
+        val innerFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = style.colors.border
+            this.style = Paint.Style.STROKE
+            strokeWidth = 1f
+            alpha = 130
+        }
+        canvas.drawRoundRect(40f, 40f, width - 40f, height - 40f, 16f, 16f, innerFrame)
+        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = style.colors.accent
+            this.style = Paint.Style.FILL
+            alpha = 210
+        }
+        canvas.drawRect(40f, 40f, 64f, 43f, tickPaint)
+        canvas.drawRect(40f, 40f, 43f, 64f, tickPaint)
+        canvas.drawRect(width - 64f, height - 43f, width - 40f, height - 40f, tickPaint)
+        canvas.drawRect(width - 43f, height - 64f, width - 40f, height - 40f, tickPaint)
+    }
     canvas.drawLine(margin.toFloat(), footerLine.toFloat(), width - margin.toFloat(), footerLine.toFloat(), frame)
     if (!style.vertical) {
         paint.color = style.colors.accent
@@ -462,11 +527,31 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     paint.color = style.colors.ink
     paint.typeface = card.titleTypeface
     paint.textSize = 34f
-    drawImageLabel(canvas, card.book, paint, margin, footerLine + 16, bodyWidth)
+    val labelWidth = if (style.showBookplate) (bodyWidth - 96).coerceAtLeast(120) else bodyWidth
+    drawImageLabel(canvas, card.book, paint, margin, footerLine + 16, labelWidth)
     if (metaLine != null) {
         paint.color = style.colors.muted
         paint.textSize = 24f
-        drawImageLabel(canvas, metaLine, paint, margin, footerLine + 63, bodyWidth)
+        drawImageLabel(canvas, metaLine, paint, margin, footerLine + 63, labelWidth)
+    }
+    if (style.showBookplate) {
+        val sealPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = style.colors.accent
+            this.style = Paint.Style.STROKE
+            strokeWidth = 2f
+            alpha = 200
+        }
+        val sealText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = style.colors.accent
+            typeface = card.titleTypeface
+            textSize = 22f
+            textAlign = Paint.Align.CENTER
+            alpha = 210
+        }
+        val sx = width - margin - 64f
+        val sy = footerLine + 24f
+        canvas.drawRoundRect(sx, sy, sx + 64f, sy + 36f, 6f, 6f, sealPaint)
+        canvas.drawText("夜读", sx + 32f, sy + 26f, sealText)
     }
     return bitmap
 }

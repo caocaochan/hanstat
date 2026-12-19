@@ -129,10 +129,10 @@ pub(crate) fn analyzer_with_names(names: &[String]) -> Option<Arc<Analyzer>> {
 
 /// Context hint for the Japanese word starting at byte 0 of `text`, used by
 /// [`crate::dict::DictionaryEngine::lookup_in_text`] to match desktop ranking.
-pub(crate) fn hint_at_start(text: &str) -> Option<JaHint> {
+pub(crate) fn hint_at(para: &str, byte_offset: usize) -> Option<JaHint> {
     let an = analyzer()?;
-    let tokens = an.tokens(text).ok()?;
-    let h = word_hint_at(text, &tokens, 0)?;
+    let tokens = an.tokens(para).ok()?;
+    let h = word_hint_at(para, &tokens, byte_offset)?;
     Some(JaHint {
         len: h.len,
         forms: h.forms,
@@ -141,6 +141,10 @@ pub(crate) fn hint_at_start(text: &str) -> Option<JaHint> {
         key: h.key,
         plain: h.plain,
     })
+}
+
+pub(crate) fn hint_at_start(text: &str) -> Option<JaHint> {
+    hint_at(text, 0)
 }
 
 fn byte_to_utf16_ranges(text: &str, byte_ranges: &[Range<usize>]) -> Vec<(u32, u32)> {

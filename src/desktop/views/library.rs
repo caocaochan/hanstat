@@ -57,12 +57,16 @@ const MONTHS_FULL: [&str; 12] = [
 pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>) -> Div {
     let th = app.theme();
     let lang = app.library_lang;
-    let books: Vec<BookRow> = app
-        .store
-        .books_for_language(lang)
-        .into_iter()
-        .cloned()
-        .collect();
+    let all_langs = app.library_all_langs && app.library_tab == LibraryTab::Books;
+    let books: Vec<BookRow> = if all_langs {
+        app.store.books.clone()
+    } else {
+        app.store
+            .books_for_language(lang)
+            .into_iter()
+            .cloned()
+            .collect()
+    };
     let count = books.len();
 
     let sub_header = div()
@@ -146,16 +150,29 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                         langs.push(lang);
                     }
                     let mut track = segmented_track(&th);
+                    if app.library_tab == LibraryTab::Books {
+                        track = track.child(
+                            segmented_item("lang-all", "All languages", app.library_all_langs, &th)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.library_all_langs {
+                                        this.library_all_langs = true;
+                                        this.lib_selected_ids.clear();
+                                        cx.notify();
+                                    }
+                                })),
+                        );
+                    }
                     for l in langs {
                         track = track.child(
                             segmented_item(
                                 gpui::SharedString::from(format!("lang-{}", l.tag())),
                                 l.name(),
-                                l == lang,
+                                !all_langs && l == lang,
                                 &th,
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.library_lang != l {
+                                if this.library_all_langs || this.library_lang != l {
+                                    this.library_all_langs = false;
                                     this.library_lang = l;
                                     this.lib_selected_ids.clear();
                                     this.store.settings.set_library_lang(l);
@@ -321,15 +338,23 @@ fn render_books_tab(
         LibrarySort::Recent => None,
     };
 
-    // Series come from the titles, worked out only while the column is in use.
-    let need_series = columns.is_shown(HistCol::Series) || sort_col == Some(HistCol::Series);
-    type SeriesCacheKey = (u64, Lang, usize);
+    // Series come from the titles, worked out while the column, search, or filters are in use.
+    let need_series = columns.is_shown(HistCol::Series)
+        || sort_col == Some(HistCol::Series)
+        || !query.is_empty()
+        || !columns.filters.is_empty();
+    type SeriesCacheKey = (u64, Lang, bool, usize);
     thread_local! {
         static SERIES_CACHE: std::cell::RefCell<Option<(SeriesCacheKey, Rc<SeriesMap>)>> =
             const { std::cell::RefCell::new(None) };
     }
     let series = if need_series {
-        let key: SeriesCacheKey = (app.store.books_rev, app.library_lang, books.len());
+        let key: SeriesCacheKey = (
+            app.store.books_rev,
+            app.library_lang,
+            app.library_all_langs,
+            books.len(),
+        );
         SERIES_CACHE.with(|c| {
             if let Some((k, m)) = c.borrow().as_ref()
                 && *k == key
@@ -357,15 +382,13 @@ fn render_books_tab(
 
     type LibFilterCacheKey = (
         u64,
-        Lang,
+        (Lang, bool),
         String,
         (Option<Difficulty>, ReadFilter),
-        LibrarySort,
-        bool,
+        (LibrarySort, bool),
         usize,
-        bool,
-        i32,
-        usize,
+        (bool, i32),
+        (usize, usize),
         u64,
         u64,
     );
@@ -375,15 +398,16 @@ fn render_books_tab(
     }
     let filter_cache_key: LibFilterCacheKey = (
         app.store.books_rev,
-        app.library_lang,
+        (app.library_lang, app.library_all_langs),
         query.clone(),
         (app.library_diff_filter, app.library_read),
-        app.library_sort,
-        app.library_sort_asc,
+        (app.library_sort, app.library_sort_asc),
         vocab_stats.map(|s| s as *const _ as usize).unwrap_or(0),
-        app.store.settings.writing_style,
-        (app.store.settings.style_weight * 100.0).round() as i32,
-        columns.fields.len(),
+        (
+            app.store.settings.writing_style,
+            (app.store.settings.style_weight * 100.0).round() as i32,
+        ),
+        (columns.fields.len(), columns.filters.len()),
         app.store.columns_rev,
         rs::revision(),
     );
@@ -394,24 +418,38 @@ fn render_books_tab(
             return v.clone();
         }
         let parsed_q = SearchQuery::new(&query);
+        let day_of_fn = |t: f64| rs::local_day(t, 0);
         let mut idxs: Vec<usize> = books
             .iter()
             .enumerate()
             .filter_map(|(i, b)| {
-                if !query.is_empty()
-                    && !parsed_q
-                        .matches(std::iter::once(b.title.as_str()).chain(columns.texts(&b.id)))
+                if !query.is_empty() {
+                    let series_name = ctx.series.get(&b.id).map(|(n, _)| n.as_str());
+                    let hay = std::iter::once(b.title.as_str())
+                        .chain(series_name)
+                        .chain(columns.texts(&b.id));
+                    if !parsed_q.matches(hay) {
+                        return None;
+                    }
+                }
+                if !app
+                    .library_read
+                    .passes_with_progress(b.marked_read, b.progress)
                 {
                     return None;
                 }
-                if !app.library_read.passes(b.marked_read) {
+                if let Some(d) = app.library_diff_filter
+                    && ctx.difficulty(b) != Some(d)
+                {
                     return None;
                 }
-                let ok = match app.library_diff_filter {
-                    None => true,
-                    Some(d) => ctx.difficulty(b) == Some(d),
-                };
-                ok.then_some(i)
+                for (col, fl) in &columns.filters {
+                    let v = ctx.val(*col, b);
+                    if !fl.passes(&v, ctx.today, &day_of_fn) {
+                        return None;
+                    }
+                }
+                Some(i)
             })
             .collect();
 
@@ -542,6 +580,12 @@ fn render_books_tab(
             "Hide books marked as read (started books stay)",
         ),
         (
+            "flt-read-prog",
+            "In progress",
+            ReadFilter::InProgress,
+            "Books started (>0%) and not yet marked read",
+        ),
+        (
             "flt-read-yes",
             "Read",
             ReadFilter::Read,
@@ -600,31 +644,327 @@ fn render_books_tab(
                         this.lib_diff_menu_open = !this.lib_diff_menu_open;
                         cx.notify();
                     })),
+                )
+                .child(
+                    button(
+                        "lib-col-filters-btn",
+                        if columns.filters.is_empty() {
+                            "Column filters".to_owned()
+                        } else {
+                            format!("Column filters ({})", columns.filters.len())
+                        },
+                        Some(Icon::Gear),
+                        if app.lib_filter_menu_open || !columns.filters.is_empty() {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(th.sz(10.0))
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.lib_filter_menu_open = !this.lib_filter_menu_open;
+                        if this.lib_filter_menu_open && this.lib_filter_col.is_none() {
+                            this.lib_filter_col = this
+                                .store
+                                .columns
+                                .fields
+                                .first()
+                                .map(|f| HistCol::Field(f.id))
+                                .or(Some(HistCol::Series));
+                        }
+                        cx.notify();
+                    })),
                 ),
         )
         .child(
-            div().flex().items_center().gap(px(8.0)).child(
-                button(
-                    "lib-cols-btn",
-                    "Columns",
-                    Some(Icon::Columns),
-                    if app.lib_columns_open {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                    false,
-                    th,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    button(
+                        "lib-auto-series-btn",
+                        "Auto-detect series",
+                        Some(Icon::Books),
+                        ButtonVariant::Secondary,
+                        books.is_empty(),
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(th.sz(10.0))
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .tooltip(tip(
+                        "Detect series names and volume numbers from book titles without overwriting manual series",
+                        th.dark,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let matched = this.auto_detect_library_series(None, cx);
+                        if matched > 0 {
+                            this.push_toast(
+                                format!("Detected series & volumes for {matched} book(s)"),
+                                cx,
+                            );
+                        } else {
+                            this.push_toast("No new series detected from titles", cx);
+                        }
+                    })),
                 )
-                .h(th.sz(28.0))
-                .px(th.sz(10.0))
-                .text_size(gpui::rems(12.0 / 16.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.lib_columns_open = !this.lib_columns_open;
-                    cx.notify();
-                })),
-            ),
+                .child(
+                    button(
+                        "lib-cols-btn",
+                        "Columns",
+                        Some(Icon::Columns),
+                        if app.lib_columns_open {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        false,
+                        th,
+                    )
+                    .h(th.sz(28.0))
+                    .px(th.sz(10.0))
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.lib_columns_open = !this.lib_columns_open;
+                        cx.notify();
+                    })),
+                ),
         );
+
+    let custom_filters_drawer =
+        (app.lib_filter_menu_open || !columns.filters.is_empty()).then(|| {
+            let filter_input = app.lib_filter_input.update(cx, |input, cx| {
+                input.render_with_theme(th, window, cx).into_any_element()
+            });
+            let mut col_choices: Vec<HistCol> = columns
+                .fields
+                .iter()
+                .map(|f| HistCol::Field(f.id))
+                .collect();
+            for c in [
+                HistCol::Series,
+                HistCol::Chars,
+                HistCol::Known,
+                HistCol::TimeRead,
+            ] {
+                if !col_choices.contains(&c) {
+                    col_choices.push(c);
+                }
+            }
+            let active_col = app
+                .lib_filter_col
+                .filter(|c| col_choices.contains(c))
+                .unwrap_or_else(|| col_choices[0]);
+            let active_kind = active_col.filter_kind(&columns.fields);
+            let mut active_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+            for (fi, (col, fl)) in columns.filters.iter().enumerate() {
+                let c_val = *col;
+                let desc = if !fl.text.trim().is_empty() {
+                    format!("“{}”", fl.text.trim())
+                } else if !fl.picked.is_empty() {
+                    fl.picked.iter().cloned().collect::<Vec<_>>().join(", ")
+                } else if fl.min.is_some() || fl.max.is_some() {
+                    format!(
+                        "{}..{}",
+                        fl.min.map(|v| format!("{v}")).unwrap_or_default(),
+                        fl.max.map(|v| format!("{v}")).unwrap_or_default()
+                    )
+                } else if let Some(w) = fl.within {
+                    format!("≤ {w}d ago")
+                } else {
+                    "filtered".to_owned()
+                };
+                active_chips = active_chips.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(7.0))
+                        .bg(with_alpha(th.mauve, if th.dark { 0.22 } else { 0.14 }))
+                        .border_1()
+                        .border_color(with_alpha(th.mauve, 0.5))
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .text_color(th.mauve_ink)
+                        .child(format!("{}: {desc}", columns.name(c_val)))
+                        .child(
+                            div()
+                                .id(("rm-col-flt", fi))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.columns.set_filter(
+                                        c_val,
+                                        hanstat::library_columns::Filter::default(),
+                                    );
+                                    this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                    let _ = this.store.columns.save();
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
+            let mut box_el = card(th)
+                .mb(px(12.0))
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0));
+            if !columns.filters.is_empty() {
+                box_el = box_el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(active_chips)
+                        .child(
+                            button(
+                                "clear-all-col-flts",
+                                "Clear all",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(24.0))
+                            .px(px(8.0))
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.columns.filters.clear();
+                                this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                let _ = this.store.columns.save();
+                                cx.notify();
+                            })),
+                        ),
+                );
+            }
+            if app.lib_filter_menu_open {
+                let mut pick_row = div().flex().flex_wrap().items_center().gap(px(5.0));
+                for (ci, c) in col_choices.iter().copied().enumerate() {
+                    pick_row = pick_row.child(
+                        button(
+                            ("flt-col-pick", ci),
+                            columns.name(c),
+                            None,
+                            if active_col == c {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            },
+                            false,
+                            th,
+                        )
+                        .h(th.sz(24.0))
+                        .px(px(8.0))
+                        .text_size(gpui::rems(11.0 / 16.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.lib_filter_col = Some(c);
+                            cx.notify();
+                        })),
+                    );
+                }
+                let value_controls = if active_kind == hanstat::library_columns::FilterKind::Choice
+                {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(["Yes", "No"].into_iter().enumerate().map(|(yi, lbl)| {
+                            button(
+                                ("flt-yn", yi),
+                                lbl,
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(10.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let mut fl = hanstat::library_columns::Filter::default();
+                                    fl.picked.insert(lbl.to_owned());
+                                    fl.settle(false);
+                                    this.store.columns.set_filter(active_col, fl);
+                                    this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                    let _ = this.store.columns.save();
+                                    cx.notify();
+                                },
+                            ))
+                        }))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().w(th.sz(220.0)).child(filter_input))
+                        .child(
+                            button(
+                                "flt-col-apply",
+                                "Apply filter",
+                                None,
+                                ButtonVariant::Primary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(10.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, win, cx| {
+                                    let raw =
+                                        this.lib_filter_input.read(cx).value.trim().to_owned();
+                                    let mut fl = hanstat::library_columns::Filter::default();
+                                    if !raw.is_empty() {
+                                        match active_kind {
+                                            hanstat::library_columns::FilterKind::Text => {
+                                                fl.text = raw;
+                                            }
+                                            hanstat::library_columns::FilterKind::Range => {
+                                                if let Some((a, b)) = raw.split_once("..") {
+                                                    fl.min = a.trim().parse::<f64>().ok();
+                                                    fl.max = b.trim().parse::<f64>().ok();
+                                                } else if let Ok(v) = raw.parse::<f64>() {
+                                                    fl.min = Some(v);
+                                                }
+                                            }
+                                            hanstat::library_columns::FilterKind::Age => {
+                                                if let Ok(days) = raw.parse::<u32>() {
+                                                    fl.within = Some(days);
+                                                }
+                                            }
+                                            hanstat::library_columns::FilterKind::Choice => {
+                                                fl.picked.insert(raw);
+                                            }
+                                        }
+                                        fl.settle(false);
+                                    }
+                                    this.store.columns.set_filter(active_col, fl);
+                                    this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                    let _ = this.store.columns.save();
+                                    this.lib_filter_input.update(cx, |i, cx| i.clear(win, cx));
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .into_any_element()
+                };
+                box_el = box_el
+                    .child(kicker("FILTER BY COLUMN", th.muted))
+                    .child(pick_row)
+                    .child(value_controls);
+            }
+            box_el
+        });
 
     let columns_drawer = if app.lib_columns_open {
         let new_col_input = app.lib_new_col_input.update(cx, |input, cx| {
@@ -853,25 +1193,103 @@ fn render_books_tab(
         }
 
         let mut custom_chips = div().flex().items_center().flex_wrap().gap(px(6.0));
+        let custom_len = columns.fields.len();
         for (fi, f) in columns.fields.iter().enumerate() {
             let fid = f.id;
+            let fname = f.name.clone();
+            let renaming_this = app.lib_renaming_col == Some(fid);
             custom_chips = custom_chips.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .rounded(px(7.0))
-                    .bg(th.mantle)
+                    .bg(if renaming_this { on_bg } else { th.mantle })
                     .border_1()
-                    .border_color(th.hairline)
+                    .border_color(if renaming_this {
+                        on_border
+                    } else {
+                        th.hairline
+                    })
+                    .when(fi > 0, |d| {
+                        d.child(
+                            div()
+                                .id(("col-cust-left", fi))
+                                .pl(px(5.0))
+                                .pr(px(2.0))
+                                .py(px(4.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .text_size(gpui::rems(10.5 / 16.0))
+                                .text_color(th.muted)
+                                .tooltip(tip("Move earlier", th.dark))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if fi > 0 && fi < this.store.columns.fields.len() {
+                                        this.store.columns.fields.swap(fi - 1, fi);
+                                        this.store.columns_rev =
+                                            this.store.columns_rev.wrapping_add(1);
+                                        let _ = this.store.columns.save();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("‹"),
+                        )
+                    })
                     .child(
                         div()
-                            .pl(px(8.0))
+                            .pl(px(6.0))
+                            .pr(px(2.0))
                             .py(px(4.0))
                             .text_size(chip_text)
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(th.subtext1)
+                            .text_color(if renaming_this {
+                                th.mauve_ink
+                            } else {
+                                th.subtext1
+                            })
                             .child(format!("{} ({})", f.name, f.ty.label())),
+                    )
+                    .when(fi + 1 < custom_len, |d| {
+                        d.child(
+                            div()
+                                .id(("col-cust-right", fi))
+                                .px(px(2.0))
+                                .py(px(4.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .text_size(gpui::rems(10.5 / 16.0))
+                                .text_color(th.muted)
+                                .tooltip(tip("Move later", th.dark))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if fi + 1 < this.store.columns.fields.len() {
+                                        this.store.columns.fields.swap(fi, fi + 1);
+                                        this.store.columns_rev =
+                                            this.store.columns_rev.wrapping_add(1);
+                                        let _ = this.store.columns.save();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("›"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("col-cust-ren", fi))
+                            .px(px(4.0))
+                            .py(px(4.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(gpui::rems(10.5 / 16.0))
+                            .text_color(th.muted)
+                            .hover(|s| s.text_color(th.text))
+                            .tooltip(tip("Rename this column", th.dark))
+                            .on_click(cx.listener(move |this, _, win, cx| {
+                                this.lib_renaming_col = Some(fid);
+                                let nm = fname.clone();
+                                this.lib_new_col_input.update(cx, |i, _cx| {
+                                    i.set_value(nm);
+                                    i.focus(win);
+                                });
+                                cx.notify();
+                            }))
+                            .child("✎"),
                     )
                     .child(
                         div()
@@ -884,8 +1302,14 @@ fn render_books_tab(
                             .hover(|s| s.text_color(th.red_ink))
                             .tooltip(tip("Delete this column and its values", th.dark))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.columns.delete_field(fid);
-                                let _ = this.store.columns.save();
+                                if let Some(del) = this.store.columns.delete_field(fid) {
+                                    this.lib_last_deleted_col = Some(del);
+                                    this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                    let _ = this.store.columns.save();
+                                }
+                                if this.lib_renaming_col == Some(fid) {
+                                    this.lib_renaming_col = None;
+                                }
                                 if this
                                     .lib_editing_cell
                                     .as_ref()
@@ -896,10 +1320,38 @@ fn render_books_tab(
                                 if this.library_sort == LibrarySort::Col(HistCol::Field(fid)) {
                                     this.set_library_sort(LibrarySort::Recent, false);
                                 }
-                                this.push_toast("Deleted custom column", cx);
+                                this.push_toast(
+                                    "Deleted custom column (Undo available in Columns)",
+                                    cx,
+                                );
                             }))
                             .child("×"),
                     ),
+            );
+        }
+        if let Some(ref deleted) = app.lib_last_deleted_col {
+            custom_chips = custom_chips.child(
+                button(
+                    "col-cust-undo",
+                    format!("Undo delete “{}”", deleted.field.name),
+                    Some(Icon::ArrowCounterClockwise),
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .h(th.sz(26.0))
+                .px(px(9.0))
+                .text_size(gpui::rems(11.0 / 16.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(d) = this.lib_last_deleted_col.take() {
+                        let name = d.field.name.clone();
+                        this.store.columns.restore(d);
+                        this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                        let _ = this.store.columns.save();
+                        this.push_toast(format!("Restored column “{name}”"), cx);
+                        cx.notify();
+                    }
+                })),
             );
         }
 
@@ -1022,7 +1474,7 @@ fn render_books_tab(
                         .flex_col()
                         .gap(px(8.0))
                         .child(section("YOUR COLUMNS", "Custom fields you fill in yourself"))
-                        .when(!columns.fields.is_empty(), |d| d.child(custom_chips))
+                        .when(!columns.fields.is_empty() || app.lib_last_deleted_col.is_some(), |d| d.child(custom_chips))
                         .child(
                             div()
                                 .flex()
@@ -1035,11 +1487,15 @@ fn render_books_tab(
                                         .min_w(th.sz(220.0))
                                         .child(new_col_input),
                                 )
-                                .child(type_seg)
+                                .when(app.lib_renaming_col.is_none(), |d| d.child(type_seg))
                                 .child(
                                     button(
                                         "col-add-custom",
-                                        "+ Add column",
+                                        if app.lib_renaming_col.is_some() {
+                                            "Save rename"
+                                        } else {
+                                            "+ Add column"
+                                        },
                                         None,
                                         ButtonVariant::Primary,
                                         false,
@@ -1055,6 +1511,21 @@ fn render_books_tab(
                                             this.push_toast("Enter a column name first", cx);
                                             return;
                                         }
+                                        if let Some(ren_id) = this.lib_renaming_col {
+                                            if !this.store.columns.rename_field(ren_id, &name) {
+                                                this.push_toast(
+                                                    "Could not rename (name already in use or unchanged)",
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            this.lib_renaming_col = None;
+                                            this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                                            let _ = this.store.columns.save();
+                                            this.lib_new_col_input.update(cx, |i, cx| i.clear(win, cx));
+                                            this.push_toast(format!("Renamed column to “{name}”"), cx);
+                                            return;
+                                        }
                                         if !this.store.columns.name_free(&name, None) {
                                             this.push_toast(
                                                 "A column with that name already exists",
@@ -1063,11 +1534,24 @@ fn render_books_tab(
                                             return;
                                         }
                                         this.store.columns.add_field(&name, this.lib_new_col_type);
+                                        this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
                                         let _ = this.store.columns.save();
                                         this.lib_new_col_input.update(cx, |i, cx| i.clear(win, cx));
                                         this.push_toast(format!("Added custom column “{name}”"), cx);
                                     })),
-                                ),
+                                )
+                                .when(app.lib_renaming_col.is_some(), |d| {
+                                    d.child(
+                                        button("col-ren-cancel", "Cancel", None, ButtonVariant::Ghost, false, th)
+                                            .h(th.sz(28.0))
+                                            .px(px(8.0))
+                                            .on_click(cx.listener(|this, _, win, cx| {
+                                                this.lib_renaming_col = None;
+                                                this.lib_new_col_input.update(cx, |i, cx| i.clear(win, cx));
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
                         ),
                 ),
         )
@@ -1148,7 +1632,13 @@ fn render_books_tab(
                                     .map(|b| b.id.clone())
                                     .collect();
                                 let n = ids.len();
-                                if let Err(e) = this.store.save_read_marks(&ids, None, 0, 0) {
+                                if let Err(e) = this.store.save_read_marks(
+                                    &ids,
+                                    None,
+                                    this.plan_settings.read_percent,
+                                    this.plan_settings.read_min_count,
+                                    this.fold_trad_simp,
+                                ) {
                                     this.push_toast(e, cx);
                                     return;
                                 }
@@ -1172,6 +1662,22 @@ fn render_books_tab(
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let ids = Some(this.lib_selected_ids.clone());
                                 this.start_reanalyse_books(ids, cx);
+                            })),
+                        )
+                        .child(
+                            button(
+                                "bulk-reset-stats",
+                                "Reset stats",
+                                Some(Icon::ArrowCounterClockwise),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bulk_reset_selected_books(cx);
                             })),
                         )
                         .child(
@@ -1210,7 +1716,8 @@ fn render_books_tab(
     if filtered.is_empty() {
         let has_filters = !query.is_empty()
             || app.library_diff_filter.is_some()
-            || app.library_read != ReadFilter::All;
+            || app.library_read != ReadFilter::All
+            || !columns.filters.is_empty();
         let empty_action = if has_filters {
             button(
                 "lib-clear-filters",
@@ -1223,6 +1730,9 @@ fn render_books_tab(
             .on_click(cx.listener(|this, _, win, cx| {
                 this.library_diff_filter = None;
                 this.set_library_read(ReadFilter::All);
+                this.store.columns.filters.clear();
+                this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
+                let _ = this.store.columns.save();
                 this.lib_search.update(cx, |i, cx| i.clear(win, cx));
                 cx.notify();
             }))
@@ -1247,6 +1757,7 @@ fn render_books_tab(
             .flex_col()
             .child(controls)
             .when_some(diff_picker_row, |d, dr| d.child(dr))
+            .when_some(custom_filters_drawer, |d, dr| d.child(dr))
             .when_some(columns_drawer, |d, dr| d.child(dr))
             .when_some(bulk_bar, |d, bar| d.child(bar))
             .child(placeholder_message(
@@ -2348,6 +2859,7 @@ fn render_books_tab(
         .flex_col()
         .child(controls)
         .when_some(diff_picker_row, |d, dr| d.child(dr))
+        .when_some(custom_filters_drawer, |d, dr| d.child(dr))
         .when_some(columns_drawer, |d, c| d.child(c))
         .when_some(bulk_bar, |d, b| d.child(b))
         .child(
@@ -2591,124 +3103,22 @@ fn render_path_tab(
 
         let ps = &app.plan_settings;
         let has_manual = ps.manual_order(app.library_lang).is_some();
-        header = header.child(
-            div()
-                .pt(px(10.0))
-                .border_t_1()
-                .border_color(th.hairline)
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(14.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(gpui::rems(12.0 / 16.0))
-                                        .text_color(th.muted)
-                                        .child("Optimise for:"),
-                                )
-                                .child(
-                                    segmented_track(th)
-                                        .child(
-                                            segmented_item(
-                                                "po-peak",
-                                                "Smallest jump",
-                                                ps.objective == PlanObjective::Peak,
-                                                th,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.plan_settings.objective =
-                                                        PlanObjective::Peak;
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item(
-                                                "po-tot",
-                                                "Fewest total",
-                                                ps.objective == PlanObjective::Total,
-                                                th,
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.plan_settings.objective =
-                                                        PlanObjective::Total;
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                }),
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            button(
-                                "po-series",
-                                "Keep series together",
-                                if ps.keep_series {
-                                    Some(Icon::Check)
-                                } else {
-                                    None
-                                },
-                                if ps.keep_series {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(th.sz(9.0))
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan_settings.keep_series = !this.plan_settings.keep_series;
-                                let _ = this.plan_settings.save();
-                                this.trigger_library_recompute(cx);
-                            })),
-                        )
-                        .when(has_manual, |row| {
-                            row.child(
-                                button(
-                                    "po-reset-order",
-                                    "Reset manual order",
-                                    Some(Icon::ArrowCounterClockwise),
-                                    ButtonVariant::Secondary,
-                                    false,
-                                    th,
-                                )
-                                .h(th.sz(26.0))
-                                .px(th.sz(9.0))
-                                .text_size(gpui::rems(11.5 / 16.0))
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.plan_settings.clear_manual_order(this.library_lang);
-                                        let _ = this.plan_settings.save();
-                                        this.trigger_library_recompute(cx);
-                                    },
-                                )),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(12.0))
-                        .when(!learn_mode, |row| {
-                            row.child(
+        header =
+            header.child(
+                div()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(
                                 div()
                                     .flex()
                                     .items_center()
@@ -2717,16 +3127,50 @@ fn render_path_tab(
                                         div()
                                             .text_size(gpui::rems(12.0 / 16.0))
                                             .text_color(th.muted)
-                                            .child("Target:"),
+                                            .child("Optimise for:"),
                                     )
-                                    .child(target_row),
+                                    .child(
+                                        segmented_track(th)
+                                            .child(
+                                                segmented_item(
+                                                    "po-peak",
+                                                    "Smallest jump",
+                                                    ps.objective == PlanObjective::Peak,
+                                                    th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.plan_settings.objective =
+                                                        PlanObjective::Peak;
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                })),
+                                            )
+                                            .child(
+                                                segmented_item(
+                                                    "po-tot",
+                                                    "Fewest total",
+                                                    ps.objective == PlanObjective::Total,
+                                                    th,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.plan_settings.objective =
+                                                        PlanObjective::Total;
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                })),
+                                            ),
+                                    ),
                             )
                             .child(
                                 button(
-                                    "po-fixed",
-                                    format!("Fixed {} words", ps.learn),
-                                    if ps.fixed { Some(Icon::Check) } else { None },
-                                    if ps.fixed {
+                                    "po-series",
+                                    "Keep series together",
+                                    if ps.keep_series {
+                                        Some(Icon::Check)
+                                    } else {
+                                        None
+                                    },
+                                    if ps.keep_series {
                                         ButtonVariant::Primary
                                     } else {
                                         ButtonVariant::Secondary
@@ -2737,91 +3181,314 @@ fn render_path_tab(
                                 .h(th.sz(26.0))
                                 .px(th.sz(9.0))
                                 .text_size(gpui::rems(11.5 / 16.0))
-                                .tooltip(tip(
-                                    "Study a fixed number of top unknown words before each book instead of aiming for a target %",
-                                    th.dark,
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.plan_settings.fixed {
-                                        this.plan_settings.fixed = true;
-                                    } else {
-                                        this.plan_settings.learn = match this.plan_settings.learn {
-                                            0..=150 => 250,
-                                            151..=350 => 500,
-                                            351..=750 => 1000,
-                                            _ => 100,
-                                        };
-                                    }
-                                    let _ = this.plan_settings.save();
-                                    this.trigger_library_recompute(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.plan_settings.keep_series =
+                                            !this.plan_settings.keep_series;
+                                        let _ = this.plan_settings.save();
+                                        this.trigger_library_recompute(cx);
+                                    },
+                                )),
                             )
-                        })
-                        .child(
-                            button(
-                                "po-incid",
-                                format!("Incidental ≥{}×", ps.incidental),
-                                if ps.incidental_on {
-                                    Some(Icon::Check)
-                                } else {
-                                    None
-                                },
-                                if ps.incidental_on {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(th.sz(9.0))
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .tooltip(tip(
-                                "Assume you naturally acquire words seen this many times while reading a book",
-                                th.dark,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan_settings.incidental_on =
-                                    !this.plan_settings.incidental_on;
-                                let _ = this.plan_settings.save();
-                                this.trigger_library_recompute(cx);
-                            })),
-                        )
-                        .child(
-                            button(
-                                "po-lookahead",
-                                format!("Lookahead {:.1}×", ps.lookahead),
-                                None,
-                                if ps.lookahead > 0.0 {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                },
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(th.sz(9.0))
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .tooltip(tip(
-                                "Prefer books whose vocabulary helps unlock later books in the path (higher = look further ahead)",
-                                th.dark,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plan_settings.lookahead = match this.plan_settings.lookahead {
-                                    x if x < 0.25 => 0.5,
-                                    x if x < 0.75 => 1.0,
-                                    x if x < 1.5 => 2.0,
-                                    x if x < 3.0 => 4.0,
-                                    _ => 0.0,
-                                };
-                                let _ = this.plan_settings.save();
-                                this.trigger_library_recompute(cx);
-                            })),
-                        ),
-                ),
-        );
+                            .when(has_manual, |row| {
+                                row.child(
+                                    button(
+                                        "po-reset-order",
+                                        "Reset manual order",
+                                        Some(Icon::ArrowCounterClockwise),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(th.sz(9.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.plan_settings
+                                                .clear_manual_order(this.library_lang);
+                                            let _ = this.plan_settings.save();
+                                            this.trigger_library_recompute(cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(12.0))
+                            .when(!learn_mode, |row| {
+                                let tgt_val = ps.target;
+                                let fixed_val = ps.learn;
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(gpui::rems(12.0 / 16.0))
+                                                .text_color(th.muted)
+                                                .child("Target:"),
+                                        )
+                                        .child(
+                                            button(
+                                                "plan-tgt-dec",
+                                                "−",
+                                                None,
+                                                ButtonVariant::Secondary,
+                                                tgt_val <= 80.0,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(px(6.0))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.plan_settings.fixed = false;
+                                                    this.plan_settings.target =
+                                                        (tgt_val - 1.0).clamp(80.0, 99.0);
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(th.sz(12.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(th.text)
+                                                .child(format!("{tgt_val:.0}%")),
+                                        )
+                                        .child(
+                                            button(
+                                                "plan-tgt-inc",
+                                                "+",
+                                                None,
+                                                ButtonVariant::Secondary,
+                                                tgt_val >= 99.0,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(px(6.0))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.plan_settings.fixed = false;
+                                                    this.plan_settings.target =
+                                                        (tgt_val + 1.0).clamp(80.0, 99.0);
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                }),
+                                            ),
+                                        )
+                                        .child(target_row),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            button(
+                                                "po-fixed",
+                                                format!("Fixed {fixed_val} words"),
+                                                if ps.fixed { Some(Icon::Check) } else { None },
+                                                if ps.fixed {
+                                                    ButtonVariant::Primary
+                                                } else {
+                                                    ButtonVariant::Secondary
+                                                },
+                                                false,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(th.sz(9.0))
+                                            .text_size(gpui::rems(11.5 / 16.0))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.plan_settings.fixed =
+                                                        !this.plan_settings.fixed;
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                }),
+                                            ),
+                                        )
+                                        .when(ps.fixed, |r| {
+                                            r.child(
+                                                button(
+                                                    "po-fix-dec",
+                                                    "−50",
+                                                    None,
+                                                    ButtonVariant::Secondary,
+                                                    fixed_val <= 50,
+                                                    th,
+                                                )
+                                                .h(th.sz(26.0))
+                                                .px(px(6.0))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.plan_settings.learn =
+                                                        fixed_val.saturating_sub(50).max(25);
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                })),
+                                            )
+                                            .child(
+                                                button(
+                                                    "po-fix-inc",
+                                                    "+50",
+                                                    None,
+                                                    ButtonVariant::Secondary,
+                                                    fixed_val >= 5000,
+                                                    th,
+                                                )
+                                                .h(th.sz(26.0))
+                                                .px(px(6.0))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.plan_settings.learn =
+                                                        (fixed_val + 50).min(5000);
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                })),
+                                            )
+                                        }),
+                                )
+                            })
+                            .child({
+                                let inc_v = ps.incidental;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        button(
+                                            "po-incid",
+                                            format!("Incidental ≥{inc_v}×"),
+                                            if ps.incidental_on {
+                                                Some(Icon::Check)
+                                            } else {
+                                                None
+                                            },
+                                            if ps.incidental_on {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Secondary
+                                            },
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(th.sz(9.0))
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.plan_settings.incidental_on =
+                                                    !this.plan_settings.incidental_on;
+                                                let _ = this.plan_settings.save();
+                                                this.trigger_library_recompute(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .when(ps.incidental_on, |r| {
+                                        r.child(
+                                            button(
+                                                "po-inc-dec",
+                                                "−",
+                                                None,
+                                                ButtonVariant::Secondary,
+                                                inc_v <= 2,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(px(6.0))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.plan_settings.incidental =
+                                                        inc_v.saturating_sub(1).max(2);
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            button(
+                                                "po-inc-inc",
+                                                "+",
+                                                None,
+                                                ButtonVariant::Secondary,
+                                                inc_v >= 30,
+                                                th,
+                                            )
+                                            .h(th.sz(26.0))
+                                            .px(px(6.0))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.plan_settings.incidental =
+                                                        (inc_v + 1).min(30);
+                                                    let _ = this.plan_settings.save();
+                                                    this.trigger_library_recompute(cx);
+                                                }),
+                                            ),
+                                        )
+                                    })
+                            })
+                            .child({
+                                let la = ps.lookahead;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        button(
+                                            "po-la-dec",
+                                            "−",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            la <= 0.0,
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.plan_settings.lookahead =
+                                                    (la - 0.5).clamp(0.0, 5.0);
+                                                let _ = this.plan_settings.save();
+                                                this.trigger_library_recompute(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(4.0))
+                                            .text_size(th.sz(11.5))
+                                            .text_color(th.text)
+                                            .child(format!("Lookahead {la:.1}×")),
+                                    )
+                                    .child(
+                                        button(
+                                            "po-la-inc",
+                                            "+",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            la >= 5.0,
+                                            th,
+                                        )
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.plan_settings.lookahead =
+                                                    (la + 0.5).clamp(0.0, 5.0);
+                                                let _ = this.plan_settings.save();
+                                                this.trigger_library_recompute(cx);
+                                            }),
+                                        ),
+                                    )
+                            }),
+                    ),
+            );
     }
 
     let mut list = div().flex().flex_col().gap(px(10.0));
@@ -2995,7 +3662,37 @@ fn render_path_tab(
                                             .text_color(th.subtext1)
                                             .truncate()
                                             .child(detail),
-                                    ),
+                                    )
+                                    .when(!learn_mode && has_study_words, |col| {
+                                        let lang = app.library_lang;
+                                        col.child(
+                                            div()
+                                                .pt(px(4.0))
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .children(step.study_words.iter().take(15).enumerate().map(|(wi, w)| {
+                                                    let wm = w.clone();
+                                                    div()
+                                                        .id(("path-sw", i * 100 + wi))
+                                                        .px(px(7.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(th.mantle)
+                                                        .border_1()
+                                                        .border_color(th.hairline)
+                                                        .cursor(CursorStyle::PointingHand)
+                                                        .text_size(th.sz(11.0))
+                                                        .text_color(th.subtext1)
+                                                        .tooltip(tip("Click to mark known", th.dark))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.mark_word_known_for(&wm, lang, cx);
+                                                        }))
+                                                        .child(format!("+ {w}"))
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                     // Wrap only at the card level. Fractional scale rounding can
@@ -3032,14 +3729,14 @@ fn render_path_tab(
                         row.child(
                             button(
                                 ("path-save-study", i),
-                                "Study list",
+                                "TXT",
                                 Some(Icon::FloppyDisk),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
                             )
                             .h(th.sz(28.0))
-                            .px(th.sz(9.0))
+                            .px(th.sz(8.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -3051,6 +3748,42 @@ fn render_path_tab(
                                         let title = step.title.clone();
                                         let words = step.study_words.clone();
                                         this.export_study_list_txt(&title, &words, cx);
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                ("path-save-tsv", i),
+                                "TSV",
+                                Some(Icon::Export),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(28.0))
+                            .px(th.sz(8.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .tooltip(tip("Export study words as TSV (word, rank, level) for Anki", th.dark))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(step) = this
+                                        .computed_plan
+                                        .as_ref()
+                                        .and_then(|p| p.steps.get(i))
+                                    {
+                                        let title = step.title.clone();
+                                        let lang = this.library_lang;
+                                        let rows: Vec<(String, u64, String)> = step
+                                            .study_words
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(idx, w)| {
+                                                let lvl = hanstat_reading_core::vocab::word_level_badges(w, lang).join(" / ");
+                                                (w.clone(), (idx + 1) as u64, lvl)
+                                            })
+                                            .collect();
+                                        this.export_study_list_tsv(&title, &rows, cx);
                                     }
                                 },
                             )),
@@ -3627,6 +4360,137 @@ fn render_collection_stats(
                         )),
                 ),
         )
+        .child({
+            let mut in_prog: Vec<&BookRow> = books
+                .iter()
+                .filter(|b| !b.marked_read && b.progress > 0.0 && b.progress < 0.999)
+                .collect();
+            in_prog.sort_by_key(|a| std::cmp::Reverse(a.last_read));
+            let mut read_list: Vec<&BookRow> = books.iter().filter(|b| b.marked_read).collect();
+            read_list.sort_by_key(|a| std::cmp::Reverse(a.marked_read_at));
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(18.0))
+                .when(!in_prog.is_empty(), |row| {
+                    let mut c = card(th)
+                        .flex_1()
+                        .min_w(th.sz(340.0))
+                        .p(px(18.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(kicker(
+                            format!("IN PROGRESS ({})", in_prog.len()),
+                            th.subtext1,
+                        ));
+                    for (idx, b) in in_prog.iter().take(6).enumerate() {
+                        let bid = b.id.clone();
+                        let pct = (b.progress * 100.0).round() as u32;
+                        c = c.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .py(px(4.0))
+                                .border_b_1()
+                                .border_color(with_alpha(th.hairline, 0.45))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(th.sz(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(th.text)
+                                                .child(b.title.clone()),
+                                        )
+                                        .child(progress_bar(
+                                            b.progress, 4.0, th.mauve, th.blue, th,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child(format!("{pct}%")),
+                                )
+                                .child(
+                                    button(
+                                        ("col-ip-rd", idx),
+                                        "Read",
+                                        Some(Icon::Play),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.open_book_in_reader(&bid, cx);
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    row.child(c)
+                })
+                .when(!read_list.is_empty(), |row| {
+                    let mut c = card(th)
+                        .flex_1()
+                        .min_w(th.sz(340.0))
+                        .p(px(18.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(kicker(
+                            format!("BOOKS READ ({})", read_list.len()),
+                            th.subtext1,
+                        ));
+                    for (idx, b) in read_list.iter().take(8).enumerate() {
+                        let bid = b.id.clone();
+                        c = c.child(
+                            div()
+                                .id(("col-rd-row", idx))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .py(px(4.0))
+                                .cursor(CursorStyle::PointingHand)
+                                .border_b_1()
+                                .border_color(with_alpha(th.hairline, 0.45))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_book_in_analysis(&bid, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(th.sz(13.0))
+                                        .text_color(th.text)
+                                        .child(format!("✓ {}", b.title)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child(fmt_int(b.han_total)),
+                                ),
+                        );
+                    }
+                    row.child(c)
+                })
+        })
 }
 
 fn month_start_day(y: i64, m: i64) -> i32 {
@@ -4339,7 +5203,7 @@ fn render_reading_activity_stats(
                 .is_none_or(|(s, e, _)| (*s..*e).contains(day))
         })
         .filter_map(|(&day, d)| {
-            d.speed_over(tracker_settings.speed_audio, 120.0)
+            d.speed_over(tracker_settings.speed_audio, 60.0)
                 .map(|v| (day, v))
         })
         .collect();
@@ -4618,21 +5482,75 @@ fn render_reading_activity_stats(
                     )),
             )
         })
+        .when(
+            period_day.audio_secs > 0.0 || period_day.listen_secs > 0.0,
+            |root| {
+                let read_only_secs = (period_day.read_secs - period_day.audio_secs).max(0.0);
+                let segs: Vec<(String, u64, gpui::Hsla)> = [
+                    ("Reading only", read_only_secs.round() as u64, th.mauve),
+                    (
+                        "Read + Audio",
+                        period_day.audio_secs.round() as u64,
+                        th.teal,
+                    ),
+                    (
+                        "Listening only",
+                        period_day.listen_secs.round() as u64,
+                        th.blue,
+                    ),
+                ]
+                .into_iter()
+                .filter(|(_, s, _)| *s > 0)
+                .map(|(l, s, c)| (format!("{l} ({})", fmt_duration(s as f64)), s, c))
+                .collect();
+                root.when(!segs.is_empty(), |r| {
+                    r.child(
+                        card(th)
+                            .p(px(18.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(kicker("READING VS LISTENING", th.subtext1))
+                            .child(stacked_bar(&segs, th)),
+                    )
+                })
+            },
+        )
         .when(speed_pts.len() >= 2, |root| {
+            let avg_cpm = speed_pts.iter().map(|(_, v)| *v).sum::<f32>() / speed_pts.len() as f32;
+            let peak_cpm = speed_pts.iter().map(|(_, v)| *v).fold(0.0f32, f32::max);
+            let unit_lbl = if korean { "syl/min" } else { "ch/min" };
             root.child(
                 card(th)
                     .p(px(20.0))
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(kicker(
-                        if korean {
-                            "READING SPEED TREND (SYLLABLES/MIN)"
-                        } else {
-                            "READING SPEED TREND (CH/MIN)"
-                        },
-                        th.subtext1,
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(kicker(
+                                if korean {
+                                    "READING SPEED TREND (SYLLABLES/MIN)"
+                                } else {
+                                    "READING SPEED TREND (CH/MIN)"
+                                },
+                                th.subtext1,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(th.muted)
+                                    .child(format!(
+                                        "Avg {:.0} {unit_lbl} · Peak {:.0} {unit_lbl}",
+                                        avg_cpm, peak_cpm
+                                    )),
+                            ),
+                    )
                     .child(speed_trend_chart(
                         speed_pts.clone(),
                         max_speed_cpm,

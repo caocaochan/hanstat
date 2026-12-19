@@ -802,7 +802,12 @@ impl ReaderBook {
     pub fn find(&self, query: String, max_results: u32) -> Vec<ReaderMatch> {
         let raw_query = query;
         let query = search::norm_query(&raw_query);
-        let limit = (max_results as usize).min(search::MAX_HITS);
+        // Honor caller's requested limit without the legacy 1000-hit ceiling (0 = uncapped).
+        let limit = if max_results == 0 {
+            usize::MAX
+        } else {
+            max_results as usize
+        };
         let mut results = Vec::new();
         if query.is_empty() || limit == 0 {
             return results;
