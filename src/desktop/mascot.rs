@@ -1772,6 +1772,7 @@ struct RenderKey {
 pub struct MascotState {
     loaded_key: Option<(MascotDesign, bool, u32)>,
     sheet: Option<RgbaImage>,
+    hat: Option<Arc<RenderImage>>,
     idle_frames: Vec<Arc<RenderImage>>,
     blink_frames: Option<Vec<Arc<RenderImage>>>,
     talk_rows: Option<[Vec<Arc<RenderImage>>; 3]>,
@@ -1807,6 +1808,7 @@ impl MascotState {
         Self {
             loaded_key: None,
             sheet: None,
+            hat: None,
             idle_frames: Vec::new(),
             blink_frames: None,
             talk_rows: None,
@@ -1945,6 +1947,7 @@ impl MascotState {
         for img in self
             .idle_frames
             .drain(..)
+            .chain(self.hat.take())
             .chain(self.blink_frames.take().into_iter().flatten())
             .chain(talk_iter)
             .chain(cheer_iter)
@@ -2508,11 +2511,20 @@ impl gpui::Render for MascotOverlayView {
         let Some(parent_entity) = self.parent.upgrade() else {
             return div().into_any_element();
         };
-        let (settings, in_reader, mascot_above_settings, allow_modal, reduce_motion, mascot_th) = {
+        let (settings, hat, reduce_motion, mascot_th) = {
             let app = parent_entity.read(cx);
             let in_reader = app.route == crate::app::Route::Reader;
             let mascot_above_settings = app.active_modal == Some(crate::app::ActiveModal::Settings);
-            let allow_modal = app.active_modal.is_none() || mascot_above_settings;
+            let settings = &app.store.settings;
+            if !settings.mascot
+                || (app.active_modal.is_some() && !mascot_above_settings)
+                || (in_reader
+                    && !mascot_above_settings
+                    && !settings.mascot_in_reader
+                    && !self.state.is_cheering())
+            {
+                return div().into_any_element();
+            }
             let mascot_th = if in_reader && !mascot_above_settings {
                 let rth =
                     crate::theme::resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
@@ -2521,22 +2533,16 @@ impl gpui::Render for MascotOverlayView {
                 app.theme()
             };
             (
-                app.store.settings.clone(),
-                in_reader && !mascot_above_settings,
-                mascot_above_settings,
-                allow_modal,
+                settings.clone(),
+                app.seasonal_effects().hat,
                 app.reduce_motion,
                 mascot_th,
             )
         };
-        let _ = mascot_above_settings;
-        if !allow_modal {
-            return div().into_any_element();
-        }
         match render_mascot_overlay_inner(
             &mut self.state,
             &settings,
-            in_reader,
+            hat,
             reduce_motion,
             window,
             &mascot_th,
@@ -2761,16 +2767,13 @@ fn paint_sparks(window: &mut Window, ox: f32, oy: f32, sprite_px: f32, t: f64, c
 fn render_mascot_overlay_inner(
     mascot: &mut MascotState,
     settings: &Settings,
-    in_reader: bool,
+    hat: bool,
     reduce_motion: bool,
     window: &mut Window,
     th: &YeduTheme,
     parent: gpui::WeakEntity<crate::app::YeduApp>,
 ) -> Option<Div> {
     let cheering = mascot.is_cheering();
-    if !settings.mascot || (in_reader && !settings.mascot_in_reader && !cheering) {
-        return None;
-    }
     let night = mascot.ensure_loaded(settings, window);
     let image = mascot.current_image()?;
     let bubble = mascot.speech.as_ref().map(|s| (s.id, s.text.clone()));
@@ -2957,6 +2960,30 @@ fn render_mascot_overlay_inner(
             .h(px(sprite_h))
             .object_fit(ObjectFit::Fill),
     );
+
+    if hat {
+        use hanstat_reading_core::seasonal::{HAT_HEIGHT, HAT_WIDTH, hat_origin, hat_rgba};
+        let (x, y) = hat_origin(settings.mascot_design.number(), mascot.frame);
+        let width = HAT_WIDTH as u32;
+        let height = HAT_HEIGHT as u32;
+        let image = mascot.hat.get_or_insert_with(|| {
+            let art = RgbaImage::from_raw(width, height, hat_rgba()).unwrap();
+            crate::quote_export::rgba_to_render_image(image::imageops::resize(
+                &art,
+                width * phys_scale,
+                height * phys_scale,
+                image::imageops::FilterType::Nearest,
+            ))
+        });
+        sprite_box = sprite_box.child(
+            img(image.clone())
+                .absolute()
+                .left(px(x as f32 * sprite_px))
+                .top(px(y as f32 * sprite_px))
+                .w(px(width as f32 * sprite_px))
+                .h(px(height as f32 * sprite_px)),
+        );
+    }
 
     // Daytime flute notes / weapon glints and cheer celebration sparks in front of the sprite.
     let show_flute_fx = mascot.row == Row::Flute as usize && !night;

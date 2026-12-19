@@ -1061,6 +1061,186 @@ impl Settings {
             .filter(move |(_, w)| unknown.is_empty() || !unknown.contains(&anki::fold(w, fold)))
     }
 
+    /// Deduplicated words learned from reading in `lang` (books marked read +
+    /// across-books words), excluding `taken_back` (and optionally manually
+    /// marked `unknown` words). Preserves original surface spelling and order.
+    pub fn learned_reading_words(
+        &self,
+        lang: Lang,
+        fold: bool,
+        exclude_marked_unknown: bool,
+    ) -> Vec<String> {
+        let fold_zh = lang.is_zh() && fold;
+        let canonical = |w: &str| anki::fold(w.trim(), fold_zh);
+        let (taken_back, unknown, across): (&[String], &[String], &[String]) = if lang.is_zh() {
+            (&self.taken_back, &self.unknown, &self.across)
+        } else {
+            let lw = self.lang_words_or_empty(lang);
+            (&lw.taken_back, &lw.unknown, &lw.across)
+        };
+        let back_set: HashSet<String> = taken_back
+            .iter()
+            .map(|w| canonical(w))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let unk_set: HashSet<String> = if exclude_marked_unknown {
+            unknown
+                .iter()
+                .map(|w| canonical(w))
+                .filter(|k| !k.is_empty())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        for w in self
+            .read
+            .iter()
+            .filter(|b| b.lang() == lang && !b.no_words)
+            .flat_map(|b| b.words.iter())
+            .chain(across.iter())
+        {
+            let trimmed = w.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = canonical(trimmed);
+            if back_set.contains(&key) || unk_set.contains(&key) {
+                continue;
+            }
+            if seen.insert(key) {
+                out.push(trimmed.to_owned());
+            }
+        }
+        out
+    }
+
+    /// All active known words for `lang` ready for export, preserving original
+    /// surface spelling (e.g. Traditional Chinese when `fold` is on) while
+    /// deduplicating by canonical key (`anki::fold` for Chinese).
+    ///
+    /// Priority order when deduplicating: manually marked → learned from
+    /// reading (read books + across, minus taken back) → imported lists →
+    /// curriculum levels (all excluding manually marked unknown) → `anki_words`
+    /// (known Anki cards, which stay known even if in `unknown`, matching
+    /// [`Settings::apply`] and Android's `VocabMatcher`).
+    pub fn known_words_for_export(
+        &self,
+        lang: Lang,
+        fold: bool,
+        anki_words: &[String],
+    ) -> Vec<String> {
+        let fold_zh = lang.is_zh() && fold;
+        let canonical = |w: &str| anki::fold(w.trim(), fold_zh);
+        let unknown_slice: &[String] = if lang.is_zh() {
+            &self.unknown
+        } else {
+            &self.lang_words_or_empty(lang).unknown
+        };
+        let unk_set: HashSet<String> = unknown_slice
+            .iter()
+            .map(|w| canonical(w))
+            .filter(|k| !k.is_empty())
+            .collect();
+
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        let mut push_word = |w: &str, check_unknown: bool| {
+            let trimmed = w.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let key = canonical(trimmed);
+            if check_unknown && unk_set.contains(&key) {
+                return;
+            }
+            if seen.insert(key) {
+                out.push(trimmed.to_owned());
+            }
+        };
+
+        if lang.is_zh() {
+            for w in &self.marked {
+                push_word(w, true);
+            }
+            for w in self.learned_reading_words(Lang::Zh, fold, true) {
+                push_word(&w, true);
+            }
+            for list in &self.lists {
+                for w in &list.words {
+                    push_word(w, true);
+                }
+            }
+            for w in anki_words {
+                push_word(w, false);
+            }
+            for (b, w) in HSK.iter() {
+                if self.levels.contains(b) {
+                    push_word(w, true);
+                }
+            }
+            for (b, w) in HSK2021.iter() {
+                if self.hsk2021.contains(b) {
+                    push_word(w, true);
+                }
+            }
+            for (b, w) in HSK2.iter() {
+                if self.hsk2.contains(b) {
+                    push_word(w, true);
+                }
+            }
+            for (b, w) in TOCFL.iter() {
+                if self.tocfl.contains(b) {
+                    push_word(w, true);
+                }
+            }
+        } else {
+            let lw = self.lang_words_or_empty(lang);
+            for w in &lw.marked {
+                push_word(w, true);
+            }
+            for w in self.learned_reading_words(lang, false, true) {
+                push_word(&w, true);
+            }
+            for list in &lw.lists {
+                for w in &list.words {
+                    push_word(w, true);
+                }
+            }
+            for w in anki_words {
+                push_word(w, false);
+            }
+            match lang {
+                Lang::Ko => {
+                    for (lvl, w) in crate::korean::curriculum_words() {
+                        if lw.levels.contains(&lvl) {
+                            push_word(w, true);
+                        }
+                    }
+                }
+                Lang::Ja => {
+                    for (lvl, w) in crate::japanese::curriculum_words() {
+                        if lw.levels.contains(&lvl) {
+                            push_word(w, true);
+                        }
+                    }
+                }
+                Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+                    if let Some(curr) = vocab::Curriculum::for_european(lang) {
+                        for &(lvl, w) in vocab::entries(curr) {
+                            if lw.levels.contains(&lvl) {
+                                push_word(w, true);
+                            }
+                        }
+                    }
+                }
+                Lang::Zh => {}
+            }
+        }
+        out
+    }
+
     /// The words given to the segmenter: the imported lists' (not the levels,
     /// the marked words or the words of books read), sorted and deduplicated
     /// so two sets compare equal.
@@ -1332,6 +1512,108 @@ mod tests {
         let zh_words = vec!["没".to_owned(), "看到".to_owned(), "身上".to_owned()];
         assert_eq!(parse_word_list(&format_word_list_csv(&zh_words)), zh_words);
         assert_eq!(parse_word_list(&format_word_list_txt(&zh_words)), zh_words);
+    }
+
+    #[test]
+    fn learned_and_full_known_export_preserve_traditional_and_respect_exclusions() {
+        let s = Settings {
+            // Manually marked Traditional 說話 should beat Simplified HSK 1 说话 when folding.
+            marked: vec!["說話".to_owned(), "花果山".to_owned()],
+            levels: vec![1],
+            lists: vec![WordList {
+                name: "custom.txt".to_owned(),
+                words: vec!["渡口".to_owned(), "说话".to_owned()],
+                ..Default::default()
+            }],
+            read: vec![
+                ReadBook {
+                    id: "b1".to_owned(),
+                    title: "Book 1".to_owned(),
+                    words: vec![
+                        "朋友".to_owned(),
+                        "長生".to_owned(),
+                        "秘密".to_owned(),
+                        "隱藏".to_owned(),
+                    ],
+                    ..Default::default()
+                },
+                ReadBook {
+                    id: "b2".to_owned(),
+                    title: "Ignored".to_owned(),
+                    no_words: true,
+                    words: vec!["不該出現".to_owned()],
+                    ..Default::default()
+                },
+            ],
+            across: vec!["筋斗雲".to_owned(), "朋友".to_owned()],
+            // Take back 秘密 (Traditional/Simplified match) and mark 隱藏 unknown.
+            taken_back: vec!["秘密".to_owned()],
+            unknown: vec!["隐藏".to_owned(), "爸爸".to_owned()],
+            ..Default::default()
+        };
+
+        // UI learned list keeps marked-unknown words visible until taken back, includes across, skips no_words.
+        let ui_learned = s.learned_reading_words(Lang::Zh, true, false);
+        assert_eq!(ui_learned, vec!["朋友", "長生", "隱藏", "筋斗雲"]);
+
+        // Export learned list excludes both taken_back and marked-unknown (folded).
+        let export_learned = s.learned_reading_words(Lang::Zh, true, true);
+        assert_eq!(export_learned, vec!["朋友", "長生", "筋斗雲"]);
+
+        // Full export preserves Traditional 說話, deduplicates 说话 from list & HSK 1,
+        // excludes 爸爸 (marked unknown in known.json), includes Anki word even if in unknown.
+        let anki = vec!["說話".to_owned(), "電腦".to_owned(), "爸爸".to_owned()];
+        let all = s.known_words_for_export(Lang::Zh, true, &anki);
+        assert!(all.contains(&"說話".to_owned()));
+        assert!(!all.contains(&"说话".to_owned()));
+        assert!(all.contains(&"花果山".to_owned()));
+        assert!(all.contains(&"渡口".to_owned()));
+        assert!(all.contains(&"長生".to_owned()));
+        assert!(all.contains(&"筋斗雲".to_owned()));
+        assert!(all.contains(&"電腦".to_owned()));
+        // 爸爸 was marked unknown, but Anki still knows it.
+        assert!(all.contains(&"爸爸".to_owned()));
+        // 秘密 was taken back, 隱藏 was marked unknown (not in Anki), 不該出現 was no_words.
+        assert!(!all.contains(&"秘密".to_owned()));
+        assert!(!all.contains(&"隱藏".to_owned()));
+        assert!(!all.contains(&"不該出現".to_owned()));
+    }
+
+    #[test]
+    fn non_chinese_learned_and_full_known_export_include_levels_and_across() {
+        let mut s = Settings::default();
+        let es = s.lang_words_mut(Lang::Es).unwrap();
+        es.levels = vec![1];
+        es.marked = vec!["estrella".to_owned()];
+        es.lists = vec![WordList {
+            name: "es.txt".to_owned(),
+            words: vec!["camino".to_owned()],
+            ..Default::default()
+        }];
+        es.across = vec!["bosque".to_owned()];
+        es.taken_back = vec!["sombra".to_owned()];
+        es.unknown = vec!["casa".to_owned()];
+        let mut rb = ReadBook {
+            id: "es1".to_owned(),
+            title: "Libro".to_owned(),
+            words: vec!["mar".to_owned(), "sombra".to_owned()],
+            ..Default::default()
+        };
+        rb.set_lang(Lang::Es);
+        s.read.push(rb);
+
+        let learned = s.learned_reading_words(Lang::Es, false, true);
+        assert_eq!(learned, vec!["mar", "bosque"]);
+
+        let all = s.known_words_for_export(Lang::Es, false, &["nieve".to_owned()]);
+        assert!(all.contains(&"estrella".to_owned()));
+        assert!(all.contains(&"mar".to_owned()));
+        assert!(all.contains(&"bosque".to_owned()));
+        assert!(all.contains(&"camino".to_owned()));
+        assert!(all.contains(&"ser".to_owned())); // CEFR A1 Spanish
+        assert!(all.contains(&"nieve".to_owned())); // Anki
+        assert!(!all.contains(&"sombra".to_owned())); // taken back
+        assert!(!all.contains(&"casa".to_owned())); // marked unknown
     }
 
     #[test]

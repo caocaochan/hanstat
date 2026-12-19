@@ -410,6 +410,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         }
     }
     val sheet = loadedSheet ?: return
+    val hat = rememberHat(design)
     val bags = remember { LineBags() }
     var now by remember { mutableLongStateOf(System.nanoTime()) }
     var quietSince by remember { mutableLongStateOf(System.nanoTime()) }
@@ -539,6 +540,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
                 filterQuality = FilterQuality.None,
             )
+            hat?.draw(this, frame, up, scale)
             if (row == ROW_FLUTE) {
                 drawFluteNotes(now / 1e9, night)
             }
@@ -565,6 +567,7 @@ internal fun MascotGoalCheerOverlay(
     if (!everVisible) return
     val context = LocalContext.current
     val prefs = remember(visible) { MascotPrefs.load(context) }
+    val hat = rememberHat(prefs.design)
     val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }
     val cachedSheet = remember(prefs.design, night) { mascotSheetCache[prefs.design to night] }
     val sheet by androidx.compose.runtime.produceState(cachedSheet, prefs.design, night) {
@@ -616,6 +619,7 @@ internal fun MascotGoalCheerOverlay(
                     dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
                     filterQuality = FilterQuality.None,
                 )
+                hat?.draw(this, frame, hop, scale)
                 if (night) drawNightFireflies(t)
             }
         }

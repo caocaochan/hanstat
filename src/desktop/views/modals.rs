@@ -1350,6 +1350,18 @@ fn render_settings_appearance(
                     th,
                 ))
                 .child(setting_row(
+                    "Seasonal effects",
+                    "Snow on Home and a Santa hat for the mascot throughout December",
+                    toggle_switch("set-seasonal-effects", app.store.settings.seasonal_effects, th)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let settings = &mut this.store.settings;
+                            settings.seasonal_effects = !settings.seasonal_effects;
+                            let _ = settings.save();
+                            cx.notify();
+                        })),
+                    th,
+                ))
+                .child(setting_row(
                     "Floating mascot",
                     "Show the animated pixel companion in the lower-right corner",
                     toggle_switch("set-mascot", app.store.settings.mascot, th).on_click(

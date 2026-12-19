@@ -892,6 +892,8 @@ pub struct YeduApp {
     pub system_dark: bool,
     pub reduce_motion: bool,
     pub mascot_last_shuffle: Instant,
+    pub local_date: jiff::civil::Date,
+    pub home_snow: Option<home::Snow>,
     pub route: Route,
     pub reader_return_route: Route,
     pub route_epoch: usize,
@@ -1133,7 +1135,6 @@ pub struct YeduApp {
     pub vocab_zh_curriculum: ZhCurriculum,
     pub vocab_clear_armed: bool,
     pub names_clear_armed: bool,
-    pub vocab_learned_limit: usize,
     pub lib_diff_menu_open: bool,
     pub du_filters_open: bool,
     pub du_cookie_open: bool,
@@ -1358,7 +1359,41 @@ impl YeduApp {
             t.value = "夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。".to_owned();
             t
         });
-        let add_word_input = cx.new(|cx| TextInput::new("Add a word or name…", None, cx));
+        let parent_for_add_word_change = cx.entity().downgrade();
+        let parent_for_add_word_submit = cx.entity().downgrade();
+        let parent_for_add_word_clear = cx.entity().downgrade();
+        let add_word_input = cx.new(|cx| {
+            TextInput::new("Search or add a word or name…", None, cx)
+                .on_change(move |_, _, cx| {
+                    let _ = parent_for_add_word_change.update(cx, |_, cx| cx.notify());
+                })
+                .on_submit(move |val, _, cx| {
+                    let text = val.trim().to_owned();
+                    if text.is_empty() {
+                        return;
+                    }
+                    let added = parent_for_add_word_submit
+                        .update(cx, |app, cx| match app.vocab_page {
+                            VocabPage::Manual => {
+                                app.add_vocab_manual_word(&text, app.vocab_lang, cx)
+                            }
+                            VocabPage::Names => app.add_vocab_name(&text, app.vocab_lang, cx),
+                            _ => false,
+                        })
+                        .unwrap_or(false);
+                    if added {
+                        let parent_c = parent_for_add_word_clear.clone();
+                        cx.spawn(async move |inp, cx| {
+                            let _ = inp.update(cx, |inp, cx| {
+                                inp.set_value("");
+                                cx.notify();
+                            });
+                            let _ = parent_c.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    }
+                })
+        });
         let lib_new_col_input = cx.new(|cx| TextInput::new("New column (e.g. Genre)…", None, cx));
         let lib_cell_input = cx.new(|cx| TextInput::new("Value…", None, cx));
         let mascot_line_input = cx.new(|cx| {
@@ -2059,6 +2094,11 @@ impl YeduApp {
                             app.lt_last_reader_pos = Some(cur);
                         }
                         if is_second {
+                            let date = jiff::Zoned::now().date();
+                            if date != app.local_date {
+                                app.local_date = date;
+                                changed = true;
+                            }
                             app.maybe_auto_sync_dropbox(cx);
                             if app.route == Route::Reader {
                                 for (chars, audio_secs) in app.tts.drain_completed_sentences() {
@@ -2207,6 +2247,8 @@ impl YeduApp {
             system_dark: dark_mode,
             reduce_motion: init_reduce_motion,
             mascot_last_shuffle: Instant::now(),
+            local_date: jiff::Zoned::now().date(),
+            home_snow: None,
             route: initial_route,
             reader_return_route: Route::Home,
             route_epoch: 1,
@@ -2438,7 +2480,6 @@ impl YeduApp {
             vocab_zh_curriculum: ZhCurriculum::Hsk3_2025,
             vocab_clear_armed: false,
             names_clear_armed: false,
-            vocab_learned_limit: 200,
             lib_diff_menu_open: false,
             du_filters_open: false,
             du_cookie_open: false,
@@ -11309,33 +11350,65 @@ impl YeduApp {
         .detach();
     }
 
-    pub fn export_manually_marked_dialog(
+    pub fn add_vocab_manual_word(&mut self, raw: &str, lang: Lang, cx: &mut Context<Self>) -> bool {
+        let text = raw.trim().to_owned();
+        if text.is_empty() {
+            return false;
+        }
+        if !lang.is_zh() {
+            self.store.known.mark_lang(lang, &text, true);
+        } else {
+            self.store.known.marked.retain(|w| w != &text);
+            self.store.known.marked.push(text.clone());
+            self.store.known.unknown.retain(|w| w != &text);
+        }
+        let _ = self.store.known.save();
+        self.trigger_library_recompute(cx);
+        self.push_toast(format!("Marked “{text}” known"), cx);
+        true
+    }
+
+    pub fn add_vocab_name(&mut self, raw: &str, lang: Lang, cx: &mut Context<Self>) -> bool {
+        let text = raw.trim().to_owned();
+        if text.is_empty() {
+            return false;
+        }
+        if !lang.is_zh() {
+            let names = &mut self
+                .store
+                .known
+                .lang_words_mut(lang)
+                .expect("not Chinese")
+                .names;
+            if !names.contains(&text) {
+                names.push(text.clone());
+                let _ = self.store.known.save();
+            }
+        } else {
+            let (mut cur, _) = hanstat::load_user_dict();
+            if !cur.contains(&text) {
+                cur.push(text.clone());
+                let _ = hanstat::save_user_dict(&cur);
+                crate::views::vocab_modal::invalidate_user_dict_cache();
+            }
+        }
+        self.push_toast(format!("Added “{text}” to Names & terms"), cx);
+        true
+    }
+
+    fn export_word_list_dialog(
         &mut self,
-        lang: Lang,
-        unknown: bool,
+        words: Vec<String>,
+        stem: String,
         as_csv: bool,
+        kind_label: String,
         cx: &mut Context<Self>,
     ) {
-        let known = &self.store.known;
-        let words: Vec<String> = match (known.lang_words(lang), unknown) {
-            (Some(lw), false) => lw.marked.clone(),
-            (Some(lw), true) => lw.unknown.clone(),
-            (None, false) if lang.is_zh() => known.marked.clone(),
-            (None, true) if lang.is_zh() => known.unknown.clone(),
-            (None, _) => Vec::new(),
-        };
         if words.is_empty() {
             return;
         }
-        let kind = if unknown { "unknown" } else { "known" };
-        let stem = if lang.is_zh() {
-            format!("manually-marked-{kind}")
-        } else {
-            format!("{}-manually-marked-{kind}", lang.name().to_lowercase())
-        };
         let ext = if as_csv { "csv" } else { "txt" };
         let default_name = format!("{stem}.{ext}");
-        let kind_label = if unknown { "unknown" } else { "known" };
         cx.spawn(async move |this, cx| {
             let dialog = rfd::AsyncFileDialog::new().set_file_name(&default_name);
             let dialog = if as_csv {
@@ -11376,7 +11449,176 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(()) => app.push_toast(
                     format!(
-                        "Exported {count} manually marked {kind_label} {}",
+                        "Exported {} {kind_label} {}",
+                        crate::store::fmt_int(count as u64),
+                        if count == 1 { "word" } else { "words" }
+                    ),
+                    cx,
+                ),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_manually_marked_dialog(
+        &mut self,
+        lang: Lang,
+        unknown: bool,
+        as_csv: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let known = &self.store.known;
+        let words: Vec<String> = match (known.lang_words(lang), unknown) {
+            (Some(lw), false) => lw.marked.clone(),
+            (Some(lw), true) => lw.unknown.clone(),
+            (None, false) if lang.is_zh() => known.marked.clone(),
+            (None, true) if lang.is_zh() => known.unknown.clone(),
+            (None, _) => Vec::new(),
+        };
+        let kind = if unknown { "unknown" } else { "known" };
+        let stem = if lang.is_zh() {
+            format!("manually-marked-{kind}")
+        } else {
+            format!("{}-manually-marked-{kind}", lang.name().to_lowercase())
+        };
+        self.export_word_list_dialog(words, stem, as_csv, format!("manually marked {kind}"), cx);
+    }
+
+    pub fn export_learned_reading_dialog(
+        &mut self,
+        lang: Lang,
+        as_csv: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let words = self
+            .store
+            .known
+            .learned_reading_words(lang, self.fold_trad_simp, true);
+        let stem = if lang.is_zh() {
+            "learned-from-reading".to_owned()
+        } else {
+            format!("{}-learned-from-reading", lang.name().to_lowercase())
+        };
+        self.export_word_list_dialog(words, stem, as_csv, "learned-from-reading".to_owned(), cx);
+    }
+
+    pub fn export_all_known_words_dialog(
+        &mut self,
+        lang: Lang,
+        as_csv: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let known_snapshot = self.store.known.clone();
+        let fold = lang.is_zh() && self.fold_trad_simp;
+        let cached_knowledge = self.reader_knowledge[lang].clone();
+        let stem = if lang.is_zh() {
+            "known-words".to_owned()
+        } else {
+            format!("{}-known-words", lang.name().to_lowercase())
+        };
+        let ext = if as_csv { "csv" } else { "txt" };
+        let default_name = format!("{stem}.{ext}");
+
+        cx.spawn(async move |this, cx| {
+            let dialog = rfd::AsyncFileDialog::new().set_file_name(&default_name);
+            let dialog = if as_csv {
+                dialog
+                    .add_filter("CSV", &["csv"])
+                    .add_filter("Text file", &["txt"])
+            } else {
+                dialog
+                    .add_filter("Text file", &["txt"])
+                    .add_filter("CSV", &["csv"])
+            };
+            let Some(handle) = dialog.save_file().await else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let write_csv = match path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("csv") => true,
+                Some("txt") => false,
+                _ => as_csv,
+            };
+            let res: Result<usize, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut anki_words: Vec<String> = Vec::new();
+                    let (anki_settings, _) = hanstat::anki::Settings::load();
+                    if !lang.is_ja()
+                        && anki_settings.enabled
+                        && anki_settings.has_selection()
+                        && let Some(col_path) = &anki_settings.collection
+                        && col_path.is_file()
+                    {
+                        if !(lang.is_zh() && fold)
+                            && let Some(k) = cached_knowledge.as_ref()
+                        {
+                            anki_words = k
+                                .words
+                                .iter()
+                                .filter(|(_, st)| **st >= hanstat::anki::Status::Young)
+                                .map(|(w, _)| w.clone())
+                                .collect();
+                        } else if let Ok(col) = hanstat::anki::Collection::open(col_path) {
+                            let seg_words =
+                                crate::stats_engine::user_words_for(lang, &known_snapshot);
+                            let seg_kind = if lang.is_ko() {
+                                hanstat::segment::SegmenterKind::Kiwi
+                            } else if lang.is_latin() {
+                                hanstat::segment::SegmenterKind::European
+                            } else if hanstat::segment::model_for(
+                                hanstat::segment::SegmenterKind::Ltp,
+                            )
+                            .is_some_and(|m| m.is_cached())
+                            {
+                                hanstat::segment::SegmenterKind::Ltp
+                            } else {
+                                hanstat::segment::SegmenterKind::Jieba
+                            };
+                            let seg =
+                                hanstat::anki::SegConfig::for_lang(seg_kind, lang, &seg_words);
+                            // Keep original Traditional/Simplified spelling from Anki notes
+                            // when exporting, then deduplicate against known.json via `fold`.
+                            let mut export_anki = anki_settings.clone();
+                            export_anki.match_across_scripts = false;
+                            if let Ok(ak) = col.knowledge(&export_anki, &seg) {
+                                anki_words = ak
+                                    .words
+                                    .iter()
+                                    .filter(|(_, st)| **st >= hanstat::anki::Status::Young)
+                                    .map(|(w, _)| w.clone())
+                                    .collect();
+                            }
+                        }
+                        anki_words.sort_unstable();
+                    }
+
+                    let words = known_snapshot.known_words_for_export(lang, fold, &anki_words);
+                    if words.is_empty() {
+                        return Ok(0);
+                    }
+                    let count = words.len();
+                    let body = if write_csv {
+                        hanstat::known::format_word_list_csv(&words)
+                    } else {
+                        hanstat::known::format_word_list_txt(&words)
+                    };
+                    std::fs::write(&path, body).map_err(|e| e.to_string())?;
+                    Ok(count)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(0) => app.push_toast("No known words to export", cx),
+                Ok(count) => app.push_toast(
+                    format!(
+                        "Exported {} known {}",
+                        crate::store::fmt_int(count as u64),
                         if count == 1 { "word" } else { "words" }
                     ),
                     cx,
@@ -17366,8 +17608,11 @@ impl Render for YeduApp {
             self.focus_handle.focus(window);
         }
 
+        if self.route != Route::Home || !self.seasonal_effects().snow {
+            self.home_snow = None;
+        }
         let body: AnyElement = match self.route {
-            Route::Home => home::render_home(self, cx).into_any_element(),
+            Route::Home => home::render_home(self, window, cx),
             Route::Library => library::render_library(self, window, cx).into_any_element(),
             Route::Book => book::render_book(self, window, cx),
             Route::Reader => reader::render_reader(self, window, cx).into_any_element(),

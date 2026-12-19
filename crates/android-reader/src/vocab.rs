@@ -318,6 +318,15 @@ pub fn parse_imported_word_list(text: String) -> Vec<String> {
     vocab::parse_word_list(&text)
 }
 
+#[uniffi::export]
+pub fn format_vocab_word_list(words: Vec<String>, as_csv: bool) -> String {
+    if as_csv {
+        vocab::format_word_list_csv(&words)
+    } else {
+        vocab::format_word_list_txt(&words)
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct VocabMatcher {
     /// Words marking books read made known, taken back or not (desktop
@@ -433,7 +442,12 @@ impl VocabMatcher {
         type Entries = FxHashMap<String, (String, String, bool)>;
         let mut entries_map: PerLang<Entries> = PerLang::default();
         let mut listed: PerLang<Vec<String>> = PerLang::default();
-        let mut add = |lang: Lang, word: &str, source: &str, marked: bool| {
+        let add = |entries_map: &mut PerLang<Entries>,
+                   listed: &mut PerLang<Vec<String>>,
+                   lang: Lang,
+                   word: &str,
+                   source: &str,
+                   marked: bool| {
             let trimmed = word.trim();
             let key = fold_key(trimmed, lang);
             if key.is_empty() || unknown[lang].contains(&key) {
@@ -453,15 +467,36 @@ impl VocabMatcher {
         for lang in Lang::ALL {
             let bucket = &per_lang_in[lang];
             for w in &bucket.marked_known {
-                add(lang, w, "Marked known", true);
+                add(&mut entries_map, &mut listed, lang, w, "Marked known", true);
             }
             for w in &bucket.learned_reading {
                 if !taken_back[lang].contains(&fold_key(w, lang)) {
-                    add(lang, w, "Learned from reading", false);
+                    add(
+                        &mut entries_map,
+                        &mut listed,
+                        lang,
+                        w,
+                        "Learned from reading",
+                        false,
+                    );
                 }
             }
             for w in &bucket.list_words {
-                add(lang, w, "Imported list", false);
+                add(
+                    &mut entries_map,
+                    &mut listed,
+                    lang,
+                    w,
+                    "Imported list",
+                    false,
+                );
+            }
+            // User's own Anki cards keep their surface form (e.g. Traditional)
+            // ahead of bundled curriculum lists, and stay known even if in `unknown`.
+            for (w, st) in anki[lang].iter().filter(|(_, st)| st.is_known()) {
+                entries_map[lang]
+                    .entry(fold_key(w, lang))
+                    .or_insert_with(|| (w.clone(), format!("Anki ({})", st.label()), false));
             }
         }
 
@@ -475,33 +510,29 @@ impl VocabMatcher {
             for &lvl in levels {
                 let label = vocab::level_label(curriculum, lvl);
                 for w in vocab::curriculum_words(curriculum, lvl) {
-                    add(Lang::Zh, w, &label, false);
+                    add(&mut entries_map, &mut listed, Lang::Zh, w, &label, false);
                 }
             }
         }
-        // Per-language single curricula (Korean, JLPT, CEFR EN/DE/FR).
+        // Per-language single curricula (Korean, JLPT, CEFR EN/DE/FR/ES).
         for (lang, curriculum) in [
             (Lang::Ko, Curriculum::Korean),
             (Lang::Ja, Curriculum::Jlpt),
             (Lang::En, Curriculum::CefrEn),
             (Lang::De, Curriculum::CefrDe),
             (Lang::Fr, Curriculum::CefrFr),
+            (Lang::Es, Curriculum::CefrEs),
         ] {
             for &lvl in &per_lang_in[lang].curriculum_levels {
                 let label = vocab::level_label(curriculum, lvl);
                 for w in vocab::curriculum_words(curriculum, lvl) {
-                    add(lang, w, &label, false);
+                    add(&mut entries_map, &mut listed, lang, w, &label, false);
                 }
             }
         }
 
         for lang in Lang::ALL {
             tables[lang].add_listed(listed[lang].iter().map(String::as_str));
-            for (w, st) in anki[lang].iter().filter(|(_, st)| st.is_known()) {
-                entries_map[lang]
-                    .entry(fold_key(w, lang))
-                    .or_insert_with(|| (w.clone(), format!("Anki ({})", st.label()), false));
-            }
         }
 
         let entries: PerLang<Vec<(String, String, bool)>> = PerLang::from_fn(|l| {
@@ -545,6 +576,19 @@ impl VocabMatcher {
     pub fn known_word_count(&self, lang: String) -> u32 {
         let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
         self.entries[l].len() as u32
+    }
+
+    pub fn export_known_words(&self, lang: String, as_csv: bool) -> String {
+        let l = Lang::from_code(&lang).unwrap_or(Lang::Zh);
+        let words: Vec<String> = self.entries[l].iter().map(|(w, _, _)| w.clone()).collect();
+        if words.is_empty() {
+            return String::new();
+        }
+        if as_csv {
+            vocab::format_word_list_csv(&words)
+        } else {
+            vocab::format_word_list_txt(&words)
+        }
     }
 
     pub fn search_known_words(
@@ -2164,6 +2208,56 @@ mod tests {
         assert!(session.unique_words_text(vec![]).contains("渡口"));
         assert!(session.unique_chars_text(matcher, vec![]).contains('渡'));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_known_words_preserves_traditional_excludes_unknown_and_supports_spanish() {
+        let matcher = VocabMatcher::new(VocabSnapshotInput {
+            hsk2025_levels: vec![1],
+            per_lang: vec![
+                LangVocabInput {
+                    lang: "zh".into(),
+                    marked_known: vec!["說話".into(), "花果山".into()],
+                    marked_unknown: vec!["爸爸".into()],
+                    learned_reading: vec!["長生".into(), "秘密".into()],
+                    taken_back: vec!["秘密".into()],
+                    ..Default::default()
+                },
+                LangVocabInput {
+                    lang: "es".into(),
+                    curriculum_levels: vec![1],
+                    marked_known: vec!["estrella".into()],
+                    ..Default::default()
+                },
+            ],
+            match_script_variants: true,
+            anki_mature: vec!["電腦".into()],
+            ..Default::default()
+        });
+
+        let txt = matcher.export_known_words("zh".into(), false);
+        let lines: Vec<&str> = txt.lines().collect();
+        assert!(lines.contains(&"說話"));
+        assert!(!lines.contains(&"说话"));
+        assert!(lines.contains(&"花果山"));
+        assert!(lines.contains(&"長生"));
+        assert!(lines.contains(&"電腦"));
+        assert!(!lines.contains(&"秘密"));
+        assert!(!lines.contains(&"爸爸"));
+
+        let csv = matcher.export_known_words("zh".into(), true);
+        assert!(csv.starts_with("\u{FEFF}word\n"));
+        assert!(csv.contains("說話\n"));
+
+        let es_txt = matcher.export_known_words("es".into(), false);
+        let es_lines: Vec<&str> = es_txt.lines().collect();
+        assert!(es_lines.contains(&"estrella"));
+        assert!(es_lines.contains(&"ser")); // CEFR A1 Spanish
+
+        let custom_csv = format_vocab_word_list(vec!["a,b".into(), "渡口".into()], true);
+        assert_eq!(custom_csv, "\u{FEFF}word\n\"a,b\"\n渡口\n");
+        let custom_txt = format_vocab_word_list(vec!["渡口".into(), "花果山".into()], false);
+        assert_eq!(custom_txt, "渡口\n花果山");
     }
 }
 

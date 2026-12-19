@@ -49,12 +49,50 @@ use gpui::{
 };
 use hanstat::anki::Status;
 use hanstat::reading_stats as rs;
-use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::lang::{CountUnit, Lang};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+struct ReaderUnitLabels {
+    short: &'static str,
+    speed: &'static str,
+    session_chip: &'static str,
+    speed_chip: &'static str,
+    chapter_chip: &'static str,
+    book_chip: &'static str,
+}
+
+fn reader_unit_labels(lang: Lang) -> ReaderUnitLabels {
+    match lang.spec().count_unit {
+        CountUnit::Words => ReaderUnitLabels {
+            short: "w",
+            speed: "wpm",
+            session_chip: "Session words",
+            speed_chip: "Speed (wpm)",
+            chapter_chip: "Ch. words",
+            book_chip: "Book words",
+        },
+        CountUnit::Syllables => ReaderUnitLabels {
+            short: "syl",
+            speed: "spm",
+            session_chip: "Session syl",
+            speed_chip: "Speed (spm)",
+            chapter_chip: "Ch. syl",
+            book_chip: "Book syl",
+        },
+        CountUnit::Han | CountUnit::KanaKanji => ReaderUnitLabels {
+            short: "ch",
+            speed: "cpm",
+            session_chip: "Session chars",
+            speed_chip: "Speed (cpm)",
+            chapter_chip: "Ch. chars",
+            book_chip: "Book chars",
+        },
+    }
+}
 
 #[derive(Clone)]
 enum LookupAnchorKind {
@@ -2534,14 +2572,25 @@ fn render_reader_footer(
             left_parts.push(dur);
         }
     }
+    let book_lang = app
+        .store
+        .open_book
+        .as_ref()
+        .map(|b| b.lang)
+        .unwrap_or(Lang::Zh);
+    let unit_labels = reader_unit_labels(book_lang);
     if bb.session_chars {
-        left_parts.push(format!("{} ch", fmt_int(eff_sess_chars)));
+        left_parts.push(format!("{} {}", fmt_int(eff_sess_chars), unit_labels.short));
     }
     if bb.session_speed {
         if let Some(spd) = app.reader_timer.cpm_for(speed_audio) {
-            left_parts.push(format!("{} cpm", fmt_int(spd.round() as u64)));
+            left_parts.push(format!(
+                "{} {}",
+                fmt_int(spd.round() as u64),
+                unit_labels.speed
+            ));
         } else {
-            left_parts.push("— cpm".to_owned());
+            left_parts.push(format!("— {}", unit_labels.speed));
         }
     }
     let left_text = left_parts.join(" · ");
@@ -8664,13 +8713,28 @@ fn render_stats_popover(
                                     } else {
                                         app.reader_timer.chars_read
                                     };
+                                    let book_lang = app
+                                        .store
+                                        .open_book
+                                        .as_ref()
+                                        .map(|b| b.lang)
+                                        .unwrap_or(Lang::Zh);
+                                    let unit_labels = reader_unit_labels(book_lang);
                                     let mut parts =
                                         vec![format!("Session: {}", fmt_duration(eff_secs))];
                                     if eff_chars > 0 {
-                                        parts.push(format!("{} ch", fmt_int(eff_chars)));
+                                        parts.push(format!(
+                                            "{} {}",
+                                            fmt_int(eff_chars),
+                                            unit_labels.short
+                                        ));
                                     }
                                     if let Some(spd) = app.reader_timer.cpm_for(speed_audio) {
-                                        parts.push(format!("{} cpm", fmt_int(spd.round() as u64)));
+                                        parts.push(format!(
+                                            "{} {}",
+                                            fmt_int(spd.round() as u64),
+                                            unit_labels.speed
+                                        ));
                                     }
                                     parts.join(" · ")
                                 }),
@@ -9484,25 +9548,27 @@ fn render_aa_popover(
                                         cx.notify();
                                     }),
                                 ))
-                                .child(
-                                    bb_chip("bb-ses-c", "Session chars", bb.session_chars)
+                                .child({
+                                    let ul = reader_unit_labels(book_lang);
+                                    bb_chip("bb-ses-c", ul.session_chip, bb.session_chars)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.session_chars =
                                                 !this.bottom_bar.session_chars;
                                             this.bottom_bar.save();
                                             cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    bb_chip("bb-spd", "Speed (cpm)", bb.session_speed).on_click(
+                                        }))
+                                })
+                                .child({
+                                    let ul = reader_unit_labels(book_lang);
+                                    bb_chip("bb-spd", ul.speed_chip, bb.session_speed).on_click(
                                         cx.listener(|this, _, _, cx| {
                                             this.bottom_bar.session_speed =
                                                 !this.bottom_bar.session_speed;
                                             this.bottom_bar.save();
                                             cx.notify();
                                         }),
-                                    ),
-                                )
+                                    )
+                                })
                                 .child(
                                     bb_chip("bb-ch", "Chapter ETA", bb.chapter_time_left)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -9531,21 +9597,27 @@ fn render_aa_popover(
                                         cx.notify();
                                     }),
                                 ))
-                                .child(bb_chip("bb-ch-c", "Ch. chars", bb.chapter_chars).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.bottom_bar.chapter_chars =
-                                            !this.bottom_bar.chapter_chars;
-                                        this.bottom_bar.save();
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(bb_chip("bb-bk-c", "Book chars", bb.book_chars).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.bottom_bar.book_chars = !this.bottom_bar.book_chars;
-                                        this.bottom_bar.save();
-                                        cx.notify();
-                                    }),
-                                ))
+                                .child({
+                                    let ul = reader_unit_labels(book_lang);
+                                    bb_chip("bb-ch-c", ul.chapter_chip, bb.chapter_chars).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.bottom_bar.chapter_chars =
+                                                !this.bottom_bar.chapter_chars;
+                                            this.bottom_bar.save();
+                                            cx.notify();
+                                        }),
+                                    )
+                                })
+                                .child({
+                                    let ul = reader_unit_labels(book_lang);
+                                    bb_chip("bb-bk-c", ul.book_chip, bb.book_chars).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.bottom_bar.book_chars = !this.bottom_bar.book_chars;
+                                            this.bottom_bar.save();
+                                            cx.notify();
+                                        }),
+                                    )
+                                })
                                 .child(bb_chip("bb-goal", "Goal bar", bb.goal_bar).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.bottom_bar.goal_bar = !this.bottom_bar.goal_bar;

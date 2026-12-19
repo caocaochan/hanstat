@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -98,6 +100,8 @@ internal fun SettingsPreview(
     onAppearance: (Appearance) -> Unit,
     uiScale: Float,
     onUiScale: (Float) -> Unit,
+    seasonal: Boolean,
+    onSeasonal: (Boolean) -> Unit,
     onSync: () -> Unit,
     onDropbox: () -> Unit,
     onLastingTales: () -> Unit = {},
@@ -223,6 +227,24 @@ internal fun SettingsPreview(
                     glyph = Glyph.Open,
                     onClick = { showIconSheet = true },
                 )
+                if (!surface.eink) {
+                    PreferenceDivider()
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .toggleable(seasonal, role = Role.Switch, onValueChange = onSeasonal)
+                            .padding(end = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            PreferenceRow(
+                                title = "Seasonal effects",
+                                detail = "Snow on Home and a Santa hat all December",
+                                glyph = Glyph.Home,
+                            )
+                        }
+                        Switch(checked = seasonal, onCheckedChange = null)
+                    }
+                }
             }
         }
 

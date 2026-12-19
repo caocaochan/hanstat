@@ -346,8 +346,9 @@ impl OpenBook {
             .unwrap_or_else(|| self.book_total_chars())
     }
 
-    /// Counted characters (Han or Hangul, excluding uncounted author notes) for every chapter,
-    /// computing lazy unloaded EPUB chapters on demand without mutating `self`.
+    /// Counted reading units (Han characters, Hangul syllables, kana+kanji, or Latin words,
+    /// excluding uncounted author notes) for every chapter, computing lazy unloaded EPUB
+    /// chapters on demand without mutating `self`.
     pub fn compute_all_chapter_char_counts(&self) -> Vec<usize> {
         let mut sheets = SheetCache::default();
         self.chapters
@@ -359,11 +360,7 @@ impl OpenBook {
                     (self.epub.as_deref(), ch.spine_href.as_deref())
                 {
                     let dom = hanstat_reading_core::tree::build(epub, href, &mut sheets);
-                    dom.chars
-                        .iter()
-                        .enumerate()
-                        .filter(|&(idx, &c)| dom.counts_at(idx as u32, c))
-                        .count()
+                    dom.unit_count_for(self.lang) as usize
                 } else {
                     ch.char_count
                 }
@@ -371,10 +368,20 @@ impl OpenBook {
             .collect()
     }
 
-    /// Format the book's table of contents including per-chapter character counts
+    /// Format the book's table of contents including per-chapter reading-unit counts
     /// (matching Android `ReaderContents::copyToc`).
     pub fn format_toc_with_counts(&self, counts: &[usize]) -> String {
-        let unit = if self.lang.is_ko() { "syl" } else { "chars" };
+        let unit_for = |n: usize| -> &'static str {
+            if self.lang.is_ko() {
+                "syl"
+            } else if self.lang.is_latin() {
+                if n == 1 { "word" } else { "words" }
+            } else if n == 1 {
+                "char"
+            } else {
+                "chars"
+            }
+        };
         let mut out = String::new();
         out.push_str(self.title.trim());
         out.push('\n');
@@ -382,7 +389,7 @@ impl OpenBook {
             for (idx, ch) in self.chapters.iter().enumerate() {
                 out.push_str(&ch.label);
                 if let Some(&n) = counts.get(idx).filter(|&&n| n > 0) {
-                    out.push_str(&format!(" ({} {unit})", fmt_int(n as u64)));
+                    out.push_str(&format!(" ({} {})", fmt_int(n as u64), unit_for(n)));
                 }
                 out.push('\n');
             }
@@ -393,7 +400,7 @@ impl OpenBook {
                 }
                 out.push_str(&entry.label);
                 if let Some(&n) = counts.get(entry.spine).filter(|&&n| n > 0) {
-                    out.push_str(&format!(" ({} {unit})", fmt_int(n as u64)));
+                    out.push_str(&format!(" ({} {})", fmt_int(n as u64), unit_for(n)));
                 }
                 out.push('\n');
             }
@@ -1346,7 +1353,7 @@ pub fn compute_place_progress_blocking(path: &Path, spine: u32, offset: u64) -> 
         let mut chars_before: u64 = 0;
         let mut target_chars: u64 = 0;
         for (si, spine_path) in epub.spine.iter().enumerate() {
-            let len = tree::build(&epub, spine_path, &mut sheets).han_len as u64;
+            let len = tree::build(&epub, spine_path, &mut sheets).unit_count() as u64;
             if si < target_spine {
                 chars_before += len;
             } else if si == target_spine {
@@ -1882,7 +1889,7 @@ pub fn build_epub_chapter_view(
     let has_indents = layout.iter().any(|l| l.own_indent);
 
     let char_count = if lang == ch_dom.lang {
-        ch_dom.han_len as usize
+        ch_dom.unit_count() as usize
     } else {
         blocks
             .iter()
@@ -3190,5 +3197,51 @@ pub(crate) mod tests {
 
         assert_eq!(open.active_toc_index(12), Some(2));
         assert_eq!(open.toc[2].label, "第三章 雨停的憧憬");
+    }
+
+    #[test]
+    fn latin_txt_open_book_counts_words_and_formats_toc_with_singular_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let txt_path = dir.path().join("stories.txt");
+        std::fs::write(
+            &txt_path,
+            "\
+Chapter 1 - Enchanté !
+
+Eddy is at the grocery store. A woman smiles at him.
+Eddy
+Bonjour! Je m'appelle Eddy.
+Marie
+Je m'appelle Marie.
+
+Chapter 30 -
+",
+        )
+        .unwrap();
+
+        let (open, _) =
+            load_open_book_blocking(&txt_path, Some("test-latin-txt"), None, false).unwrap();
+
+        let counts = open.compute_all_chapter_char_counts();
+        assert_eq!(counts, vec![22, 1]);
+        assert_eq!(open.chapters[0].char_count, 22);
+        assert_eq!(open.chapters[1].char_count, 1);
+
+        let toc_text = open.format_toc_with_counts(&counts);
+        assert!(toc_text.contains("Chapter 1 - Enchanté ! (22 words)"));
+        assert!(toc_text.contains("Chapter 30 - (1 word)"));
+
+        // Verify singular/plural formatting for Chinese/Japanese ("char"/"chars") and Korean ("syl").
+        let mut zh = open.clone();
+        zh.lang = Lang::Zh;
+        let zh_toc = zh.format_toc_with_counts(&[22, 1]);
+        assert!(zh_toc.contains("Chapter 1 - Enchanté ! (22 chars)"));
+        assert!(zh_toc.contains("Chapter 30 - (1 char)"));
+
+        let mut ko = open;
+        ko.lang = Lang::Ko;
+        let ko_toc = ko.format_toc_with_counts(&[22, 1]);
+        assert!(ko_toc.contains("Chapter 1 - Enchanté ! (22 syl)"));
+        assert!(ko_toc.contains("Chapter 30 - (1 syl)"));
     }
 }

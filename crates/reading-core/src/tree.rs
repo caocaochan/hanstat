@@ -150,6 +150,71 @@ impl Chapter {
         self.counts(c) && !in_ranges(&self.uncounted_ranges, src)
     }
 
+    /// Count the reading units of this chapter in its own language
+    /// (Han characters, Hangul syllables, kana + kanji, or lexical words),
+    /// excluding [`Chapter::uncounted_ranges`].
+    pub fn unit_count(&self) -> u32 {
+        self.unit_count_for(self.lang)
+    }
+
+    /// Count the reading units of this chapter for `lang`, excluding
+    /// [`Chapter::uncounted_ranges`].
+    pub fn unit_count_for(&self, lang: Lang) -> u32 {
+        use crate::lang::CountUnit;
+        match lang.spec().count_unit {
+            CountUnit::Han | CountUnit::Syllables | CountUnit::KanaKanji => {
+                if lang == self.lang {
+                    self.han_len
+                } else {
+                    self.chars
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, &c)| {
+                            counted(lang, c) && !in_ranges(&self.uncounted_ranges, idx as u32)
+                        })
+                        .count() as u32
+                }
+            }
+            CountUnit::Words => {
+                let mut total = 0usize;
+                let mut buf = String::new();
+                let flush = |buf: &mut String, total: &mut usize| {
+                    if !buf.is_empty() {
+                        *total += count_units(lang, buf);
+                        buf.clear();
+                    }
+                };
+                let mut pos = 0usize;
+                for r in &self.uncounted_ranges {
+                    let start = (r.start as usize).min(self.chars.len());
+                    let end = (r.end as usize).min(self.chars.len());
+                    if pos < start {
+                        for &c in &self.chars[pos..start] {
+                            if c == '\0' {
+                                flush(&mut buf, &mut total);
+                            } else {
+                                buf.push(c);
+                            }
+                        }
+                        flush(&mut buf, &mut total);
+                    }
+                    pos = pos.max(end);
+                }
+                if pos < self.chars.len() {
+                    for &c in &self.chars[pos..] {
+                        if c == '\0' {
+                            flush(&mut buf, &mut total);
+                        } else {
+                            buf.push(c);
+                        }
+                    }
+                    flush(&mut buf, &mut total);
+                }
+                total as u32
+            }
+        }
+    }
+
     /// Convert a legacy desktop text offset to a source position. Its page
     /// count omits collapsed whitespace and synthetic block boundaries.
     pub fn source_for_text_offset(&self, offset: usize) -> u32 {
@@ -1550,5 +1615,72 @@ mod tests {
             ch.counted_offset_for_source(end_src),
             Some(ch.han_len as usize)
         );
+        assert_eq!(ch.unit_count(), ch.han_len);
+    }
+
+    #[test]
+    fn unit_count_counts_latin_words_and_excludes_uncounted() {
+        let html = "<html><body><h2>Chapter 30 -</h2></body></html>";
+        let doc = scraper::Html::parse_document(html);
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+                lang: Lang::Fr,
+            },
+        );
+        // "Chapter" has 7 alphabetic letters, but only 1 lexical word.
+        assert_eq!(ch.han_len, 7);
+        assert_eq!(ch.unit_count(), 1);
+
+        let dialogue = "<html><body>\
+            <h2>Chapter 1 - Enchanté !</h2>\
+            <p>Bonjour! Je m'appelle Eddy.</p>\
+            <p>Et vous?</p>\
+            <div data-yedu-uncounted=\"1\"><p>Ignored author note words</p></div>\
+            </body></html>";
+        let doc = scraper::Html::parse_document(dialogue);
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+                lang: Lang::Fr,
+            },
+        );
+        // Chapter(1), Enchanté(2), Bonjour(3), Je(4), m'appelle(5), Eddy(6), Et(7), vous(8).
+        assert_eq!(ch.unit_count(), 8);
+        assert_eq!(ch.unit_count_for(Lang::En), 8);
+        assert_eq!(ch.unit_count_for(Lang::De), 8);
+        assert_eq!(ch.unit_count_for(Lang::Es), 8);
+
+        // CJK chapters match `han_len` across Zh, Ko, and Ja.
+        for (lang, body) in [
+            (Lang::Zh, "<p>你好，世界！</p>"),
+            (Lang::Ko, "<p>안녕하세요 세계!</p>"),
+            (Lang::Ja, "<p>日本語のテスト。</p>"),
+        ] {
+            let doc = scraper::Html::parse_document(&format!("<html><body>{body}</body></html>"));
+            let cjk = build_doc(
+                &doc,
+                &ua_rules(),
+                &RuleSet::default(),
+                Source::Epub {
+                    base: String::new(),
+                    path: String::new(),
+                    duchinese: false,
+                    lang,
+                },
+            );
+            assert_eq!(cjk.unit_count(), cjk.han_len);
+            assert!(cjk.unit_count() > 0);
+        }
     }
 }

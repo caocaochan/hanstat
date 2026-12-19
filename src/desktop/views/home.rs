@@ -18,7 +18,10 @@ use gpui::{
     linear_color_stop, linear_gradient, prelude::*, px,
 };
 
-pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
+mod snow;
+pub use snow::{Snow, render_home};
+
+fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     let th = app.theme();
     let reduce = app.reduce_motion;
     let (greeting, date_str) = greeting_and_date();
@@ -29,7 +32,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
         .flex_1()
         .size_full()
         .overflow_y_scroll()
-        .bg(th.mantle)
+        .when(app.home_snow.is_none(), |page| page.bg(th.mantle))
         .px(px(32.0))
         .py(px(28.0));
 
@@ -170,6 +173,7 @@ fn render_hero_card(
         .is_some_and(|m| m.book_id == book.id);
 
     card(th)
+        .map(|card| snow::track(app, card, 0))
         .flex_1()
         .min_w(th.sz(440.0))
         .p(px(24.0))
@@ -439,6 +443,7 @@ fn render_today_card(
     };
 
     card(th)
+        .map(|card| snow::track(app, card, 1))
         .w(th.sz(296.0))
         .flex_none()
         .p(px(22.0))
@@ -944,6 +949,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         .gap(px(20.0))
         .child(
             card(th)
+                .map(|card| snow::track(app, card, 2))
                 .flex_1()
                 .min_w(th.sz(420.0))
                 .p(px(20.0))
@@ -989,6 +995,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         )
         .child(
             card(th)
+                .map(|card| snow::track(app, card, 3))
                 .w(th.sz(360.0))
                 .flex_none()
                 .p(px(20.0))
@@ -1089,7 +1096,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         )
 }
 
-fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let content = div()
         .flex()
         .flex_col()
@@ -1175,5 +1182,5 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         )
         .into_any_element();
 
-    dropzone_card(th, content)
+    snow::track(app, dropzone_card(th, content).relative(), 0)
 }

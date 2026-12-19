@@ -625,7 +625,13 @@ private fun YeduApp(
     } else {
         WindowInsets.safeDrawing
     }
-    CompositionLocalProvider(LocalYeduSnackbar provides snackbarHostState) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
+    var seasonal by remember(preferences) { mutableStateOf(preferences.getBoolean(SEASONAL_EFFECTS, true)) }
+    CompositionLocalProvider(
+        LocalYeduSnackbar provides snackbarHostState,
+        LocalSeason provides rememberSeason(seasonal),
+    ) {
     if (detail == DetailScreen.Reader && selectedBook != null) {
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
             val imported = selectedBook.imported
@@ -1105,6 +1111,11 @@ private fun YeduApp(
                 onAppearance = onAppearance,
                 uiScale = uiScale,
                 onUiScale = onUiScale,
+                seasonal = seasonal,
+                onSeasonal = { enabled ->
+                    seasonal = enabled
+                    preferences.edit { putBoolean(SEASONAL_EFFECTS, enabled) }
+                },
                 onSync = { detail = DetailScreen.Sync },
                 onDropbox = { detail = DetailScreen.Dropbox },
                 onLastingTales = { detail = DetailScreen.LastingTales },
@@ -1493,7 +1504,6 @@ private fun YeduApp(
                             DetailScreen.Reader -> Unit
                             null -> when (tab) {
                                 Destination.Home -> Box(Modifier.fillMaxSize()) {
-                                    val context = androidx.compose.ui.platform.LocalContext.current
                                     val showMascot = remember { mascotEnabled(context) }
                                     val currentBook = visibleLibrary.books.firstOrNull { it.id !in offlineLibrary.hiddenRecentIds }
                                         ?: visibleLibrary.continuingBook?.takeIf { it.id !in offlineLibrary.hiddenRecentIds }

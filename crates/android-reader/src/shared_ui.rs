@@ -2,7 +2,7 @@
 //! GitHub Releases + `CHANGELOG.md` parsing (`hanstat_reading_core::{theme, mascot, update}`).
 
 use crate::ReaderError;
-use hanstat_reading_core::{mascot, theme, update};
+use hanstat_reading_core::{mascot, seasonal, theme, update};
 
 // ---------------------------------------------------------------------------
 // Reader themes & BookColors
@@ -279,6 +279,65 @@ pub fn mascot_idle_at(t_seconds: f64) -> MascotIdlePose {
         row,
         frame: frame as u32,
         next_change_ms: (secs * 1000.0).ceil().max(16.0) as u64,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Seasonal Home decorations
+// ---------------------------------------------------------------------------
+
+#[derive(uniffi::Record)]
+pub struct SeasonalEffects {
+    pub snow: bool,
+    pub hat: bool,
+}
+
+#[uniffi::export]
+pub fn seasonal_effects(month: u8, day: u8, enabled: bool) -> SeasonalEffects {
+    let active = seasonal::Effects::on(month, day, enabled);
+    SeasonalEffects {
+        snow: active.snow,
+        hat: active.hat,
+    }
+}
+
+#[uniffi::export]
+pub fn snow_ridge(width: f32, card: u8) -> Vec<f32> {
+    seasonal::ridge(width, card)
+}
+
+/// One packed transfer per draw, avoiding a list and a JVM object per flake.
+#[uniffi::export]
+pub fn snow_frame(width: f32, height: f32, seconds: f32) -> Vec<u8> {
+    let flakes = seasonal::flakes(width, height, seconds);
+    let mut bytes = Vec::with_capacity(flakes.len() * 16);
+    for flake in flakes {
+        for value in flake {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+#[derive(uniffi::Record)]
+pub struct MascotHat {
+    pub width: i32,
+    pub height: i32,
+    pub rgba: Vec<u8>,
+    pub left: i32,
+    pub tops: Vec<i32>,
+}
+
+#[uniffi::export]
+pub fn mascot_hat(design: u8) -> MascotHat {
+    MascotHat {
+        width: seasonal::HAT_WIDTH as i32,
+        height: seasonal::HAT_HEIGHT as i32,
+        rgba: seasonal::hat_rgba(),
+        left: seasonal::hat_origin(design, 0).0.into(),
+        tops: (0..mascot::FRAMES)
+            .map(|frame| seasonal::hat_origin(design, frame).1.into())
+            .collect(),
     }
 }
 

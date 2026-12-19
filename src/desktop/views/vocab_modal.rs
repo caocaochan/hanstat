@@ -26,6 +26,106 @@ use hanstat::reading_stats as rs;
 use hanstat::{japanese, korean};
 use hanstat_reading_core::lang::Lang;
 
+/// Whether `c` renders as a full-width / East Asian wide glyph (~1em) vs a narrower Latin glyph.
+fn is_wide_glyph(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFF
+    )
+}
+
+/// Conservative logical-pixel width estimate of one removable chip (`[word ×]`),
+/// used to pack virtualized `uniform_list` rows tightly like a flow layout
+/// without clipping long words or wasting half the card on short CJK words.
+fn estimate_chip_width(word: &str, font_size: f32, ui_scale: f32) -> f32 {
+    let mut text_w = 0.0_f32;
+    for c in word.chars() {
+        let em = if is_wide_glyph(c) { 1.05 } else { 0.64 };
+        text_w += font_size * em;
+    }
+    // Left+right padding (18) + inner gap (6) + × icon (11) + border (2) + safety slack (5).
+    text_w + (18.0 + 6.0 + 11.0 + 2.0 + 5.0) * ui_scale
+}
+
+/// Greedy row-packing of `words` into index ranges that each fit within `max_row_width`.
+/// Every non-empty input produces at least one chip per row even if a single word exceeds `max_row_width`.
+fn pack_chip_rows(
+    words: &[String],
+    max_row_width: f32,
+    font_size: f32,
+    gap: f32,
+    ui_scale: f32,
+) -> Vec<std::ops::Range<usize>> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_row_width.max(120.0);
+    let mut rows = Vec::new();
+    let mut row_start = 0usize;
+    let mut row_w = 0.0_f32;
+    for (i, w) in words.iter().enumerate() {
+        let chip_w = estimate_chip_width(w, font_size, ui_scale);
+        if i > row_start && row_w + gap + chip_w > limit {
+            rows.push(row_start..i);
+            row_start = i;
+            row_w = chip_w;
+        } else {
+            row_w = if i == row_start {
+                chip_w
+            } else {
+                row_w + gap + chip_w
+            };
+        }
+    }
+    rows.push(row_start..words.len());
+    rows
+}
+
+/// Compute `(inner_card_width, available_content_height)` inside the `940×660`
+/// Vocabulary modal, clamping to the actual window viewport when smaller.
+fn modal_chip_metrics(window: &Window, th: &YeduTheme) -> (f32, f32) {
+    let vp = window.viewport_size();
+    let vp_w: f32 = vp.width.into();
+    let vp_h: f32 = vp.height.into();
+    let modal_w = (940.0 * th.ui_scale).min((vp_w - 48.0).max(520.0));
+    let modal_h = (660.0 * th.ui_scale).min((vp_h - 48.0).max(420.0));
+    // Rail (220*s) + content scroll padding (44) + card padding (36) + scrollbar gutter (16).
+    let inner_card_w = (modal_w - 220.0 * th.ui_scale - 44.0 - 36.0 - 16.0).max(240.0);
+    // Title bar (48*s) + content scroll padding (44).
+    let avail_content_h = (modal_h - 48.0 * th.ui_scale - 44.0).max(280.0);
+    (inner_card_w, avail_content_h)
+}
+
+fn matches_vocab_query(
+    word: &str,
+    query: &str,
+    query_lower: &str,
+    query_folded: Option<&str>,
+) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if word.contains(query) || word.to_lowercase().contains(query_lower) {
+        return true;
+    }
+    if let Some(fq) = query_folded {
+        anki::fold(word, true).contains(fq)
+    } else {
+        false
+    }
+}
+
 /// The graded words of `lang` (not Chinese, which has several systems):
 /// Korean NIKL levels, JLPT (level 1 = N5).
 fn level_words(lang: Lang) -> Box<dyn Iterator<Item = (u8, &'static str)>> {
@@ -155,12 +255,12 @@ pub fn render_vocab_modal(
                     None,
                     th,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, win, cx| {
                     this.vocab_lang = l;
                     this.vocab_lang_menu_open = false;
                     this.vocab_clear_armed = false;
                     this.names_clear_armed = false;
-                    this.vocab_learned_limit = 200;
+                    this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
                     cx.notify();
                 }))
             };
@@ -228,11 +328,12 @@ pub fn render_vocab_modal(
                 .bg(bg)
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |s| if !active { s.bg(hover) } else { s })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, win, cx| {
                     this.vocab_page = page;
                     this.vocab_lang_menu_open = false;
                     this.vocab_clear_armed = false;
                     this.names_clear_armed = false;
+                    this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
                     cx.notify();
                 }))
                 .child(
@@ -257,7 +358,7 @@ pub fn render_vocab_modal(
         VocabPage::Levels => render_levels(app, lang, th, cx),
         VocabPage::Lists => render_lists(app, lang, th, cx),
         VocabPage::Manual => render_manual(app, lang, th, window, cx),
-        VocabPage::Learned => render_learned(app, lang, th, cx),
+        VocabPage::Learned => render_learned(app, lang, th, window, cx),
         VocabPage::LookedUp => render_looked_up(app, lang, th, cx),
         VocabPage::Names => render_names(app, lang, th, window, cx),
     };
@@ -364,9 +465,18 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
             .collect();
         (lvl, lst, mrk, rbs)
     };
-    let read_words: usize = read_books.iter().map(|r| r.words.len()).sum();
-    let combined = if ko {
-        level_words + list_words + marked_words + read_words
+    let read_words: usize = app
+        .store
+        .known
+        .learned_reading_words(lang, app.fold_trad_simp, false)
+        .len();
+    let combined = if let Some(k) = app.reader_knowledge[lang].as_ref() {
+        k.words.values().filter(|s| s.is_known()).count()
+    } else if ko {
+        app.store
+            .known
+            .known_words_for_export(lang, false, &[])
+            .len()
     } else {
         app.store.known_words_total
     };
@@ -419,8 +529,9 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
                 .border_color(th.hairline)
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(th.hover_fill))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, win, cx| {
                     this.vocab_page = target_page;
+                    this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
                     cx.notify();
                 }))
                 .flex()
@@ -493,13 +604,64 @@ fn render_overview(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Y
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(kicker(
-                format!(
-                    "COMBINED {} KNOWN VOCABULARY",
-                    lang.spec().name.to_uppercase()
-                ),
-                th.muted,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(kicker(
+                        format!(
+                            "COMBINED {} KNOWN VOCABULARY",
+                            lang.spec().name.to_uppercase()
+                        ),
+                        th.muted,
+                    ))
+                    .when(combined > 0, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    button(
+                                        "voc-ov-export-csv",
+                                        "Export .csv",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_all_known_words_dialog(lang, true, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "voc-ov-export-txt",
+                                        "Export .txt",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_all_known_words_dialog(lang, false, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .text_size(th.sz(28.0))
@@ -1106,6 +1268,230 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
     div().flex().flex_col().child(c)
 }
 
+#[derive(Clone, Copy)]
+enum ChipRemoveAction {
+    ManualKnown(Lang),
+    ManualUnknown(Lang),
+    LearnedExclude(Lang),
+    Name(Lang),
+}
+
+#[derive(Clone, Copy)]
+struct ChipListStyle {
+    bg: gpui::Hsla,
+    border: gpui::Hsla,
+    text: gpui::Hsla,
+    icon: gpui::Hsla,
+    font_base: f32,
+}
+
+fn apply_chip_remove(
+    this: &mut YeduApp,
+    action: ChipRemoveAction,
+    word: &str,
+    cx: &mut Context<YeduApp>,
+) {
+    match action {
+        ChipRemoveAction::ManualKnown(lang) => {
+            if !lang.is_zh() {
+                this.store
+                    .known
+                    .lang_words_mut(lang)
+                    .expect("not Chinese")
+                    .marked
+                    .retain(|x| x != word);
+            } else {
+                this.store.known.marked.retain(|x| x != word);
+            }
+            let _ = this.store.known.save();
+            this.trigger_library_recompute(cx);
+        }
+        ChipRemoveAction::ManualUnknown(lang) => {
+            if !lang.is_zh() {
+                this.store
+                    .known
+                    .lang_words_mut(lang)
+                    .expect("not Chinese")
+                    .unknown
+                    .retain(|x| x != word);
+            } else {
+                this.store.known.unknown.retain(|x| x != word);
+            }
+            let _ = this.store.known.save();
+            this.trigger_library_recompute(cx);
+        }
+        ChipRemoveAction::LearnedExclude(lang) => {
+            let target = if !lang.is_zh() {
+                &mut this
+                    .store
+                    .known
+                    .lang_words_mut(lang)
+                    .expect("not Chinese")
+                    .taken_back
+            } else {
+                &mut this.store.known.taken_back
+            };
+            if !target.iter().any(|x| x == word) {
+                target.push(word.to_owned());
+            }
+            let _ = this.store.known.save();
+            this.trigger_library_recompute(cx);
+        }
+        ChipRemoveAction::Name(lang) => {
+            if !lang.is_zh() {
+                this.store
+                    .known
+                    .lang_words_mut(lang)
+                    .expect("not Chinese")
+                    .names
+                    .retain(|x| x != word);
+                let _ = this.store.known.save();
+            } else {
+                let (mut cur, _) = hanstat::load_user_dict();
+                cur.retain(|x| x != word);
+                let _ = hanstat::save_user_dict(&cur);
+                invalidate_user_dict_cache();
+            }
+            this.push_toast(format!("Removed “{word}” from Names & terms"), cx);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_packed_chip_list(
+    app: &YeduApp,
+    list_id: &'static str,
+    chip_prefix: &'static str,
+    del_prefix: &'static str,
+    words: Vec<String>,
+    inner_card_w: f32,
+    max_list_h: f32,
+    style: ChipListStyle,
+    action: ChipRemoveAction,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> gpui::AnyElement {
+    let gap = 6.0_f32;
+    let font_px = style.font_base * th.ui_scale;
+    let chip_row_h = (34.0 * th.ui_scale).round();
+
+    if words.len() > 25 {
+        let rows = std::sync::Arc::new(pack_chip_rows(
+            &words,
+            inner_card_w,
+            font_px,
+            gap,
+            th.ui_scale,
+        ));
+        let row_count = rows.len();
+        let list_h = ((row_count as f32) * chip_row_h).min(max_list_h);
+        let words_arc = std::sync::Arc::new(words);
+        let th_c = *th;
+        let ent = cx.entity().clone();
+        bind_nested_uniform_list_scroll(
+            gpui::uniform_list(list_id, row_count, move |range, _win, _cx| {
+                let mut out = Vec::with_capacity(range.len());
+                for r in range {
+                    let Some(row_range) = rows.get(r).cloned() else {
+                        continue;
+                    };
+                    let mut row_el = div()
+                        .w_full()
+                        .h(px(chip_row_h))
+                        .overflow_hidden()
+                        .pb(px(gap))
+                        .flex()
+                        .items_center()
+                        .gap(px(gap));
+                    for i in row_range {
+                        let w = &words_arc[i];
+                        let w_del = w.clone();
+                        let ent_c = ent.clone();
+                        row_el = row_el.child(
+                            div()
+                                .id((chip_prefix, i))
+                                .max_w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(9.0))
+                                .py(px(3.5))
+                                .rounded(px(7.0))
+                                .bg(style.bg)
+                                .border_1()
+                                .border_color(style.border)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(th_c.sz(style.font_base))
+                                        .text_color(style.text)
+                                        .child(w.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id((del_prefix, i))
+                                        .flex_none()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(move |_, _, cx| {
+                                            ent_c.update(cx, |this, cx| {
+                                                apply_chip_remove(this, action, &w_del, cx);
+                                            });
+                                        })
+                                        .child(icon(Icon::X, 11.0, false, style.icon)),
+                                ),
+                        );
+                    }
+                    out.push(row_el.into_any_element());
+                }
+                out
+            })
+            .w_full()
+            .h(px(list_h)),
+            app.nested_list_scroll(list_id),
+        )
+        .into_any_element()
+    } else {
+        let mut chips = div().flex().flex_wrap().gap(px(gap));
+        for (i, w) in words.iter().enumerate() {
+            let w_del = w.clone();
+            chips = chips.child(
+                div()
+                    .id((chip_prefix, i))
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .py(px(3.5))
+                    .rounded(px(7.0))
+                    .bg(style.bg)
+                    .border_1()
+                    .border_color(style.border)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(th.sz(style.font_base))
+                            .text_color(style.text)
+                            .child(w.clone()),
+                    )
+                    .child(
+                        div()
+                            .id((del_prefix, i))
+                            .flex_none()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                apply_chip_remove(this, action, &w_del, cx);
+                            }))
+                            .child(icon(Icon::X, 11.0, false, style.icon)),
+                    ),
+            );
+        }
+        chips.into_any_element()
+    }
+}
+
 fn render_manual(
     app: &YeduApp,
     lang: Lang,
@@ -1124,257 +1510,111 @@ fn render_manual(
     } else {
         app.store.known.unknown.clone()
     };
-    let chips_per_row: usize = if th.ui_scale >= 1.3 {
-        3
-    } else if th.ui_scale >= 1.12 {
-        4
-    } else {
-        5
-    };
-    let chip_row_h = (36.0 * th.ui_scale).round();
 
-    let chips: gpui::AnyElement = if marked.len() > 25 {
-        let row_count = marked.len().div_ceil(chips_per_row);
-        let list_h = ((row_count as f32) * chip_row_h).min(260.0 * th.ui_scale);
-        let marked_arc = std::sync::Arc::new(marked.clone());
-        let th_c = *th;
-        let ent = cx.entity().clone();
-        bind_nested_uniform_list_scroll(
-            gpui::uniform_list(
-                "vocab-manual-marked-list",
-                row_count,
-                move |range, _win, _cx| {
-                    let mut out = Vec::with_capacity(range.len());
-                    for r in range {
-                        let start = r * chips_per_row;
-                        let end = (start + chips_per_row).min(marked_arc.len());
-                        let mut row_el = div()
-                            .w_full()
-                            .overflow_hidden()
-                            .pb(px(6.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0));
-                        for (offset, w) in marked_arc[start..end].iter().enumerate() {
-                            let i = start + offset;
-                            let w_del = w.clone();
-                            let ent_c = ent.clone();
-                            row_el = row_el.child(
-                                div()
-                                    .id(("man-word", i))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(9.0))
-                                    .py(px(4.0))
-                                    .rounded(px(7.0))
-                                    .bg(th_c.mantle)
-                                    .border_1()
-                                    .border_color(th_c.hairline)
-                                    .text_size(th_c.sz(13.0))
-                                    .text_color(th_c.text)
-                                    .child(w.clone())
-                                    .child(
-                                        div()
-                                            .id(("man-del", i))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .on_click(move |_, _, cx| {
-                                                ent_c.update(cx, |this, cx| {
-                                                    if ko {
-                                                        this.store
-                                                            .known
-                                                            .lang_words_mut(lang)
-                                                            .expect("not Chinese")
-                                                            .marked
-                                                            .retain(|x| x != &w_del);
-                                                    } else {
-                                                        this.store
-                                                            .known
-                                                            .marked
-                                                            .retain(|x| x != &w_del);
-                                                    }
-                                                    let _ = this.store.known.save();
-                                                    this.trigger_library_recompute(cx);
-                                                });
-                                            })
-                                            .child(icon(Icon::X, 11.0, false, th_c.muted)),
-                                    ),
-                            );
-                        }
-                        out.push(row_el.into_any_element());
-                    }
-                    out
-                },
-            )
-            .w_full()
-            .h(px(list_h)),
-            app.nested_list_scroll("vocab-manual-marked-list"),
-        )
-        .into_any_element()
+    let query = app.add_word_input.read(cx).value.trim().to_owned();
+    let query_lower = query.to_lowercase();
+    let query_folded =
+        (lang.is_zh() && app.fold_trad_simp && !query.is_empty()).then(|| anki::fold(&query, true));
+    let filtering = !query.is_empty();
+
+    let visible_marked: Vec<String> = if filtering {
+        marked
+            .iter()
+            .filter(|w| matches_vocab_query(w, &query, &query_lower, query_folded.as_deref()))
+            .cloned()
+            .collect()
     } else {
-        let mut chips = div().flex().flex_wrap().gap(px(6.0));
-        for (i, w) in marked.iter().enumerate() {
-            let w_del = w.clone();
-            chips = chips.child(
-                div()
-                    .id(("man-word", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(7.0))
-                    .bg(th.mantle)
-                    .border_1()
-                    .border_color(th.hairline)
-                    .text_size(th.sz(13.0))
-                    .text_color(th.text)
-                    .child(w.clone())
-                    .child(
-                        div()
-                            .id(("man-del", i))
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if ko {
-                                    this.store
-                                        .known
-                                        .lang_words_mut(lang)
-                                        .expect("not Chinese")
-                                        .marked
-                                        .retain(|x| x != &w_del);
-                                } else {
-                                    this.store.known.marked.retain(|x| x != &w_del);
-                                }
-                                let _ = this.store.known.save();
-                                this.trigger_library_recompute(cx);
-                            }))
-                            .child(icon(Icon::X, 11.0, false, th.muted)),
-                    ),
-            );
-        }
-        chips.into_any_element()
+        marked.clone()
+    };
+    let visible_unknown: Vec<String> = if filtering {
+        unknown
+            .iter()
+            .filter(|w| matches_vocab_query(w, &query, &query_lower, query_folded.as_deref()))
+            .cloned()
+            .collect()
+    } else {
+        unknown.clone()
     };
 
-    let unk_chips: gpui::AnyElement = if unknown.len() > 25 {
-        let row_count = unknown.len().div_ceil(chips_per_row);
-        let list_h = ((row_count as f32) * chip_row_h).min(220.0 * th.ui_scale);
-        let unk_arc = std::sync::Arc::new(unknown.clone());
-        let th_c = *th;
-        let ent = cx.entity().clone();
-        bind_nested_uniform_list_scroll(
-            gpui::uniform_list(
-                "vocab-manual-unknown-list",
-                row_count,
-                move |range, _win, _cx| {
-                    let mut out = Vec::with_capacity(range.len());
-                    for r in range {
-                        let start = r * chips_per_row;
-                        let end = (start + chips_per_row).min(unk_arc.len());
-                        let mut row_el = div()
-                            .w_full()
-                            .overflow_hidden()
-                            .pb(px(6.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0));
-                        for (offset, w) in unk_arc[start..end].iter().enumerate() {
-                            let i = start + offset;
-                            let w_del = w.clone();
-                            let ent_c = ent.clone();
-                            row_el = row_el.child(
-                                div()
-                                    .id(("unk-word", i))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(9.0))
-                                    .py(px(4.0))
-                                    .rounded(px(7.0))
-                                    .bg(with_alpha(th_c.red, 0.12))
-                                    .border_1()
-                                    .border_color(with_alpha(th_c.red, 0.35))
-                                    .text_size(th_c.sz(13.0))
-                                    .text_color(th_c.red_ink)
-                                    .child(w.clone())
-                                    .child(
-                                        div()
-                                            .id(("unk-del", i))
-                                            .cursor(CursorStyle::PointingHand)
-                                            .on_click(move |_, _, cx| {
-                                                ent_c.update(cx, |this, cx| {
-                                                    if ko {
-                                                        this.store
-                                                            .known
-                                                            .lang_words_mut(lang)
-                                                            .expect("not Chinese")
-                                                            .unknown
-                                                            .retain(|x| x != &w_del);
-                                                    } else {
-                                                        this.store
-                                                            .known
-                                                            .unknown
-                                                            .retain(|x| x != &w_del);
-                                                    }
-                                                    let _ = this.store.known.save();
-                                                    this.trigger_library_recompute(cx);
-                                                });
-                                            })
-                                            .child(icon(Icon::X, 11.0, false, th_c.red_ink)),
-                                    ),
-                            );
-                        }
-                        out.push(row_el.into_any_element());
-                    }
-                    out
-                },
-            )
-            .w_full()
-            .h(px(list_h)),
-            app.nested_list_scroll("vocab-manual-unknown-list"),
-        )
-        .into_any_element()
+    let (inner_card_w, avail_content_h) = modal_chip_metrics(window, th);
+    let marked_max_h = if unknown.is_empty() {
+        (avail_content_h - 128.0 * th.ui_scale).max(240.0 * th.ui_scale)
     } else {
-        let mut unk_chips = div().flex().flex_wrap().gap(px(6.0));
-        for (i, w) in unknown.iter().enumerate() {
-            let w_del = w.clone();
-            unk_chips = unk_chips.child(
-                div()
-                    .id(("unk-word", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(7.0))
-                    .bg(with_alpha(th.red, 0.12))
-                    .border_1()
-                    .border_color(with_alpha(th.red, 0.35))
-                    .text_size(th.sz(13.0))
-                    .text_color(th.red_ink)
-                    .child(w.clone())
-                    .child(
-                        div()
-                            .id(("unk-del", i))
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if ko {
-                                    this.store
-                                        .known
-                                        .lang_words_mut(lang)
-                                        .expect("not Chinese")
-                                        .unknown
-                                        .retain(|x| x != &w_del);
-                                } else {
-                                    this.store.known.unknown.retain(|x| x != &w_del);
-                                }
-                                let _ = this.store.known.save();
-                                this.trigger_library_recompute(cx);
-                            }))
-                            .child(icon(Icon::X, 11.0, false, th.red_ink)),
-                    ),
-            );
-        }
-        unk_chips.into_any_element()
+        (avail_content_h * 0.56).clamp(240.0 * th.ui_scale, 340.0 * th.ui_scale)
+    };
+    let unknown_max_h = 220.0 * th.ui_scale;
+
+    let neutral_style = ChipListStyle {
+        bg: th.mantle,
+        border: th.hairline,
+        text: th.text,
+        icon: th.muted,
+        font_base: 13.0,
+    };
+    let unknown_style = ChipListStyle {
+        bg: with_alpha(th.red, 0.12),
+        border: with_alpha(th.red, 0.35),
+        text: th.red_ink,
+        icon: th.red_ink,
+        font_base: 13.0,
+    };
+
+    let chips: gpui::AnyElement = if visible_marked.is_empty() && filtering {
+        div()
+            .py(px(6.0))
+            .text_size(th.sz(12.5))
+            .text_color(th.muted)
+            .child(format!(
+                "No manually marked words matching “{query}”. Press Enter or click + Add word to mark it known."
+            ))
+            .into_any_element()
+    } else {
+        render_packed_chip_list(
+            app,
+            "vocab-manual-marked-list",
+            "man-word",
+            "man-del",
+            visible_marked.clone(),
+            inner_card_w,
+            marked_max_h,
+            neutral_style,
+            ChipRemoveAction::ManualKnown(lang),
+            th,
+            cx,
+        )
+    };
+
+    let unk_chips: gpui::AnyElement = if visible_unknown.is_empty() && filtering {
+        div()
+            .py(px(4.0))
+            .text_size(th.sz(12.5))
+            .text_color(th.muted)
+            .child(format!("No marked-unknown words matching “{query}”."))
+            .into_any_element()
+    } else {
+        render_packed_chip_list(
+            app,
+            "vocab-manual-unknown-list",
+            "unk-word",
+            "unk-del",
+            visible_unknown.clone(),
+            inner_card_w,
+            unknown_max_h,
+            unknown_style,
+            ChipRemoveAction::ManualUnknown(lang),
+            th,
+            cx,
+        )
+    };
+
+    let marked_kicker = if filtering {
+        format!(
+            "MANUALLY MARKED KNOWN ({} / {} MATCHING)",
+            fmt_int(visible_marked.len() as u64),
+            fmt_int(marked.len() as u64)
+        )
+    } else {
+        format!("MANUALLY MARKED KNOWN ({})", fmt_int(marked.len() as u64))
     };
 
     let mut col = div().flex().flex_col().gap(px(14.0)).child(
@@ -1388,10 +1628,7 @@ fn render_manual(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(kicker(
-                        format!("MANUALLY MARKED KNOWN ({})", marked.len()),
-                        th.muted,
-                    ))
+                    .child(kicker(marked_kicker, th.muted))
                     .when(!marked.is_empty(), |d| {
                         d.child(
                             div()
@@ -1504,18 +1741,8 @@ fn render_manual(
                         .px(px(12.0))
                         .on_click(cx.listener(move |this, _, win, cx| {
                             let text = this.add_word_input.read(cx).value.trim().to_owned();
-                            if !text.is_empty() {
-                                if ko {
-                                    this.store.known.mark_lang(lang, &text, true);
-                                } else {
-                                    this.store.known.marked.retain(|w| w != &text);
-                                    this.store.known.marked.push(text.clone());
-                                    this.store.known.unknown.retain(|w| w != &text);
-                                }
-                                let _ = this.store.known.save();
+                            if this.add_vocab_manual_word(&text, lang, cx) {
                                 this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
-                                this.trigger_library_recompute(cx);
-                                this.push_toast(format!("Marked “{text}” known"), cx);
                             }
                         })),
                     ),
@@ -1524,6 +1751,18 @@ fn render_manual(
     );
 
     if !unknown.is_empty() {
+        let unk_kicker = if filtering {
+            format!(
+                "MARKED UNKNOWN ({} / {} MATCHING) — CLICK × TO RESTORE",
+                fmt_int(visible_unknown.len() as u64),
+                fmt_int(unknown.len() as u64)
+            )
+        } else {
+            format!(
+                "MARKED UNKNOWN ({}) — CLICK × TO RESTORE",
+                fmt_int(unknown.len() as u64)
+            )
+        };
         col = col.child(
             card(th)
                 .p(px(18.0))
@@ -1535,10 +1774,7 @@ fn render_manual(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(kicker(
-                            format!("MARKED UNKNOWN ({}) — CLICK × TO RESTORE", unknown.len()),
-                            th.red_ink,
-                        ))
+                        .child(kicker(unk_kicker, th.red_ink))
                         .child(
                             div()
                                 .flex()
@@ -1592,7 +1828,13 @@ fn render_manual(
     col
 }
 
-fn render_learned(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+fn render_learned(
+    app: &YeduApp,
+    lang: Lang,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let ko = !lang.is_zh();
     let books: Vec<&known::ReadBook> = app
         .store
@@ -1696,102 +1938,96 @@ fn render_learned(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Ye
 
     let mut root = div().flex().flex_col().gap(px(14.0)).child(c);
 
-    // Show words taught by books marked read (with option to take back / exclude)
-    let mut learned_seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut learned_words: Vec<String> = Vec::new();
-    for rb in &books {
-        for w in &rb.words {
-            if !taken_back.contains(w) && learned_seen.insert(w.as_str()) {
-                learned_words.push(w.clone());
-            }
-        }
-    }
+    // Show words taught by books marked read + across-books words (with option to exclude or export)
+    let learned_words = app
+        .store
+        .known
+        .learned_reading_words(lang, app.fold_trad_simp, false);
     if !learned_words.is_empty() {
-        let shown = app.vocab_learned_limit.min(learned_words.len());
-        let remaining = learned_words.len().saturating_sub(shown);
-        let mut chips = div().flex().flex_wrap().gap(px(5.0));
-        for (i, w) in learned_words.iter().take(shown).enumerate() {
-            let w_ex = w.clone();
-            chips = chips.child(
-                div()
-                    .id(("lrn-w", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
-                    .bg(th.mantle)
-                    .border_1()
-                    .border_color(th.hairline)
-                    .text_size(th.sz(12.5))
-                    .text_color(th.text)
-                    .child(w.clone())
-                    .child(
-                        div()
-                            .id(("lrn-w-ex", i))
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let target = if ko {
-                                    &mut this
-                                        .store
-                                        .known
-                                        .lang_words_mut(lang)
-                                        .expect("not Chinese")
-                                        .taken_back
-                                } else {
-                                    &mut this.store.known.taken_back
-                                };
-                                if !target.contains(&w_ex) {
-                                    target.push(w_ex.clone());
-                                }
-                                let _ = this.store.known.save();
-                                this.trigger_library_recompute(cx);
-                            }))
-                            .child(icon(Icon::X, 10.0, false, th.muted)),
-                    ),
-            );
-        }
+        let (inner_card_w, _) = modal_chip_metrics(window, th);
+        let learned_style = ChipListStyle {
+            bg: th.mantle,
+            border: th.hairline,
+            text: th.text,
+            icon: th.muted,
+            font_base: 12.5,
+        };
+        let chips = render_packed_chip_list(
+            app,
+            "vocab-learned-words-list",
+            "lrn-w",
+            "lrn-w-ex",
+            learned_words.clone(),
+            inner_card_w,
+            340.0 * th.ui_scale,
+            learned_style,
+            ChipRemoveAction::LearnedExclude(lang),
+            th,
+            cx,
+        );
         root = root.child(
             card(th)
                 .p(px(16.0))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(kicker(
-                    format!(
-                        "WORDS LEARNED FROM READING ({} TOTAL · CLICK × TO EXCLUDE)",
-                        fmt_int(learned_words.len() as u64)
-                    ),
-                    th.muted,
-                ))
-                .child(chips)
-                .when(remaining > 0, |d| {
-                    d.child(
-                        div().flex().items_center().gap(px(8.0)).child(
-                            button(
-                                "lrn-show-more",
-                                format!(
-                                    "Show more (+{}, {} remaining)",
-                                    remaining.min(200),
-                                    remaining
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(kicker(
+                            format!(
+                                "WORDS LEARNED FROM READING ({} · CLICK × TO EXCLUDE)",
+                                fmt_int(learned_words.len() as u64)
+                            ),
+                            th.muted,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    button(
+                                        "lrn-export-csv",
+                                        "Export .csv",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_learned_reading_dialog(lang, true, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "lrn-export-txt",
+                                        "Export .txt",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_learned_reading_dialog(lang, false, cx);
+                                        },
+                                    )),
                                 ),
-                                None,
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(28.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(12.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.vocab_learned_limit =
-                                    this.vocab_learned_limit.saturating_add(200);
-                                cx.notify();
-                            })),
                         ),
-                    )
-                }),
+                )
+                .child(chips),
         );
     }
 
@@ -2127,139 +2363,64 @@ fn render_names(
     } else {
         cached_user_dict_words()
     };
-    let chips_per_row: usize = if th.ui_scale >= 1.3 {
-        3
-    } else if th.ui_scale >= 1.12 {
-        4
+    let query = app.add_word_input.read(cx).value.trim().to_owned();
+    let query_lower = query.to_lowercase();
+    let query_folded =
+        (lang.is_zh() && app.fold_trad_simp && !query.is_empty()).then(|| anki::fold(&query, true));
+    let filtering = !query.is_empty();
+    let visible_names: Vec<String> = if filtering {
+        names
+            .iter()
+            .filter(|w| matches_vocab_query(w, &query, &query_lower, query_folded.as_deref()))
+            .cloned()
+            .collect()
     } else {
-        5
+        names.clone()
     };
-    let chip_row_h = (36.0 * th.ui_scale).round();
-    let chips: gpui::AnyElement = if names.len() > 25 {
-        let row_count = names.len().div_ceil(chips_per_row);
-        let list_h = ((row_count as f32) * chip_row_h).min(300.0 * th.ui_scale);
-        let names_arc = std::sync::Arc::new(names.clone());
-        let th_c = *th;
-        let ent = cx.entity().clone();
-        bind_nested_uniform_list_scroll(
-            gpui::uniform_list("vocab-names-list", row_count, move |range, _win, _cx| {
-                let mut out = Vec::with_capacity(range.len());
-                for r in range {
-                    let start = r * chips_per_row;
-                    let end = (start + chips_per_row).min(names_arc.len());
-                    let mut row_el = div()
-                        .w_full()
-                        .overflow_hidden()
-                        .pb(px(6.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0));
-                    for (offset, w) in names_arc[start..end].iter().enumerate() {
-                        let i = start + offset;
-                        let w_del = w.clone();
-                        let ent_c = ent.clone();
-                        row_el = row_el.child(
-                            div()
-                                .id(("name-chip", i))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .px(px(9.0))
-                                .py(px(4.0))
-                                .rounded(px(7.0))
-                                .bg(th_c.mantle)
-                                .border_1()
-                                .border_color(th_c.hairline)
-                                .text_size(th_c.sz(13.0))
-                                .text_color(th_c.text)
-                                .child(w.clone())
-                                .child(
-                                    div()
-                                        .id(("name-del", i))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .on_click(move |_, _, cx| {
-                                            ent_c.update(cx, |this, cx| {
-                                                if ko {
-                                                    this.store
-                                                        .known
-                                                        .lang_words_mut(lang)
-                                                        .expect("not Chinese")
-                                                        .names
-                                                        .retain(|x| x != &w_del);
-                                                    let _ = this.store.known.save();
-                                                } else {
-                                                    let (mut cur, _) = hanstat::load_user_dict();
-                                                    cur.retain(|x| x != &w_del);
-                                                    let _ = hanstat::save_user_dict(&cur);
-                                                    invalidate_user_dict_cache();
-                                                }
-                                                this.push_toast(
-                                                    format!("Removed “{w_del}” from Names & terms"),
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                        .child(icon(Icon::X, 11.0, false, th_c.muted)),
-                                ),
-                        );
-                    }
-                    out.push(row_el.into_any_element());
-                }
-                out
-            })
-            .w_full()
-            .h(px(list_h)),
-            app.nested_list_scroll("vocab-names-list"),
-        )
-        .into_any_element()
+
+    let (inner_card_w, avail_content_h) = modal_chip_metrics(window, th);
+    let max_list_h = (avail_content_h - 128.0 * th.ui_scale).max(240.0 * th.ui_scale);
+    let style = ChipListStyle {
+        bg: th.mantle,
+        border: th.hairline,
+        text: th.text,
+        icon: th.muted,
+        font_base: 13.0,
+    };
+
+    let chips: gpui::AnyElement = if visible_names.is_empty() && filtering {
+        div()
+            .py(px(6.0))
+            .text_size(th.sz(12.5))
+            .text_color(th.muted)
+            .child(format!(
+                "No custom names matching “{query}”. Press Enter or click + Add name to add it."
+            ))
+            .into_any_element()
     } else {
-        let mut chips = div().flex().flex_wrap().gap(px(6.0));
-        for (i, w) in names.iter().enumerate() {
-            let w_del = w.clone();
-            chips = chips.child(
-                div()
-                    .id(("name-chip", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(7.0))
-                    .bg(th.mantle)
-                    .border_1()
-                    .border_color(th.hairline)
-                    .text_size(th.sz(13.0))
-                    .text_color(th.text)
-                    .child(w.clone())
-                    .child(
-                        div()
-                            .id(("name-del", i))
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if ko {
-                                    this.store
-                                        .known
-                                        .lang_words_mut(lang)
-                                        .expect("not Chinese")
-                                        .names
-                                        .retain(|x| x != &w_del);
-                                    let _ = this.store.known.save();
-                                } else {
-                                    let (mut cur, _) = hanstat::load_user_dict();
-                                    cur.retain(|x| x != &w_del);
-                                    let _ = hanstat::save_user_dict(&cur);
-                                    invalidate_user_dict_cache();
-                                }
-                                this.push_toast(
-                                    format!("Removed “{w_del}” from Names & terms"),
-                                    cx,
-                                );
-                            }))
-                            .child(icon(Icon::X, 11.0, false, th.muted)),
-                    ),
-            );
-        }
-        chips.into_any_element()
+        render_packed_chip_list(
+            app,
+            "vocab-names-list",
+            "name-chip",
+            "name-del",
+            visible_names.clone(),
+            inner_card_w,
+            max_list_h,
+            style,
+            ChipRemoveAction::Name(lang),
+            th,
+            cx,
+        )
+    };
+
+    let names_kicker = if filtering {
+        format!(
+            "NAMES & TERMS ({} / {} MATCHING)",
+            fmt_int(visible_names.len() as u64),
+            fmt_int(names.len() as u64)
+        )
+    } else {
+        format!("NAMES & TERMS ({})", fmt_int(names.len() as u64))
     };
 
     card(th)
@@ -2272,7 +2433,7 @@ fn render_names(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(kicker(format!("NAMES & TERMS ({})", names.len()), th.muted))
+                .child(kicker(names_kicker, th.muted))
                 .child(
                     div()
                         .flex()
@@ -2358,37 +2519,93 @@ fn render_names(
                     .px(px(12.0))
                     .on_click(cx.listener(move |this, _, win, cx| {
                         let text = this.add_word_input.read(cx).value.trim().to_owned();
-                        if !text.is_empty() {
-                            if ko {
-                                if !this
-                                    .store
-                                    .known
-                                    .lang_words_mut(lang)
-                                    .expect("not Chinese")
-                                    .names
-                                    .contains(&text)
-                                {
-                                    this.store
-                                        .known
-                                        .lang_words_mut(lang)
-                                        .expect("not Chinese")
-                                        .names
-                                        .push(text.clone());
-                                    let _ = this.store.known.save();
-                                }
-                            } else {
-                                let (mut cur, _) = hanstat::load_user_dict();
-                                if !cur.contains(&text) {
-                                    cur.push(text.clone());
-                                    let _ = hanstat::save_user_dict(&cur);
-                                    invalidate_user_dict_cache();
-                                }
-                            }
+                        if this.add_vocab_name(&text, lang, cx) {
                             this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
-                            this.push_toast(format!("Added “{text}” to Names & terms"), cx);
                         }
                     })),
                 ),
         )
         .child(chips)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_chip_rows_fills_card_width_for_cjk_and_wraps_long_words() {
+        assert!(pack_chip_rows(&[], 620.0, 13.0, 6.0, 1.0).is_empty());
+
+        let zh: Vec<String> = vec![
+            "生活",
+            "看到",
+            "听到",
+            "首",
+            "秘密",
+            "山",
+            "死",
+            "花果山",
+            "跳",
+            "亲爱",
+            "成为",
+            "来到",
+            "每天",
+            "洞",
+            "石",
+            "美丽",
+            "长生",
+            "上天",
+            "光",
+            "喊",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let rows = pack_chip_rows(&zh, 624.0, 13.0, 6.0, 1.0);
+        // Should pack 8+ short Chinese words per row (far denser than old hardcoded 5).
+        assert!(
+            rows[0].len() >= 8,
+            "first row only had {} chips",
+            rows[0].len()
+        );
+        assert_eq!(rows.iter().map(|r| r.len()).sum::<usize>(), zh.len());
+
+        // Very long European words should never clip — they wrap cleanly and at least 1 per row.
+        let de: Vec<String> = vec![
+            "Donaudampfschifffahrtsgesellschaftskapitän",
+            "Geschwindigkeit",
+            "Sehenswürdigkeit",
+            "Verantwortung",
+            "Haus",
+            "Buch",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let de_rows = pack_chip_rows(&de, 624.0, 13.0, 6.0, 1.0);
+        assert_eq!(de_rows.iter().map(|r| r.len()).sum::<usize>(), de.len());
+        for row in &de_rows {
+            assert!(!row.is_empty());
+            if row.len() > 1 {
+                let total_w: f32 = row
+                    .clone()
+                    .map(|i| estimate_chip_width(&de[i], 13.0, 1.0))
+                    .sum::<f32>()
+                    + 6.0 * (row.len() - 1) as f32;
+                assert!(total_w <= 624.0 + 0.01, "row overflowed: {total_w}");
+            }
+        }
+    }
+
+    #[test]
+    fn matches_vocab_query_handles_case_and_trad_simp() {
+        let q = "说话";
+        let ql = q.to_lowercase();
+        let qf = anki::fold(q, true);
+        assert!(matches_vocab_query("說話", q, &ql, Some(&qf)));
+        assert!(matches_vocab_query("说话", q, &ql, Some(&qf)));
+        assert!(!matches_vocab_query("花果山", q, &ql, Some(&qf)));
+
+        assert!(matches_vocab_query("Haus", "haus", "haus", None));
+    }
 }

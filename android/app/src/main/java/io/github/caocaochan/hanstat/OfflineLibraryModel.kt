@@ -40,6 +40,8 @@ import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
 import io.github.caocaochan.hanstat.readerbridge.computeReadingPathV2
 import io.github.caocaochan.hanstat.readerbridge.epubDuchineseKey
+import io.github.caocaochan.hanstat.readerbridge.foldChineseT2s
+import io.github.caocaochan.hanstat.readerbridge.formatVocabWordList
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
 import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
 import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsvV2
@@ -1802,6 +1804,49 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun knownWordCount(language: BookLanguage): Int =
         matcherInstance?.knownWordCount(language.dictCode)?.toInt() ?: 0
+
+    suspend fun exportAllKnownWords(language: BookLanguage, asCsv: Boolean): Pair<Int, String>? {
+        val matcher = matcherInstance ?: return null
+        val lang = language.dictCode
+        return withContext(Dispatchers.Default) {
+            val count = matcher.knownWordCount(lang).toInt()
+            if (count <= 0) return@withContext null
+            val body = matcher.exportKnownWords(lang, asCsv)
+            if (body.isEmpty()) null else count to body
+        }
+    }
+
+    fun exportManualWords(language: BookLanguage, unknown: Boolean, asCsv: Boolean): Pair<Int, String>? {
+        val code = language.dictCode
+        val state = vocabulary
+        val words = (if (unknown) state.markedUnknown(code) else state.markedKnown(code))
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+        if (words.isEmpty()) return null
+        return words.size to formatVocabWordList(words, asCsv)
+    }
+
+    fun exportActiveLearnedWords(language: BookLanguage, asCsv: Boolean): Pair<Int, String>? {
+        val code = language.dictCode
+        val state = vocabulary
+        val foldZh = code == "zh" && state.matchScriptVariants
+        fun canonical(w: String): String = if (foldZh) foldChineseT2s(w.trim()) else w.trim()
+        val excluded = buildSet {
+            state.takenBack(code).forEach { w -> canonical(w).takeIf(String::isNotEmpty)?.let(::add) }
+            state.markedUnknown(code).forEach { w -> canonical(w).takeIf(String::isNotEmpty)?.let(::add) }
+        }
+        val seen = HashSet<String>()
+        val words = ArrayList<String>()
+        for (raw in state.learnedWords(code)) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val key = canonical(trimmed)
+            if (key in excluded) continue
+            if (seen.add(key)) words.add(trimmed)
+        }
+        if (words.isEmpty()) return null
+        return words.size to formatVocabWordList(words, asCsv)
+    }
 
     private val knownWordsSearchCache = android.util.LruCache<String, List<KnownWordEntry>>(8)
 

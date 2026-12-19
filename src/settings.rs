@@ -93,6 +93,8 @@ pub struct Settings {
     pub chinese_ui_font: Option<String>,
     /// The app's icon, from `assets/icons` (the desktop app's `app_icon` module).
     pub app_icon: AppIcon,
+    /// Local calendar decorations on Home and the floating mascot.
+    pub seasonal_effects: bool,
     /// Show the mascot (the app's `mascot` module).
     pub mascot: bool,
     /// Reduce UI motion/animations (replace slide & spring transitions with calm crossfades).
@@ -580,6 +582,7 @@ impl Default for Settings {
             ui_text: 1.0,
             chinese_ui_font: None,
             app_icon: AppIcon::Default,
+            seasonal_effects: true,
             mascot: true,
             reduce_motion: false,
             default_segmenter: "auto".to_owned(),
@@ -1023,6 +1026,19 @@ mod tests {
         assert!(ReadFilter::All.passes(true) && ReadFilter::All.passes(false));
         assert!(ReadFilter::Unread.passes(false) && !ReadFilter::Unread.passes(true));
         assert!(ReadFilter::Read.passes(true) && !ReadFilter::Read.passes(false));
+    }
+
+    #[test]
+    fn seasonal_effects_default_on_and_round_trip() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.seasonal_effects);
+        settings.seasonal_effects = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(
+            !serde_json::from_str::<Settings>(&saved)
+                .unwrap()
+                .seasonal_effects
+        );
     }
 
     #[test]

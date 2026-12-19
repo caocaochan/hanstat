@@ -59,6 +59,122 @@ pub(crate) fn is_korean_heading(line: &str) -> bool {
         && KOREAN_HEADING_RE.is_match(line)
 }
 
+fn ends_latin_mid(line: &str) -> bool {
+    line.trim_end()
+        .chars()
+        .last()
+        .is_some_and(|c| c.is_alphabetic() || matches!(c, ',' | ';' | ':' | '-'))
+}
+
+fn ends_latin_sentence(line: &str) -> bool {
+    line.trim_end()
+        .trim_end_matches(['"', '”', '»', '’', '\'', ')', ']'])
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '…'))
+}
+
+fn first_word_chars(line: &str) -> usize {
+    line.split_whitespace()
+        .next()
+        .map_or(0, |w| w.chars().count())
+}
+
+fn starts_latin_lowercase(line: &str) -> bool {
+    line.chars().next().is_some_and(char::is_lowercase)
+}
+
+/// Detect fixed-column hard-wrapped Latin text and return its estimated wrap column.
+///
+/// Requires consecutive non-empty, non-heading, non-indented body line pairs whose
+/// first line is near a realistic wrap column (`30..=110` chars), ends mid-sentence,
+/// would overflow the wrap column with the next line's first word, and continues in
+/// prose (lowercase or after `,`/`;`/`-`). This rejects dialogue scripts (short speaker
+/// names), paragraph-per-line files, and capitalized verse.
+fn detect_hard_wrapped_latin(lines: &[&str], lang: Lang) -> Option<usize> {
+    if !lang.is_latin() || !lines.iter().any(|l| l.trim().is_empty()) {
+        return None;
+    }
+    let is_latin_heading = |t: &str| {
+        is_european_heading(t) || (CHAPTER_RE.is_match(t) && t.chars().take(41).count() <= 40)
+    };
+
+    let mut body_lengths: Vec<usize> = Vec::new();
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    let mut prev_body: Option<&str> = None;
+
+    for &raw in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || is_latin_heading(trimmed) {
+            prev_body = None;
+            continue;
+        }
+        let indented = raw.starts_with(|c: char| c.is_whitespace());
+        body_lengths.push(trimmed.chars().count());
+        if let Some(prev) = prev_body
+            && !indented
+            && !trimmed.starts_with(['—', '–'])
+        {
+            pairs.push((prev, trimmed));
+        }
+        prev_body = Some(trimmed);
+    }
+
+    if pairs.len() < 4 {
+        return None;
+    }
+
+    let mut mid_lengths: Vec<usize> = pairs
+        .iter()
+        .filter(|(prev, _)| ends_latin_mid(prev) && !ends_latin_sentence(prev))
+        .map(|(prev, _)| prev.chars().count())
+        .collect();
+    if mid_lengths.is_empty() {
+        return None;
+    }
+    mid_lengths.sort_unstable();
+    let wrap_col = mid_lengths[(mid_lengths.len() * 3 / 4).min(mid_lengths.len() - 1)];
+    if !(30..=110).contains(&wrap_col) {
+        return None;
+    }
+
+    // Reject files that already contain unwrapped long paragraphs alongside short lines.
+    let long_limit = (wrap_col + 25).max(120);
+    let long_lines = body_lengths.iter().filter(|&&n| n > long_limit).count();
+    if long_lines * 10 > body_lengths.len() {
+        return None;
+    }
+
+    let min_fit = wrap_col * 80 / 100;
+    let mut wrapped_pairs = 0usize;
+    let mut continuation_pairs = 0usize;
+    for &(prev, next) in &pairs {
+        let prev_len = prev.chars().count();
+        if prev_len >= 25
+            && prev_len <= wrap_col + 15
+            && ends_latin_mid(prev)
+            && !ends_latin_sentence(prev)
+            && prev_len + 1 + first_word_chars(next) >= min_fit
+        {
+            wrapped_pairs += 1;
+            if starts_latin_lowercase(next)
+                || prev
+                    .chars()
+                    .last()
+                    .is_some_and(|c| matches!(c, ',' | ';' | '-'))
+            {
+                continuation_pairs += 1;
+            }
+        }
+    }
+
+    if wrapped_pairs * 10 > pairs.len() * 4 && continuation_pairs * 4 >= wrapped_pairs {
+        Some(wrap_col)
+    } else {
+        None
+    }
+}
+
 /// Decode with BOM sniffing, strict UTF-8, BOM-less UTF-16 heuristics, then chardetng.
 pub fn decode(
     bytes: &[u8],
@@ -214,33 +330,16 @@ fn load_with_encoding(
         .iter()
         .filter(|l| l.chars().last().is_some_and(is_han))
         .count();
-    let ends_latin_mid = if lang.is_latin() {
-        nonempty
-            .iter()
-            .filter(|l| {
-                l.chars()
-                    .last()
-                    .is_some_and(|c| c.is_alphabetic() || matches!(c, ',' | ';' | ':' | '-'))
-            })
-            .count()
-    } else {
-        0
-    };
-    let has_blank_lines = lines.iter().any(|l| l.trim().is_empty());
     let hard_wrapped_han = nonempty.len() >= 20 && ends_han * 10 > nonempty.len() * 4;
-    let hard_wrapped_latin = lang.is_latin()
-        && has_blank_lines
-        && nonempty.len() >= 6
-        && ends_latin_mid * 10 > nonempty.len() * 4;
+    let hard_wrapped_latin = detect_hard_wrapped_latin(&lines, lang);
     if hard_wrapped_han {
         notes.push(format!(
             "Hard-wrapped text detected ({}% of lines end mid-sentence): lines are joined when one ends and the next starts with a Chinese character without indentation.",
             ends_han * 100 / nonempty.len().max(1),
         ));
-    } else if hard_wrapped_latin {
+    } else if let Some(wrap_col) = hard_wrapped_latin {
         notes.push(format!(
-            "Hard-wrapped Latin text detected ({}% of lines end mid-sentence): wrapped lines inside paragraphs are joined.",
-            ends_latin_mid * 100 / nonempty.len().max(1),
+            "Hard-wrapped Latin text detected (~{wrap_col} chars/line): mid-sentence wrapped lines inside paragraphs are joined.",
         ));
     }
 
@@ -252,25 +351,27 @@ fn load_with_encoding(
         paragraphs: Vec::new(),
     };
     let mut para = String::new();
-    let flush = |para: &mut String, sec: &mut Section| {
+    let mut last_line_len = 0usize;
+    let flush = |para: &mut String, last_len: &mut usize, sec: &mut Section| {
         let t = para.trim();
         if !t.is_empty() {
             sec.paragraphs.push(t.to_owned());
         }
         para.clear();
+        *last_len = 0;
     };
 
     for line in &lines {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            flush(&mut para, &mut cur);
+            flush(&mut para, &mut last_line_len, &mut cur);
             continue;
         }
         let heading = (analysis_language.is_some() && lang.is_ko() && is_korean_heading(trimmed))
             || (lang.is_latin() && para.is_empty() && is_european_heading(trimmed))
             || (CHAPTER_RE.is_match(trimmed) && trimmed.chars().take(41).count() <= 40);
         if heading {
-            flush(&mut para, &mut cur);
+            flush(&mut para, &mut last_line_len, &mut cur);
             let done = std::mem::replace(
                 &mut cur,
                 Section {
@@ -287,21 +388,23 @@ fn load_with_encoding(
             continue;
         }
         let indented = line.starts_with(|c: char| c.is_whitespace());
-        if hard_wrapped_latin {
+        if let Some(wrap_col) = hard_wrapped_latin {
             let starts_dialogue = trimmed.starts_with(['—', '–'])
                 || (lang.is_es()
                     && trimmed.starts_with(['«', '¿', '¡'])
-                    && para
-                        .chars()
-                        .last()
-                        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '…' | '»' | '”' | '"')));
-            let joinable = !para.is_empty() && !indented && !starts_dialogue;
+                    && ends_latin_sentence(&para));
+            let prev_wrap_mid = last_line_len >= 25
+                && ends_latin_mid(&para)
+                && !ends_latin_sentence(&para)
+                && last_line_len + 1 + first_word_chars(trimmed) >= wrap_col * 80 / 100;
+            let joinable = !para.is_empty() && !indented && !starts_dialogue && prev_wrap_mid;
             if joinable {
                 para.push(' ');
             } else {
-                flush(&mut para, &mut cur);
+                flush(&mut para, &mut last_line_len, &mut cur);
             }
             para.push_str(trimmed);
+            last_line_len = trimmed.chars().count();
             continue;
         }
         let joinable = hard_wrapped_han
@@ -312,11 +415,12 @@ fn load_with_encoding(
                 .is_some_and(|c| is_han(c) && !is_sentence_end(c))
             && trimmed.chars().next().is_some_and(is_han);
         if !joinable {
-            flush(&mut para, &mut cur);
+            flush(&mut para, &mut last_line_len, &mut cur);
         }
         para.push_str(trimmed);
+        last_line_len = trimmed.chars().count();
     }
-    flush(&mut para, &mut cur);
+    flush(&mut para, &mut last_line_len, &mut cur);
     if !cur.paragraphs.is_empty() {
         sections.push(cur);
     }
@@ -502,6 +606,169 @@ mod tests {
                 .paragraphs
                 .iter()
                 .any(|p| p.starts_with("¿Cómo está usted hoy?"))
+        );
+    }
+
+    #[test]
+    fn romance_dialogue_script_preserves_single_newline_paragraphs() {
+        let story = "\
+Chapter 1 - Enchanté !
+
+Eddy is at the grocery store. A woman smiles at him. He smashes his shopping cart into some bananas but tries to play it cool.
+Eddy
+Bonjour! Je m'appelle Eddy.
+Eddy
+Et vous?
+Marie
+Je m'appelle Marie.
+Eddy
+Euh... Enchanté, Marie.
+
+Chapter 2 - Tu parles espagnol?
+
+Junior
+Bonjour, Papa.
+Eddy
+Salut, Junior!
+
+Chapter 30 -
+";
+        let book = load_for_language(
+            story.as_bytes(),
+            EncodingChoice::Auto,
+            LanguageChoice::French,
+        );
+        let labels: Vec<_> = book.sections.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Chapter 1 - Enchanté !",
+                "Chapter 2 - Tu parles espagnol?",
+                "Chapter 30 -",
+            ]
+        );
+        // Every single-\n line in Chapter 1 must remain its own paragraph.
+        assert_eq!(
+            book.sections[0].paragraphs,
+            [
+                "Chapter 1 - Enchanté !",
+                "Eddy is at the grocery store. A woman smiles at him. He smashes his shopping cart into some bananas but tries to play it cool.",
+                "Eddy",
+                "Bonjour! Je m'appelle Eddy.",
+                "Eddy",
+                "Et vous?",
+                "Marie",
+                "Je m'appelle Marie.",
+                "Eddy",
+                "Euh... Enchanté, Marie.",
+            ]
+        );
+        assert_eq!(book.sections[2].paragraphs, ["Chapter 30 -"]);
+    }
+
+    #[test]
+    fn latin_verse_and_sentence_ending_breaks_are_not_merged() {
+        let verse = "\
+Chapter 1
+
+There once was a ship that put to sea
+The name of the ship was the Billy of Tea
+The winds blew up, her bow dipped down
+Oh blow, my bully boys, blow
+
+Soon may the Wellerman come
+To bring us sugar and tea and rum
+One day, when the tonguing is done
+We'll take our leave and go
+";
+        let book = load_for_language(
+            verse.as_bytes(),
+            EncodingChoice::Auto,
+            LanguageChoice::English,
+        );
+        assert_eq!(book.sections[0].paragraphs.len(), 9);
+
+        // Hard-wrapped prose still unwraps mid-sentence lines, but never joins across
+        // sentence-ending punctuation or short speaker lines.
+        let wrapped = "\
+Chapter 1
+
+When Gregor Samsa woke one morning from unsettling
+dreams, he found himself changed in his bed into a
+monstrous vermin.
+He lay on his armour-like back, and if he lifted his
+head a little he could see his brown belly.
+
+Chapter 2
+
+It was already late in the morning and he really had
+to get up soon.
+";
+        let wbook = load_for_language(
+            wrapped.as_bytes(),
+            EncodingChoice::Auto,
+            LanguageChoice::English,
+        );
+        assert_eq!(
+            wbook.sections[0].paragraphs,
+            [
+                "Chapter 1",
+                "When Gregor Samsa woke one morning from unsettling dreams, he found himself changed in his bed into a monstrous vermin.",
+                "He lay on his armour-like back, and if he lifted his head a little he could see his brown belly.",
+            ]
+        );
+
+        // Paragraph-per-line Western novel (single \n between paragraphs, blank lines between chapters).
+        let ppl = "\
+Chapter 1
+
+She opened the door and looked outside into the pouring rain.
+\"Are you coming?\" he asked from the hallway.
+\"In a minute,\" she replied, grabbing her coat from the hook near the stairs.
+He waited on the porch while the streetlights flickered.
+
+Chapter 2
+
+The road down to the harbour was completely deserted.
+They walked side by side without saying another word.
+";
+        let ppl_book = load_for_language(
+            ppl.as_bytes(),
+            EncodingChoice::Auto,
+            LanguageChoice::English,
+        );
+        assert_eq!(ppl_book.sections[0].paragraphs.len(), 5);
+        assert_eq!(ppl_book.sections[1].paragraphs.len(), 3);
+
+        // Hard-wrapped ~70-col German prose with capitalized nouns, a long compound word,
+        // and short speaker lines inside the same file.
+        let de_wrapped = "\
+Kapitel 1
+
+Als Gregor Samsa eines Morgens aus unruhigen Träumen in seinem kleinen
+Zimmer erwachte, fand er sich zu einem gewaltigen Ungeziefer verwandelt,
+das sogar die alte Donaudampfschifffahrtsgesellschaft beeindruckt hätte.
+Gregor
+Guten Morgen!
+
+Kapitel 2
+
+Draußen hörte man den leisen Regen auf das blecherne Fensterbrett fallen,
+während in der Küche bereits die Kaffeekanne leise vor sich hin summte.
+";
+        let de_book = load_for_language(
+            de_wrapped.as_bytes(),
+            EncodingChoice::Auto,
+            LanguageChoice::German,
+        );
+        assert_eq!(
+            de_book.sections[0].paragraphs,
+            [
+                "Kapitel 1",
+                "Als Gregor Samsa eines Morgens aus unruhigen Träumen in seinem kleinen Zimmer erwachte, fand er sich zu einem gewaltigen Ungeziefer verwandelt, das sogar die alte Donaudampfschifffahrtsgesellschaft beeindruckt hätte.",
+                "Gregor",
+                "Guten Morgen!",
+            ]
         );
     }
 }

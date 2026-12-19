@@ -104,14 +104,15 @@ internal fun ReaderContents(
             if (native != null) {
                 runCatching { native.chapterCharCounts() }.getOrDefault(emptyList())
             } else {
-                book.chapters.map { ch -> ch.paragraphs.sumOf { it.length } }
+                book.chapters.map { ch ->
+                    runCatching {
+                        io.github.caocaochan.hanstat.readerbridge
+                            .statsCountCharsBatch(ch.paragraphs, book.language.dictCode)
+                            .sumOf { it.toInt() }
+                    }.getOrElse { ch.paragraphs.sumOf { it.length } }
+                }
             }
         }
-    }
-    val unitLabel = when {
-        book.language == BookLanguage.Korean -> "syl"
-        book.language.isLatin -> "words"
-        else -> "chars"
     }
     val tocTitleFont = if (book.language == BookLanguage.Simplified || book.language == BookLanguage.Traditional) {
         LocalChineseUiFont.current
@@ -153,14 +154,15 @@ internal fun ReaderContents(
                 appendLine(book.title)
                 if (contents.isEmpty()) {
                     book.chapters.forEachIndexed { idx, ch ->
-                        val chars = resolvedCounts.getOrNull(idx)?.takeIf { it > 0 }?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
+                        val chars = resolvedCounts.getOrNull(idx)?.takeIf { it > 0 }
+                            ?.let { " (${nf.format(it)} ${tocUnitLabel(book.language, it)})" }.orEmpty()
                         appendLine("${ch.title}$chars")
                     }
                 } else {
                     contents.forEach { entry ->
                         val indent = "  ".repeat(entry.depth.toInt().coerceIn(0, 4))
                         val chars = resolvedCounts.getOrNull(entry.spine.toInt())?.takeIf { it > 0 }
-                            ?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
+                            ?.let { " (${nf.format(it)} ${tocUnitLabel(book.language, it)})" }.orEmpty()
                         appendLine("$indent${native?.shownLabel(entry.label) ?: entry.label}$chars")
                     }
                 }
@@ -214,7 +216,7 @@ internal fun ReaderContents(
                 } else {
                     val detail = listOfNotNull(
                         if (isCurrent) "Current chapter" else null,
-                        count?.let { "${nf.format(it)} $unitLabel" },
+                        count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(
                         if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
@@ -243,7 +245,7 @@ internal fun ReaderContents(
                 } else {
                     val detail = listOfNotNull(
                         if (isCurrent) "Current chapter" else null,
-                        count?.let { "${nf.format(it)} $unitLabel" },
+                        count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(
                         Modifier
@@ -272,6 +274,12 @@ internal fun ReaderContents(
             }
         }
     }
+}
+
+private fun tocUnitLabel(language: BookLanguage, count: Int): String = when {
+    language == BookLanguage.Korean -> "syl"
+    language.isLatin -> if (count == 1) "word" else "words"
+    else -> if (count == 1) "char" else "chars"
 }
 
 /** Single-line high-density TOC row for E-Ink screens (fits 14–16 chapters per screen with zero gray fills). */

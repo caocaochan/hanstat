@@ -156,6 +156,8 @@ internal fun HomeScreen(
             if (showMascot) mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp else 22.dp
         }
         val homeListState = rememberLazyListState()
+        val snow = rememberHomeSnow()
+        snow?.Background()
         val homeJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
         LazyColumn(
             Modifier.fillMaxSize().einkPageJumpScroll(homeListState, enabled = homeJumpScroll),
@@ -191,11 +193,12 @@ internal fun HomeScreen(
                                 onDelete = current.imported?.let { imp -> onDeleteBook?.let { { confirmDeleteBook = imp } } },
                                 lastingTalesSummary = lastingTalesSummary(current.id),
                                 onLastingTales = current.imported?.let { imp -> onOpenLastingTales?.let { fn -> { fn(imp) } } },
-                                modifier = Modifier.weight(1.35f),
+                                modifier = Modifier.weight(1.35f).then(snow?.ridge(0) ?: Modifier),
                             )
-                            TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f))
+                            TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f).then(snow?.ridge(1) ?: Modifier))
                         }
                     } else ContinueCard(
+                        modifier = snow?.ridge(0) ?: Modifier,
                         book = current,
                         chapter = chapter,
                         lastReadLabel = lastReadLabel,
@@ -213,14 +216,16 @@ internal fun HomeScreen(
                 }
             } else {
                 item {
-                    YeduCard {
+                    YeduCard(modifier = snow?.ridge(0) ?: Modifier) {
                         SectionHeading("Start reading")
                         Text("Add an EPUB or TXT to your library.", color = LocalYedu.current.muted)
                         Button(onImport) { Text("Add a book") }
                     }
                 }
             }
-            if (!wide || current == null) item { TodayCard(readingGoal, todayStats, trackerSettings, onActivity) }
+            if (!wide || current == null) item {
+                TodayCard(readingGoal, todayStats, trackerSettings, onActivity, snow?.ridge(1) ?: Modifier)
+            }
             // Up to 8 recently read books (excluding the Continue card's book), arranged in consistent rows.
             val recent = visibleBooks.filter { it.id != current?.id }.take(8)
             if (recent.isNotEmpty()) item {
@@ -310,6 +315,7 @@ internal fun HomeScreen(
             if (effSecs > 0 || effChars > 0 || finishedCount > 0) {
                 item {
                     AllTimeCard(
+                        modifier = snow?.ridge(3) ?: Modifier,
                         seconds = effSecs,
                         chars = effChars,
                         booksFinished = finishedCount,
@@ -321,6 +327,7 @@ internal fun HomeScreen(
             if (loadCombinedDailyTotals != null && (combinedTotals.isNotEmpty() || effSecs > 0)) {
                 item {
                     HomeYearHeatmapCard(
+                        modifier = snow?.ridge(2) ?: Modifier,
                         days = yearDays,
                         today = todayDate,
                         goal = readingGoal,
@@ -507,6 +514,7 @@ internal fun estimateBookTimeLeftLabel(totalChars: Int, progressPercent: Int, cp
 
 @Composable
 private fun HomeYearHeatmapCard(
+    modifier: Modifier,
     days: List<LocalDate>,
     today: LocalDate,
     goal: Int,
@@ -517,7 +525,7 @@ private fun HomeYearHeatmapCard(
     onActivity: () -> Unit,
 ) {
     val dateTitle = remember { DateTimeFormatter.ofPattern("d MMM") }
-    YeduCard(verticalSpacing = 8.dp) {
+    YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
         SectionHeading("${today.year} reading · All languages", "Activity ›", onActivity)
         ActivityYearHeatmap(
             days = days,
@@ -585,6 +593,7 @@ private fun HomeBookMenu(
 
 @Composable
 private fun AllTimeCard(
+    modifier: Modifier,
     seconds: Int,
     chars: Int,
     booksFinished: Int,
@@ -592,7 +601,7 @@ private fun AllTimeCard(
     onActivity: () -> Unit,
 ) {
     val p = LocalYedu.current
-    YeduCard(verticalSpacing = 8.dp) {
+    YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
         SectionHeading("All-time reading", "Stats ›", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))

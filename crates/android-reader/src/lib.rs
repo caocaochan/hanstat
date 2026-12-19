@@ -77,8 +77,8 @@ pub use vocab::{
     AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
     BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,
     LangVocabInput, PinyinToneSpan, SuggestedWord, VocabMatcher, VocabSnapshotInput,
-    WordKnowledgeStatus, curriculum_level_metas, fold_chinese_t2s, parse_imported_word_list,
-    pinyin_tone_spans, word_level_badges_for_lang,
+    WordKnowledgeStatus, curriculum_level_metas, fold_chinese_t2s, format_vocab_word_list,
+    parse_imported_word_list, pinyin_tone_spans, word_level_badges_for_lang,
 };
 
 use hanstat_reading_core::epub::Epub;
@@ -937,21 +937,14 @@ impl ReaderBook {
         results
     }
 
-    /// Counted characters (Han or Hangul, excluding uncounted author notes) per spine chapter.
+    /// Counted reading units (Han characters, Hangul syllables, kana+kanji, or Latin words,
+    /// excluding uncounted author notes) per spine chapter.
     pub fn chapter_char_counts(&self) -> Vec<u32> {
         let mut sheets = SheetCache::default();
         self.epub
             .spine
             .iter()
-            .map(|path| {
-                let chapter = tree::build(&self.epub, path, &mut sheets);
-                chapter
-                    .chars
-                    .iter()
-                    .enumerate()
-                    .filter(|&(idx, &c)| chapter.counts_at(idx as u32, c))
-                    .count() as u32
-            })
+            .map(|path| tree::build(&self.epub, path, &mut sheets).unit_count())
             .collect()
     }
 }
@@ -1464,6 +1457,61 @@ mod tests {
         engine.remove(b.id).unwrap();
         assert_eq!(engine.list().len(), 1);
         drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn latin_txt_chapter_word_counts_and_single_newline_paragraphs() {
+        let root = std::env::temp_dir().join(format!(
+            "hanstat_latin_txt_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("stories.txt");
+        let text = "\
+Chapter 1 - Enchanté !
+
+Eddy is at the grocery store. A woman smiles at him.
+Eddy
+Bonjour! Je m'appelle Eddy.
+Marie
+Je m'appelle Marie.
+
+Chapter 30 -
+";
+        std::fs::write(&path, text).unwrap();
+
+        let book = ReaderBook::open(
+            path.to_string_lossy().into_owned(),
+            TextEncoding::Auto,
+            TextLanguage::French,
+        )
+        .unwrap();
+        let counts = book.chapter_char_counts();
+        // Chapter 1: Chapter(1) Enchanté(2) + 11 + Eddy(14) + Bonjour(15) Je(16) m'appelle(17) Eddy(18)
+        // + Marie(19) + Je(20) m'appelle(21) Marie(22) = 22 words.
+        // Chapter 30 -: Chapter(1) = 1 word (not 7 letters).
+        assert_eq!(counts, vec![22, 1]);
+
+        let ch0 = book.chapter(0).unwrap();
+        let paras: Vec<&str> = ch0.text.trim_end_matches('\0').split('\0').collect();
+        assert_eq!(
+            paras,
+            vec![
+                "Chapter 1 - Enchanté !",
+                "Eddy is at the grocery store. A woman smiles at him.",
+                "Eddy",
+                "Bonjour! Je m'appelle Eddy.",
+                "Marie",
+                "Je m'appelle Marie.",
+            ]
+        );
+
+        drop(book);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

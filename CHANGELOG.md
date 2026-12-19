@@ -1,5 +1,22 @@
 # Changelog
 
+## [2026.12.19.00] - 2026-12-19
+
+### Added
+
+- **Vocabulary exports** on desktop and Android. Save known words or words learned from reading as CSV or plain text. The combined list removes duplicates and preserves original spellings, including Traditional Chinese.
+- **Seasonal effects** on desktop and standard Android. Throughout December, snow falls on Home, a thin layer of snow stays fixed on the cards, and the mascot wears a Santa hat. Turn both effects off in **Settings → Appearance**. Reduced motion keeps the card snow still and stops the falling flakes. The e-ink edition has no snow.
+
+### Changed
+
+- Desktop Vocabulary lists now fit more words in each row and render only the visible rows. Search marked words and names as you type, and press Enter to add an entry.
+- The reader and table of contents use language-specific counts, including words for English, French, German and Spanish. Chapter counts exclude uncounted passages such as author notes.
+
+### Fixed
+
+- Plain-text imports in European languages preserve paragraph breaks, dialogue and verse while joining hard-wrapped prose more selectively.
+- **Your Library will be re-analysed once** after this update to apply the text import changes.
+
 ## [2026.12.18.02] - 2026-12-18
 
 ### Added

@@ -76,6 +76,13 @@ private enum class KnownFilter(val label: String) {
     MarkedUnknown("Marked unknown"),
 }
 
+private enum class VocabExportScope {
+    AllKnown,
+    MarkedKnown,
+    MarkedUnknown,
+    LearnedReading,
+}
+
 internal fun parseBatchNamesInput(raw: String): List<String> =
     raw.split('\n', '\r', ',', '，', '、', ';', '；', '\t')
         .map(String::trim)
@@ -115,6 +122,9 @@ internal fun VocabularyScreen(
     var termInput by rememberSaveable { mutableStateOf("") }
     var pickerError by rememberSaveable { mutableStateOf<String?>(null) }
     var namesStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var vocabExportStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportScope by remember { mutableStateOf(VocabExportScope.AllKnown) }
+    var pendingExportCsv by remember { mutableStateOf(false) }
     var learnedTakenBackOnly by rememberSaveable { mutableStateOf(false) }
     var lookedUpMinCount by rememberSaveable { mutableIntStateOf(3) }
     var lookedUpHideKnown by rememberSaveable { mutableStateOf(true) }
@@ -159,6 +169,66 @@ internal fun VocabularyScreen(
                 onSuccess = { "Exported ${formatCount(it)} names & terms." },
                 onFailure = { it.localizedMessage ?: "Export failed." },
             )
+        }
+    }
+    fun performVocabExport(uri: Uri) {
+        val exportScope = pendingExportScope
+        val asCsv = pendingExportCsv
+        val lang = selectedLang
+        scope.launch {
+            val payload = when (exportScope) {
+                VocabExportScope.AllKnown -> offlineLibrary.exportAllKnownWords(lang, asCsv)
+                VocabExportScope.MarkedKnown -> offlineLibrary.exportManualWords(lang, false, asCsv)
+                VocabExportScope.MarkedUnknown -> offlineLibrary.exportManualWords(lang, true, asCsv)
+                VocabExportScope.LearnedReading -> offlineLibrary.exportActiveLearnedWords(lang, asCsv)
+            }
+            if (payload == null) {
+                vocabExportStatus = "No words to export."
+                return@launch
+            }
+            val (count, body) = payload
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(body.toByteArray(Charsets.UTF_8))
+                    } ?: throw IOException("Could not write to the selected file.")
+                }
+            }
+            val label = when (exportScope) {
+                VocabExportScope.AllKnown -> "known"
+                VocabExportScope.MarkedKnown -> "manually marked known"
+                VocabExportScope.MarkedUnknown -> "manually marked unknown"
+                VocabExportScope.LearnedReading -> "learned-from-reading"
+            }
+            vocabExportStatus = res.fold(
+                onSuccess = {
+                    "Exported ${formatCount(count)} $label ${if (count == 1) "word" else "words"}."
+                },
+                onFailure = { it.localizedMessage ?: "Export failed." },
+            )
+        }
+    }
+    val vocabCsvExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
+        if (uri != null) performVocabExport(uri)
+    }
+    val vocabTxtExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
+        if (uri != null) performVocabExport(uri)
+    }
+    fun launchVocabExport(exportScope: VocabExportScope, asCsv: Boolean) {
+        vocabExportStatus = null
+        pendingExportScope = exportScope
+        pendingExportCsv = asCsv
+        val stem = when (exportScope) {
+            VocabExportScope.AllKnown -> "yedu-known-words-$selectedLangCode"
+            VocabExportScope.MarkedKnown -> "yedu-manually-marked-known-$selectedLangCode"
+            VocabExportScope.MarkedUnknown -> "yedu-manually-marked-unknown-$selectedLangCode"
+            VocabExportScope.LearnedReading -> "yedu-learned-from-reading-$selectedLangCode"
+        }
+        val ext = if (asCsv) "csv" else "txt"
+        try {
+            if (asCsv) vocabCsvExporter.launch("$stem.$ext") else vocabTxtExporter.launch("$stem.$ext")
+        } catch (_: ActivityNotFoundException) {
+            vocabExportStatus = "No Android file picker is available."
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -311,12 +381,26 @@ internal fun VocabularyScreen(
                                         Text("+ Mark \"$candidate\" known")
                                     }
                                 }
+                                val (exportScope, exportLabel, exportCount) = when (filter) {
+                                    KnownFilter.AllKnown -> Triple(VocabExportScope.AllKnown, "all", totalKnown)
+                                    KnownFilter.Marked -> Triple(VocabExportScope.MarkedKnown, "marked", markedCount)
+                                    KnownFilter.MarkedUnknown -> Triple(VocabExportScope.MarkedUnknown, "unknown", markedUnknownList.size)
+                                }
+                                if (exportCount > 0) {
+                                    OutlinedButton(onClick = { launchVocabExport(exportScope, true) }) {
+                                        Text("Export $exportLabel .csv")
+                                    }
+                                    OutlinedButton(onClick = { launchVocabExport(exportScope, false) }) {
+                                        Text("Export $exportLabel .txt")
+                                    }
+                                }
                                 if (markedCount > 0 || markedUnknownList.isNotEmpty()) {
                                     OutlinedButton(onClick = { confirmClearManual = true }) {
                                         Text("Clear all manual marks")
                                     }
                                 }
                             }
+                            vocabExportStatus?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
 
@@ -399,6 +483,17 @@ internal fun VocabularyScreen(
                                 Metric(takenBackSet.size.toString(), "Taken back", Modifier.weight(1f))
                             }
                             AnalysisSearch("Search learned words or books", query, { query = it })
+                            if (totalLearned > 0) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    OutlinedButton(onClick = { launchVocabExport(VocabExportScope.LearnedReading, true) }) {
+                                        Text("Export .csv")
+                                    }
+                                    OutlinedButton(onClick = { launchVocabExport(VocabExportScope.LearnedReading, false) }) {
+                                        Text("Export .txt")
+                                    }
+                                }
+                            }
+                            vocabExportStatus?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
                     if (readBooksInLang.isNotEmpty()) {

@@ -36,6 +36,7 @@ pub mod position;
 pub mod quote;
 pub mod script;
 pub mod search;
+pub mod seasonal;
 pub mod series;
 pub mod split;
 pub mod stats;
