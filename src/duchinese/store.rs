@@ -161,7 +161,11 @@ impl Records {
     }
 
     pub fn put(&mut self, r: Record) {
-        match self.books.iter_mut().find(|x| x.course.id == r.course.id) {
+        match self
+            .books
+            .iter_mut()
+            .find(|x| x.course.id == r.course.id && x.traditional == r.traditional)
+        {
             Some(x) => *x = r,
             None => self.books.push(r),
         }
@@ -428,6 +432,23 @@ mod tests {
         assert_eq!(file_name("Fan Li ", false), "Fan Li.epub");
         assert_eq!(file_name("A: B/C?", true), "A B C (繁).epub");
         assert_eq!(file_name("...", false), "DuChinese story.epub");
+    }
+
+    #[test]
+    fn updating_one_script_preserves_the_other_edition() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("duchinese.json");
+        let mut records = Records::load_from(p.clone());
+        for traditional in [false, true, false] {
+            let mut item = rec((2, 0), 2, 0, "2026-01-01");
+            item.course.id = 42;
+            item.traditional = traditional;
+            records.put(item);
+        }
+        records.save().unwrap();
+        let saved = Records::load_from(p);
+        assert_eq!(saved.books.len(), 2);
+        assert_ne!(saved.books[0].traditional, saved.books[1].traditional);
     }
 
     #[test]

@@ -90,7 +90,7 @@ internal data class AndroidRelease(
 private sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
-    data object Downloading : UpdateState
+    data class Downloading(val bytes: Long, val total: Long) : UpdateState
     data object Current : UpdateState
     data object NoApk : UpdateState
     data class Available(val release: AndroidRelease) : UpdateState
@@ -144,10 +144,14 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
     var status by remember { mutableStateOf<UpdateState>(initial?.let { UpdateState.Available(it) } ?: UpdateState.Idle) }
     val current = status
     val download: (AndroidRelease) -> Unit = { release ->
-        status = UpdateState.Downloading
+        status = UpdateState.Downloading(0, release.size)
         scope.launch {
             try {
-                val file = withContext(Dispatchers.IO) { downloadUpdate(context, release) }
+                val file = withContext(Dispatchers.IO) {
+                    downloadUpdate(context, release) { bytes ->
+                        withContext(Dispatchers.Main) { status = UpdateState.Downloading(bytes, release.size) }
+                    }
+                }
                 status = UpdateState.VerifyComplete(file)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -186,7 +190,14 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
         when (current) {
             UpdateState.Idle -> Button(check) { Text("Check for updates") }
             UpdateState.Checking -> UpdateProgress("Checking GitHub Releases…")
-            UpdateState.Downloading -> UpdateProgress("Downloading and verifying…")
+            is UpdateState.Downloading -> {
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { current.bytes.toFloat() / current.total.coerceAtLeast(1) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(if (current.bytes == current.total) "Verifying APK…"
+                    else "%,d / %,d bytes".format(current.bytes, current.total))
+            }
             UpdateState.Current -> {
                 Text("You’re up to date.")
                 TextButton(check) { Text("Check again") }
@@ -510,7 +521,7 @@ private suspend fun latestRelease(): AndroidRelease? {
     return null
 }
 
-private suspend fun downloadUpdate(context: Context, release: AndroidRelease): File {
+private suspend fun downloadUpdate(context: Context, release: AndroidRelease, progress: suspend (Long) -> Unit): File {
     val directory = File(context.cacheDir, "apk-updates").apply { mkdirs() }
     val temporary = File.createTempFile("download-", ".apk", directory)
     val digest = MessageDigest.getInstance("SHA-256")
@@ -518,7 +529,7 @@ private suspend fun downloadUpdate(context: Context, release: AndroidRelease): F
         request(release.url, "application/octet-stream").useConnection { connection ->
             connection.inputStream.use { input ->
                 DigestOutputStream(temporary.outputStream().buffered(), digest).use { output ->
-                    check(copyLimited(input, output, release.size) == release.size) { "The APK download was incomplete." }
+                    check(copyLimited(input, output, release.size, progress) == release.size) { "The APK download was incomplete." }
                 }
             }
         }
@@ -586,9 +597,10 @@ private fun request(original: URI, accept: String): HttpURLConnection {
 private inline fun <T> HttpURLConnection.useConnection(block: (HttpURLConnection) -> T): T =
     try { block(this) } finally { disconnect() }
 
-private suspend fun copyLimited(input: java.io.InputStream, output: java.io.OutputStream, limit: Long): Long {
+private suspend fun copyLimited(input: java.io.InputStream, output: java.io.OutputStream, limit: Long, progress: suspend (Long) -> Unit = {}): Long {
     val buffer = ByteArray(64 * 1024)
     var total = 0L
+    var nextReport = 0L
     while (true) {
         currentCoroutineContext().ensureActive()
         val count = input.read(buffer)
@@ -596,5 +608,10 @@ private suspend fun copyLimited(input: java.io.InputStream, output: java.io.Outp
         total += count
         check(total <= limit) { "GitHub sent more data than expected." }
         output.write(buffer, 0, count)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now >= nextReport || total == limit) {
+            progress(total)
+            nextReport = now + 100
+        }
     }
 }

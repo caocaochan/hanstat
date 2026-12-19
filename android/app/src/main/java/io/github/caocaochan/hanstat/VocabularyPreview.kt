@@ -60,12 +60,13 @@ private enum class VocabularyTab(val label: String) {
     LookedUp("Looked up"),
     Levels("Levels"),
     Lists("Word lists"),
+    Saved("Saved words"),
     Names("Names & terms"),
 }
 
 /** The top tabs; each holds one or more pages picked with chips, so nothing hides off-screen. */
 private enum class VocabularySection(val label: String, val pages: List<VocabularyTab>) {
-    Words("Words", listOf(VocabularyTab.Known, VocabularyTab.Learned, VocabularyTab.LookedUp)),
+    Words("Words", listOf(VocabularyTab.Known, VocabularyTab.Learned, VocabularyTab.LookedUp, VocabularyTab.Saved)),
     Levels("Levels", listOf(VocabularyTab.Levels, VocabularyTab.Lists)),
     Names("Names", listOf(VocabularyTab.Names)),
 }
@@ -264,6 +265,10 @@ internal fun VocabularyScreen(
             }
         }
 
+        if (tab == VocabularyTab.Saved) {
+            SavedWordsManager(offlineLibrary, selectedLang)
+            return@Column
+        }
         val cachedMatches = remember(tab, query, selectedLang, filter, vocabVersion) {
             if (tab == VocabularyTab.Known && filter != KnownFilter.MarkedUnknown) {
                 offlineLibrary.peekKnownWordsSearch(query, selectedLang, filter == KnownFilter.Marked, 5000)
@@ -336,6 +341,7 @@ internal fun VocabularyScreen(
             verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 12.dp),
         ) {
             when (tab) {
+                VocabularyTab.Saved -> Unit
                 VocabularyTab.Known -> {
                     item(key = "known-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

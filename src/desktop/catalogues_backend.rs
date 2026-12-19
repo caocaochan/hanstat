@@ -246,7 +246,15 @@ pub fn import_duchinese_course(
     traditional: bool,
     translations: bool,
     with_audio: bool,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<PathBuf, String> {
+    let check = || {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            Err("DuChinese import cancelled".to_owned())
+        } else {
+            Ok(())
+        }
+    };
     let client = du_client(false);
     let root = du_store::cache_root();
     let lessons = du_data::in_order(
@@ -261,6 +269,7 @@ pub fn import_duchinese_course(
     .save(&root, course.id);
     let mut chapters_for_epub = Vec::new();
     for lesson in &lessons {
+        check()?;
         let Some(crd_url) = lesson.crd_url.as_deref() else {
             continue;
         };
@@ -280,6 +289,7 @@ pub fn import_duchinese_course(
         let Ok(crd) = serde_json::from_slice::<du_data::Crd>(&crd_bytes) else {
             continue;
         };
+        check()?;
         if with_audio && let Some(audio_url) = lesson.audio_url.as_deref() {
             let ahash = du_data::audio_hash(audio_url);
             let apath = du_store::audio_path(&root, &lesson.id, ahash);
@@ -292,6 +302,7 @@ pub fn import_duchinese_course(
         let text = du_data::text(&crd, traditional);
         chapters_for_epub.push((lesson.clone(), text));
     }
+    check()?;
     if chapters_for_epub.is_empty() {
         return Err(
             "No accessible chapters found (premium stories require a signed-in DuChinese account)"
@@ -332,7 +343,8 @@ pub fn import_duchinese_course(
     let dir = hanstat::settings::Settings::load().duchinese.folder();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join(du_store::file_name(&course.title, traditional));
-    std::fs::write(&dest, &epub_bytes).map_err(|e| format!("Write EPUB failed: {e}"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut staged, &epub_bytes).map_err(|e| e.to_string())?;
 
     // Save the canonical `duchinese.json` record so native audio & `.crd` hashes
     // resolve identically to pre-GPUI.
@@ -368,6 +380,21 @@ pub fn import_duchinese_course(
     static RECORD_UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = RECORD_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut records = du_store::Records::load();
+    check()?;
+    if let Some(previous) = records
+        .books
+        .iter()
+        .find(|r| r.course.id == course.id && r.traditional == traditional)
+        && previous
+            .chapters
+            .iter()
+            .any(|old| !chapter_recs.iter().any(|next| next.lesson == old.lesson))
+    {
+        return Err("Update incomplete. Kept the edition with all downloaded chapters.".into());
+    }
+    staged
+        .persist(&dest)
+        .map_err(|e| format!("Write EPUB failed: {e}"))?;
     records.put(du_store::Record {
         course: course.clone(),
         path: dest.clone(),
@@ -748,7 +775,7 @@ pub fn estimate_duru_coverage(
 // Slow Chinese (real https:// archive scraper + audio-synced EPUB 3 + SMIL)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SlowEpisode {
     pub path: String,
     pub title: String,
@@ -756,9 +783,39 @@ pub struct SlowEpisode {
     pub has_timing: bool,
 }
 
+pub fn cached_slow_archive() -> Vec<SlowEpisode> {
+    hanstat::saver::load_json(&slow_archive_path()).unwrap_or_default()
+}
+
+fn slow_archive_path() -> PathBuf {
+    hanstat::models::cache_dir()
+        .join("slow-chinese")
+        .join("archive.json")
+}
+
+pub fn slow_episode_key(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let mut opf = String::new();
+    zip.by_name("OEBPS/content.opf")
+        .ok()?
+        .take(512 * 1024)
+        .read_to_string(&mut opf)
+        .ok()?;
+    let key = opf
+        .split_once(slow_chinese_core::EPUB_ID_PREFIX)?
+        .1
+        .split_once('<')?
+        .0;
+    Some(key.replace("&amp;", "&"))
+}
+
 pub fn fetch_slow_chinese_catalogue() -> Result<Vec<SlowEpisode>, String> {
     let eps = slow_chinese_core::fetch_catalogue(&http_agent())?;
-    Ok(eps
+    if eps.is_empty() {
+        return Err("The archive returned no episodes.".into());
+    }
+    let entries: Vec<_> = eps
         .into_iter()
         .map(|e| {
             let has_timing = e.has_timing();
@@ -768,7 +825,11 @@ pub fn fetch_slow_chinese_catalogue() -> Result<Vec<SlowEpisode>, String> {
                 has_timing,
             }
         })
-        .collect())
+        .collect();
+    if let Ok(bytes) = serde_json::to_vec(&entries) {
+        let _ = hanstat::saver::write(&slow_archive_path(), bytes);
+    }
+    Ok(entries)
 }
 
 fn mp3_duration_ms(mp3: &[u8]) -> Result<usize, String> {
@@ -807,6 +868,7 @@ pub struct DuruEdition {
     #[allow(dead_code)]
     pub id: u16,
     pub tier: u8,
+    pub bytes: u64,
     #[allow(dead_code)]
     pub file: &'static str,
     pub hash: &'static str,
@@ -820,6 +882,7 @@ pub fn duru_catalogue() -> Vec<DuruEdition> {
         .map(|e| DuruEdition {
             id: e.id,
             tier: e.tier,
+            bytes: e.bytes,
             file: e.file,
             hash: e.hash,
             title: e.title,
@@ -1116,11 +1179,18 @@ pub enum JjwxcNativeAuthOutcome {
 /// Commands sent to the persistent native JJWXC WebView login worker.
 pub enum JjwxcAuthCmd {
     SendCode(std::sync::mpsc::Sender<Result<String, String>>),
+    CodeStatus(std::sync::mpsc::Sender<(u64, Option<String>)>),
     VerifyCode {
         code: String,
         reply: std::sync::mpsc::Sender<JjwxcNativeAuthOutcome>,
     },
     Close,
+}
+
+fn take_jjwxc_alert(web: &mut hanstat::jjwxc_core::web::Web) -> Option<String> {
+    let v = web.eval("window.__yeduAlerts?.shift() || ''", Duration::from_secs(2))?;
+    let text = v.as_str()?.trim();
+    (!text.is_empty()).then(|| text.chars().take(500).collect())
 }
 
 fn jjwxc_await_login_result(
@@ -1135,16 +1205,22 @@ fn jjwxc_await_login_result(
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
+            let alert = take_jjwxc_alert(web);
             if s["code"] == true {
                 let target = s["target"].as_str().unwrap_or("").trim().to_owned();
                 let via_phone = s["viaPhone"] == true;
                 let err_txt = s["err"].as_str().unwrap_or("").trim().to_owned();
-                let error = (!err_txt.is_empty() && err_txt != baseline_err).then_some(err_txt);
+                let error = alert.or_else(|| {
+                    (!err_txt.is_empty() && err_txt != baseline_err).then_some(err_txt)
+                });
                 return JjwxcNativeAuthOutcome::CodeRequired {
                     target,
                     via_phone,
                     error,
                 };
+            }
+            if let Some(message) = alert {
+                return JjwxcNativeAuthOutcome::Failed(message);
             }
             if s["challenge"] == true {
                 let _ = web.show("Complete JJWXC verification · 夜读");
@@ -1297,6 +1373,8 @@ pub fn start_jjwxc_native_signin(
                   const u = document.getElementById('loginname');
                   const p = document.getElementById('loginpass');
                   if (!f || !u || !p) return 'missing';
+                  window.__yeduAlerts = [];
+                  window.alert = msg => window.__yeduAlerts.push(String(msg));
                   u.value = {email_js};
                   p.value = {pass_js};
                   const rule = document.getElementById('login_registerRule'); if (rule) rule.checked = true;
@@ -1330,8 +1408,15 @@ pub fn start_jjwxc_native_signin(
             while web.alive() && std::time::Instant::now() < session_deadline {
                 web.poll();
                 match cmd_rx.recv_timeout(Duration::from_millis(120)) {
+                    Ok(JjwxcAuthCmd::CodeStatus(reply)) => {
+                        let Some(state) = web.eval(JJ_LOGIN_PROBE, Duration::from_secs(2)) else { continue };
+                        let alert = take_jjwxc_alert(&mut web);
+                        let _ = reply.send((state["countdown"].as_u64().unwrap_or_default(), alert));
+                    }
                     Ok(JjwxcAuthCmd::SendCode(reply)) => {
                         let js = r#"(() => {
+                          window.__yeduAlerts ||= [];
+                          window.alert = msg => window.__yeduAlerts.push(String(msg));
                           if (typeof getCodeDevice === 'function') { getCodeDevice(); return 'ok'; }
                           const b = document.querySelector('.sendcode'); if (b) { b.click(); return 'ok'; }
                           return 'none';

@@ -4,6 +4,8 @@
 mod app;
 #[path = "desktop/app_icon.rs"]
 mod app_icon;
+#[path = "desktop/backup.rs"]
+mod backup;
 #[path = "desktop/book_report_export.rs"]
 mod book_report_export;
 #[path = "desktop/catalogues_backend.rs"]
@@ -12,6 +14,8 @@ mod catalogues_backend;
 mod charts;
 #[path = "desktop/components.rs"]
 mod components;
+#[path = "desktop/diagnostics.rs"]
+mod diagnostics;
 #[path = "desktop/dict_popup.rs"]
 mod dict_popup;
 #[path = "desktop/fonts.rs"]
@@ -74,6 +78,7 @@ fn main() -> std::process::ExitCode {
         return hanstat::jjwxc_core::web::run_helper(profile);
     }
 
+    diagnostics::install_panic_log();
     hanstat::saver::defer();
 
     let mut initial_route = Route::Home;

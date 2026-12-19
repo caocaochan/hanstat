@@ -2054,6 +2054,26 @@ fn render_step_fonts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
     col
 }
 
+fn wizard_font_preview(id: &'static str, dark: bool) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    use std::{collections::HashMap, sync::Arc};
+    type Previews = HashMap<(&'static str, bool), Arc<gpui::RenderImage>>;
+    thread_local! { static CACHE: std::cell::RefCell<Previews> = Default::default(); }
+    const PNGS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/font_previews.rs"));
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(img) = cache.get(&(id, dark)) {
+            return Some(img.clone());
+        }
+        let (_, png) = PNGS.iter().find(|(key, _)| *key == id)?;
+        let mut pixels = image::load_from_memory(png).ok()?.into_rgba8();
+        for p in pixels.pixels_mut() {
+            p.0[..3].fill(if dark { 255 } else { 0 });
+        }
+        let preview = crate::quote_export::rgba_to_render_image(pixels);
+        cache.insert((id, dark), preview.clone());
+        Some(preview)
+    })
+}
+
 fn render_font_choice_row(
     app: &YeduApp,
     spec: &'static FontDownloadSpec,
@@ -2135,7 +2155,21 @@ fn render_font_choice_row(
                                 .min_w_0()
                                 .text_size(th.sz(11.5))
                                 .text_color(th.muted)
-                                .child(format!("{} · {}", spec.note, spec.sample)),
+                                .child(spec.note)
+                                .child(if let Some(preview) = wizard_font_preview(fid, th.dark) {
+                                    img(preview)
+                                        .w(px(215.))
+                                        .h(px(26.))
+                                        .object_fit(ObjectFit::Contain)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .text_size(th.sz(16.))
+                                        .text_color(th.text)
+                                        .font_family(SharedString::from(spec.family))
+                                        .child(spec.sample)
+                                        .into_any_element()
+                                }),
                         ),
                 ),
         )
@@ -2850,10 +2884,29 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         "tokyo-night",
         "black",
     ];
-    let mut swatches = div().flex().flex_wrap().gap(px(8.0));
+    let follow = app.reader_prefs.follow_app_theme;
+    let mut swatches = div().flex().flex_wrap().gap(px(8.0)).child(
+        button(
+            "wizard-follow-app",
+            "Follow app",
+            None,
+            if follow {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            false,
+            th,
+        )
+        .on_click(cx.listener(|app, _, _, cx| {
+            app.reader_prefs.follow_app_theme = true;
+            app.save_reader_prefs();
+            cx.notify();
+        })),
+    );
     for (ti, tid) in featured_ids.into_iter().enumerate() {
         if let Some(t) = reader_theme::reader_theme_by_id_opt(tid) {
-            let active = cur_rtheme == tid;
+            let active = !follow && cur_rtheme == tid;
             let page_col = gpui::rgb(t.page);
             let ink_col = gpui::rgb(t.ink);
             let tid_owned = tid.to_owned();
@@ -2875,6 +2928,7 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     })
                     .text_color(ink_col)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reader_prefs.follow_app_theme = false;
                         this.reader_theme_id = tid_owned.clone();
                         this.save_reader_prefs();
                         cx.notify();
@@ -2886,7 +2940,7 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
 
     // Daily goal pills
     let mut goal_row = div().flex().flex_wrap().gap(px(8.0));
-    for mins in [0u32, 15, 30, 45, 60] {
+    for mins in [0u32, 15, 25, 30, 45, 60] {
         let on = cur_goal_mins == mins;
         let lbl = if mins == 0 {
             "No goal".to_owned()

@@ -154,6 +154,19 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
     }
 
     @Synchronized
+    fun clearAll() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("saved_words", null, null)
+            db.delete("deleted_saved_words", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
     fun rekeyBook(oldId: String, newId: String) {
         if (oldId.isBlank() || newId.isBlank() || oldId == newId) return
         val cv = ContentValues().apply {
@@ -165,8 +178,9 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
 
     /** Export saved words as RFC 4180 UTF-8 CSV with BOM (matching Desktop's `saved_words::csv`). */
     @Synchronized
-    fun exportCsv(bookId: String? = null): String? {
-        val entries = list(bookId)
+    fun exportCsv(bookId: String? = null): String? = exportEntriesCsv(list(bookId))
+
+    fun exportEntriesCsv(entries: List<SavedWordEntry>): String? {
         if (entries.isEmpty()) return null
         val preferredOrder = listOf(
             "headword", "pronunciation", "pinyin", "reading", "definition", "sentence",

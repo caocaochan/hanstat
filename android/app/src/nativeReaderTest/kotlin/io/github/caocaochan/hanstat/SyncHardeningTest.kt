@@ -365,4 +365,40 @@ class SyncHardeningTest {
             ctx.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun v4SyncPathsAssetTombstonesAndPortableFieldsRoundTrip() {
+        // Canonical Dropbox dictionaries folder matches Desktop (`dropbox::ASSETS_DICTS_FOLDER`).
+        assertEquals("/assets/dicts", DropboxAssetsDictsFolder)
+
+        // Asset deletion tombstones round-trip in Desktop's nested wire format (`deleted_assets[kind][name] = ts`).
+        val tomb = LanSyncTombstones(
+            deletedAssets = mapOf("font/custom.ttf" to 5_000L),
+            deletedAudio = mapOf("a".repeat(64) to mapOf("*" to 7_000L)),
+        )
+        val wire = tomb.json()
+        assertEquals(
+            5_000L,
+            wire.getJSONObject("deleted_assets").getJSONObject("font").getLong("custom.ttf"),
+        )
+        val parsed = wire.readSyncTombstones()
+        assertEquals(5_000L, parsed.deletedAssets["font/custom.ttf"])
+        assertEquals(7_000L, parsed.deletedAudio["a".repeat(64)]?.get("*"))
+        assertTrue(parsed.isAssetDeleted("font", "Custom.ttf", 4_999L))
+        assertFalse(parsed.isAssetDeleted("font", "Custom.ttf", 5_001L))
+
+        // V4 portable settings (`tts_prefs`, `app_appearance`, `book_style_ratings`) survive JSON round-trip.
+        val payload = JSONObject()
+            .put("tts_prefs", JSONObject().put("pause_for_popup", false).put("updated_at", 1234L))
+            .put("app_appearance", JSONObject().put("theme", "yedu_night").put("updated_at", 2345L))
+            .put("book_style_ratings", JSONObject().put("ratings", JSONObject().put("b".repeat(64), JSONObject().put("style_offset", 1.5))))
+            .readPortableSettings()
+        assertEquals(false, payload.ttsPrefsJson?.optBoolean("pause_for_popup"))
+        assertEquals("yedu_night", payload.appAppearanceJson?.optString("theme"))
+        assertEquals(
+            1.5,
+            payload.bookStyleRatingsJson?.optJSONObject("ratings")?.optJSONObject("b".repeat(64))?.optDouble("style_offset") ?: 0.0,
+            1e-6,
+        )
+    }
 }

@@ -553,32 +553,31 @@ impl DictionaryEngine {
             };
             return convert(&l, &found);
         }
-        if lang == Lang::Ko {
-            if let Some(bw) = matcher
+        if lang == Lang::Ko
+            && let Some(bw) = matcher
                 .as_ref()
                 .and_then(|m| m.korean_word_around(paragraph.clone(), utf16_offset))
-            {
-                let mut l = self.loaded.lock().unwrap();
-                let found_base = l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true);
-                let mut results = convert(&l, &found_base);
-                if !bw.word.is_empty() && !results.iter().any(|g| g.term == bw.word) {
-                    let found_lemma = l.engine.lookup_limit(&bw.word, 2, true);
-                    let lemma_groups = convert(&l, &found_lemma);
-                    if !lemma_groups.is_empty() {
-                        let span_len = bw.end.saturating_sub(bw.start).max(1);
-                        let mut boosted: Vec<DictLookupGroup> = lemma_groups
-                            .into_iter()
-                            .map(|mut g| {
-                                g.matched_length = span_len;
-                                g
-                            })
-                            .collect();
-                        boosted.extend(results);
-                        results = boosted;
-                    }
+        {
+            let mut l = self.loaded.lock().unwrap();
+            let found_base = l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true);
+            let mut results = convert(&l, &found_base);
+            if !bw.word.is_empty() && !results.iter().any(|g| g.term == bw.word) {
+                let found_lemma = l.engine.lookup_limit(&bw.word, 2, true);
+                let lemma_groups = convert(&l, &found_lemma);
+                if !lemma_groups.is_empty() {
+                    let span_len = bw.end.saturating_sub(bw.start).max(1);
+                    let mut boosted: Vec<DictLookupGroup> = lemma_groups
+                        .into_iter()
+                        .map(|mut g| {
+                            g.matched_length = span_len;
+                            g
+                        })
+                        .collect();
+                    boosted.extend(results);
+                    results = boosted;
                 }
-                return results;
             }
+            return results;
         }
         self.lookup_in_book(slice.to_owned(), matcher)
     }

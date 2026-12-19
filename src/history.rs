@@ -240,7 +240,7 @@ impl History {
     /// takes the new id, with its cover and word data, until it is analysed
     /// again. `false` if there is no such entry.
     pub fn rekey(&mut self, old: &str, new: &str) -> Result<bool, String> {
-        if old == new || self.read_only || self.lists[Lang::Zh].iter().any(|e| e.id == new) {
+        if old == new || self.read_only || self.find(new).is_some() {
             return Ok(false);
         }
         let moves = [
@@ -248,7 +248,7 @@ impl History {
             (self.large_cover(old), self.large_cover(new)),
             (self.profile(old), self.profile(new)),
         ];
-        let Some(e) = self.lists[Lang::Zh].iter_mut().find(|e| e.id == old) else {
+        let Some(e) = self.lists.0.iter_mut().flatten().find(|e| e.id == old) else {
             return Ok(false);
         };
         e.id = new.to_owned();

@@ -787,6 +787,9 @@ internal fun CataloguesScreen(
                     DuChineseCourseRow(
                         course = course,
                         importedRecord = record,
+                        otherScript = editions[course.catalogueKey(!duTraditional)]
+                            ?.takeIf { it.bookId in importedIds }
+                            ?.let { if (duTraditional) "简" else "繁" },
                         coverage = effCoverage,
                         estimateError = duEstimateErrors[course.id],
                         estimating = estimatingDuId == course.id,
@@ -961,6 +964,7 @@ internal fun CataloguesScreen(
 private fun DuChineseCourseRow(
     course: DuChineseCourse,
     importedRecord: CatalogueEditionRecord?,
+    otherScript: String?,
     coverage: Pair<Float, String>?,
     estimateError: String?,
     estimating: Boolean,
@@ -1047,6 +1051,9 @@ private fun DuChineseCourseRow(
                     }
                 } else if (!estimateError.isNullOrBlank()) {
                     Text(estimateError, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                }
+                if (otherScript != null) {
+                    StatusBadge(text = "In Library ($otherScript)", accent = p.green)
                 }
                 if (course.description.isNotBlank()) {
                     Text(course.description, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 3)
@@ -1197,9 +1204,9 @@ private fun DuruEditionRow(
                 Button(enabled = !anyBusy, onClick = onImport) {
                     Text(if (busy) "Downloading…" else "Download")
                 }
-                OutlinedButton(enabled = !anyBusy, onClick = onEstimate) {
-                    Text(if (estimating) "Estimating…" else if (estimate != null) "Re-estimate" else "Estimate coverage")
-                }
+            }
+            OutlinedButton(enabled = !anyBusy, onClick = onEstimate) {
+                Text(if (estimating) "Estimating…" else if (estimate != null || isImported) "Re-estimate" else "Estimate coverage")
             }
         }
     }

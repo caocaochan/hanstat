@@ -59,6 +59,10 @@ internal class SyncTombstonesStore(context: Context) {
         loadUnlocked()
     }
 
+    fun clear() = synchronized(storeLock) {
+        saveUnlocked(LocalSyncTombstones())
+    }
+
     private fun mutate(action: String, arg1: String = "", arg2: String = "", tsMs: Long = 0L): LocalSyncTombstones =
         synchronized(storeLock) {
             val cur = loadUnlocked()

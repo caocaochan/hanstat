@@ -589,9 +589,10 @@ internal data class LanSyncTombstones(
         return delTs > 0L && delTs > mtimeMs
     }
 
-    fun isAssetDeleted(kind: String, name: String): Boolean {
+    fun isAssetDeleted(kind: String, name: String, mtimeMs: Long = 0L): Boolean {
         val key = "${kind.trim().lowercase()}/${name.trim().lowercase()}"
-        return (deletedAssets[key] ?: 0L) > 0L
+        val delTs = deletedAssets[key] ?: 0L
+        return delTs > 0L && (mtimeMs <= 0L || delTs > mtimeMs)
     }
 
     fun resolveRekeyTarget(bookId: String): String? {
@@ -673,9 +674,24 @@ internal data class LanSyncTombstones(
             })
         }
         if (deletedAssets.isNotEmpty()) {
-            put("deleted_assets", JSONObject().apply {
-                deletedAssets.forEach { (k, ts) -> if (ts > 0L) put(k, ts) }
-            })
+            val grouped = LinkedHashMap<String, LinkedHashMap<String, Long>>()
+            deletedAssets.forEach { (k, ts) ->
+                val slash = k.indexOf('/')
+                if (ts > 0L && slash > 0 && slash < k.lastIndex) {
+                    val kind = k.substring(0, slash)
+                    val name = k.substring(slash + 1)
+                    grouped.getOrPut(kind) { LinkedHashMap() }[name] = ts
+                }
+            }
+            if (grouped.isNotEmpty()) {
+                put("deleted_assets", JSONObject().apply {
+                    grouped.forEach { (kind, names) ->
+                        put(kind, JSONObject().apply {
+                            names.forEach { (name, ts) -> put(name, ts) }
+                        })
+                    }
+                })
+            }
         }
     }
 }
@@ -1452,10 +1468,26 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
         val keys = obj.keys()
         while (keys.hasNext()) {
             if (deletedAssets.size >= MaxLanTombstones) throw IOException("Too many asset deletion tombstones.")
-            val k = keys.next().trim().lowercase()
-            val ts = obj.optLong(k, 0L)
-            if (k.isNotEmpty() && k.length <= 220 && '/' in k && k.none(Char::isISOControl) && ts > 0L) {
-                deletedAssets[k] = ts
+            val rawKey = keys.next()
+            val nested = obj.optJSONObject(rawKey)
+            if (nested != null) {
+                val kind = rawKey.trim().lowercase()
+                val nameKeys = nested.keys()
+                while (nameKeys.hasNext()) {
+                    if (deletedAssets.size >= MaxLanTombstones) throw IOException("Too many asset deletion tombstones.")
+                    val rawName = nameKeys.next()
+                    val ts = nested.optLong(rawName, 0L)
+                    val k = "$kind/${rawName.trim().lowercase()}"
+                    if (kind.isNotEmpty() && rawName.trim().isNotEmpty() && k.length <= 220 && k.none(Char::isISOControl) && ts > 0L) {
+                        deletedAssets[k] = maxOf(deletedAssets[k] ?: 0L, ts)
+                    }
+                }
+            } else {
+                val k = rawKey.trim().lowercase()
+                val ts = obj.optLong(rawKey, 0L)
+                if (k.isNotEmpty() && k.length <= 220 && '/' in k && k.none(Char::isISOControl) && ts > 0L) {
+                    deletedAssets[k] = maxOf(deletedAssets[k] ?: 0L, ts)
+                }
             }
         }
     }

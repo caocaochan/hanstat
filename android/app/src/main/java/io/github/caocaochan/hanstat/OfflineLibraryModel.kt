@@ -3538,8 +3538,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             } catch (e: Exception) {
                 defaultDictError = "Couldn’t update ${dict.title}: ${e.localizedMessage ?: "download failed"}"
             } finally {
-                installingDefaultDictId = null
-                defaultDictProgress = null
+                finishDictionaryInstall()
             }
         }
     }
@@ -3579,8 +3578,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     defaultDictError = "Failed updating ${dict.title}: ${err.localizedMessage ?: "error"}"
                 }
             }
-            installingDefaultDictId = null
-            defaultDictProgress = null
+            finishDictionaryInstall()
             dictUpdateStatus = "Updated $updated of ${targets.size} dictionaries."
         }
     }
@@ -3660,8 +3658,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     defaultDictError = "Skipped $label: ${err.localizedMessage ?: "download failed"}"
                 }
             }
-            installingDefaultDictId = null
-            defaultDictProgress = null
+            finishDictionaryInstall()
             dictUpdateStatus = "Imported $imported of ${missing.size} missing dictionaries from collection."
         }
     }
@@ -3712,8 +3709,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    val defaultDictionaryFailures = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private fun finishDictionaryInstall() {
+        installingDefaultDictId = null
+        defaultDictProgress = null
+        dictionaryQueue.removeFirstOrNull()?.let(::installDefaultDictionary)
+    }
+
+    private val dictionaryQueue = ArrayDeque<DefaultDictionarySpec>()
+
     fun installDefaultDictionary(spec: DefaultDictionarySpec) {
-        if (installingDefaultDictId != null) return
+        if (installingDefaultDictId == spec.id || dictionaryQueue.any { it.id == spec.id }) return
+        defaultDictionaryFailures.remove(spec.id)
+        if (installingDefaultDictId != null) {
+            dictionaryQueue.addLast(spec)
+            return
+        }
         installingDefaultDictId = spec.id
         defaultDictProgress = 0f
         defaultDictError = null
@@ -3779,10 +3790,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                defaultDictionaryFailures[spec.id] = bookError(failure)
                 defaultDictError = "${spec.title}: ${bookError(failure)}"
             } finally {
-                installingDefaultDictId = null
-                defaultDictProgress = null
+                finishDictionaryInstall()
             }
         }
     }
@@ -4066,6 +4077,70 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             stats.languageTotals(language.dictCode, ts.speedAudio, localReadingDayEpoch(ts.dayStartHour))
         }
 
+    var incoming by mutableStateOf<IncomingRead?>(null)
+    var scratch by mutableStateOf<ImportedBook?>(null)
+        private set
+    var scratchPlace: ImportedPlace? = null
+    var readAfterImport by mutableStateOf(false)
+        private set
+
+    fun discardScratch() {
+        val book = scratch ?: return
+        scratch = null
+        scratchPlace = null
+        closeCachedSession(book.id)
+        book.directory.deleteRecursively()
+    }
+
+    fun readShared(text: String, title: String, language: ImportLanguage, save: Boolean) {
+        runLibraryTask("Opening text…") {
+            val temp = withContext(Dispatchers.IO) { storage.quickRead(text, title, language) }
+            incoming = null
+            if (save) {
+                try {
+                    acceptImport(withContext(Dispatchers.IO) { storage.saveText(temp) }, read = true)
+                } finally {
+                    temp.directory.deleteRecursively()
+                }
+            } else {
+                discardScratch()
+                scratch = temp
+                readAfterImport = true
+                addedBook = temp.id
+            }
+        }
+    }
+
+    fun saveScratch() {
+        val book = scratch ?: return
+        runLibraryTask("Saving text…") {
+            acceptImport(withContext(Dispatchers.IO) { storage.saveText(book) }, read = true, source = book)
+        }
+    }
+
+    fun viewDocument(uri: Uri) = runLibraryTask("Opening document…") {
+        incoming = null
+        pendingImport = withContext(Dispatchers.IO) {
+            val name = resolver.bookName(uri)
+            if (name?.endsWith(".hbook", true) != true && uri.lastPathSegment?.endsWith(".hbook", true) != true) {
+                resolver.describeBook(uri, name)
+            } else {
+                val bundle = File.createTempFile("incoming-", ".hbook", appContext.cacheDir)
+                try {
+                    val stream = resolver.openInputStream(uri) ?: throw IOException("Could not read the audio package.")
+                    stream.use { input -> bundle.outputStream().use { input.copyTo(it) } }
+                    val info = audioStore.inspectPackage(bundle)
+                    val format = ImportFormat.entries.firstOrNull { info.filename.endsWith(".${it.extension}", true) }
+                        ?: throw IOException("Unsupported book in the audio package.")
+                    PendingImport(uri, info.filename, format, bundle)
+                } catch (e: Exception) {
+                    bundle.delete()
+                    throw e
+                }
+            }
+        }
+    }
+
     fun select(uri: Uri) = runLibraryTask("Opening document…") {
         pendingImport = withContext(Dispatchers.IO) { resolver.describeBook(uri) }
     }
@@ -4118,6 +4193,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun cancelImport() {
+        pendingImport?.bundle?.delete()
         pendingImport = null
     }
 
@@ -4126,6 +4202,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun consumeAddedBook() {
+        readAfterImport = false
         addedBook = null
     }
 
@@ -4133,43 +4210,78 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val pick = pendingImport ?: return
         pendingImport = null
         runLibraryTask("Importing book…") {
-            val book = withContext(Dispatchers.IO) {
-                val b = storage.add(pick, options)
-                tombstonesStore.recordBookAddedManual(b.id)
-                b
+            try {
+                val book = withContext(Dispatchers.IO) {
+                    val bundle = pick.bundle
+                    if (bundle == null) storage.add(pick, options) else {
+                        val id = audioStore.inspectPackage(bundle).bookId
+                        books.firstOrNull { it.id == id } ?: storage.addBundle(pick, options, id)
+                    }
+                }
+                acceptImport(book, bundle = pick.bundle)
+            } finally {
+                if (pendingImportConflict?.bundle != pick.bundle) pick.bundle?.delete()
             }
-            val existingSameId = books.firstOrNull { it.id == book.id }
-            if (existingSameId != null) {
-                addedBook = existingSameId.id
-                return@runLibraryTask
+        }
+    }
+
+    private suspend fun acceptImport(
+        book: ImportedBook, read: Boolean = false, source: ImportedBook? = null, bundle: File? = null,
+    ) {
+        val existing = books.firstOrNull { it.id == book.id }
+        if (existing == null) {
+            val title = normalizeTitleForConflict(book.title)
+            val conflict = books.firstOrNull { normalizeTitleForConflict(it.title) == title }
+            if (conflict != null) {
+                pendingImportConflict = PendingImportConflict(book, conflict, read, source, bundle)
+                return
             }
-            val normIncoming = normalizeTitleForConflict(book.title)
-            val titleConflict = books.firstOrNull { normalizeTitleForConflict(it.title) == normIncoming }
-            if (titleConflict != null) {
-                pendingImportConflict = PendingImportConflict(incomingBook = book, existingBook = titleConflict)
-                return@runLibraryTask
-            }
+        }
+        finishImport(existing ?: book, read, source, bundle)
+    }
+
+    private suspend fun finishImport(book: ImportedBook, read: Boolean, source: ImportedBook?, bundle: File?) {
+        val new = books.none { it.id == book.id }
+        withContext(Dispatchers.IO) { tombstonesStore.recordBookAddedManual(book.id) }
+        if (new) {
             books = books + book
-            addedBook = book.id
-            maybePromptNewLanguages(listOf(book.language))
+            if (!read) maybePromptNewLanguages(listOf(book.language))
             viewModelScope.launch(Dispatchers.IO) { registerDuChineseBookIfNeeded(book) }
             viewModelScope.launch { ensureBookProfile(book) }
         }
+        if (bundle != null) {
+            try {
+                withContext(Dispatchers.IO) {
+                    val result = audioStore.importPackage(bundle, book.document)
+                    result.extractedBookPath?.let { File(it).parentFile?.deleteRecursively() }
+                }
+                audioVersion++
+            } finally {
+                bundle.delete()
+            }
+        }
+        if (source != null) {
+            val saved = ReaderSavedItems.readBookSavedItems(appContext, source.positionKey)
+            ReaderSavedItems.mergeBookSavedItems(appContext, book.positionKey, saved)
+            if (new) scratchPlace?.let { savePosition(book, it.position, it.progress, it.openedAt, true) }
+        }
+        readAfterImport = read
+        addedBook = book.id
     }
 
     fun resolveImportConflictKeepBoth() {
         val conflict = pendingImportConflict ?: return
         pendingImportConflict = null
-        val book = conflict.incomingBook
-        if (books.none { it.id == book.id }) books = books + book
-        addedBook = book.id
-        viewModelScope.launch { ensureBookProfile(book) }
+        runLibraryTask("Importing book…") {
+            finishImport(conflict.incomingBook, conflict.read, conflict.source, conflict.bundle)
+        }
     }
 
     fun resolveImportConflictSkip() {
         val conflict = pendingImportConflict ?: return
         pendingImportConflict = null
         viewModelScope.launch(Dispatchers.IO) {
+            conflict.bundle?.delete()
             storage.delete(conflict.incomingBook)
         }
     }
@@ -4232,7 +4344,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = extras.second
             customColumns = extras.third
             vocabVersion++
-            addedBook = shelved.id
+            finishImport(shelved, conflict.read, conflict.source, conflict.bundle)
             viewModelScope.launch { ensureBookProfile(shelved) }
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
@@ -4565,6 +4677,158 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             books = books.map { if (it.id == id) updated else it }
         }
         return true
+    }
+
+    internal suspend fun backupProfileJson(): String {
+        val prefs = LanPeerSyncPrefs(columnLayout = true, shortcuts = true, appAppearance = true, mascotSound = true)
+        val offers = JSONArray()
+        for (book in books) {
+            val place = withContext(Dispatchers.IO) { storage.place(book)?.portable }
+            offers.put(LanOffer(book.id, book.title, book.filename, book.format, book.document.length(), place,
+                book.options, LanShelfMeta(title = book.title, series = book.series, seriesIndexTenths = book.seriesIndexTenths,
+                    read = book.read, script = scriptMark(book.id), titleAt = getBookMetaTs("title", book.id), seriesAt = getBookMetaTs("series", book.id)),
+                exportSavedItems(book), addedAt = tombstonesStore.load().addedAt(book.id), optionsUpdatedAt = getBookMetaTs("options", book.id)).json())
+        }
+        return JSONObject().put("settings", exportPortableSettings(prefs.settingsChoice(), false).json())
+            .put("books", offers).put("sessions", JSONArray(exportSyncSessions().map { it.json() }))
+            .put("tombstones", tombstonesStore.load().synced.json()).toString()
+    }
+
+    internal suspend fun mergeBackupProfile(directory: File) {
+        val profile = withContext(Dispatchers.IO) { JSONObject(File(directory, "profile.json").readText()) }
+        withContext(Dispatchers.IO) {
+            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio")) {
+                val source = File(directory, name)
+                val target = File(appContext.filesDir, name)
+                source.walkTopDown().filter { it.isFile }.forEach { file ->
+                    val output = File(target, file.relativeTo(source).path)
+                    if (!output.exists()) {
+                        output.parentFile?.mkdirs()
+                        require(output.canonicalFile.toPath().startsWith(target.canonicalFile.toPath())) { "Asset destination leaves the profile." }
+                        file.copyTo(output, overwrite = false)
+                    }
+                }
+            }
+        }
+        val offers = JSONObject().put("offers", profile.getJSONArray("books")).offers()
+        for (offer in offers) {
+            val file = File(directory, "books/${offer.id}/${offer.filename}")
+            if (file.isFile) withContext(Dispatchers.IO) { storage.addFile(file, offer.filename, offer.id) }
+        }
+        books = withContext(Dispatchers.IO) { storage.readBooks() }
+        applyRemoteTombstones(profile.getJSONObject("tombstones").readSyncTombstones())
+        val prefs = LanPeerSyncPrefs(columnLayout = true, shortcuts = true, appAppearance = true, mascotSound = true)
+        applyPortableSettings(profile.getJSONObject("settings").readPortableSettings(), prefs.settingsChoice())
+        mergeSyncSessions(profile.getJSONArray("sessions").readSyncSessions())
+        for (offer in offers) {
+            offer.options?.let { applyOptions(offer.id, it, offer.optionsUpdatedAt) }
+            offer.shelf?.let { applyShelf(offer.id, it) }
+            offer.savedItems?.let { mergeSavedItems(offer.id, it) }
+            val book = books.firstOrNull { it.id == offer.id }
+            if (book != null && offer.place != null) receivePlace(offer, withContext(Dispatchers.IO) { storage.place(book) })
+        }
+        savedWordsVersion++
+        vocabVersion++
+        statsVersion++
+    }
+
+    internal fun notifySavedWordsChanged() {
+        savedWordsVersion++
+    }
+
+    internal fun savedWordLookupCount(word: String, language: BookLanguage): Int =
+        stats.lookupOf(lookupKey(word, language))?.count ?: 0
+
+    internal suspend fun replaceBackupProfile(directory: File, manifest: JSONObject): String {
+        val ts = System.currentTimeMillis() / 1000L
+        val backupsDir = File(appContext.filesDir, "backups")
+        val rollbackName = "pre-replace-$ts.yedubak"
+        val rollbackFile = File(backupsDir, rollbackName)
+
+        // 1. Always create a verified automatic rollback backup before touching local state.
+        val portableCurrent = io.github.caocaochan.hanstat.readerbridge.backupProfileJson(backupProfileJson())
+        val currentBooks = books.toList()
+        val filesArr = manifest.optJSONArray("files") ?: JSONArray()
+        val scopesPresent = mutableSetOf<String>()
+        for (i in 0 until filesArr.length()) {
+            scopesPresent.add(filesArr.getJSONObject(i).optString("scope"))
+        }
+        withContext(Dispatchers.IO) {
+            backupsDir.mkdirs()
+            val temp = java.nio.file.Files.createTempDirectory(appContext.cacheDir.toPath(), "backup-rollback-").toFile()
+            try {
+                val sources = JSONArray()
+                fun add(path: String, kind: String, source: File) {
+                    sources.put(JSONObject().put("path", path).put("scope", kind).put("source", source.path))
+                }
+                fun collect(dir: File, prefix: String, kind: String) {
+                    dir.listFiles().orEmpty().sortedBy { it.name }.forEach { f ->
+                        if (java.nio.file.Files.isSymbolicLink(f.toPath())) return@forEach
+                        if (f.isDirectory) collect(f, "$prefix/${f.name}", kind)
+                        else if (f.isFile) add("$prefix/${f.name}", kind, f)
+                    }
+                }
+                val profileFile = File(temp, "profile.json").apply { writeText(portableCurrent) }
+                add("profile.json", "profile", profileFile)
+                currentBooks.forEach { if (it.document.isFile) add("books/${it.id}/${it.filename}", "books", it.document) }
+                if ("fonts_and_backgrounds" in scopesPresent) {
+                    collect(File(appContext.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")
+                    collect(File(appContext.filesDir, "vn-backgrounds"), "vn-backgrounds", "fonts_and_backgrounds")
+                }
+                if ("audio" in scopesPresent) collect(File(appContext.filesDir, "audio"), "audio", "audio")
+                if ("dictionaries" in scopesPresent) collect(File(appContext.filesDir, "dictionaries"), "dictionaries", "dictionaries")
+                io.github.caocaochan.hanstat.readerbridge.backupExport(rollbackFile.path, "android-rollback", sources.toString())
+                require(rollbackFile.isFile && rollbackFile.length() > 0L) { "Could not create rollback backup." }
+            } finally {
+                temp.deleteRecursively()
+            }
+        }
+
+        // 2. Replace asset directories present in the backup (moving existing dirs to rollback siblings first).
+        val rollbackAssetsDir = File(backupsDir, "pre-replace-assets-$ts")
+        withContext(Dispatchers.IO) {
+            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio")) {
+                val source = File(directory, name)
+                if (!source.isDirectory) continue
+                val target = File(appContext.filesDir, name)
+                val backupDir = File(rollbackAssetsDir, name)
+                if (target.exists()) {
+                    rollbackAssetsDir.mkdirs()
+                    if (!target.renameTo(backupDir)) {
+                        target.copyRecursively(backupDir, overwrite = true)
+                        target.deleteRecursively()
+                    }
+                }
+                try {
+                    source.copyRecursively(target, overwrite = true)
+                } catch (e: Exception) {
+                    target.deleteRecursively()
+                    if (backupDir.exists()) backupDir.renameTo(target)
+                    throw e
+                }
+            }
+        }
+
+        // 3. Clear local portable profile state (never touching sign-in tokens or API keys).
+        val incomingProfile = withContext(Dispatchers.IO) { JSONObject(File(directory, "profile.json").readText()) }
+        val incomingOffers = JSONObject().put("offers", incomingProfile.getJSONArray("books")).offers()
+        val keepBookIds = incomingOffers.map { it.id }.toSet()
+        withContext(Dispatchers.IO) {
+            for (existing in books) {
+                if (existing.id !in keepBookIds) {
+                    closeCachedSession(existing.id)
+                    existing.directory.deleteRecursively()
+                }
+            }
+            savedWordsStore.clearAll()
+            stats.resetAllStats()
+            vocabStore.clearAll()
+            tombstonesStore.clear()
+        }
+
+        // 4. Populate from verified backup.
+        mergeBackupProfile(directory)
+        return "backups/$rollbackName"
     }
 
     fun exportPortableSettings(choice: LanSettingsChoice, appDark: Boolean): LanPortableSettings {
@@ -6780,6 +7044,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     override fun onCleared() {
+        discardScratch()
+        pendingImport?.bundle?.delete()
+        pendingImportConflict?.bundle?.delete()
         pendingDeleteJob?.cancel()
         pendingDeleteUndo?.let { pending ->
             pendingDeleteUndo = null
@@ -6853,6 +7120,9 @@ internal data class RemoteTombstoneOutcome(
 internal data class PendingImportConflict(
     val incomingBook: ImportedBook,
     val existingBook: ImportedBook,
+    val read: Boolean = false,
+    val source: ImportedBook? = null,
+    val bundle: File? = null,
 )
 
 internal data class MarkReadFullPreview(

@@ -187,6 +187,7 @@ private fun yeduPalette(dark: Boolean): YeduPalette {
 
 internal val Wisteria by lazy { yeduPalette(false) }
 internal val HarvestMoon by lazy { yeduPalette(true) }
+internal val LocalReducedMotion = staticCompositionLocalOf { androidx.compose.runtime.mutableStateOf(false) }
 internal val LocalYedu = staticCompositionLocalOf { Mocha }
 internal val LocalBaseDensity = staticCompositionLocalOf { Density(1f, 1f) }
 internal val LocalChineseUiFont = staticCompositionLocalOf<FontFamily?> { null }
@@ -336,11 +337,16 @@ internal fun YeduTheme(
     }
     val chineseUiFont = ReaderTypefaces.chineseUiFontFamily()
     val surfaceSpec = if (BuildConfig.EREADER_BUILD) EInkSurfaceSpec else StandardSurfaceSpec
-    val motionSpec = rememberYeduMotionSpec()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reducedMotion = remember(context) {
+        androidx.compose.runtime.mutableStateOf(context.getSharedPreferences("reader", 0).getBoolean("reduced_motion", false))
+    }
+    val motionSpec = if (reducedMotion.value) YeduMotionSpec(enabled = false) else rememberYeduMotionSpec()
     val windowSizeClass = rememberWindowSizeClass()
     CompositionLocalProvider(
         LocalYedu provides p,
         LocalYeduSurface provides surfaceSpec,
+        LocalReducedMotion provides reducedMotion,
         LocalYeduMotion provides motionSpec,
         LocalWindowSizeClass provides windowSizeClass,
         LocalEInkSettings provides einkSettings,

@@ -1,6 +1,8 @@
 mod analysis;
 mod anki;
 mod audio;
+mod backup;
+pub use backup::{backup_export, backup_inspect, backup_profile_json, backup_stage};
 mod catalogues;
 mod cut;
 mod dict;

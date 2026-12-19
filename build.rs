@@ -3,7 +3,28 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     icon();
+    font_previews();
     analysis_fingerprint();
+}
+
+// Share the wizard's offline glyph samples with Android, even before a font is installed.
+fn font_previews() {
+    let dir = "android/app/src/main/assets/font-previews";
+    println!("cargo:rerun-if-changed={dir}");
+    let mut files = Vec::new();
+    walk(Path::new(dir), &mut files);
+    files.sort();
+    let mut table = String::from("&[\n");
+    for path in files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "png"))
+    {
+        let id = path.file_stem().unwrap().to_string_lossy();
+        table.push_str(&format!("({id:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{dir}/{id}.png\")) as &[u8]),\n"));
+    }
+    table.push(']');
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("font_previews.rs"), table).unwrap();
 }
 
 // Embeds the app icons as icon resources. ID 1, the first, is the default design

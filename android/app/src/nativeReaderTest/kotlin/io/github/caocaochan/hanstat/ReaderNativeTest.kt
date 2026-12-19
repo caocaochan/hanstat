@@ -543,9 +543,9 @@ class ReaderNativeTest {
                     val canvasBitmap = android.graphics.Bitmap.createBitmap(1080, 1800, android.graphics.Bitmap.Config.ARGB_8888)
                     try {
                         val canvas = android.graphics.Canvas(canvasBitmap)
-                        view.show(horizontal, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+                        view.show(horizontal, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
                         view.draw(canvas)
-                        view.show(vertical, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+                        view.show(vertical, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
                         view.draw(canvas)
                     } finally {
                         canvasBitmap.recycle()
@@ -1611,7 +1611,7 @@ class ReaderNativeTest {
             view.layout(0, 0, 1080, 1800)
             var latestReported = 0
             view.onScrollProgress = { sp -> latestReported = sp.topOffset }
-            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
             assertEquals(0, view.currentScrollOffset())
 
             // Scroll down twice rapidly before Compose has updated sourceOffset from 0.
@@ -1620,21 +1620,21 @@ class ReaderNativeTest {
             assertTrue("first scroll must move down", afterFirst > 100)
 
             // Simulate an unrelated Compose recomposition (e.g. 1s timer tick) echoing stale sourceOffset = 0.
-            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
             assertEquals("stale recomposition must NEVER reset scroll to top", afterFirst, view.currentScrollOffset())
 
             // Scroll down again, then deliver out-of-order echo of afterFirst followed by afterSecond.
             assertTrue(view.scrollByPage(true))
             val afterSecond = view.currentScrollOffset()!!
             assertTrue("second scroll must advance further", afterSecond > afterFirst)
-            view.show(laidOut, afterFirst, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            view.show(laidOut, afterFirst, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
             assertEquals("out-of-order echo of earlier scroll must NOT jump backward", afterSecond, view.currentScrollOffset())
-            view.show(laidOut, afterSecond, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            view.show(laidOut, afterSecond, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
             assertEquals(afterSecond, view.currentScrollOffset())
             assertEquals(afterSecond, latestReported)
 
             // Genuine external navigation back to chapter start (e.g. Contents jump to 0) MUST work.
-            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
             assertEquals("explicit external jump to 0 must move to top", 0, view.currentScrollOffset())
         }
     }
@@ -4056,8 +4056,8 @@ class ReaderNativeTest {
             val explain = difficultyExplanation(
                 bandIdx = 2,
                 milestones = listOf(
-                    io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(80u, 0u, true),
-                    io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(90u, 1u, false),
+                    io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(80u, 0u, true, totalBookWords = 1000u),
+                    io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(90u, 1u, false, totalBookWords = 1000u),
                 ),
             )
             assertTrue(explain.contains("Challenging"))

@@ -271,14 +271,16 @@ internal fun SetupWizardScreen(
                 LtpModelState.Ready -> "Done" to true
                 LtpModelState.Loading -> "Loading…" to false
                 is LtpModelState.Downloading -> "${(st.fraction * 100).toInt()}%" to false
-                is LtpModelState.Failed -> "Failed" to true
+                is LtpModelState.Failed -> "Failed: ${st.message}" to true
                 LtpModelState.Missing -> "Queued" to false
             }
         }
         is WizardDownloadKind.Dict -> {
             when {
                 isDefaultDictionaryInstalled(k.spec, offlineLibrary.dictionaries) -> "Done" to true
-                offlineLibrary.working != null -> "Installing…" to false
+                k.spec.id in offlineLibrary.defaultDictionaryFailures ->
+                    "Failed: ${offlineLibrary.defaultDictionaryFailures[k.spec.id]}" to true
+                offlineLibrary.installingDefaultDictId == k.spec.id -> "Installing…" to false
                 else -> "Queued" to false
             }
         }
@@ -287,7 +289,7 @@ internal fun SetupWizardScreen(
             val err = FontDownloads.errors[k.id]
             when {
                 k.id in installedFontIds -> "Done" to true
-                err != null -> "Failed" to true
+                err != null -> "Failed: $err" to true
                 prog != null -> "${(prog * 100).toInt()}%" to false
                 else -> "Queued" to false
             }
@@ -1638,6 +1640,7 @@ private fun WizardFinishBody(
     WizardStepHeader(
         kicker = "READY",
         title = when {
+            allDone && items.any { statusOf(it).first.startsWith("Failed:") } -> "Some downloads failed"
             allDone -> "All set — happy reading!"
             downloadsStarted -> "Downloading selected assets…"
             else -> "Review & finish setup"
@@ -1667,6 +1670,11 @@ private fun WizardFinishBody(
     if (items.isNotEmpty()) {
         YeduCard(Modifier.fillMaxWidth()) {
             Text("DOWNLOAD QUEUE", style = kickerStyle(), color = p.muted)
+            if (downloadsStarted) {
+                val done = items.count { statusOf(it).second }
+                Text("$done / ${items.size} finished", style = MaterialTheme.typography.labelMedium)
+                LinearProgressIndicator(progress = { done.toFloat() / items.size }, modifier = Modifier.fillMaxWidth())
+            }
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEach { item ->
@@ -1683,13 +1691,16 @@ private fun WizardFinishBody(
                         Column(Modifier.weight(1f)) {
                             Text(item.title, style = MaterialTheme.typography.bodyMedium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            if (statusText.startsWith("Failed:")) {
+                                Text(statusText.removePrefix("Failed: "), color = p.red, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         Spacer(Modifier.width(8.dp))
                         StatusBadge(
-                            text = statusText,
+                            text = statusText.substringBefore(": "),
                             accent = when {
                                 statusText == "Done" -> p.green
-                                statusText == "Failed" -> p.red
+                                statusText.startsWith("Failed:") -> p.red
                                 downloadsStarted && !finished -> p.blueText
                                 else -> p.muted
                             },

@@ -277,6 +277,7 @@ internal fun SettingsDetail(
                 onFetchVoices = onFetchAzureVoices,
             )
             SettingsGroup.Storage -> StorageAndModelsSettings(
+                offlineLibrary = offlineLibrary,
                 ltpState = ltpState,
                 ltpSizeBytes = ltpSizeBytes,
                 onDownloadLtp = onDownloadLtp,
@@ -1886,6 +1887,7 @@ internal fun formatStorageBytes(bytes: Long): String {
 
 @Composable
 private fun StorageAndModelsSettings(
+    offlineLibrary: OfflineLibraryModel,
     ltpState: LtpModelState,
     ltpSizeBytes: Long,
     onDownloadLtp: () -> Unit,
@@ -1915,6 +1917,7 @@ private fun StorageAndModelsSettings(
         usage = loadStorageUsage()
     }
 
+    BackupSettings(offlineLibrary)
     if (BuildConfig.EREADER_BUILD) {
         SectionHeading("Models (E-Ink build)")
         Text(

@@ -3112,7 +3112,7 @@ pub fn render_catalogues_modal(
                     "du-lvl-all",
                     "All levels",
                     None,
-                    if app.du_level_filter.is_none() {
+                    if app.du_level_filter.is_empty() {
                         ButtonVariant::Primary
                     } else {
                         ButtonVariant::Secondary
@@ -3124,17 +3124,15 @@ pub fn render_catalogues_modal(
                 .px(px(8.0))
                 .text_size(gpui::rems(11.0 / 16.0))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.du_level_filter = None;
+                    this.du_level_filter.clear();
+                    this.save_catalogue_prefs();
                     this.fetch_duchinese_covers_batch(cx);
                     this.refresh_duchinese_estimates(cx);
                     cx.notify();
                 })),
             );
             for (li, &lv) in levels.iter().enumerate() {
-                let active = app
-                    .du_level_filter
-                    .as_deref()
-                    .is_some_and(|cur| cur.eq_ignore_ascii_case(lv));
+                let active = app.du_level_filter.contains(lv);
                 let lv_s = lv.to_owned();
                 lvl_row = lvl_row.child(
                     button(
@@ -3153,7 +3151,10 @@ pub fn render_catalogues_modal(
                     .px(px(8.0))
                     .text_size(gpui::rems(11.0 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.du_level_filter = Some(lv_s.clone());
+                        if !this.du_level_filter.remove(&lv_s) {
+                            this.du_level_filter.insert(lv_s.clone());
+                        }
+                        this.save_catalogue_prefs();
                         this.fetch_duchinese_covers_batch(cx);
                         this.refresh_duchinese_estimates(cx);
                         cx.notify();
@@ -3188,6 +3189,7 @@ pub fn render_catalogues_modal(
                     .text_size(gpui::rems(10.5 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.du_kind_filter = val;
+                        this.save_catalogue_prefs();
                         this.fetch_duchinese_covers_batch(cx);
                         this.refresh_duchinese_estimates(cx);
                         cx.notify();
@@ -3221,6 +3223,7 @@ pub fn render_catalogues_modal(
                     .text_size(gpui::rems(10.5 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.du_sort = sort_opt;
+                        this.save_catalogue_prefs();
                         this.fetch_duchinese_covers_batch(cx);
                         this.refresh_duchinese_estimates(cx);
                         cx.notify();
@@ -3593,6 +3596,7 @@ pub fn render_catalogues_modal(
                                         toggle_switch("du-opt-hide", app.du_hide_imported, th)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.du_hide_imported = !this.du_hide_imported;
+                                                this.save_catalogue_prefs();
                                                 cx.notify();
                                             })),
                                     ),
@@ -3668,7 +3672,7 @@ pub fn render_catalogues_modal(
                     let entry_aud = item.clone();
                     let course_est = item.course.clone();
                     let edition = (item.course.id, app.du_traditional);
-                    let downloading = app.du_downloading.contains(&edition);
+                    let downloading = app.du_downloading.contains_key(&edition);
                     let audio_busy = app.du_audio_downloading.contains(&item.course.id);
                     let estimating = app.du_estimating_ids.contains(&item.course.id);
                     let cover_img = app.du_covers.get(&item.course.id).cloned();
@@ -3855,18 +3859,20 @@ pub fn render_catalogues_modal(
                                             ),
                                         )
                                     })
-                                    .when(in_lib_id.is_none(), |d| {
+                                    .map(|d| {
                                         d.child(
                                             button(
                                                 ("du-imp", i),
                                                 if downloading {
-                                                    "Downloading…"
+                                                    "Cancel"
+                                                } else if in_lib_id.is_some() {
+                                                    "Update edition"
                                                 } else {
                                                     "Download"
                                                 },
-                                                Some(Icon::Download),
+                                                None,
                                                 ButtonVariant::Secondary,
-                                                downloading,
+                                                false,
                                                 th,
                                             )
                                             .h(th.sz(24.0))
@@ -3874,10 +3880,19 @@ pub fn render_catalogues_modal(
                                             .text_size(gpui::rems(11.0 / 16.0))
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.import_duchinese_entry(
-                                                        entry_c.clone(),
-                                                        cx,
-                                                    );
+                                                    if let Some(stop) =
+                                                        this.du_downloading.get(&edition)
+                                                    {
+                                                        stop.store(
+                                                            true,
+                                                            std::sync::atomic::Ordering::Relaxed,
+                                                        );
+                                                    } else {
+                                                        this.import_duchinese_entry(
+                                                            entry_c.clone(),
+                                                            cx,
+                                                        );
+                                                    }
                                                 }),
                                             ),
                                         )
@@ -3950,6 +3965,7 @@ pub fn render_catalogues_modal(
                                                     if !this.jj_downloading {
                                                         this.jj_include_notes =
                                                             !this.jj_include_notes;
+                                                        this.save_catalogue_prefs();
                                                         cx.notify();
                                                     }
                                                 })),
@@ -4073,6 +4089,14 @@ pub fn render_catalogues_modal(
                                         "JJWXC requires a verification code sent to {dest_desc}."
                                     )),
                             )
+                            .when_some(app.jj_status_message.clone(), |d, (message, failed)| {
+                                d.child(
+                                    div()
+                                        .text_size(th.sz(12.))
+                                        .text_color(if failed { th.red_ink } else { th.green_ink })
+                                        .child(message),
+                                )
+                            })
                             .when_some(code_err, |d, err| {
                                 d.child(
                                     div()
@@ -4090,10 +4114,14 @@ pub fn render_catalogues_modal(
                                     .child(
                                         button(
                                             "jj-send-code",
-                                            "Send code",
+                                            if app.jj_countdown > 0 {
+                                                format!("Resend in {}s", app.jj_countdown)
+                                            } else {
+                                                "Send code".to_owned()
+                                            },
                                             None,
                                             ButtonVariant::Secondary,
-                                            signing_in,
+                                            signing_in || app.jj_countdown > 0,
                                             th,
                                         )
                                         .on_click(
@@ -4721,13 +4749,26 @@ pub fn render_catalogues_modal(
                         format!("YOUR JJWXC BOOKS ({})", saved_jj.len()),
                         th.muted,
                     ));
+                let mut grid = div().flex().flex_wrap().gap(px(8.));
                 for (si, st) in saved_jj.into_iter().enumerate() {
                     let p_open = st.path.clone();
                     let t_open = st.title.clone();
                     let nid = st.novel_id.clone();
-                    shelf = shelf.child(
+                    let cover = app.store.cover_for(&st.book_id);
+                    grid = grid.child(
                         div()
                             .id(("jj-shelf", si))
+                            .w(px(224.))
+                            .flex_col()
+                            .child(crate::components::book_cover(
+                                &st.title,
+                                cover.map(|c| c.image.clone()),
+                                cover.map_or(th.mauve, |c| c.aura),
+                                84.,
+                                118.,
+                                true,
+                                th,
+                            ))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -4816,6 +4857,7 @@ pub fn render_catalogues_modal(
                             ),
                     );
                 }
+                shelf = shelf.child(grid);
                 c = c.child(shelf);
             }
             c
@@ -4880,6 +4922,23 @@ pub fn render_catalogues_modal(
                             ),
                     ),
             );
+            use hanstat_reading_core::catalogues::slow_chinese as sc;
+            let query = app.slow_search.read(cx).value.trim().to_lowercase();
+            let search = app.slow_search.update(cx, |inp, cx| {
+                inp.render_with_theme(th, window, cx).into_any_element()
+            });
+            let mut links = div().flex().gap(px(8.0));
+            for (id, label, url) in [
+                ("sc-site", "Archive ↗", sc::SITE),
+                ("sc-about", "About ↗", sc::ABOUT),
+                ("sc-license", "CC BY-NC-ND 4.0 ↗", sc::LICENSE),
+            ] {
+                links = links.child(
+                    button(id, label, None, ButtonVariant::Secondary, false, th)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url))),
+                );
+            }
+            list = list.child(links).child(search);
             if app.slow_episodes.is_empty() {
                 list = list.child(
                     div()
@@ -4892,8 +4951,25 @@ pub fn render_catalogues_modal(
                         }),
                 );
             } else {
-                let total_ep = app.slow_episodes.len();
-                for (i, ep) in app.slow_episodes.iter().take(app.slow_limit).enumerate() {
+                let shown: Vec<_> = app
+                    .slow_episodes
+                    .iter()
+                    .filter(|e| {
+                        e.title.to_lowercase().contains(&query)
+                            || e.path.replace('-', " ").to_lowercase().contains(&query)
+                    })
+                    .collect();
+                let total_ep = shown.len();
+                for (i, &ep) in shown.iter().take(app.slow_limit).enumerate() {
+                    let category = ep
+                        .path
+                        .split_once('/')
+                        .map(|(s, _)| s.replace('-', " "))
+                        .unwrap_or_default();
+                    let owned = app
+                        .slow_imported
+                        .get(&ep.path)
+                        .filter(|id| app.store.history.find(id).is_some());
                     let ep_clone = ep.clone();
                     list = list.child(
                         div()
@@ -4912,8 +4988,15 @@ pub fn render_catalogues_modal(
                                     .min_w_0()
                                     .text_size(gpui::rems(12.5 / 16.0))
                                     .text_color(th.text)
-                                    .truncate()
-                                    .child(ep.title.clone()),
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(ep.title.clone()))
+                                    .child(
+                                        div()
+                                            .text_size(th.sz(11.))
+                                            .text_color(th.muted)
+                                            .child(category),
+                                    ),
                             )
                             .child(
                                 div()
@@ -4928,10 +5011,32 @@ pub fn render_catalogues_modal(
                                             th.dark,
                                         ))
                                     })
+                                    .when_some(owned.cloned(), |d, id| {
+                                        d.child(
+                                            button(
+                                                ("sc-open", i),
+                                                "Open",
+                                                None,
+                                                ButtonVariant::Secondary,
+                                                false,
+                                                th,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.active_modal = None;
+                                                    this.open_book_in_reader(&id, cx);
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .child(
                                         button(
                                             ("sc-imp", i),
-                                            "Import & Read",
+                                            if owned.is_some() {
+                                                "Re-import"
+                                            } else {
+                                                "Import & Read"
+                                            },
                                             Some(Icon::Download),
                                             ButtonVariant::Secondary,
                                             false,
@@ -5021,6 +5126,24 @@ pub fn render_catalogues_modal(
                 );
             }
 
+            let query = app.duru_search.read(cx).value.trim().to_lowercase();
+            let search = app.duru_search.update(cx, |inp, cx| {
+                inp.render_with_theme(th, window, cx).into_any_element()
+            });
+            let shown: Vec<_> = all
+                .iter()
+                .filter(|e| {
+                    tier_f.is_none_or(|t| e.tier == t)
+                        && (!app.duru_hide_imported || !owned_ids.contains(e.hash))
+                        && (e.title.to_lowercase().contains(&query)
+                            || e.credits.to_lowercase().contains(&query))
+                })
+                .collect();
+            let available: Vec<_> = shown
+                .iter()
+                .filter(|e| !owned_ids.contains(e.hash))
+                .map(|e| e.id)
+                .collect();
             let sel_n = app.duru_selected.len();
             let mut list = card(th)
                 .p(px(16.0))
@@ -5060,13 +5183,77 @@ pub fn render_catalogues_modal(
                             )
                         }),
                 )
-                .child(tier_row);
-
-            for (i, ed) in all
-                .iter()
-                .filter(|e| tier_f.is_none_or(|t| e.tier == t))
-                .enumerate()
-            {
+                .child(search)
+                .child(tier_row)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            button(
+                                "duru-hide",
+                                "Hide imported",
+                                None,
+                                if app.duru_hide_imported {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.duru_hide_imported = !this.duru_hide_imported;
+                                this.save_catalogue_prefs();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "duru-shown",
+                                "Select shown",
+                                None,
+                                ButtonVariant::Secondary,
+                                available.is_empty(),
+                                th,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.duru_selected.extend(available.iter().copied());
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            button(
+                                "duru-clear",
+                                "Clear",
+                                None,
+                                ButtonVariant::Secondary,
+                                sel_n == 0,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.duru_selected.clear();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "duru-link",
+                                "Publisher ↗",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url(hanstat_reading_core::catalogues::duru::PUBLISHER)
+                            })),
+                        ),
+                );
+            for (i, ed) in shown.into_iter().enumerate() {
                 let ed_clone = ed.clone();
                 let ed_est = ed.clone();
                 let ed_id = ed.id;
@@ -5100,6 +5287,9 @@ pub fn render_catalogues_modal(
                                 .justify_center()
                                 .cursor(CursorStyle::PointingHand)
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    if in_lib {
+                                        return;
+                                    }
                                     if !this.duru_selected.remove(&ed_id) {
                                         this.duru_selected.insert(ed_id);
                                     }
@@ -5128,7 +5318,12 @@ pub fn render_catalogues_modal(
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .text_color(th.muted)
                                         .truncate()
-                                        .child(format!("Level {} · {}", ed.tier, ed.credits)),
+                                        .child(format!(
+                                            "Level {} · {:.1} MB · {}",
+                                            ed.tier,
+                                            ed.bytes as f64 / 1e6,
+                                            ed.credits
+                                        )),
                                 )
                                 .when_some(est.clone(), |d, e| {
                                     let diff =
@@ -5204,7 +5399,12 @@ pub fn render_catalogues_modal(
                                     .text_size(gpui::rems(11.0 / 16.0))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            this.import_duru_book(ed_clone.clone(), cx);
+                                            if in_lib {
+                                                this.active_modal = None;
+                                                this.open_book_in_reader(ed_clone.hash, cx);
+                                            } else {
+                                                this.import_duru_book(ed_clone.clone(), cx);
+                                            }
                                         },
                                     )),
                                 ),

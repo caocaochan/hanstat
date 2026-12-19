@@ -94,12 +94,14 @@ internal fun detectSeriesFromTitle(rawTitle: String): DetectedSeries? {
     return DetectedSeries(hit.series, hit.indexTenths.toInt())
 }
 
-internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat)
+internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat, val bundle: File? = null)
 
-internal fun ContentResolver.describeBook(uri: Uri): PendingImport {
-    val name = query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+internal fun ContentResolver.bookName(uri: Uri): String? =
+    query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0)?.takeIf(String::isNotBlank) else null
     } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
+
+internal fun ContentResolver.describeBook(uri: Uri, name: String? = bookName(uri)): PendingImport {
     val format = ImportFormat.entries.firstOrNull {
         it.extension.equals(name?.substringAfterLast('.', ""), ignoreCase = true)
     } ?: ImportFormat.entries.firstOrNull { it.mime == getType(uri) }
@@ -174,6 +176,7 @@ internal fun newPlaceRevision(): String = (UUID.randomUUID().toString() + UUID.r
 /** One private folder per byte-identical edition. An incomplete staging folder never appears on the shelf. */
 internal class PrivateLibrary(context: Context) {
     private val root = File(context.filesDir, "books")
+    private val scratchRoot = File(context.cacheDir, "quick-read")
     private val places = context.getSharedPreferences("book_places", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
     private val idPattern = Regex("[0-9a-f]{64}")
@@ -214,6 +217,28 @@ internal class PrivateLibrary(context: Context) {
     suspend fun add(pick: PendingImport, options: ImportOptions): ImportedBook =
         importBook(pick.filename, pick.format, options, null) {
             resolver.openInputStream(pick.uri) ?: throw IOException("Android could not open this document.")
+        }
+
+    fun quickRead(text: String, title: String, language: ImportLanguage): ImportedBook {
+        Files.createDirectories(scratchRoot.toPath())
+        val dir = Files.createTempDirectory(scratchRoot.toPath(), "quick-").toFile()
+        try {
+            val options = ImportOptions(language, ImportEncoding.Utf8)
+            File(dir, "book.txt").writeText(text)
+            return inspect(dir, "$title.txt", ImportFormat.TXT, options, false)
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
+        }
+    }
+
+    suspend fun saveText(book: ImportedBook) =
+        importBook(book.filename, book.format, book.options, null) { book.document.inputStream() }
+
+    suspend fun addBundle(pick: PendingImport, options: ImportOptions, expectedId: String): ImportedBook =
+        java.util.zip.ZipFile(requireNotNull(pick.bundle)).use { zip ->
+            val entry = zip.getEntry("book") ?: throw IOException("The package requires the original book.")
+            importBook(pick.filename, pick.format, options, expectedId) { zip.getInputStream(entry) }
         }
 
     suspend fun receive(offer: LanOffer, input: IncomingBook, options: ImportOptions?): ImportedBook =

@@ -2,6 +2,7 @@
 
 pub mod anki_template;
 pub mod audio;
+pub mod backup;
 pub mod catalogues;
 pub mod chapter;
 pub mod chars;
@@ -34,6 +35,7 @@ pub mod pinyin;
 pub mod plan;
 pub mod position;
 pub mod quote;
+pub mod saved_words;
 pub mod script;
 pub mod search;
 pub mod seasonal;

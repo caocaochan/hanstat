@@ -244,6 +244,20 @@ internal fun SettingsPreview(
                         }
                         Switch(checked = seasonal, onCheckedChange = null)
                     }
+                    val reduced = LocalReducedMotion.current
+                    PreferenceDivider()
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(reduced.value, role = Role.Switch) { enabled ->
+                            reduced.value = enabled
+                            context.getSharedPreferences("reader", 0).edit().putBoolean("reduced_motion", enabled).apply()
+                        }.padding(end = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            PreferenceRow(title = "Reduced motion", detail = "Limit transitions and seasonal animation", glyph = Glyph.Home)
+                        }
+                        Switch(checked = reduced.value, onCheckedChange = null)
+                    }
                 }
             }
         }

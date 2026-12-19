@@ -137,8 +137,9 @@ internal class ReaderSavedItems(
     internal companion object {
         val fileLock = Mutex()
 
-        private fun savedFile(context: android.content.Context, bookKey: String): AtomicFile =
-            AtomicFile(File(context.applicationContext.filesDir, "reader-saved/$bookKey.json"))
+        fun savedFile(context: android.content.Context, bookKey: String): AtomicFile =
+            if (bookKey.startsWith("quick-")) AtomicFile(File(context.cacheDir, "quick-read/$bookKey.json"))
+            else AtomicFile(File(context.applicationContext.filesDir, "reader-saved/$bookKey.json"))
 
         private fun readFrom(file: AtomicFile): List<ReaderSavedItem> {
             val bytes = try {
@@ -260,9 +261,9 @@ internal fun rememberReaderSavedItems(bookId: String): ReaderSavedItems {
     val scope = rememberCoroutineScope()
     val saved = remember(context, bookId, scope) {
         ReaderSavedItems(
-            file = AtomicFile(File(context.filesDir, "reader-saved/$bookId.json")),
+            file = ReaderSavedItems.savedFile(context, bookId),
             scope = scope,
-            tombstones = SyncTombstonesStore(context),
+            tombstones = if (bookId.startsWith("quick-")) null else SyncTombstonesStore(context),
             bookDigest = bookId.substringBefore('/'),
         )
     }

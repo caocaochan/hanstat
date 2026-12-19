@@ -436,6 +436,7 @@ internal fun ReaderScreen(
     onBack: () -> Unit,
     onProgress: (ReaderPosition) -> Unit,
     onSourceProgress: (SourcePosition, Int, Boolean) -> Unit,
+    onSaveScratch: (() -> Unit)? = null,
     onRecordSession: (ReadingSessionRecord, Boolean) -> Unit = { _, _ -> },
     loadBookTotals: suspend (String) -> BookReadingTotals = { BookReadingTotals() },
     hasDictionaries: Boolean = false,
@@ -1672,8 +1673,8 @@ internal fun ReaderScreen(
             true
         }
     }
-    val overlayControls = tapToToggle || fullscreen
-    val slide = if (BuildConfig.EREADER_BUILD) {
+    val overlayControls = (tapToToggle && onSaveScratch == null) || fullscreen
+    val slide = if (!LocalYeduMotion.current.enabled) {
         rememberUpdatedState(if (fullscreen) 1f else 0f)
     } else {
         animateFloatAsState(if (fullscreen) 1f else 0f, tween(180), label = "Reader controls")
@@ -1719,24 +1720,28 @@ internal fun ReaderScreen(
                     Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
                         Column(Modifier.weight(1f)) {
-                            val titleFont = if (book.language.isChinese) LocalChineseUiFont.current else null
-                            Text(
-                                book.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontFamily = titleFont,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val heading = if (textContents.isEmpty()) entry.title else textHeading
-                            if (heading != null) {
+                            if (onSaveScratch != null) {
+                                TextButton(onClick = onSaveScratch) { Text("Save to Library") }
+                            } else {
+                                val titleFont = if (book.language.isChinese) LocalChineseUiFont.current else null
                                 Text(
-                                    heading,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    book.title,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontFamily = titleFont,
-                                    color = p.muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val heading = if (textContents.isEmpty()) entry.title else textHeading
+                                if (heading != null) {
+                                    Text(
+                                        heading,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = titleFont,
+                                        color = p.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         // Common actions stay one tap away; the rest are under Reading tools.

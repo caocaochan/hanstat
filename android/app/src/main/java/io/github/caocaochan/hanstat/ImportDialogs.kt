@@ -2,6 +2,15 @@ package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.material3.Button
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -12,6 +21,48 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
+
+internal sealed interface IncomingRead {
+    data class Document(val uri: android.net.Uri) : IncomingRead
+    data class Text(val body: String, val subject: String?) : IncomingRead
+}
+
+internal fun sharedTitle(subject: String?, text: String): String =
+    (subject?.trim()?.takeIf(String::isNotEmpty) ?: text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        ?: "Shared text").lineSequence().first().take(80)
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun SharedTextSheet(input: IncomingRead.Text, model: OfflineLibraryModel) {
+    var title by rememberSaveable(input) { mutableStateOf(sharedTitle(input.subject, input.body)) }
+    var language by rememberSaveable(input) { mutableStateOf(ImportLanguage.Auto) }
+    val name = title.trim().map { if (it in "/\\:*?\"<>|" || it.isISOControl()) '_' else it }.joinToString("")
+    ModalBottomSheet(onDismissRequest = { model.incoming = null }) {
+        Column(
+            Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Shared text", style = MaterialTheme.typography.titleLarge)
+            Text(input.body.take(240), maxLines = 3, color = LocalYedu.current.muted)
+            OutlinedTextField(
+                title, { title = it.take(100) }, label = { Text("Title") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            YeduDropdown(
+                label = "Language", options = ImportLanguage.entries.map { it.label }, selected = language.label,
+                onSelect = { label -> language = ImportLanguage.entries.first { it.label == label } },
+            )
+            Button(
+                onClick = { model.readShared(input.body, name, language, true) },
+                enabled = name.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
+            ) { Text("Save to Library & Read") }
+            TextButton(
+                onClick = { model.readShared(input.body, name, language, false) },
+                enabled = name.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
+            ) { Text("Quick read") }
+        }
+    }
+}
 
 @Composable
 internal fun BookOptionsDialog(

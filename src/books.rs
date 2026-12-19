@@ -186,7 +186,11 @@ pub fn import(books: &Path, path: &Path, expect: Option<&str>) -> Result<Importe
 /// [`crate::extract::epub::load`]. Returns `None` for TXT files, unreadable
 /// files, or EPUBs without a non-empty title element.
 pub fn title(path: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
+    title_from_reader(std::fs::File::open(path).ok()?)
+}
+
+/// Also supports a stored book inside an audio package, without extracting it.
+pub fn title_from_reader(mut f: impl Read + Seek) -> Option<String> {
     let mut magic = [0u8; 4];
     if f.read_exact(&mut magic).is_err() || &magic != b"PK\x03\x04" {
         return None;
@@ -204,8 +208,18 @@ pub fn title(path: &Path) -> Option<String> {
             names.iter().find(|n| n.eq_ignore_ascii_case(name))?.clone()
         };
         let mut entry = ar.by_name(&real).ok()?;
-        let mut v = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut v).ok()?;
+        const MAX_METADATA: u64 = 16 * 1024 * 1024;
+        if entry.size() > MAX_METADATA {
+            return None;
+        }
+        let mut v = Vec::new();
+        (&mut entry)
+            .take(MAX_METADATA + 1)
+            .read_to_end(&mut v)
+            .ok()?;
+        if v.len() as u64 > MAX_METADATA {
+            return None;
+        }
         Some(v)
     };
     fn xml_opts<'a>() -> roxmltree::ParsingOptions<'a> {

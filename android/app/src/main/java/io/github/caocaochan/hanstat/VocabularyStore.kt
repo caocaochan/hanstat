@@ -165,6 +165,8 @@ internal class VocabularyStore(context: Context) {
         }
     }
 
+    fun clearAll() = save(VocabularyState())
+
     private fun levelStateKey(kind: CurriculumKind, level: Int): String = when (kind) {
         CurriculumKind.HSK2025 -> "hsk2025:$level"
         CurriculumKind.HSK2021 -> "hsk2021:$level"

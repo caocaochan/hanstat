@@ -48,6 +48,50 @@ fn now_unix_ms() -> u64 {
 }
 
 /// The master list owns each spelling once. Only its keys need to stay in memory.
+pub fn list() -> Result<Vec<hanstat_reading_core::saved_words::Entry>, String> {
+    export_sync()?
+        .items
+        .into_iter()
+        .map(|e| {
+            Ok(hanstat_reading_core::saved_words::Entry {
+                word: e.word,
+                book_id: e.book_id,
+                updated_at: e.updated_at,
+                fields: serde_json::from_str(&e.fields_json).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect()
+}
+
+pub fn edit_note(word: &str, note: &str) -> Result<(), String> {
+    let mut db = open(&path()).map_err(|e| e.to_string())?;
+    edit_note_into(&mut db, word, note)
+}
+
+fn edit_note_into(db: &mut Connection, word: &str, note: &str) -> Result<(), String> {
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let (json, previous): (String, i64) = tx
+        .query_row(
+            "SELECT fields, updated_at FROM saved_words WHERE word=?1",
+            [word],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut fields: Fields = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    fields.insert("custom_definition".into(), note.to_owned());
+    let json = serde_json::to_string(&fields).map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE saved_words SET fields=?1, updated_at=?2 WHERE word=?3",
+        params![
+            json,
+            (now_unix_ms() as i64).max(previous.saturating_add(1)),
+            word
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub fn words() -> Result<HashSet<String>, String> {
     let path = path();
     if !path.try_exists().map_err(|e| e.to_string())? {
@@ -81,14 +125,20 @@ fn insert(db: &Connection, book_id: &str, word: &str, fields: &Fields) -> Result
 }
 
 /// Delete a saved word and record a cross-device deletion tombstone.
-#[allow(dead_code)]
 pub fn delete_word(word: &str) -> Result<bool, String> {
     let p = path();
     if !p.try_exists().map_err(|e| e.to_string())? {
         return Ok(false);
     }
     let db = open(&p).map_err(|e| e.to_string())?;
-    let ts = now_unix_ms().max(1) as i64;
+    let previous: i64 = db
+        .query_row(
+            "SELECT updated_at FROM saved_words WHERE word=?1",
+            [word],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let ts = (now_unix_ms().max(1) as i64).max(previous.saturating_add(1));
     let removed = db
         .execute("DELETE FROM saved_words WHERE word = ?1", params![word])
         .map_err(|e| e.to_string())?;
@@ -99,6 +149,20 @@ pub fn delete_word(word: &str) -> Result<bool, String> {
     )
     .map_err(|e| e.to_string())?;
     Ok(removed > 0)
+}
+
+/// Remove all local saved words and tombstones prior to a full Replace restore.
+pub fn clear_all() -> Result<(), String> {
+    let p = path();
+    if !p.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let db = open(&p).map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM saved_words", [])
+        .map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM deleted_saved_words", [])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Migrate `book_id` for saved words when a book is rebuilt/rekeyed.
@@ -431,6 +495,35 @@ fn write_row<'a>(out: &mut String, cells: impl Iterator<Item = &'a str>) {
 mod tests {
     use super::*;
     use crate::dict_popup::{AnkiCardSettings, DictEntry, check_anki_duplicates_blocking};
+
+    #[test]
+    fn notebook_note_edits_and_deletions_merge_to_other_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = open(&dir.path().join("a.db")).unwrap();
+        let mut b = open(&dir.path().join("b.db")).unwrap();
+        let fields = [(
+            "sentence".to_owned(),
+            "Captured original context".to_owned(),
+        )]
+        .into_iter()
+        .collect();
+        insert(&a, "book-id", "word", &fields).unwrap();
+        merge_sync_into(&mut b, &export_sync_from(&a).unwrap()).unwrap();
+        edit_note_into(&mut a, "word", "Personal note").unwrap();
+        merge_sync_into(&mut b, &export_sync_from(&a).unwrap()).unwrap();
+        let received = export_sync_from(&b).unwrap();
+        let fields: Fields = serde_json::from_str(&received.items[0].fields_json).unwrap();
+        assert_eq!(fields["custom_definition"], "Personal note");
+        assert_eq!(fields["sentence"], "Captured original context");
+        assert!(received.items[0].updated_at > 0);
+        let mut removal = received.clone();
+        let deleted_at = removal.items[0].updated_at + 1;
+        removal.items.clear();
+        removal.deleted.insert("word".into(), deleted_at);
+        merge_sync_into(&mut b, &removal).unwrap();
+        merge_sync_into(&mut b, &received).unwrap();
+        assert!(export_sync_from(&b).unwrap().items.is_empty());
+    }
 
     #[test]
     fn setup_is_per_language_and_requires_deck_and_mapped_field() {

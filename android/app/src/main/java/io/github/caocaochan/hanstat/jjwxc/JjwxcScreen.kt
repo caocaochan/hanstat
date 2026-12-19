@@ -168,6 +168,7 @@ internal fun JjwxcFlow(
         }
     }
 
+    var authenticated by remember { mutableStateOf(false) }
     // Saved session first: back into the WebView jar if the jar lost it, then a real check.
     LaunchedEffect(Unit) {
         // Only a verified, saved session counts: JJWXC sets anonymous cookies on any visit.
@@ -183,17 +184,17 @@ internal fun JjwxcFlow(
             }
             if (signedIn) {
                 withContext(Dispatchers.IO) { runCatching { session.saveFromWebView() } }
-                step = Step.BookId()
-            } else {
-                step = Step.SignIn()
             }
+            authenticated = signedIn
+            step = Step.BookId()
             return@LaunchedEffect
         }
+        authenticated = true
         step = Step.BookId()
         val signedIn = withContext(Dispatchers.IO) { runCatching { session.checkSignedIn(client.userAgent) }.getOrNull() }
         when (signedIn) {
             true -> withContext(Dispatchers.IO) { runCatching { session.saveFromWebView() } }
-            false -> if (step is Step.BookId) step = Step.SignIn("Your JJWXC sign-in has expired. Sign in again.")
+            false -> authenticated = false
             null -> Unit // offline: let the user try anyway
         }
     }
@@ -240,8 +241,8 @@ internal fun JjwxcFlow(
                     alerts = alerts,
                     onChallenge = { step = Step.Challenge },
                     onCode = { step = Step.Code(it) },
-                    onSignedIn = { step = Step.BookId() },
-                    onCancel = onDismiss,
+                    onSignedIn = { authenticated = true; step = Step.BookId() },
+                    onCancel = { step = Step.BookId() },
                 )
                 is Step.Code -> CodeCard(
                     web = web,
@@ -249,7 +250,7 @@ internal fun JjwxcFlow(
                     client = client,
                     prompt = current.prompt,
                     alerts = alerts,
-                    onSignedIn = { step = Step.BookId() },
+                    onSignedIn = { authenticated = true; step = Step.BookId() },
                     onUsePage = { step = Step.Challenge },
                     onCancel = { step = Step.SignIn() },
                 )
@@ -257,7 +258,7 @@ internal fun JjwxcFlow(
                     web = web,
                     session = session,
                     client = client,
-                    onSignedIn = { step = Step.BookId() },
+                    onSignedIn = { authenticated = true; step = Step.BookId() },
                     onCode = { step = Step.Code(it) },
                     onClose = { step = Step.SignIn() },
                 )
@@ -266,9 +267,12 @@ internal fun JjwxcFlow(
                     store = store,
                     libraryBooks = offlineLibrary.books,
                     onSubmit = { id -> step = Step.Loading(id) },
-                    onSignOut = {
-                        session.signOut()
-                        step = Step.SignIn()
+                    authenticated = authenticated,
+                    onAccount = {
+                        if (authenticated) {
+                            session.signOut()
+                            authenticated = false
+                        } else step = Step.SignIn()
                     },
                     onCancel = onDismiss,
                 )
@@ -800,7 +804,8 @@ private fun BookIdCard(
     store: JjwxcNovelStore,
     libraryBooks: List<ImportedBook>,
     onSubmit: (String) -> Unit,
-    onSignOut: () -> Unit,
+    authenticated: Boolean,
+    onAccount: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -825,7 +830,7 @@ private fun BookIdCard(
     DialogCard(
         title = "Add from JJWXC",
         buttons = {
-            TextButton(onClick = onSignOut) { Text("Sign out") }
+            TextButton(onClick = onAccount) { Text(if (authenticated) "Sign out" else "Sign in") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Cancel") }
             Button(enabled = parsed != null, onClick = { parsed?.let(onSubmit) }) { Text("Next") }
@@ -1014,6 +1019,14 @@ private fun ChapterScreen(
             )
             TextButton(enabled = selectable.isNotEmpty(), onClick = { selected = selectable.map { it.number }.toSet() }) { Text("All") }
             TextButton(enabled = selected.isNotEmpty(), onClick = { selected = emptySet() }) { Text("None") }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            listOf(false, true).forEach { vip ->
+                val group = selectable.filter { it.vip == vip }
+                TextButton(enabled = group.isNotEmpty(), onClick = { selected = group.map { it.number }.toSet() }) {
+                    Text(if (vip) "Select VIP" else "Select free")
+                }
+            }
         }
         HorizontalDivider(color = p.border)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {

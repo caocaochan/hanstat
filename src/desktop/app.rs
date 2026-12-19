@@ -294,6 +294,7 @@ pub enum ActiveModal {
     CustomThemeEditor,
     VoiceDesigner,
     ResetBookConfirm,
+    DuplicateBook,
     ReadingDates,
     EditSeries,
     DeleteBooksConfirm,
@@ -522,8 +523,26 @@ pub enum CatalogueTab {
     Duru,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct CataloguePrefs {
+    levels: HashSet<String>,
+    kind: Option<String>,
+    sort: DuSort,
+    hide_imported: bool,
+    include_notes: Option<bool>,
+    duru_hide_imported: bool,
+}
+
+impl CataloguePrefs {
+    fn path() -> std::path::PathBuf {
+        hanstat::models::app_dir().join("catalogue-prefs.json")
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DuSort {
+    #[default]
     Level,
     BestFit,
     Newest,
@@ -577,6 +596,7 @@ pub enum VocabPage {
     Manual,
     Learned,
     LookedUp,
+    Saved,
     Names,
 }
 
@@ -934,7 +954,54 @@ pub struct DataDirMoveState {
     pub progress: hanstat::data_dir::MoveProgress,
 }
 
+pub struct DuplicateBook {
+    pub title: String,
+    old_id: String,
+    incoming: IncomingBook,
+}
+
+enum IncomingBook {
+    Document(
+        Box<crate::store::OpenBook>,
+        Option<crate::store::CoverAsset>,
+    ),
+    Package {
+        path: std::path::PathBuf,
+        id: String,
+        title: String,
+    },
+}
+
+fn package_title(path: &std::path::Path, filename: &str) -> String {
+    // .hbook stores the book uncompressed, so only its EPUB metadata needs reading.
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|f| zip::ZipArchive::new(std::io::BufReader::new(f)).ok())
+        .and_then(|mut archive| {
+            hanstat::books::title_from_reader(archive.by_name_seek("book").ok()?)
+        })
+        .unwrap_or_else(|| {
+            std::path::Path::new(filename)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+}
+
+fn conflict_title(title: &str) -> String {
+    title
+        .trim()
+        .trim_start_matches(['《', '「'])
+        .trim_end_matches(['》', '」'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 pub struct YeduApp {
+    pub duplicate_book: Option<DuplicateBook>,
     pub focus_handle: FocusHandle,
     pub store: YeduStore,
     pub dark_mode: bool,
@@ -1202,6 +1269,10 @@ pub struct YeduApp {
 
     // Settings / Vocab / Extra modals state
     pub settings_page: SettingsPage,
+    pub storage_usage: Option<crate::diagnostics::Usage>,
+    pub storage_busy: bool,
+    pub crash_report: Option<String>,
+    pub show_crash: bool,
     pub settings_dict_tab: DictSettingsTab,
     pub settings_anki_tab: AnkiSettingsTab,
     pub settings_about_tab: AboutTab,
@@ -1212,6 +1283,8 @@ pub struct YeduApp {
     pub settings_tts_lang_open: bool,
     pub anki_deck_search: Entity<TextInput>,
     pub anki_model_search: Entity<TextInput>,
+    pub backup: crate::backup::State,
+    pub saved_manager: crate::views::vocab_modal::SavedManager,
     pub vocab_page: VocabPage,
     pub vocab_lang: Lang,
     pub vocab_lang_menu_open: bool,
@@ -1293,7 +1366,8 @@ pub struct YeduApp {
     pub catalogue_tab: CatalogueTab,
     pub du_entries: Vec<DuEntry>,
     pub du_imported_books: std::collections::HashMap<(u64, bool), String>,
-    pub du_downloading: HashSet<(u64, bool)>,
+    pub du_downloading: std::collections::HashMap<(u64, bool), Arc<AtomicBool>>,
+    pub duru_hide_imported: bool,
     pub du_audio_downloading: HashSet<u64>,
     pub du_covers: std::collections::HashMap<u64, Arc<RenderImage>>,
     pub du_covers_pending: HashSet<u64>,
@@ -1304,7 +1378,7 @@ pub struct YeduApp {
     pub du_password_input: Entity<TextInput>,
     pub du_cookie_input: Entity<TextInput>,
     pub du_search_input: Entity<TextInput>,
-    pub du_level_filter: Option<String>,
+    pub du_level_filter: HashSet<String>,
     pub du_kind_filter: Option<&'static str>,
     pub du_sort: DuSort,
     pub du_estimates: std::collections::BTreeMap<u64, hanstat::duchinese_core::store::Estimate>,
@@ -1322,6 +1396,9 @@ pub struct YeduApp {
     pub script_saved: crate::script_view::SavedState,
     pub du_translations: bool,
     pub du_with_audio: bool,
+    pub slow_search: Entity<TextInput>,
+    pub duru_search: Entity<TextInput>,
+    pub slow_imported: std::collections::HashMap<String, String>,
     pub slow_episodes: Vec<SlowEpisode>,
     pub slow_loading: bool,
     pub slow_transcript_only: bool,
@@ -1335,6 +1412,7 @@ pub struct YeduApp {
     pub jj_email_input: Entity<TextInput>,
     pub jj_password_input: Entity<TextInput>,
     pub jj_code_input: Entity<TextInput>,
+    pub jj_countdown: u64,
     pub jj_code_prompt: Option<(String, bool, Option<String>)>,
     pub jj_auth_tx: Option<std::sync::mpsc::Sender<JjwxcAuthCmd>>,
     pub jj_novel: Option<JjwxcNovelPreview>,
@@ -1950,6 +2028,16 @@ impl YeduApp {
         let du_password_input = cx.new(|cx| TextInput::new("Password…", None, cx));
         let du_cookie_input =
             cx.new(|cx| TextInput::new("Or paste _reader-server_session cookie…", None, cx));
+        let mut search_field = |label: &'static str| {
+            let parent = cx.entity().downgrade();
+            cx.new(|cx| {
+                TextInput::new(label, Some(Icon::MagnifyingGlass), cx).on_change(move |_, _, cx| {
+                    let _ = parent.update(cx, |_, cx| cx.notify());
+                })
+            })
+        };
+        let slow_search = search_field("Search episodes or categories…");
+        let duru_search = search_field("Search titles or credits…");
         let parent_for_du_search = cx.entity().downgrade();
         let du_search_input = cx.new(|cx| {
             TextInput::new("Filter DuChinese titles…", Some(Icon::MagnifyingGlass), cx).on_change(
@@ -2464,6 +2552,8 @@ impl YeduApp {
             })
             .detach();
 
+        let catalogue: CataloguePrefs =
+            hanstat::saver::load_json(&CataloguePrefs::path()).unwrap_or_default();
         let du_enabled = store.settings.duchinese.enabled;
         let du_traditional = store.settings.duchinese.traditional;
         let du_translations = store.settings.duchinese.translations;
@@ -2520,6 +2610,7 @@ impl YeduApp {
             home_cover_menu: None,
             stats_book_menu: None,
             reset_book_confirm: None,
+            duplicate_book: None,
             reading_dates: None,
             book_series_edit: None,
             pending_book_undo: None,
@@ -2757,6 +2848,10 @@ impl YeduApp {
             reader_selecting: false,
             reader_context_menu: None,
             settings_page: SettingsPage::Appearance,
+            storage_usage: None,
+            storage_busy: false,
+            crash_report: None,
+            show_crash: false,
             settings_dict_tab: DictSettingsTab::Popup,
             settings_anki_tab: AnkiSettingsTab::Cards,
             settings_about_tab: AboutTab::Updates,
@@ -2767,6 +2862,8 @@ impl YeduApp {
             settings_tts_lang_open: false,
             anki_deck_search,
             anki_model_search,
+            backup: crate::backup::State::default(),
+            saved_manager: crate::views::vocab_modal::SavedManager::new(cx),
             vocab_page: VocabPage::Overview,
             vocab_lang: library_lang,
             vocab_lang_menu_open: false,
@@ -2852,20 +2949,23 @@ impl YeduApp {
             },
             du_entries: Vec::new(),
             du_imported_books: std::collections::HashMap::new(),
-            du_downloading: HashSet::new(),
+            du_downloading: std::collections::HashMap::new(),
+            duru_hide_imported: catalogue.duru_hide_imported,
             du_audio_downloading: HashSet::new(),
             du_covers: std::collections::HashMap::new(),
             du_covers_pending: HashSet::new(),
-            du_hide_imported: false,
+            du_hide_imported: catalogue.hide_imported,
             du_loading: false,
             du_show_signin: false,
             du_email_input,
             du_password_input,
             du_cookie_input,
             du_search_input,
-            du_level_filter: None,
-            du_kind_filter: None,
-            du_sort: DuSort::Level,
+            du_level_filter: catalogue.levels,
+            du_kind_filter: ["Story", "Course", "Article"]
+                .into_iter()
+                .find(|k| Some(*k) == catalogue.kind.as_deref()),
+            du_sort: catalogue.sort,
             du_estimates: std::collections::BTreeMap::new(),
             du_estimate_key: String::new(),
             du_has_knowledge: false,
@@ -2880,6 +2980,9 @@ impl YeduApp {
             script_saved: crate::script_view::SavedState::load(),
             du_translations,
             du_with_audio,
+            slow_search,
+            duru_search,
+            slow_imported: Default::default(),
             slow_episodes: Vec::new(),
             slow_loading: false,
             slow_transcript_only: false,
@@ -2893,11 +2996,12 @@ impl YeduApp {
             jj_email_input,
             jj_password_input,
             jj_code_input,
+            jj_countdown: 0,
             jj_code_prompt: None,
             jj_auth_tx: None,
             jj_novel: None,
             jj_selected_chapters: HashSet::new(),
-            jj_include_notes: true,
+            jj_include_notes: catalogue.include_notes.unwrap_or(true),
             jj_loading: false,
             jj_signed_in: false,
             jj_session_checked: false,
@@ -3739,6 +3843,10 @@ impl YeduApp {
     }
 
     pub fn trigger_book_analysis(&mut self, cx: &mut Context<Self>) {
+        self.analyse_import(None, cx);
+    }
+
+    fn analyse_import(&mut self, replace: Option<String>, cx: &mut Context<Self>) {
         let Some(open) = self.store.open_book.clone() else {
             return;
         };
@@ -3802,7 +3910,28 @@ impl YeduApp {
                                 ob.path = canonical_path;
                             }
                             let was_absent = app.store.history.find(&canonical_id).is_none();
-                            let _ = app.store.history.record(entry, false);
+                            if replace.is_some()
+                                && (canonical_id != orig_id
+                                    || !hanstat::books::is_own_in(
+                                        &hanstat::models::app_dir(),
+                                        &full.path,
+                                    ))
+                            {
+                                app.push_toast(
+                                    "Could not verify the new Library copy. Original kept.",
+                                    cx,
+                                );
+                                return;
+                            }
+                            if let Err(e) = app.store.history.record(entry, false) {
+                                app.push_toast(e, cx);
+                                return;
+                            }
+                            if let Some(old) = replace
+                                && old != canonical_id
+                            {
+                                app.replace_edition(&old, &canonical_id, cx);
+                            }
                             if was_absent {
                                 record_manual_book_addition(&canonical_id);
                             }
@@ -5133,6 +5262,20 @@ impl YeduApp {
         }
     }
 
+    pub fn save_catalogue_prefs(&self) {
+        let prefs = CataloguePrefs {
+            levels: self.du_level_filter.clone(),
+            kind: self.du_kind_filter.map(str::to_owned),
+            sort: self.du_sort,
+            hide_imported: self.du_hide_imported,
+            include_notes: Some(self.jj_include_notes),
+            duru_hide_imported: self.duru_hide_imported,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&prefs) {
+            let _ = hanstat::saver::write(&CataloguePrefs::path(), bytes);
+        }
+    }
+
     pub fn set_duchinese_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.store.settings.duchinese.enabled = enabled;
         if !enabled {
@@ -5208,6 +5351,42 @@ impl YeduApp {
             return;
         }
         self.slow_loading = true;
+        let books: Vec<_> = self
+            .store
+            .books
+            .iter()
+            .filter(|b| {
+                b.path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("epub"))
+            })
+            .map(|b| (b.id.clone(), b.path.clone()))
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let (cached, imported) = cx
+                .background_executor()
+                .spawn(async move {
+                    let cached = crate::catalogues_backend::cached_slow_archive();
+                    let imported = books
+                        .into_iter()
+                        .filter_map(|(id, path)| {
+                            crate::catalogues_backend::slow_episode_key(&path).map(|key| (key, id))
+                        })
+                        .collect::<Vec<_>>();
+                    (cached, imported)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.slow_episodes.is_empty() {
+                    app.slow_episodes = cached;
+                }
+                for (key, id) in imported {
+                    app.slow_imported.entry(key).or_insert(id);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -5245,6 +5424,7 @@ impl YeduApp {
         );
         cx.spawn(async move |this, cx| {
             let title = ep.title.clone();
+            let key = ep.path.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move { download_slow_chinese_episode_opts(&ep, with_audio) })
@@ -5254,6 +5434,9 @@ impl YeduApp {
                     app.active_modal = None;
                     match app.open_path_in_reader(&path, Some(&title), true, cx) {
                         Ok(()) => {
+                            if let Some(book) = app.store.open_book.as_ref() {
+                                app.slow_imported.insert(key, book.id.clone());
+                            }
                             app.push_toast(format!("Imported “{title}”"), cx);
                             app.maybe_prompt_new_languages(&[Lang::Zh], cx);
                         }
@@ -5391,13 +5574,14 @@ impl YeduApp {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                let lv_ok = self.du_level_filter.as_deref().is_none_or(|lv| {
-                    item.level.eq_ignore_ascii_case(lv)
-                        || item.course.levels.iter().any(|raw| {
-                            hanstat::duchinese_core::data::Level::parse(raw)
-                                .is_some_and(|l| l.label().eq_ignore_ascii_case(lv))
-                        })
-                });
+                let lv_ok = self.du_level_filter.is_empty()
+                    || self.du_level_filter.iter().any(|lv| {
+                        item.level.eq_ignore_ascii_case(lv)
+                            || item.course.levels.iter().any(|raw| {
+                                hanstat::duchinese_core::data::Level::parse(raw)
+                                    .is_some_and(|l| l.label().eq_ignore_ascii_case(lv))
+                            })
+                    });
                 let kind_ok = match self.du_kind_filter {
                     None => true,
                     Some("Story") => item.kind == "Story",
@@ -5842,9 +6026,12 @@ impl YeduApp {
 
     pub fn import_duchinese_entry(&mut self, entry: DuEntry, cx: &mut Context<Self>) {
         let edition = (entry.course.id, self.du_traditional);
-        if !self.store.settings.duchinese.enabled || !self.du_downloading.insert(edition) {
+        if !self.store.settings.duchinese.enabled || self.du_downloading.contains_key(&edition) {
             return;
         }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.du_downloading.insert(edition, cancel.clone());
+        let previous = self.du_imported_books.get(&edition).cloned();
         let trad = self.du_traditional;
         let trans = self.du_translations;
         let audio = self.du_with_audio;
@@ -5858,7 +6045,7 @@ impl YeduApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let path = import_duchinese_course(&course, trad, trans, audio)?;
+                    let path = import_duchinese_course(&course, trad, trans, audio, &cancel)?;
                     analyze_book_full(None, &path, None, segmenter, &settings, &known)
                         .map(|(_, entry)| entry)
                 })
@@ -5873,6 +6060,11 @@ impl YeduApp {
                 }) {
                     Ok(id) => {
                         record_manual_book_addition(&id);
+                        if let Some(old) = previous
+                            && old != id
+                        {
+                            app.replace_edition(&old, &id, cx);
+                        }
                         app.du_imported_books.insert(edition, id);
                         app.store.rebuild_books_from_history();
                         app.trigger_library_recompute(cx);
@@ -6539,6 +6731,44 @@ impl YeduApp {
                         via_phone,
                         error,
                     } => {
+                        app.jj_countdown = 0;
+                        if let Some(tx) = tx_opt.clone() {
+                            cx.spawn(async move |this, cx| {
+                                let (reply, updates) =
+                                    std::sync::mpsc::channel::<(u64, Option<String>)>();
+                                loop {
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(750))
+                                        .await;
+                                    let Ok(active) = this.update(cx, |app, cx| {
+                                        app.jj_code_prompt.as_ref()?;
+                                        for (seconds, alert) in updates.try_iter() {
+                                            if app.jj_countdown != seconds {
+                                                app.jj_countdown = seconds;
+                                                cx.notify();
+                                            }
+                                            if let Some(msg) = alert {
+                                                let failed = !msg.contains("成功");
+                                                app.jj_status_message = Some((msg, failed));
+                                                cx.notify();
+                                            }
+                                        }
+                                        Some(!app.jj_signing_in)
+                                    }) else {
+                                        break;
+                                    };
+                                    match active {
+                                        None => break,
+                                        Some(false) => continue,
+                                        Some(true) => {}
+                                    }
+                                    if tx.send(JjwxcAuthCmd::CodeStatus(reply.clone())).is_err() {
+                                        break;
+                                    }
+                                }
+                            })
+                            .detach();
+                        }
                         app.jj_auth_tx = tx_opt;
                         app.jj_code_prompt = Some((target, via_phone, error));
                         app.jj_status_message = None;
@@ -6555,6 +6785,9 @@ impl YeduApp {
     }
 
     pub fn send_jjwxc_device_code(&mut self, cx: &mut Context<Self>) {
+        if self.jj_countdown > 0 || self.jj_signing_in {
+            return;
+        }
         let Some(tx) = self.jj_auth_tx.clone() else {
             return;
         };
@@ -6753,7 +6986,7 @@ impl YeduApp {
         .detach();
     }
 
-    fn apply_synced_reader_settings(
+    pub(crate) fn apply_synced_reader_settings(
         &mut self,
         ps: &hanstat_reading_core::lan::PortableSettings,
         choice: hanstat_reading_core::lan::SettingsChoice,
@@ -7876,6 +8109,34 @@ impl YeduApp {
     }
 
     pub fn import_hbook_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    hanstat_reading_core::audio::inspect_hbook(&path).map(|info| {
+                        IncomingBook::Package {
+                            title: package_title(&path, &info.filename),
+                            path,
+                            id: info.book_id,
+                        }
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(incoming) => app.check_duplicate(incoming, cx),
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn install_hbook(
+        &mut self,
+        path: std::path::PathBuf,
+        expected_id: String,
+        replace: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let library_books: Vec<(String, std::path::PathBuf)> = self
             .store
             .books
@@ -7887,6 +8148,7 @@ impl YeduApp {
                 .background_executor()
                 .spawn(async move {
                     let info = hanstat_reading_core::audio::inspect_hbook(&path)?;
+                    if info.book_id != expected_id { return Err("The selected audio package changed.".to_owned()); }
                     let existing_path = if info.includes_book {
                         None
                     } else {
@@ -7896,7 +8158,7 @@ impl YeduApp {
                             .map(|(_, p)| p.clone())
                     };
                     let audio_root = hanstat::models::cache_dir().join("tts");
-                    let books_dir = hanstat::models::app_dir().join("books");
+                    let books_dir = hanstat::models::app_dir().join("books").join(&info.book_id);
                     let res = hanstat_reading_core::audio::import_hbook(
                         &path,
                         &audio_root,
@@ -7912,17 +8174,13 @@ impl YeduApp {
                                 res.filename
                             )
                         })?;
-                    let stem = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("imported")
-                        .to_owned();
                     let (open, cover) = crate::store::load_open_book_blocking(
                         &book_dest,
                         None,
-                        Some(&stem),
+                        None,
                         true,
                     )?;
+                    let stem = open.title.clone();
                     Ok::<_, String>((open, cover, stem, res.clip_count as usize))
                 })
                 .await;
@@ -7933,7 +8191,7 @@ impl YeduApp {
                     app.apply_layout_for_open_book();
                     app.restore_reader_script(cx);
                     app.spawn_hydrate_unloaded_chapters(cx);
-                    app.trigger_book_analysis(cx);
+                    app.analyse_import(replace, cx);
                     app.navigate(Route::Reader, cx);
                     let msg = if extracted_clips > 0 {
                         format!("Imported .hbook “{stem}” with {extracted_clips} audio files")
@@ -14484,6 +14742,7 @@ impl YeduApp {
         }
         self.reset_stats_armed = false;
         self.reset_book_confirm = None;
+        self.duplicate_book = None;
         self.reading_dates = None;
         self.capturing_shortcut = None;
         self.chinese_ui_font_dropdown_open = false;
@@ -15965,41 +16224,7 @@ impl YeduApp {
                         })
                     })
                     .collect();
-                let extra_n = extra.len();
-                cx.spawn(async move |this, cx| {
-                    let loaded = cx
-                        .background_executor()
-                        .spawn(async move {
-                            crate::store::load_open_book_blocking(&path, None, None, true)
-                        })
-                        .await;
-                    let _ = this.update(cx, |app, cx| match loaded {
-                        Ok((open, cover)) => {
-                            let open_lang = open.lang;
-                            app.store.install_open_book(open, cover);
-                            app.apply_layout_for_open_book();
-                            app.restore_reader_script(cx);
-                            app.spawn_hydrate_unloaded_chapters(cx);
-                            app.book_tab = BookTab::Overview;
-                            app.navigate(Route::Book, cx);
-                            app.trigger_book_analysis(cx);
-                            if !extra.is_empty() {
-                                app.enqueue_import_paths(extra, cx);
-                                app.push_toast(
-                                    format!(
-                                        "Opened first book & queued {extra_n} more for analysis…"
-                                    ),
-                                    cx,
-                                );
-                            } else {
-                                app.push_toast("Dropped book opened — analysing…", cx);
-                            }
-                            app.maybe_prompt_new_languages(&[open_lang], cx);
-                        }
-                        Err(e) => app.push_toast(e, cx),
-                    });
-                })
-                .detach();
+                self.open_import(path, extra, cx);
             }
             "zip" => self.import_yomitan_bg(path, false, cx),
             "json" => self.import_yomitan_bg(path, true, cx),
@@ -16009,6 +16234,124 @@ impl YeduApp {
                 cx,
             ),
         }
+    }
+
+    fn replace_edition(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        let place = rs::left_at(old);
+        self.store.covers.remove(old);
+        self.store.rekey_book(old, new, &[]);
+        self.lt_rekey(old, new);
+        if let Err(err) = self.store.history.remove(old) {
+            self.push_toast(err, cx);
+        }
+        if let Some(mut place) = place {
+            if let Some(book) = self.store.open_book.as_mut().filter(|b| b.id == new) {
+                let last = book.chapters.len().saturating_sub(1) as u32;
+                if place.spine > last {
+                    place.spine = last;
+                    place.offset = 0;
+                    place.source = None;
+                }
+                book.current_chapter = place.spine as usize;
+                book.pending_restore_offset = Some(place.offset as usize);
+            }
+            rs::set_left_at_progress(
+                new,
+                place.spine as usize,
+                place.offset as usize,
+                place.source,
+                place.progress,
+            );
+            let _ = rs::save();
+        }
+    }
+
+    fn open_import(
+        &mut self,
+        path: std::path::PathBuf,
+        extra: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(
+                    async move { crate::store::load_open_book_blocking(&path, None, None, true) },
+                )
+                .await;
+            let _ = this.update(cx, |app, cx| match loaded {
+                Ok((open, cover)) => {
+                    let incoming = IncomingBook::Document(Box::new(open), cover);
+                    if extra.is_empty() {
+                        app.check_duplicate(incoming, cx);
+                    } else {
+                        app.finish_manual_import(incoming, None, cx);
+                        app.enqueue_import_paths(extra, cx);
+                    }
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn check_duplicate(&mut self, incoming: IncomingBook, cx: &mut Context<Self>) {
+        let (id, title) = match &incoming {
+            IncomingBook::Document(open, _) => (&open.id, open.title.clone()),
+            IncomingBook::Package { id, title, .. } => (id, title.clone()),
+        };
+        let norm = conflict_title(&title);
+        if self.store.history.find(id).is_none()
+            && !norm.is_empty()
+            && let Some(old) = self
+                .store
+                .books
+                .iter()
+                .find(|b| conflict_title(&b.title) == norm)
+        {
+            self.duplicate_book = Some(DuplicateBook {
+                title,
+                old_id: old.id.clone(),
+                incoming,
+            });
+            self.push_modal(ActiveModal::DuplicateBook);
+            cx.notify();
+            return;
+        }
+        self.finish_manual_import(incoming, None, cx);
+    }
+
+    pub fn resolve_duplicate(&mut self, replace: bool, cx: &mut Context<Self>) {
+        let Some(pending) = self.duplicate_book.take() else {
+            return;
+        };
+        self.close_active_modal(None, cx);
+        self.finish_manual_import(pending.incoming, replace.then_some(pending.old_id), cx);
+    }
+
+    fn finish_manual_import(
+        &mut self,
+        incoming: IncomingBook,
+        replace: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (open, cover) = match incoming {
+            IncomingBook::Document(open, cover) => (open, cover),
+            IncomingBook::Package { path, id, .. } => {
+                self.install_hbook(path, id, replace, cx);
+                return;
+            }
+        };
+        self.flush_reading_session();
+        let lang = open.lang;
+        self.store.install_open_book(*open, cover);
+        self.apply_layout_for_open_book();
+        self.restore_reader_script(cx);
+        self.spawn_hydrate_unloaded_chapters(cx);
+        self.book_tab = BookTab::Overview;
+        self.navigate(Route::Book, cx);
+        self.analyse_import(replace, cx);
+        self.maybe_prompt_new_languages(&[lang], cx);
     }
 
     pub fn pick_and_open_book(&mut self, cx: &mut Context<Self>) {
@@ -16030,36 +16373,7 @@ impl YeduApp {
                 return;
             }
             let first = paths.remove(0);
-            let extra_n = paths.len();
-            let loaded = cx
-                .background_executor()
-                .spawn(
-                    async move { crate::store::load_open_book_blocking(&first, None, None, true) },
-                )
-                .await;
-            let _ = this.update(cx, |app, cx| match loaded {
-                Ok((open, cover)) => {
-                    let open_lang = open.lang;
-                    app.store.install_open_book(open, cover);
-                    app.apply_layout_for_open_book();
-                    app.restore_reader_script(cx);
-                    app.spawn_hydrate_unloaded_chapters(cx);
-                    app.book_tab = BookTab::Overview;
-                    app.navigate(Route::Book, cx);
-                    app.trigger_book_analysis(cx);
-                    if !paths.is_empty() {
-                        app.enqueue_import_paths(paths, cx);
-                        app.push_toast(
-                            format!("Opened first book & queued {extra_n} more for analysis…"),
-                            cx,
-                        );
-                    } else {
-                        app.push_toast("Book opened — analysing…", cx);
-                    }
-                    app.maybe_prompt_new_languages(&[open_lang], cx);
-                }
-                Err(e) => app.push_toast(e, cx),
-            });
+            let _ = this.update(cx, |app, cx| app.open_import(first, paths, cx));
         })
         .detach();
     }
@@ -16992,10 +17306,53 @@ impl YeduApp {
             .clone()
     }
 
+    pub fn select_settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.settings_page = page;
+        if page == SettingsPage::Storage {
+            self.measure_storage(false, cx);
+        } else if page == SettingsPage::System {
+            self.show_crash = false;
+            self.crash_report = crate::diagnostics::last_crash();
+        }
+    }
+
+    pub fn measure_storage(&mut self, clear: bool, cx: &mut Context<Self>) {
+        if self.storage_busy {
+            return;
+        }
+        self.storage_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (usage, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = clear.then(|| {
+                        hanstat::cache::Cache::at(hanstat::cache::Cache::default_dir()).clear()
+                    });
+                    (crate::diagnostics::Usage::scan(), result)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.storage_busy = false;
+                app.storage_usage = Some(usage);
+                if let Some(result) = result {
+                    app.push_toast(
+                        result
+                            .err()
+                            .unwrap_or_else(|| "Analysis cache cleared".into()),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.anki_picker = None;
         self.mascot_picker_lang = None;
-        self.settings_page = page;
+        self.select_settings_page(page, cx);
         self.settings_scroll
             .set_offset(gpui::point(gpui::px(0.0), gpui::px(0.0)));
         if page == SettingsPage::Audio {
@@ -17015,6 +17372,9 @@ impl YeduApp {
 
     pub fn open_vocab(&mut self, page: VocabPage, cx: &mut Context<Self>) {
         self.vocab_page = page;
+        if page == VocabPage::Saved {
+            self.reload_saved_manager(cx);
+        }
         self.vocab_clear_armed = false;
         self.names_clear_armed = false;
         self.vocab_lang_menu_open = false;
@@ -19834,6 +20194,66 @@ impl Render for YeduApp {
         }
 
         shell
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    #[test]
+    fn catalogue_selections_survive_restart() {
+        let prefs = super::CataloguePrefs {
+            levels: ["Newbie".to_owned(), "Advanced".to_owned()]
+                .into_iter()
+                .collect(),
+            kind: Some("Course".into()),
+            sort: super::DuSort::Newest,
+            hide_imported: true,
+            include_notes: Some(false),
+            duru_hide_imported: true,
+        };
+        let saved: super::CataloguePrefs =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(saved.levels, prefs.levels);
+        assert_eq!(saved.sort, prefs.sort);
+        assert_eq!(saved.kind, prefs.kind);
+        assert_eq!(saved.include_notes, Some(false));
+        assert!(saved.hide_imported && saved.duru_hide_imported);
+    }
+
+    #[test]
+    fn package_uses_embedded_title_or_original_txt_name() {
+        use std::io::{Cursor, Write};
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let mut epub = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        epub.start_file("content.opf", opts).unwrap();
+        epub.write_all("<package><metadata><title>第一卷</title></metadata></package>".as_bytes())
+            .unwrap();
+        let data = epub.finish().unwrap().into_inner();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renamed.hbook");
+        for (bytes, filename, expected) in [
+            (data.as_slice(), "book.epub", "第一卷"),
+            (b"text".as_slice(), "第二卷.txt", "第二卷"),
+        ] {
+            let mut bundle = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            bundle.start_file("book", opts).unwrap();
+            bundle.write_all(bytes).unwrap();
+            bundle.finish().unwrap();
+            assert_eq!(super::package_title(&path, filename), expected);
+        }
+    }
+
+    #[test]
+    fn title_matching() {
+        assert_eq!(
+            super::conflict_title(" 《One　 TWO》 "),
+            super::conflict_title("「one two」")
+        );
+        assert_ne!(
+            super::conflict_title("第一卷"),
+            super::conflict_title("第二卷")
+        );
     }
 }
 

@@ -32,11 +32,20 @@ pub const LOGIN_PROBE_JS: &str = r#"(() => {
   const captcha = document.querySelector('#captcha_wrapper *');
   const code = document.getElementById('checkdevicecode');
   const title = document.getElementById('current_device_title');
+  const text = el => (el?.innerText || '').trim();
+  const tip = text(document.querySelector('.deviceTip'));
+  const send = document.querySelector('.sendcode');
+  const err = text(document.getElementById('errormessage'));
   return {
     host: location.host,
     path: location.pathname,
     ready: document.readyState,
     form: !!document.getElementById('loginname'),
+    target: tip.match(/[\w.*+-]+@[\w.-]+|\d[\d*]{6,}\d/)?.[0] || '',
+    viaPhone: /手机|短信/.test(text(title)),
+    err: err.startsWith('请根据提示输入验证码') ? '' : err,
+    countdown: send?.disabled || ['disabled', 'true', ''].includes(send?.getAttribute('disabled'))
+      ? Number(text(send).match(/\d+/)?.[0] || 1) : 0,
     code: visible(code),
     challenge: visible(captcha) || (visible(title) && !visible(code))
   };

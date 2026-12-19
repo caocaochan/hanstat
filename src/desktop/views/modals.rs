@@ -67,6 +67,63 @@ pub fn render_modal_overlay(
         }
         ActiveModal::ReadingDates => render_reading_dates(app, &th, window, cx),
         ActiveModal::EditSeries => render_edit_series(app, &th, window, cx),
+        ActiveModal::DuplicateBook => {
+            let pending = app.duplicate_book.as_ref()?;
+            let content = div().p(px(20.0)).text_color(th.subtext1).child(format!(
+                "“{}” is already in your Library. Replace the existing edition to carry over your place, reading stats, saved items, read mark and custom fields.", pending.title));
+            let footer = div()
+                .flex()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    button(
+                        "dup-skip",
+                        "Skip",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        &th,
+                    )
+                    .on_click(
+                        cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)),
+                    ),
+                )
+                .child(
+                    button(
+                        "dup-both",
+                        "Keep both",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        &th,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.resolve_duplicate(false, cx))),
+                )
+                .child(
+                    button(
+                        "dup-replace",
+                        "Replace",
+                        None,
+                        ButtonVariant::Danger,
+                        false,
+                        &th,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.resolve_duplicate(true, cx))),
+                );
+            let close = icon_button("dup-close", Icon::X, false, None, &th).on_click(
+                cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)),
+            );
+            modal_frame(
+                460.0,
+                None,
+                "Book already in Library",
+                None,
+                close.into_any_element(),
+                content.into_any_element(),
+                Some(footer.into_any_element()),
+                &th,
+            )
+        }
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
         ActiveModal::SetupWizard => crate::views::wizard::render_wizard_modal(app, &th, cx),
@@ -772,7 +829,7 @@ fn render_settings_modal(
                 .cursor(CursorStyle::PointingHand)
                 .hover(move |s| if !active { s.bg(hover) } else { s })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings_page = page;
+                    this.select_settings_page(page, cx);
                     this.reset_stats_armed = false;
                     this.chinese_ui_font_dropdown_open = false;
                     this.settings_dict_theme_open = false;
@@ -9620,6 +9677,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let n = clear_audio_cache();
+                            this.measure_storage(false, cx);
                             this.push_toast(format!("Cleared {n} audio clips"), cx);
                         })),
                     )
@@ -9630,6 +9688,71 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         .flex()
         .flex_col()
         .gap(px(14.0))
+        .child(
+            card(th)
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(kicker("DISK USAGE", th.mauve_ink))
+                .when_some(app.storage_usage.as_ref(), |mut d, usage| {
+                    for (category, bytes) in &usage.categories {
+                        d = d.child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .text_size(th.sz(13.))
+                                .text_color(th.text)
+                                .child(*category)
+                                .child(fmt_mb(*bytes)),
+                        );
+                    }
+                    d.child(div().text_color(th.subtext1).child(format!(
+                        "{} total{}",
+                        fmt_mb(usage.categories.values().sum()),
+                        if usage.incomplete {
+                            " · Some folders couldn’t be read"
+                        } else {
+                            ""
+                        }
+                    )))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            button(
+                                "storage-refresh",
+                                if app.storage_busy {
+                                    "Measuring…"
+                                } else {
+                                    "Refresh"
+                                },
+                                None,
+                                ButtonVariant::Secondary,
+                                app.storage_busy || is_moving_dir,
+                                th,
+                            )
+                            .on_click(cx.listener(|app, _, _, cx| app.measure_storage(false, cx))),
+                        )
+                        .child(
+                            button(
+                                "clear-analysis-cache",
+                                "Clear analysis cache",
+                                None,
+                                ButtonVariant::Secondary,
+                                app.storage_busy
+                                    || is_moving_dir
+                                    || app.book_analyzing
+                                    || app.batch_cancel.is_some(),
+                                th,
+                            )
+                            .on_click(cx.listener(|app, _, _, cx| app.measure_storage(true, cx))),
+                        ),
+                ),
+        )
+        .child(crate::backup::render(app, th, cx))
         .child(data_dir_card)
         .child(mc)
 }
@@ -9812,6 +9935,29 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 th,
             )),
         )
+        .child(card(th).p(px(16.)).flex().flex_col().gap(px(10.))
+            .child(kicker("LAST CRASH", th.mauve_ink))
+            .when(app.crash_report.is_none(), |d| d.child(div().text_color(th.muted).child("No crash report saved.")))
+            .when_some(app.crash_report.as_ref(), |d, report| {
+                d.child(div().flex().gap(px(8.))
+                    .child(button("view-crash", if app.show_crash {"Hide report"} else {"View report"}, None,ButtonVariant::Secondary,false,th)
+                        .on_click(cx.listener(|app,_,_,cx| {app.show_crash = !app.show_crash; cx.notify();})))
+                    .child(button("copy-crash","Copy report",None,ButtonVariant::Secondary,false,th)
+                        .on_click(cx.listener(|app,_,_,cx| {
+                            if let Some(text) = app.crash_report.clone() {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                app.push_toast("Crash report copied",cx);
+                            }
+                        })))
+                    .child(button("clear-crash","Clear",None,ButtonVariant::Ghost,false,th)
+                        .on_click(cx.listener(|app,_,_,cx| {
+                            match crate::diagnostics::clear_crash() {
+                                Ok(()) => { app.crash_report = None; app.show_crash = false; cx.notify(); },
+                                Err(e) => app.push_toast(e.to_string(),cx),
+                            }
+                        }))))
+                    .when(app.show_crash, |d| d.child(div().text_color(th.subtext1).text_size(th.sz(12.)).child(report.clone())))
+            }))
 }
 
 fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -10113,6 +10259,19 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 th,
             ))
         })
+        .child(card(th).p(px(16.)).flex().flex_col().gap(px(10.))
+            .child(kicker("OPEN-SOURCE LICENCES & ACKNOWLEDGEMENTS", th.mauve_ink))
+            .child(div().text_color(th.text).text_size(th.sz(13.)).child(
+                "夜读 is available under MIT or Apache 2.0, with separate terms for artwork and bundled data. Thanks to the GPUI, Kiwi, Sudachi, OpenCC, EDRDG, CC-CEDICT and Yomitan communities, and the creators of our fonts, icons and reading materials."))
+            .child(div().flex().flex_wrap().gap(px(6.)).children([
+                ("MIT","LICENSE-MIT"), ("Apache 2.0","LICENSE-APACHE"), ("Data notices","data"),
+                ("Fonts and icons","assets/fonts"), ("GPUI","third_party/gpui/LICENSE-APACHE"), ("Credits","README.md#licence")
+            ].into_iter().enumerate().map(|(i,(label,path))| {
+                let kind = if path.contains('.') || path.contains("LICENSE") {"blob"} else {"tree"};
+                let url = format!("https://github.com/caocaochan/hanstat/{kind}/HEAD/{path}");
+                button(("licence",i),label,None,ButtonVariant::Secondary,false,th)
+                    .on_click(cx.listener(move |_,_,_,cx|cx.open_url(&url)))
+            }))))
 }
 
 fn render_settings_method(th: &YeduTheme) -> Div {

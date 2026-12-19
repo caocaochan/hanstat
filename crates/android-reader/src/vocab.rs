@@ -1091,17 +1091,17 @@ impl VocabMatcher {
             };
             let mut guard = self.zh_cutter.lock().unwrap_or_else(|e| e.into_inner());
             let need_build = !matches!(&*guard, Some((v, _)) if *v == variant);
-            if need_build {
-                if let Ok(cutter) = reader_words::ChineseCutter::new(
+            if need_build
+                && let Ok(cutter) = reader_words::ChineseCutter::new(
                     SegmenterKind::Ltp,
                     &self.seg_user[Lang::Zh],
                     &self.seg_known_zh,
                     None,
                     &[],
                     variant,
-                ) {
-                    *guard = Some((variant, cutter));
-                }
+                )
+            {
+                *guard = Some((variant, cutter));
             }
             if let Some((_, cutter)) = guard.as_ref() {
                 marks_opt = Some(cutter.highlight(

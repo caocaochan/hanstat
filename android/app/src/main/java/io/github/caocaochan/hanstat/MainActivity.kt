@@ -122,7 +122,18 @@ internal class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.data?.let {
+        receiveIntent(intent)
+    }
+
+    private fun receiveIntent(intent: android.content.Intent) {
+        if (intent.action == android.content.Intent.ACTION_SEND && intent.type == "text/plain") {
+            val text = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString().orEmpty()
+            if (text.isNotBlank()) offlineLibrary.incoming = IncomingRead.Text(
+                text, intent.getStringExtra(android.content.Intent.EXTRA_SUBJECT),
+            )
+        } else if (intent.action == android.content.Intent.ACTION_VIEW && intent.data?.scheme == "content") {
+            offlineLibrary.incoming = IncomingRead.Document(requireNotNull(intent.data))
+        } else intent.data?.let {
             offlineLibrary.dropbox.handleAuthCallback(it)
             offlineLibrary.lastingTales.handleAuthCallback(it)
         }
@@ -133,9 +144,8 @@ internal class MainActivity : ComponentActivity() {
         splashScreen.setKeepOnScreenCondition { !initialPrefsLoaded }
         super.onCreate(savedInstanceState)
         CrashLogStore.install(applicationContext)
-        intent?.data?.let {
-            offlineLibrary.dropbox.handleAuthCallback(it)
-            offlineLibrary.lastingTales.handleAuthCallback(it)
+        if (savedInstanceState == null && intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            receiveIntent(intent)
         }
         ReaderTypefaces.init(this)
         val activityCallback = window.callback
@@ -454,19 +464,13 @@ private fun YeduApp(
         knownWords = ArrayList(updated)
     }
     val setNames: (Set<String>) -> Unit = { knownNames = ArrayList(it) }
-    val selectedBook = visibleLibrary.books.firstOrNull { it.id == bookId }
+    val scratch = offlineLibrary.scratch?.takeIf { it.id == bookId && detail == DetailScreen.Reader }
+    val selectedBook = scratch?.libraryEntry(0) ?: visibleLibrary.books.firstOrNull { it.id == bookId }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         offlineLibrary.importMultiple(uris)
     }
     val dictPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         offlineLibrary.importDictionaries(uris)
-    }
-    LaunchedEffect(offlineLibrary.addedBook) {
-        val added = offlineLibrary.addedBook ?: return@LaunchedEffect
-        bookParent = detail
-        bookId = added
-        detail = DetailScreen.Book
-        offlineLibrary.consumeAddedBook()
     }
     val summaryScope = rememberCoroutineScope()
     var readerVisitNonce by rememberSaveable { mutableIntStateOf(0) }
@@ -536,6 +540,7 @@ private fun YeduApp(
         if (detail == DetailScreen.Reader) {
             readerExitHook[0]?.invoke()
             readerExitHook[0] = null
+            if (scratch != null && offlineLibrary.scratch?.id == scratch.id) offlineLibrary.discardScratch()
             selectedBook?.let { leaving ->
                 val key = "reader/${leaving.imported?.positionKey ?: leaving.id}/$readerVisitNonce"
                 screenState.removeState(key)
@@ -561,6 +566,31 @@ private fun YeduApp(
                 }
                 else -> null
             }
+        }
+    }
+    LaunchedEffect(offlineLibrary.addedBook) {
+        val added = offlineLibrary.addedBook ?: return@LaunchedEffect
+        if (detail == DetailScreen.Reader) {
+            back()
+            detail = null
+        }
+        if (offlineLibrary.scratch?.id != added) offlineLibrary.discardScratch()
+        bookParent = detail
+        bookId = added
+        if (offlineLibrary.readAfterImport) {
+            returnToBook = false
+            readerVisitNonce++
+            detail = DetailScreen.Reader
+        } else detail = DetailScreen.Book
+        offlineLibrary.consumeAddedBook()
+    }
+    if (offlineLibrary.ready && activeWizardMode == null && offlineLibrary.working == null &&
+        offlineLibrary.pendingImport == null && offlineLibrary.pendingImportConflict == null
+    ) {
+        when (val input = offlineLibrary.incoming) {
+            is IncomingRead.Text -> SharedTextSheet(input, offlineLibrary)
+            is IncomingRead.Document -> LaunchedEffect(input) { offlineLibrary.viewDocument(input.uri) }
+            null -> Unit
         }
     }
     var jjwxcOpen by rememberSaveable { mutableStateOf(false) }
@@ -620,7 +650,7 @@ private fun YeduApp(
             }
         }
     }
-    val drawingInsets = if (detail == DetailScreen.Reader && (tapToToggle || fullscreen)) {
+    val drawingInsets = if (detail == DetailScreen.Reader && ((tapToToggle && scratch == null) || fullscreen)) {
         // ReaderScreen applies displayCutout directly to the viewport and control bars so the
         // fullscreen tracking button can sit above the text in the empty top-right cutout band.
         WindowInsets(0, 0, 0, 0)
@@ -742,7 +772,8 @@ private fun YeduApp(
                     onBack = back,
                     onProgress = move,
                     onSourceProgress = save,
-                    onRecordSession = { record, sync -> offlineLibrary.recordSession(record, sync) },
+                    onSaveScratch = scratch?.let { offlineLibrary::saveScratch },
+                    onRecordSession = { record, sync -> if (scratch == null) offlineLibrary.recordSession(record, sync) },
                     loadBookTotals = offlineLibrary::loadBookTotals,
                     hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
                     popupSettings = offlineLibrary.popupSettings,
@@ -766,25 +797,25 @@ private fun YeduApp(
                         }
                     },
                     canPregenerateAudio = !BuildConfig.EREADER_BUILD && offlineLibrary.readAloudConfig.hasAzure,
-                    onPregenerateChapters = imported?.let { imp ->
+                    onPregenerateChapters = imported?.takeIf { scratch == null }?.let { imp ->
                         { spines, onProg ->
                             offlineLibrary.pregenerateAzureAudio(imp, spinesOnly = spines, onProgress = onProg)
                         }
                     },
                     isBookRead = imported?.read ?: false,
-                    onMarkBookRead = imported?.let { target ->
+                    onMarkBookRead = imported?.takeIf { scratch == null }?.let { target ->
                         {
                             marking = listOf(target)
                         }
                     },
                     lastingTalesSummary = imported?.let { offlineLibrary.lastingTales.bookSummary(it.id) },
                     lastingTalesActive = imported?.let { offlineLibrary.lastingTales.bookHasActiveJourney(it.id) } ?: false,
-                    onOpenLastingTales = imported?.let { target ->
+                    onOpenLastingTales = imported?.takeIf { scratch == null }?.let { target ->
                         { spine ->
                             lastingTalesModal = LastingTalesModalTarget.Book(target, currentSpine = spine)
                         }
                     },
-                    onChapterChanged = imported?.let { target ->
+                    onChapterChanged = imported?.takeIf { scratch == null }?.let { target ->
                         { spine ->
                             offlineLibrary.lastingTales.onReaderChapterChanged(target.id, spine)
                         }
@@ -792,7 +823,7 @@ private fun YeduApp(
                     onWarmLookupContext = {
                         offlineLibrary.warmReaderLookupContext(selectedBook.id)
                     },
-                    onSessionFinished = { snapshot, startProg, endProg, canResume ->
+                    onSessionFinished = if (scratch != null) null else { snapshot, startProg, endProg, canResume ->
                         val ts = offlineLibrary.trackerSettings
                         val today = offlineLibrary.todayStats
                         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
@@ -837,21 +868,25 @@ private fun YeduApp(
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
-                    val initialPlace = remember(imported.id) { offlineLibrary.currentPlace(imported.id) }
+                    val initialPlace = remember(imported.id) { if (scratch != null) offlineLibrary.scratchPlace else offlineLibrary.currentPlace(imported.id) }
                     var lastReaderSpine by remember(imported.id) {
                         mutableIntStateOf(initialPlace?.position?.spine?.toInt() ?: 0)
                     }
                     DisposableEffect(imported.id) {
-                        offlineLibrary.dropbox.setActiveReaderBook(imported.id)
+                        if (scratch == null) offlineLibrary.dropbox.setActiveReaderBook(imported.id)
                         onDispose {
-                            offlineLibrary.flushLivePlace(imported.id)
-                            offlineLibrary.dropbox.setActiveReaderBook(null)
-                            offlineLibrary.lastingTales.onReaderClosed(imported.id, lastReaderSpine)
+                            if (scratch == null) {
+                                offlineLibrary.flushLivePlace(imported.id)
+                                offlineLibrary.dropbox.setActiveReaderBook(null)
+                                offlineLibrary.lastingTales.onReaderClosed(imported.id, lastReaderSpine)
+                            }
                         }
                     }
                     OfflineReader(imported, initialPlace, defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
                         lastReaderSpine = position.spine.toInt()
-                        offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
+                        if (scratch != null) {
+                            offlineLibrary.scratchPlace = ImportedPlace(position, progress, openedAt, newPlaceRevision(), null)
+                        } else offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
                     }) { session, position, move, save, display, changeDisplay ->
                         lastReaderSpine = position.chapter
                         read(session, position, move, save, display, changeDisplay)

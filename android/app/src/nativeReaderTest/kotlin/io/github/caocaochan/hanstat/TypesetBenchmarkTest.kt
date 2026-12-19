@@ -165,7 +165,7 @@ class TypesetBenchmarkTest {
                         view.layout(0, 0, 1080, 1500)
                         val bitmap = Bitmap.createBitmap(1080, 1500, Bitmap.Config.ARGB_8888)
                         try {
-                            view.show(laid, 0, language, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+                            view.show(laid, 0, language, ReaderFont.Serif, palette, match = null, saved = emptyList(), spoken = null, vocabulary = VocabularyOverlay())
                             view.draw(android.graphics.Canvas(bitmap))
                             val name = (if (vertical) "vertical" else "horizontal") + (if (language == BookLanguage.Traditional) "-tc" else "")
                             File(outDir, "$name.png").outputStream().use {

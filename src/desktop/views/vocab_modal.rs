@@ -184,6 +184,7 @@ pub fn render_vocab_modal(
         (VocabPage::Manual, "Manually marked"),
         (VocabPage::Learned, "Learned from reading"),
         (VocabPage::LookedUp, "Looked up"),
+        (VocabPage::Saved, "Saved words"),
         (VocabPage::Names, "Names & terms"),
     ];
 
@@ -330,6 +331,9 @@ pub fn render_vocab_modal(
                 .hover(move |s| if !active { s.bg(hover) } else { s })
                 .on_click(cx.listener(move |this, _, win, cx| {
                     this.vocab_page = page;
+                    if page == VocabPage::Saved {
+                        this.reload_saved_manager(cx);
+                    }
                     this.vocab_lang_menu_open = false;
                     this.vocab_clear_armed = false;
                     this.names_clear_armed = false;
@@ -361,6 +365,7 @@ pub fn render_vocab_modal(
         VocabPage::Learned => render_learned(app, lang, th, window, cx),
         VocabPage::LookedUp => render_looked_up(app, lang, th, window, cx),
         VocabPage::Names => render_names(app, lang, th, window, cx),
+        VocabPage::Saved => render_saved(app, lang, th, window, cx),
     };
 
     let lang_badge = pill_badge(
@@ -3130,6 +3135,421 @@ fn render_names(
                 ),
         )
         .child(chips)
+}
+
+pub struct SavedManager {
+    pub page: usize,
+    pub entries: Vec<hanstat_reading_core::saved_words::Entry>,
+    pub selected: std::collections::BTreeSet<String>,
+    pub detail: Option<String>,
+    pub inputs: [gpui::Entity<crate::text_input::TextInput>; 5],
+    pub error: Option<String>,
+}
+impl SavedManager {
+    pub fn new(cx: &mut Context<YeduApp>) -> Self {
+        let inputs = [
+            "Search saved words…",
+            "Book title or ID…",
+            "From YYYY-MM-DD",
+            "Through YYYY-MM-DD",
+            "Personal note / custom definition…",
+        ]
+        .map(|hint| {
+            let parent = cx.entity().downgrade();
+            cx.new(|cx| {
+                crate::text_input::TextInput::new(hint, None, cx).on_change(move |_, _, cx| {
+                    let _ = parent.update(cx, |_, cx| cx.notify());
+                })
+            })
+        });
+        Self {
+            page: 0,
+            entries: Vec::new(),
+            selected: Default::default(),
+            detail: None,
+            inputs,
+            error: None,
+        }
+    }
+}
+impl YeduApp {
+    pub fn reload_saved_manager(&mut self, cx: &mut Context<Self>) {
+        match crate::saved_words::list() {
+            Ok(items) => {
+                self.saved_manager.entries = items;
+                self.saved_manager.error = None;
+            }
+            Err(e) => self.saved_manager.error = Some(e),
+        }
+        self.saved_words = crate::saved_words::words().unwrap_or_default();
+        cx.notify();
+    }
+}
+fn render_saved(
+    app: &YeduApp,
+    lang: Lang,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let state = &app.saved_manager;
+    let filter = hanstat_reading_core::saved_words::Filter {
+        query: state.inputs[0].read(cx).value.clone(),
+        language: lang.tag().into(),
+        book: state.inputs[1].read(cx).value.clone(),
+        from: state.inputs[2].read(cx).value.clone(),
+        to: state.inputs[3].read(cx).value.clone(),
+    };
+    let entries: Vec<_> = state
+        .entries
+        .iter()
+        .filter(|e| filter.matches(e))
+        .cloned()
+        .collect();
+    let export = entries.clone();
+    let shown: Vec<_> = entries.iter().map(|e| e.word.clone()).collect();
+    let selected = state.selected.clone();
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(kicker(format!("SAVED WORDS ({})", entries.len()), th.muted));
+    for input in &state.inputs[..4] {
+        body = body.child(text_input(input, th, window, cx));
+    }
+    if let Some(error) = &state.error {
+        body = body.child(error.clone());
+    }
+    body = body.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                button(
+                    "saved-select",
+                    "Select shown",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.saved_manager.selected.extend(shown.clone());
+                    cx.notify();
+                })),
+            )
+            .child(
+                button(
+                    "saved-clear",
+                    "Clear selection",
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|a, _, _, cx| {
+                    a.saved_manager.selected.clear();
+                    cx.notify();
+                })),
+            )
+            .child(
+                button(
+                    "saved-delete",
+                    "Delete selected",
+                    None,
+                    ButtonVariant::Secondary,
+                    selected.is_empty(),
+                    th,
+                )
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    for word in &selected {
+                        if let Err(e) = crate::saved_words::delete_word(word) {
+                            a.push_toast(e, cx);
+                        }
+                    }
+                    a.saved_manager.selected.clear();
+                    a.saved_manager.detail = None;
+                    a.reload_saved_manager(cx);
+                })),
+            )
+            .child(
+                button(
+                    "saved-export",
+                    "Export filtered CSV",
+                    None,
+                    ButtonVariant::Secondary,
+                    entries.is_empty(),
+                    th,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let csv = hanstat_reading_core::saved_words::csv(&export);
+                    cx.spawn(async move |this, cx| {
+                        if let Some(file) = rfd::AsyncFileDialog::new()
+                            .set_file_name("saved-words.csv")
+                            .save_file()
+                            .await
+                        {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move { std::fs::write(file.path(), csv) })
+                                .await;
+                            let _ = this.update(cx, |a, cx| {
+                                a.push_toast(
+                                    match result {
+                                        Ok(_) => "Exported saved words".into(),
+                                        Err(e) => e.to_string(),
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .detach();
+                })),
+            ),
+    );
+    if let Some(entry) = state
+        .entries
+        .iter()
+        .find(|e| Some(&e.word) == state.detail.as_ref())
+    {
+        let word = entry.word.clone();
+        let data = crate::dict_popup::AnkiCardData {
+            headword: entry
+                .fields
+                .get("headword")
+                .cloned()
+                .unwrap_or_else(|| word.clone()),
+            book_word: word.clone(),
+            lang,
+            reading: entry.fields.get("reading").cloned().unwrap_or_default(),
+            typed_definition: entry
+                .fields
+                .get("custom_definition")
+                .or_else(|| entry.fields.get("definition"))
+                .cloned()
+                .unwrap_or_default(),
+            book_title: entry.fields.get("book").cloned().unwrap_or_default(),
+            cloze: hanstat_reading_core::anki_template::AnkiSentenceCloze {
+                body: entry.fields.get("sentence").cloned().unwrap_or_default(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lookup_count = rs::lookups(lang)
+            .into_iter()
+            .find(|l| l.word == entry.word)
+            .map(|l| l.count)
+            .unwrap_or(0);
+        let level_label = if lang.is_zh() {
+            hanstat_reading_core::vocab::word_level(
+                hanstat_reading_core::vocab::Curriculum::Hsk2025,
+                &entry.word,
+            )
+            .map(|lv| format!("HSK {lv}"))
+        } else if lang.is_ja() {
+            hanstat::japanese::level_or_frequency_band(&entry.word).map(|(lv, approx)| {
+                if approx {
+                    format!("≈ {}", hanstat::japanese::level_name(lv))
+                } else {
+                    format!("JLPT {}", hanstat::japanese::level_name(lv))
+                }
+            })
+        } else if lang.is_ko() {
+            hanstat::korean::curriculum_level(&entry.word).map(|lv| format!("NIKL {lv}"))
+        } else {
+            hanstat_reading_core::vocab::Curriculum::for_european(lang).and_then(|curr| {
+                hanstat_reading_core::vocab::word_level(curr, &entry.word)
+                    .map(|lv| format!("≈ CEFR {}", hanstat_reading_core::vocab::cefr_name(lv)))
+            })
+        };
+        let mut detail = card(th).p(px(12.)).flex().flex_col().gap(px(8.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(th.sz(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.text)
+                        .child(entry.word.clone()),
+                )
+                .when(lookup_count > 0, |d| {
+                    d.child(pill_badge(
+                        format!("Looked up {lookup_count}×"),
+                        th.blue,
+                        th.blue_ink,
+                        th.dark,
+                    ))
+                })
+                .when_some(level_label, |d, lv| {
+                    d.child(pill_badge(lv, th.mauve, th.mauve_ink, th.dark))
+                }),
+        );
+        for (key, value) in &entry.fields {
+            detail = detail.child(format!("{} · {}", key.replace('_', " "), value));
+        }
+        let del_word = word.clone();
+        detail = detail
+            .child(text_input(&state.inputs[4], th, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        button(
+                            "saved-note",
+                            "Save note",
+                            None,
+                            ButtonVariant::Primary,
+                            false,
+                            th,
+                        )
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            let note = a.saved_manager.inputs[4].read(cx).value.clone();
+                            if let Err(e) = crate::saved_words::edit_note(&word, &note) {
+                                a.push_toast(e, cx);
+                            }
+                            a.reload_saved_manager(cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "saved-anki",
+                            "Send to Anki",
+                            None,
+                            ButtonVariant::Secondary,
+                            false,
+                            th,
+                        )
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.open_anki_card_preview(data.clone(), None, None, cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "saved-delete-one",
+                            "Delete word",
+                            None,
+                            ButtonVariant::Danger,
+                            false,
+                            th,
+                        )
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            if let Err(e) = crate::saved_words::delete_word(&del_word) {
+                                a.push_toast(e, cx);
+                            }
+                            a.saved_manager.selected.remove(&del_word);
+                            a.saved_manager.detail = None;
+                            a.reload_saved_manager(cx);
+                        })),
+                    )
+                    .child(
+                        button(
+                            "saved-detail-close",
+                            "Close",
+                            None,
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.saved_manager.detail = None;
+                            cx.notify();
+                        })),
+                    ),
+            );
+        body = body.child(detail);
+    }
+    let pages = entries.len().div_ceil(100).max(1);
+    let page = state.page.min(pages - 1);
+    body = body.child(
+        div()
+            .flex()
+            .gap(px(8.))
+            .child(
+                button(
+                    "saved-previous",
+                    "Previous",
+                    None,
+                    ButtonVariant::Ghost,
+                    page == 0,
+                    th,
+                )
+                .on_click(cx.listener(|a, _, _, cx| {
+                    a.saved_manager.page = a.saved_manager.page.saturating_sub(1);
+                    cx.notify();
+                })),
+            )
+            .child(format!("Page {} / {}", page + 1, pages))
+            .child(
+                button(
+                    "saved-next",
+                    "Next",
+                    None,
+                    ButtonVariant::Ghost,
+                    page + 1 >= pages,
+                    th,
+                )
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.saved_manager.page = (page + 1).min(pages - 1);
+                    cx.notify();
+                })),
+            ),
+    );
+    for (index, entry) in entries.into_iter().enumerate().skip(page * 100).take(100) {
+        let word = entry.word.clone();
+        let open_word = word.clone();
+        let note = entry
+            .fields
+            .get("custom_definition")
+            .cloned()
+            .unwrap_or_default();
+        let checked = state.selected.contains(&word);
+        body = body.child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    button(
+                        ("saved-check", index),
+                        if checked { "✓" } else { "□" },
+                        None,
+                        ButtonVariant::Ghost,
+                        false,
+                        th,
+                    )
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if !a.saved_manager.selected.remove(&word) {
+                            a.saved_manager.selected.insert(word.clone());
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    button(
+                        ("saved-open", index),
+                        entry.word,
+                        None,
+                        ButtonVariant::Ghost,
+                        false,
+                        th,
+                    )
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.saved_manager.detail = Some(open_word.clone());
+                        a.saved_manager.inputs[4].update(cx, |i, cx| {
+                            i.set_value(note.clone());
+                            cx.notify();
+                        });
+                        cx.notify();
+                    })),
+                ),
+        );
+    }
+    body
 }
 
 #[cfg(test)]
