@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Star Atlas · Undisturbed I</title>
+<defs>
+<linearGradient id="m" x2="0" y2="1"><stop offset="0" stop-color="#a0e5d7"/><stop offset="0.5" stop-color="#8bd5ca"/><stop offset="1" stop-color="#74c5c6"/></linearGradient>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+<linearGradient id="d" x2="0" y2="1"><stop offset="0" stop-color="#abc7ff"/><stop offset="0.5" stop-color="#8aadf4"/><stop offset="1" stop-color="#778ad7"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+</g>
+<path fill="url(#d)" d="M0 408l14 25 -14 25 -14 -25Z"/>
+<path fill="url(#m)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#m)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+</g>
+<g transform="translate(0 64) scale(0.55)">
+<path fill="#cad3f5" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<g transform="translate(0 105) scale(0.83)">
+<g transform="translate(0 0)">
+<path fill="url(#m)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<g transform="translate(0 19) scale(0.93)">
+<path fill="none" d="M-97 248Q0 134 97 248M-83 354Q0 427 83 354" stroke="#8aadf4" stroke-width="9"/>
+<g transform="translate(0 226) scale(0.56)">
+<path fill="url(#b)" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<path fill="url(#m)" d="M-7 274C-168 125-215 473-20 331L36 282C132 202 158 389 46 317L26 334C180 456 205 136 33 248L-24 295C-146 410-141 194-28 293Z"/>
+<path fill="url(#d)" d="M53 296Q84 269 105 297Q86 284 63 306Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#d)" d="M53 296Q84 269 105 297Q86 284 63 306Z"/>
+</g>
+</g>
+</g>
+</svg>

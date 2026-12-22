@@ -48,6 +48,34 @@ impl Morpheme {
     }
 }
 
+/// Where the word whose morpheme is `tokens[i]` ends, in bytes: after the
+/// endings attached to it (뽀뽀하 + 었 + 다: the whole 뽀뽀했다).
+pub fn inflected_end(tokens: &[Morpheme], i: usize) -> usize {
+    let mut end = tokens[i].bytes.end;
+    for t in &tokens[i + 1..] {
+        if !t.tag.starts_with('E') || t.bytes.start > end {
+            break;
+        }
+        end = end.max(t.bytes.end);
+    }
+    end
+}
+
+/// The dictionary form of `word`, analysed as `tokens`, when it is one word
+/// with nothing but endings and particles on it (뽀뽀했다 → 뽀뽀하다) and is
+/// not written that way already.
+pub fn dictionary_form(word: &str, tokens: &[Morpheme]) -> Option<String> {
+    let mut lemma = None;
+    for t in tokens {
+        match t.lemma() {
+            Some(l) if lemma.is_none() => lemma = Some(l),
+            None if t.grammar() => {}
+            _ => return None,
+        }
+    }
+    lemma.filter(|l| l != word)
+}
+
 /// The names worth adding to Kiwi as user words: Hangul or Hanja, NFC.
 pub fn user_words(names: &[String]) -> Vec<String> {
     names

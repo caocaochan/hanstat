@@ -170,6 +170,11 @@ impl Knowledge {
     }
 }
 
+/// Whether `s` is only a particle, or 이다 after a noun.
+pub fn is_korean_particle(s: &str) -> bool {
+    s == "이다" || KOREAN_PARTICLES.contains(&s)
+}
+
 /// Particles and endings [`Knowledge::word_form`] cuts off, longest first.
 const KOREAN_PARTICLES: [&str; 24] = [
     "에서는",

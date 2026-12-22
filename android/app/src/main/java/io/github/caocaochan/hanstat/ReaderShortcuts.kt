@@ -80,7 +80,7 @@ internal enum class ReaderCommand(val label: String, val default: ReaderKey?) {
     Saved("Open saved items", ReaderKey(KeyEvent.KEYCODE_B, KeyEvent.META_SHIFT_ON)),
     Bookmark("Toggle bookmark", ReaderKey(KeyEvent.KEYCODE_B)),
     PauseTracker("Pause / resume tracker", ReaderKey(KeyEvent.KEYCODE_P)),
-    Controls("Show or hide reading controls", ReaderKey(KeyEvent.KEYCODE_F11.takeIf { it in ShortcutKeys } ?: KeyEvent.KEYCODE_F)),
+    Controls("Show or hide reading controls", ReaderKey(KeyEvent.KEYCODE_F)),
     // Read Aloud & dictionary (4 commands)
     TtsPlayPause("Read aloud play / pause", ReaderKey(KeyEvent.KEYCODE_SPACE)),
     TtsPrevSentence("Previous spoken sentence", ReaderKey(KeyEvent.KEYCODE_LEFT_BRACKET)),

@@ -360,7 +360,7 @@ private fun RealBookAnalysisScreen(
                         "Exported master saved words CSV."
                     } else {
                         val content = when (kind) {
-                            AnalysisExportKind.StudyTsv -> activeSession.studyListTsv(matcher, excl)
+                            AnalysisExportKind.StudyTsv -> offlineLibrary.studyListTsv(activeSession, BookLanguage.fromTag(report?.lang ?: imported.language.dictCode), excl)
                             AnalysisExportKind.WordsCsv -> activeSession.wordsCsv(matcher, excl)
                             AnalysisExportKind.CharsCsv -> activeSession.charactersCsv(matcher, excl)
                             AnalysisExportKind.UnknownTxt -> activeSession.unknownWordsTxt(matcher, excl)
@@ -1261,7 +1261,7 @@ private fun RealBookAnalysisScreen(
                     exportOpen = false
                     pngPreviewOpen = true
                 }
-                ActionRow("Unknown study list (.tsv)", "Frequency-ranked unknown words for Anki or study", Glyph.Export) {
+                ActionRow("Unknown study list (.tsv)", "Unknown words with counts, frequency ranks and the first paragraph each is in", Glyph.Export) {
                     launchExport(AnalysisExportKind.StudyTsv)
                 }
                 ActionRow("Words (.csv)", "All words with rank, count, %, cumulative %, status, levels", Glyph.Export) {

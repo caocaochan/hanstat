@@ -1649,6 +1649,26 @@ fn render_books_tab(
                         )
                         .child(
                             button(
+                                "bulk-prepare",
+                                if sel_n == 1 {
+                                    "Prepare to read"
+                                } else {
+                                    "Compare coverage"
+                                },
+                                Some(Icon::Books),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                crate::views::progress::vocabulary::selection(this, cx);
+                            })),
+                        )
+                        .child(
+                            button(
                                 "bulk-reanalyse",
                                 format!("Reanalyse ({sel_n})"),
                                 Some(Icon::ArrowClockwise),
@@ -3103,78 +3123,134 @@ fn render_path_tab(
 
         let ps = &app.plan_settings;
         let has_manual = ps.manual_order(app.library_lang).is_some();
-        header =
-            header.child(
-                div()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(th.hairline)
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(gpui::rems(12.0 / 16.0))
-                                            .text_color(th.muted)
-                                            .child("Optimise for:"),
-                                    )
-                                    .child(
-                                        segmented_track(th)
-                                            .child(
-                                                segmented_item(
-                                                    "po-peak",
-                                                    "Smallest jump",
-                                                    ps.objective == PlanObjective::Peak,
-                                                    th,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
+        let reinforced = ps.reinforced(app.library_lang).map(|m| m.days);
+        header = header.child(
+            div()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(th.hairline)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .text_color(th.muted)
+                                        .child("Optimise for:"),
+                                )
+                                .child(
+                                    segmented_track(th)
+                                        .child(
+                                            segmented_item(
+                                                "po-peak",
+                                                "Smallest jump",
+                                                ps.objective == PlanObjective::Peak,
+                                                th,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.plan_settings.objective =
                                                         PlanObjective::Peak;
                                                     let _ = this.plan_settings.save();
                                                     this.trigger_library_recompute(cx);
-                                                })),
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            segmented_item(
+                                                "po-tot",
+                                                "Fewest total",
+                                                ps.objective == PlanObjective::Total,
+                                                th,
                                             )
-                                            .child(
-                                                segmented_item(
-                                                    "po-tot",
-                                                    "Fewest total",
-                                                    ps.objective == PlanObjective::Total,
-                                                    th,
-                                                )
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.plan_settings.objective =
                                                         PlanObjective::Total;
                                                     let _ = this.plan_settings.save();
                                                     this.trigger_library_recompute(cx);
-                                                })),
+                                                }),
                                             ),
-                                    ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            button(
+                                "po-series",
+                                "Keep series together",
+                                if ps.keep_series {
+                                    Some(Icon::Check)
+                                } else {
+                                    None
+                                },
+                                if ps.keep_series {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
                             )
-                            .child(
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.plan_settings.keep_series = !this.plan_settings.keep_series;
+                                let _ = this.plan_settings.save();
+                                this.trigger_library_recompute(cx);
+                            })),
+                        )
+                        .child(
+                            button(
+                                "po-reinforce",
+                                match reinforced {
+                                    Some(d) => format!("Repeats words from the last {d} days"),
+                                    None => "Repeat recently learned words…".to_owned(),
+                                },
+                                reinforced.map(|_| Icon::Check),
+                                if reinforced.is_some() {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let lang = this.library_lang;
+                                crate::views::progress::vocabulary::show(
+                                    this,
+                                    lang,
+                                    serde_json::json!({"tab":"Reinforce"}),
+                                    cx,
+                                )
+                            })),
+                        )
+                        .when(has_manual, |row| {
+                            row.child(
                                 button(
-                                    "po-series",
-                                    "Keep series together",
-                                    if ps.keep_series {
-                                        Some(Icon::Check)
+                                    "po-reset-order",
+                                    if reinforced.is_some() {
+                                        "Automatic order"
                                     } else {
-                                        None
+                                        "Reset manual order"
                                     },
-                                    if ps.keep_series {
-                                        ButtonVariant::Primary
-                                    } else {
-                                        ButtonVariant::Secondary
-                                    },
+                                    Some(Icon::ArrowCounterClockwise),
+                                    ButtonVariant::Secondary,
                                     false,
                                     th,
                                 )
@@ -3183,194 +3259,96 @@ fn render_path_tab(
                                 .text_size(gpui::rems(11.5 / 16.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.plan_settings.keep_series =
-                                            !this.plan_settings.keep_series;
+                                        this.plan_settings.clear_manual_order(this.library_lang);
                                         let _ = this.plan_settings.save();
                                         this.trigger_library_recompute(cx);
                                     },
                                 )),
                             )
-                            .when(has_manual, |row| {
-                                row.child(
-                                    button(
-                                        "po-reset-order",
-                                        "Reset manual order",
-                                        Some(Icon::ArrowCounterClockwise),
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.0))
+                        .when(!learn_mode, |row| {
+                            let tgt_val = ps.target;
+                            let fixed_val = ps.learn;
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(12.0 / 16.0))
+                                            .text_color(th.muted)
+                                            .child("Target:"),
                                     )
-                                    .h(th.sz(26.0))
-                                    .px(th.sz(9.0))
-                                    .text_size(gpui::rems(11.5 / 16.0))
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.plan_settings
-                                                .clear_manual_order(this.library_lang);
-                                            let _ = this.plan_settings.save();
-                                            this.trigger_library_recompute(cx);
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(12.0))
-                            .when(!learn_mode, |row| {
-                                let tgt_val = ps.target;
-                                let fixed_val = ps.learn;
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_size(gpui::rems(12.0 / 16.0))
-                                                .text_color(th.muted)
-                                                .child("Target:"),
+                                    .child(
+                                        button(
+                                            "plan-tgt-dec",
+                                            "−",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            tgt_val <= 80.0,
+                                            th,
                                         )
-                                        .child(
-                                            button(
-                                                "plan-tgt-dec",
-                                                "−",
-                                                None,
-                                                ButtonVariant::Secondary,
-                                                tgt_val <= 80.0,
-                                                th,
-                                            )
-                                            .h(th.sz(26.0))
-                                            .px(px(6.0))
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.plan_settings.fixed = false;
-                                                    this.plan_settings.target =
-                                                        (tgt_val - 1.0).clamp(80.0, 99.0);
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                }),
-                                            ),
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.plan_settings.fixed = false;
+                                                this.plan_settings.target =
+                                                    (tgt_val - 1.0).clamp(80.0, 99.0);
+                                                let _ = this.plan_settings.save();
+                                                this.trigger_library_recompute(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(th.sz(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(th.text)
+                                            .child(format!("{tgt_val:.0}%")),
+                                    )
+                                    .child(
+                                        button(
+                                            "plan-tgt-inc",
+                                            "+",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            tgt_val >= 99.0,
+                                            th,
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(th.sz(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(th.text)
-                                                .child(format!("{tgt_val:.0}%")),
-                                        )
-                                        .child(
-                                            button(
-                                                "plan-tgt-inc",
-                                                "+",
-                                                None,
-                                                ButtonVariant::Secondary,
-                                                tgt_val >= 99.0,
-                                                th,
-                                            )
-                                            .h(th.sz(26.0))
-                                            .px(px(6.0))
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.plan_settings.fixed = false;
-                                                    this.plan_settings.target =
-                                                        (tgt_val + 1.0).clamp(80.0, 99.0);
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                }),
-                                            ),
-                                        )
-                                        .child(target_row),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            button(
-                                                "po-fixed",
-                                                format!("Fixed {fixed_val} words"),
-                                                if ps.fixed { Some(Icon::Check) } else { None },
-                                                if ps.fixed {
-                                                    ButtonVariant::Primary
-                                                } else {
-                                                    ButtonVariant::Secondary
-                                                },
-                                                false,
-                                                th,
-                                            )
-                                            .h(th.sz(26.0))
-                                            .px(th.sz(9.0))
-                                            .text_size(gpui::rems(11.5 / 16.0))
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.plan_settings.fixed =
-                                                        !this.plan_settings.fixed;
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                }),
-                                            ),
-                                        )
-                                        .when(ps.fixed, |r| {
-                                            r.child(
-                                                button(
-                                                    "po-fix-dec",
-                                                    "−50",
-                                                    None,
-                                                    ButtonVariant::Secondary,
-                                                    fixed_val <= 50,
-                                                    th,
-                                                )
-                                                .h(th.sz(26.0))
-                                                .px(px(6.0))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.plan_settings.learn =
-                                                        fixed_val.saturating_sub(50).max(25);
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                })),
-                                            )
-                                            .child(
-                                                button(
-                                                    "po-fix-inc",
-                                                    "+50",
-                                                    None,
-                                                    ButtonVariant::Secondary,
-                                                    fixed_val >= 5000,
-                                                    th,
-                                                )
-                                                .h(th.sz(26.0))
-                                                .px(px(6.0))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.plan_settings.learn =
-                                                        (fixed_val + 50).min(5000);
-                                                    let _ = this.plan_settings.save();
-                                                    this.trigger_library_recompute(cx);
-                                                })),
-                                            )
-                                        }),
-                                )
-                            })
-                            .child({
-                                let inc_v = ps.incidental;
+                                        .h(th.sz(26.0))
+                                        .px(px(6.0))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.plan_settings.fixed = false;
+                                                this.plan_settings.target =
+                                                    (tgt_val + 1.0).clamp(80.0, 99.0);
+                                                let _ = this.plan_settings.save();
+                                                this.trigger_library_recompute(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(target_row),
+                            )
+                            .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
                                     .child(
                                         button(
-                                            "po-incid",
-                                            format!("Incidental ≥{inc_v}×"),
-                                            if ps.incidental_on {
-                                                Some(Icon::Check)
-                                            } else {
-                                                None
-                                            },
-                                            if ps.incidental_on {
+                                            "po-fixed",
+                                            format!("Fixed {fixed_val} words"),
+                                            if ps.fixed { Some(Icon::Check) } else { None },
+                                            if ps.fixed {
                                                 ButtonVariant::Primary
                                             } else {
                                                 ButtonVariant::Secondary
@@ -3383,29 +3361,29 @@ fn render_path_tab(
                                         .text_size(gpui::rems(11.5 / 16.0))
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.plan_settings.incidental_on =
-                                                    !this.plan_settings.incidental_on;
+                                                this.plan_settings.fixed =
+                                                    !this.plan_settings.fixed;
                                                 let _ = this.plan_settings.save();
                                                 this.trigger_library_recompute(cx);
                                             }),
                                         ),
                                     )
-                                    .when(ps.incidental_on, |r| {
+                                    .when(ps.fixed, |r| {
                                         r.child(
                                             button(
-                                                "po-inc-dec",
-                                                "−",
+                                                "po-fix-dec",
+                                                "−50",
                                                 None,
                                                 ButtonVariant::Secondary,
-                                                inc_v <= 2,
+                                                fixed_val <= 50,
                                                 th,
                                             )
                                             .h(th.sz(26.0))
                                             .px(px(6.0))
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.plan_settings.incidental =
-                                                        inc_v.saturating_sub(1).max(2);
+                                                    this.plan_settings.learn =
+                                                        fixed_val.saturating_sub(50).max(25);
                                                     let _ = this.plan_settings.save();
                                                     this.trigger_library_recompute(cx);
                                                 }),
@@ -3413,82 +3391,160 @@ fn render_path_tab(
                                         )
                                         .child(
                                             button(
-                                                "po-inc-inc",
-                                                "+",
+                                                "po-fix-inc",
+                                                "+50",
                                                 None,
                                                 ButtonVariant::Secondary,
-                                                inc_v >= 30,
+                                                fixed_val >= 5000,
                                                 th,
                                             )
                                             .h(th.sz(26.0))
                                             .px(px(6.0))
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.plan_settings.incidental =
-                                                        (inc_v + 1).min(30);
+                                                    this.plan_settings.learn =
+                                                        (fixed_val + 50).min(5000);
                                                     let _ = this.plan_settings.save();
                                                     this.trigger_library_recompute(cx);
                                                 }),
                                             ),
                                         )
-                                    })
-                            })
-                            .child({
-                                let la = ps.lookahead;
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(
+                                    }),
+                            )
+                        })
+                        .child({
+                            let inc_v = ps.incidental;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    button(
+                                        "po-incid",
+                                        format!("Incidental ≥{inc_v}×"),
+                                        if ps.incidental_on {
+                                            Some(Icon::Check)
+                                        } else {
+                                            None
+                                        },
+                                        if ps.incidental_on {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Secondary
+                                        },
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(th.sz(9.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.plan_settings.incidental_on =
+                                                !this.plan_settings.incidental_on;
+                                            let _ = this.plan_settings.save();
+                                            this.trigger_library_recompute(cx);
+                                        },
+                                    )),
+                                )
+                                .when(ps.incidental_on, |r| {
+                                    r.child(
                                         button(
-                                            "po-la-dec",
+                                            "po-inc-dec",
                                             "−",
                                             None,
                                             ButtonVariant::Secondary,
-                                            la <= 0.0,
+                                            inc_v <= 2,
                                             th,
                                         )
                                         .h(th.sz(26.0))
                                         .px(px(6.0))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                this.plan_settings.lookahead =
-                                                    (la - 0.5).clamp(0.0, 5.0);
+                                                this.plan_settings.incidental =
+                                                    inc_v.saturating_sub(1).max(2);
                                                 let _ = this.plan_settings.save();
                                                 this.trigger_library_recompute(cx);
                                             }),
                                         ),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(4.0))
-                                            .text_size(th.sz(11.5))
-                                            .text_color(th.text)
-                                            .child(format!("Lookahead {la:.1}×")),
                                     )
                                     .child(
                                         button(
-                                            "po-la-inc",
+                                            "po-inc-inc",
                                             "+",
                                             None,
                                             ButtonVariant::Secondary,
-                                            la >= 5.0,
+                                            inc_v >= 30,
                                             th,
                                         )
                                         .h(th.sz(26.0))
                                         .px(px(6.0))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                this.plan_settings.lookahead =
-                                                    (la + 0.5).clamp(0.0, 5.0);
+                                                this.plan_settings.incidental = (inc_v + 1).min(30);
                                                 let _ = this.plan_settings.save();
                                                 this.trigger_library_recompute(cx);
                                             }),
                                         ),
                                     )
-                            }),
-                    ),
-            );
+                                })
+                        })
+                        .child({
+                            let la = ps.lookahead;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    button(
+                                        "po-la-dec",
+                                        "−",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        la <= 0.0,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(px(6.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.plan_settings.lookahead =
+                                                (la - 0.5).clamp(0.0, 5.0);
+                                            let _ = this.plan_settings.save();
+                                            this.trigger_library_recompute(cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(4.0))
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.text)
+                                        .child(format!("Lookahead {la:.1}×")),
+                                )
+                                .child(
+                                    button(
+                                        "po-la-inc",
+                                        "+",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        la >= 5.0,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(px(6.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.plan_settings.lookahead =
+                                                (la + 0.5).clamp(0.0, 5.0);
+                                            let _ = this.plan_settings.save();
+                                            this.trigger_library_recompute(cx);
+                                        },
+                                    )),
+                                )
+                        }),
+                ),
+        );
     }
 
     let mut list = div().flex().flex_col().gap(px(10.0));
@@ -3672,7 +3728,7 @@ fn render_path_tab(
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap(px(4.0))
-                                                .children(step.study_words.iter().take(15).enumerate().map(|(wi, w)| {
+                                                .children(step.study_words.iter().take(15).enumerate().map(|(wi, (w, _))| {
                                                     let wm = w.clone();
                                                     div()
                                                         .id(("path-sw", i * 100 + wi))
@@ -3746,7 +3802,11 @@ fn render_path_tab(
                                         .and_then(|p| p.steps.get(i))
                                     {
                                         let title = step.title.clone();
-                                        let words = step.study_words.clone();
+                                        let words: Vec<String> = step
+                                            .study_words
+                                            .iter()
+                                            .map(|(w, _)| w.clone())
+                                            .collect();
                                         this.export_study_list_txt(&title, &words, cx);
                                     }
                                 },
@@ -3764,30 +3824,39 @@ fn render_path_tab(
                             .h(th.sz(28.0))
                             .px(th.sz(8.0))
                             .text_size(gpui::rems(11.5 / 16.0))
-                            .tooltip(tip("Export study words as TSV (word, rank, level) for Anki", th.dark))
+                            .tooltip(tip("Export study words as TSV for Anki: counts, level, frequency ranks and first paragraph", th.dark))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    if let Some(step) = this
+                                    let step = this
                                         .computed_plan
                                         .as_ref()
                                         .and_then(|p| p.steps.get(i))
-                                    {
-                                        let title = step.title.clone();
-                                        let lang = this.library_lang;
-                                        let rows: Vec<(String, u64, String)> = step
-                                            .study_words
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(idx, w)| {
-                                                let lvl = hanstat_reading_core::vocab::word_level_badges(w, lang).join(" / ");
-                                                (w.clone(), (idx + 1) as u64, lvl)
-                                            })
-                                            .collect();
-                                        this.export_study_list_tsv(&title, &rows, cx);
+                                        .cloned();
+                                    if let Some(step) = step {
+                                        this.export_path_study_list_tsv(step, cx);
                                     }
                                 },
                             )),
                         )
+                    })
+                    .child({
+                        let id = id_mark.clone();
+                        button(
+                            ("path-prepare", i),
+                            "Prepare",
+                            Some(Icon::Books),
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .h(th.sz(28.0))
+                        .px(th.sz(9.0))
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .tooltip(tip("Plan the words this book needs", th.dark))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let lang = this.library_lang;
+                            crate::views::progress::vocabulary::book(this, lang, "Prepare", &id, cx);
+                        }))
                     })
                     .child(
                         button(
@@ -5598,15 +5667,31 @@ fn render_reading_activity_stats(
             })
             .collect();
         day_list.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
-        let mut day_card = card(th)
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(kicker(
-                format!("BOOKS READ ON {}", rs::long_date(anchor).to_uppercase()),
-                th.mauve_ink,
-            ));
+        let mut day_card = card(th).p(px(20.0)).flex().flex_col().gap(px(10.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(kicker(
+                    format!("BOOKS READ ON {}", rs::long_date(anchor).to_uppercase()),
+                    th.mauve_ink,
+                ))
+                .child(
+                    crate::components::compact_button(
+                        "day-whole",
+                        "Whole day",
+                        None,
+                        None,
+                        false,
+                        false,
+                        th,
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        let lang = app.library_lang;
+                        crate::views::progress::vocabulary::day(app, lang, anchor, cx)
+                    })),
+                ),
+        );
         if day_list.is_empty() {
             day_card = day_card.child(
                 div()

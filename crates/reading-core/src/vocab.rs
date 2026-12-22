@@ -209,6 +209,30 @@ fn raw_entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
     }
 }
 
+/// The list's words, each once with every spelling it is listed under. The
+/// JLPT list gives a word's other spellings on `alt` lines after it.
+pub fn spellings(curriculum: Curriculum) -> Vec<(u8, Vec<&'static str>)> {
+    if curriculum != Curriculum::Jlpt {
+        return entries(curriculum)
+            .iter()
+            .map(|&(l, w)| (l, vec![w]))
+            .collect();
+    }
+    let mut out: Vec<(u8, Vec<&str>)> = vec![];
+    for line in JLPT_TSV.lines().filter(|l| !l.starts_with('#')) {
+        let mut f = line.split('\t');
+        let (Some(Ok(level)), Some(word)) = (f.next().map(str::parse), f.next()) else {
+            continue;
+        };
+        if f.next() != Some("alt") {
+            out.push((level, vec![word]))
+        } else if let Some(last) = out.last_mut().filter(|e| e.0 == level) {
+            last.1.push(word)
+        }
+    }
+    out
+}
+
 pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
     let levels: &[u8] = match curriculum {
         Curriculum::Hsk2025 | Curriculum::Hsk2021 | Curriculum::Tocfl => &[1, 2, 3, 4, 5, 6, 7],
@@ -473,6 +497,18 @@ pub fn normalize_european_list_entry(lang: crate::lang::Lang, raw: &str) -> Stri
     }
 }
 
+/// The word-list entry of a European word as the text writes it (`Regardait`
+/// → `regardait`), for vocabularies that count every form apart. German
+/// keeps the capital only when `lemma` has one (a noun).
+pub fn european_form_key(lang: crate::lang::Lang, surface: &str, lemma: &str) -> String {
+    let key = normalize_european_list_entry(lang, surface);
+    if lang == crate::lang::Lang::De && lemma.chars().next().is_some_and(char::is_lowercase) {
+        key.to_lowercase()
+    } else {
+        key
+    }
+}
+
 /// Canonical 5-band reading difficulty based on running word coverage
 /// (Hu & Nation 2000: 98% extensive reading; Laufer 1989: 95% adequate comprehension;
 /// steep drop below 90%; failing below 80%).
@@ -669,18 +705,6 @@ pub fn format_word_list_csv(words: &[String]) -> String {
 /// Format a word list as plain UTF-8 text, one word per line.
 pub fn format_word_list_txt(words: &[String]) -> String {
     words.join("\n")
-}
-
-/// Format a frequency-ranked study list as UTF-8 TSV (`word\tcount`).
-pub fn format_study_list_tsv(items: &[(String, u32)]) -> String {
-    let mut out = String::from("word\tcount\n");
-    for (word, count) in items {
-        out.push_str(word);
-        out.push('\t');
-        out.push_str(&count.to_string());
-        out.push('\n');
-    }
-    out
 }
 
 #[cfg(test)]

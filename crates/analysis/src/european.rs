@@ -357,13 +357,57 @@ struct BundledEuForms {
     es: FxHashMap<String, String>,
 }
 
+impl BundledEuForms {
+    fn of(&self, lang: Lang) -> Option<&FxHashMap<String, String>> {
+        match lang {
+            Lang::En => Some(&self.en),
+            Lang::De => Some(&self.de),
+            Lang::Fr => Some(&self.fr),
+            Lang::Es => Some(&self.es),
+            _ => None,
+        }
+    }
+}
+
 static BUNDLED_EU_FORMS: OnceLock<BundledEuForms> = OnceLock::new();
 
+/// Whether `word` is a dictionary form: one the form table leads to, or a
+/// word of the CEFR lists. The deinflection rules propose every form the
+/// spelling allows, so what they give is a guess until it is found here.
+fn is_attested_lemma(lang: Lang, word: &str) -> bool {
+    use hanstat_reading_core::vocab::{Curriculum, curriculum_words, word_level};
+    static LEMMAS: [OnceLock<FxHashSet<&'static str>>; 4] = [const { OnceLock::new() }; 4];
+    let slot = match lang {
+        Lang::En => 0,
+        Lang::De => 1,
+        Lang::Fr => 2,
+        Lang::Es => 3,
+        _ => return false,
+    };
+    let list = Curriculum::for_european(lang);
+    LEMMAS[slot]
+        .get_or_init(|| {
+            let forms = bundled_eu_forms().of(lang).into_iter().flat_map(|t| t.values());
+            forms
+                .map(String::as_str)
+                .chain(
+                    list.into_iter()
+                        .flat_map(|c| (1..=6).flat_map(move |l| curriculum_words(c, l))),
+                )
+                .collect()
+        })
+        .contains(word)
+        // Not for German, where a capital makes another word (`Tagen`, no
+        // form of `tagen`).
+        || (lang != Lang::De && list.is_some_and(|c| word_level(c, word).is_some()))
+}
+
 fn bundled_form_lemma(lang: Lang, lower: &str) -> Option<&'static str> {
-    if !lang.is_latin() {
-        return None;
-    }
-    let tables = BUNDLED_EU_FORMS.get_or_init(|| {
+    bundled_eu_forms().of(lang)?.get(lower).map(String::as_str)
+}
+
+fn bundled_eu_forms() -> &'static BundledEuForms {
+    BUNDLED_EU_FORMS.get_or_init(|| {
         let mut en = FxHashMap::default();
         let mut de = FxHashMap::default();
         let mut fr = FxHashMap::default();
@@ -399,14 +443,7 @@ fn bundled_form_lemma(lang: Lang, lower: &str) -> Option<&'static str> {
             }
         }
         BundledEuForms { en, de, fr, es }
-    });
-    match lang {
-        Lang::En => tables.en.get(lower).map(String::as_str),
-        Lang::De => tables.de.get(lower).map(String::as_str),
-        Lang::Fr => tables.fr.get(lower).map(String::as_str),
-        Lang::Es => tables.es.get(lower).map(String::as_str),
-        _ => None,
-    }
+    })
 }
 
 /// Bundled UD-trained int8 POS models (CC BY-SA 4.0), decompressed lazily per
@@ -1616,6 +1653,10 @@ fn lemmatize_token(
 
     // 2. Otherwise pick the best morphological deinflection matching UPOS:
     //    - If an irregular/strong paradigm matched (first candidate with non-empty trace & matching POS), prefer it!
+    //      One that is no dictionary form (`abwartest` → `absein`) only wins when the form table
+    //      doesn't know the word either.
+    let listed = bundled_form_lemma(lang, &lower);
+    let real = |w: &str| is_attested_lemma(lang, w);
     for c in &cands {
         if !c.fallback && !c.trace.is_empty() && (c.pos_mask & want_mask) != 0 {
             let is_strong = c.trace.iter().any(|t| {
@@ -1634,7 +1675,7 @@ fn lemmatize_token(
                         | "irregular"
                 )
             });
-            if is_strong {
+            if is_strong && (listed.is_none() || real(&c.text)) {
                 return c.text.clone();
             }
         }
@@ -1643,7 +1684,7 @@ fn lemmatize_token(
     // 2b. Compact attested Kaikki/Lexique3 form-table supplement (`data/eu-forms.tsv.gz`, CC BY-SA 4.0):
     //     handles irregular plurals, German umlaut plurals (`Häuser`→`Haus`, `Bücher`→`Buch`),
     //     comparatives, and inflected French/German/English forms cleanly.
-    if let Some(lem) = bundled_form_lemma(lang, &lower) {
+    if let Some(lem) = listed {
         let lem_is_cap = lem.chars().next().is_some_and(char::is_uppercase);
         let ok = if lang == Lang::De {
             // Only map a German noun to a capitalized noun lemma, and non-nouns to lowercase lemmas
@@ -1656,11 +1697,13 @@ fn lemmatize_token(
             // `chapitre`→`chapitrer`, `puis`→`pouvoir`, `lit`→`lire`, `chambre`→`chambrer`
             // with verb infinitives when the token is not tagged as a verb (still allow
             // noun plurals like `cahiers`→`cahier` where `lower` starts with `lem`).
+            // A form that is no word of its own (`envoya`) is the verb whatever its tag.
             let looks_like_verb_remap = (lem.ends_with("er")
                 || lem.ends_with("ir")
                 || lem.ends_with("re")
                 || lem.ends_with("oir"))
-                && !lower.starts_with(lem);
+                && !lower.starts_with(lem)
+                && real(&lower);
             !looks_like_verb_remap
         } else {
             true
@@ -1673,6 +1716,30 @@ fn lemmatize_token(
     // 3. For German, preserve noun capitalization (`Haus`) while lowercasing sentence-initial non-nouns.
     if lang == Lang::De {
         let starts_upper = norm.chars().next().is_some_and(char::is_uppercase);
+        // Regular endings are not in the form table: `Straßen`, `neuen`, `Gläsern`.
+        let noun = upos == Upos::Noun;
+        if (noun || matches!(upos, Upos::Adj | Upos::Verb))
+            && !real(if noun { &norm } else { &lower })
+        {
+            let stems = || {
+                cands.iter().filter(|c| {
+                    !c.fallback
+                        && !c.trace.is_empty()
+                        && (c.pos_mask & want_mask) != 0
+                        && c.text.starts_with(char::is_uppercase) == noun
+                })
+            };
+            // The lists write Swiss `Strasse`; of `Straße` and `Straß` the
+            // longer one is the form's.
+            let found = stems().find(|c| real(&c.text)).or_else(|| {
+                stems()
+                    .filter(|c| upos != Upos::Verb && real(&c.text.replace('ß', "ss")))
+                    .max_by_key(|c| c.text.len())
+            });
+            if let Some(c) = found {
+                return c.text.clone();
+            }
+        }
         if (upos == Upos::Noun || (upos == Upos::Propn && !is_sent_start)) && starts_upper {
             return norm;
         }
@@ -1684,10 +1751,16 @@ fn lemmatize_token(
 
     // 4. For English/French/Spanish verbs & regular inflections, pick the first clean verb stem if clearly inflected.
     if matches!(upos, Upos::Verb | Upos::Aux) {
-        for c in &cands {
-            if !c.fallback && !c.trace.is_empty() && (c.pos_mask & eu_morph::pos::VERB) != 0 {
-                return c.text.clone();
-            }
+        let verb = |c: &&eu_morph::Candidate| {
+            !c.fallback && !c.trace.is_empty() && (c.pos_mask & eu_morph::pos::VERB) != 0
+        };
+        let mut verbs = cands.iter().filter(verb);
+        if let Some(c) = verbs
+            .clone()
+            .find(|c| real(&c.text))
+            .or_else(|| verbs.next())
+        {
+            return c.text.clone();
         }
     }
 
@@ -1929,6 +2002,21 @@ pub fn discover_european_names(book: &Book, known_common: &FxHashSet<String>) ->
     names.into_iter().map(|(n, _)| n).collect()
 }
 
+/// What the analysis takes for names: the user's, the ones found in the book
+/// (`auto_names`) and their parts.
+pub fn forced_names(lang: Lang, user_words: &[String], auto_names: &[String]) -> FxHashSet<String> {
+    let mut names: FxHashSet<String> = user_words.iter().cloned().collect();
+    for n in auto_names {
+        names.insert(n.clone());
+        for part in n.split_whitespace() {
+            if part.chars().count() >= 2 && !is_closed_word(lang, &part.to_lowercase()) {
+                names.insert(part.to_owned());
+            }
+        }
+    }
+    names
+}
+
 /// Analyze an English, German, or French book in parallel, returning per-section
 /// [`SectionStats`] and auto-discovered proper names.
 #[allow(clippy::type_complexity)]
@@ -1950,15 +2038,7 @@ pub fn analyze_european(
         })
         .collect();
     let auto_names = discover_european_names(book, &known_set);
-    let mut forced_names: FxHashSet<String> = user_words.iter().cloned().collect();
-    for n in &auto_names {
-        forced_names.insert(n.clone());
-        for part in n.split_whitespace() {
-            if part.chars().count() >= 2 && !is_closed_word(book.lang, &part.to_lowercase()) {
-                forced_names.insert(part.to_owned());
-            }
-        }
-    }
+    let forced_names = forced_names(book.lang, user_words, &auto_names);
 
     let total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
     let done = std::sync::atomic::AtomicUsize::new(0);
@@ -2170,7 +2250,12 @@ pub fn anki_field_keys(lang: Lang, text: &str) -> (Vec<String>, bool) {
         return (Vec::new(), false);
     }
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    // A field in another script holds none of this language's words.
+    if trimmed.chars().any(|c| {
+        use hanstat_reading_core::chars::{is_han, is_hangul_syllable, is_kana};
+        is_han(c) || is_kana(c) || is_hangul_syllable(c)
+    }) || !trimmed.chars().any(char::is_alphabetic)
+    {
         return (Vec::new(), false);
     }
     let word_count = trimmed.split_whitespace().count();
@@ -2780,5 +2865,58 @@ mod tests {
             pnames.contains_key("Henri") && !words.contains_key("henri"),
             "explicit user name Henri should go to proper_names: words={words:?}, proper_names={pnames:?}"
         );
+    }
+
+    /// The rules guess a dictionary form for what the form table lacks; a
+    /// guess must be a word (no `regardait` → `regardare`).
+    #[test]
+    fn lemmas_are_words() {
+        for lang in [Lang::En, Lang::De, Lang::Fr, Lang::Es] {
+            let mut text = String::new();
+            GzDecoder::new(BUNDLED_EU_FORMS_GZ)
+                .read_to_string(&mut text)
+                .unwrap();
+            let rows: Vec<(&str, &str)> = text
+                .lines()
+                .filter_map(|l| {
+                    let mut p = l.split('\t');
+                    (p.next()? == lang.tag()).then_some(())?;
+                    Some((p.next()?, p.next()?))
+                })
+                .collect();
+            let lemmas: FxHashSet<&str> = rows.iter().map(|r| r.1).collect();
+            for upos in [Upos::Verb, Upos::Noun, Upos::Adj] {
+                let invented: Vec<String> = rows
+                    .iter()
+                    .step_by(23)
+                    .filter_map(|(form, lemma)| {
+                        let got = lemmatize_token(lang, form, upos, false, None);
+                        (got != *form && !lemmas.contains(got.as_str()))
+                            .then(|| format!("{form} -> {got} ({lemma})"))
+                    })
+                    .collect();
+                assert!(invented.is_empty(), "{} {upos:?}: {invented:?}", lang.tag());
+            }
+        }
+        for (lang, form, lemma) in [
+            (Lang::Fr, "regardait", "regarder"),
+            (Lang::Fr, "devenait", "devenir"),
+            (Lang::Fr, "envoya", "envoyer"),
+            (Lang::En, "went", "go"),
+            (Lang::Es, "hablaron", "hablar"),
+            (Lang::De, "gingen", "gehen"),
+        ] {
+            assert_eq!(lemmatize_token(lang, form, Upos::Verb, false, None), lemma);
+        }
+        for (form, upos, lemma) in [
+            ("Straßen", Upos::Noun, "Straße"),
+            ("Gläsern", Upos::Noun, "Glas"),
+            ("Tagen", Upos::Noun, "Tag"),
+            ("neuen", Upos::Adj, "neu"),
+            ("größeres", Upos::Adj, "groß"),
+            ("Fenster", Upos::Noun, "Fenster"),
+        ] {
+            assert_eq!(lemmatize_token(Lang::De, form, upos, false, None), lemma);
+        }
     }
 }

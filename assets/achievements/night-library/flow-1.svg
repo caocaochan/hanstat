@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Night Library · Undisturbed I</title>
+<defs>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="url(#v)" d="M105 411C114 374 152 372 163 339Q161 371 127 387C163 374 184 390 168 408C181 410 166 432 151 423C161 399 129 390 105 411Z"/>
+<g transform="translate(141 378) scale(0.8)">
+<g transform="rotate(55)">
+<path fill="url(#b)" d="M0 0Q-25-24 0-58Q19-31 0 0Z"/>
+</g>
+</g>
+<path fill="url(#b)" d="M0 426Q41 373 110 384L134 410Q49 392 0 434ZM0 440Q48 397 138 425L150 442Q59 419 9 450H0Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M105 411C114 374 152 372 163 339Q161 371 127 387C163 374 184 390 168 408C181 410 166 432 151 423C161 399 129 390 105 411Z"/>
+<g transform="translate(141 378) scale(0.8)">
+<g transform="rotate(55)">
+<path fill="url(#b)" d="M0 0Q-25-24 0-58Q19-31 0 0Z"/>
+</g>
+</g>
+<path fill="url(#b)" d="M0 426Q41 373 110 384L134 410Q49 392 0 434ZM0 440Q48 397 138 425L150 442Q59 419 9 450H0Z"/>
+</g>
+<path fill="url(#v)" d="M0 432l11 11 -11 11 -11 -11Z"/>
+<g transform="translate(0 73) scale(0.9)">
+<g transform="translate(0 0)">
+<path fill="url(#v)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<path fill="url(#v)" d="M-124 265C-96 144 106 133 131 260Q164 356 49 372C88 342 37 342 14 375C-36 350 10 313 68 309Q116 314 122 281Q101 308 61 298Q46 296 37 300Q23 247 92 243Q40 229 22 266L-14 208L-52 248Q-94 239-124 265Z"/>
+<path fill="url(#v)" d="M-119 318Q-113 305-104 301Q-135 277-141 254Q-120 250-92 265Q-69 247-43 256L-15 221L-2 265Q20 274 18 306Q-1 312-16 329Q-42 317-67 321Q-99 312-119 318Z"/>
+<path fill="#24273a" d="M-129 263L-103 271L-109 284ZM-30 258L-18 237L-14 266ZM-86 293Q-65 301-49 287Q-63 315-86 293ZM-23 289Q-6 290 5 271Q4 293-23 289ZM-33 311Q-32 303-19 306L-23 314ZM-59 266Q-54 251-47 280ZM-75 276Q-76 261-58 282ZM-42 279Q-44 264-35 266Z"/>
+<path fill="url(#v)" d="M-107 349Q-117 319-74 323C-38 326-29 348-49 353Q-46 344-55 342Q-47 358-63 354Q-61 343-71 342Q-64 353-74 353Z"/>
+<path fill="url(#v)" d="M-4 369C-47 324 36 290 85 315C144 302 114 349 47 355Q10 357 25 387Q10 384-4 369Z"/>
+<path fill="#24273a" d="M18 380Q4 346 86 333Q19 345 22 381Z"/>
+</g>
+</svg>

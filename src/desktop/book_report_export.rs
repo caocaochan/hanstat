@@ -94,7 +94,9 @@ impl BookReportData {
             style: a.style_score,
             personal,
             cover,
-            date: jiff::Zoned::now().strftime("%Y-%m-%d").to_string(),
+            date: hanstat::reading_stats::local_now()
+                .strftime("%Y-%m-%d")
+                .to_string(),
         })
     }
 
@@ -1457,6 +1459,69 @@ pub fn render(d: &BookReportData, theme_id: &str, scale: u32) -> RgbaImage {
     page.img
 }
 
+/// Paint a picture the shared core laid out. It holds the same shapes on every
+/// device. Anything it leaves out is not known here either.
+pub fn render_card(card: &serde_json::Value) -> RgbaImage {
+    let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.) as f32;
+    let color = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(crate::theme::parse_hex_u32)
+            .unwrap_or(0)
+    };
+    // A picture never grows past what was planned for it.
+    let side = |k: &str| (n(&card[k]) as u32).clamp(1, 2400);
+    let mut img = RgbaImage::from_pixel(side("w"), side("h"), rgba(color(&card["back"]), 255));
+    for d in card["draw"].as_array().into_iter().flatten() {
+        let fill = |a: f32| rgba(color(&d["fill"]), (a.clamp(0., 1.) * 255.).round() as u8);
+        if let Some(r) = d["rect"].as_array() {
+            let [x, y, w, h] = [0, 1, 2, 3].map(|i| r.get(i).map_or(0., &n));
+            let round = n(&d["round"]);
+            fill_rounded_rect_aa(&mut img, x, y, w, h, round, fill(n(&d["alpha"])));
+            let art = d["cover"].as_str().and_then(|id| {
+                [
+                    hanstat::history::large_cover_path(id),
+                    hanstat::history::cover_path(id),
+                ]
+                .into_iter()
+                .find_map(|p| image::open(p).ok())
+            });
+            if let Some(art) = art {
+                let art = art
+                    .resize_to_fill(w as u32, h as u32, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                let (bx, by) = (w / 2., h / 2.);
+                for (px, py, c) in art.enumerate_pixels() {
+                    let edge =
+                        sd_rounded_box(px as f32 + 0.5 - bx, py as f32 + 0.5 - by, bx, by, round);
+                    let (gx, gy) = (x as u32 + px, y as u32 + py);
+                    if gx < img.width() && gy < img.height() {
+                        blend_px(img.get_pixel_mut(gx, gy), *c, (0.5 - edge).clamp(0., 1.))
+                    }
+                }
+            }
+        } else if let Some(text) = d["text"].as_str() {
+            let role = if d["bold"] == true { Bold } else { Regular };
+            let (size, w) = (n(&d["size"]), n(&d["w"]));
+            let text = truncate_text(role, size, 0., text, w);
+            let mut x = n(&d["x"]);
+            if d["end"] == true {
+                x += w - measure_text_mixed(role, size, 0., &text)
+            }
+            draw_text_mixed(
+                &mut img,
+                role,
+                size,
+                x,
+                n(&d["y"]) + size * 0.86,
+                0.,
+                &text,
+                fill(1.),
+            );
+        }
+    }
+    img
+}
+
 pub struct CollectionExportBook {
     pub id: String,
     pub title: String,
@@ -1951,6 +2016,40 @@ mod tests {
         let pace = render(&d, THEMES[2], 1);
         dump("pace", &pace);
         assert!(pace.height() * 3 < print.height());
+    }
+
+    #[test]
+    fn progress_recap_card_paints_only_what_it_was_given() {
+        let card = serde_json::json!({"w":300,"h":200,"back":"#101020","draw":[
+            {"rect":[10,10,80,120],"round":10,"fill":"#ff0000","alpha":1.0,"cover":"no such book"},
+            {"rect":[280,180,60,60],"round":0,"fill":"#00ff00","alpha":0.5},
+            {"text":"一个非常长的书名一个非常长的书名","x":100,"y":20,"w":120,"size":30,"bold":true,"fill":"#ffffff"},
+            {"text":"12","x":100,"y":100,"w":120,"size":30,"bold":false,"fill":"#ffffff","end":true}
+        ]});
+        let img = render_card(&card);
+        assert_eq!(img.dimensions(), (300, 200));
+        assert_eq!(
+            img.get_pixel(50, 60).0,
+            [255, 0, 0, 255],
+            "a missing cover keeps its plain book"
+        );
+        assert_eq!(img.get_pixel(10, 10).0[0], 16, "the corner is round");
+        assert!(
+            img.get_pixel(299, 199).0[1] > 100,
+            "a shape past the edge is cut"
+        );
+        let inked = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+            y.flat_map(|y| x.clone().map(move |x| (x, y)))
+                .any(|(x, y)| img.get_pixel(x, y).0[2] > 150)
+        };
+        assert!(
+            inked(100..222, 15..60) && !inked(224..280, 15..60),
+            "a long title ends with its width"
+        );
+        assert!(
+            !inked(100..170, 95..140) && inked(180..222, 95..140),
+            "the number stands at the right"
+        );
     }
 
     #[test]

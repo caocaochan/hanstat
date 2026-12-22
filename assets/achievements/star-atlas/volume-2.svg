@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Star Atlas · Long road II</title>
+<defs>
+<linearGradient id="m" x2="0" y2="1"><stop offset="0" stop-color="#a0e5d7"/><stop offset="0.5" stop-color="#8bd5ca"/><stop offset="1" stop-color="#74c5c6"/></linearGradient>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<path fill="url(#b)" d="M82 187L120 136L135 154ZM104 197L141 171L142 187ZM68 177L79 125L94 135Z"/>
+<path fill="url(#m)" d="M139 271L179 241L169 274L139 288ZM141 300L170 287L161 308L141 317Z"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<path fill="url(#b)" d="M82 187L120 136L135 154ZM104 197L141 171L142 187ZM68 177L79 125L94 135Z"/>
+<path fill="url(#m)" d="M139 271L179 241L169 274L139 288ZM141 300L170 287L161 308L141 317Z"/>
+</g>
+<path fill="url(#m)" d="M0 408l14 25 -14 25 -14 -25Z"/>
+<path fill="url(#b)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#b)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+</g>
+<path fill="url(#m)" d="M82 405H100L76 425L65 425Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#m)" d="M82 405H100L76 425L65 425Z"/>
+</g>
+<g transform="translate(0 64) scale(0.55)">
+<path fill="#cad3f5" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<g transform="translate(0 105) scale(0.83)">
+<g transform="translate(-23.5 0)">
+<path fill="url(#b)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+<g transform="translate(23.5 0)">
+<path fill="url(#b)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<path fill="url(#m)" d="M-13 185Q14 203 32 199L53 208Q13 209-8 197L-29 327H-39ZM-3 204Q30 254-23 322Q-4 270-3 204ZM10 212Q60 267-9 317Q32 267 10 212ZM25 213Q101 265 6 313Q61 267 25 213ZM42 218Q111 245 116 313Q88 290 23 307Q82 276 42 218Z"/>
+<path fill="url(#b)" d="M-24 213Q-49 280-119 307Q-73 296-51 318ZM-64 330L-108 319L-96 335H-73L-80 327Z"/>
+<path fill="url(#m)" d="M-99 341L41 337L20 351H-81ZM-69 357H16L-3 375H-33ZM53 329L130 314L70 338L23 365Z"/>
+<path fill="url(#b)" d="M0 392Q83 344 109 377Q122 396 94 401Q106 377 81 383Q42 404 0 392Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#b)" d="M0 392Q83 344 109 377Q122 396 94 401Q106 377 81 383Q42 404 0 392Z"/>
+</g>
+</g>
+</svg>

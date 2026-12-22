@@ -2,7 +2,7 @@
 //! uninstalling a dictionary cannot change an earlier book's CSV.
 use crate::app::{WordKnownState, YeduApp};
 use crate::dict_popup::PopupGroup;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
@@ -63,9 +63,102 @@ pub fn list() -> Result<Vec<hanstat_reading_core::saved_words::Entry>, String> {
         .collect()
 }
 
+fn evidence_scope(db: &Connection, word: &str) -> (String, String) {
+    db.query_row("SELECT COALESCE(json_extract(fields,'$.language'),'und'),book_id FROM saved_words WHERE word=?",[word],|row|Ok((row.get(0)?,row.get(1)?)))
+        .unwrap_or_else(|_|("und".into(), String::new()))
+}
+
+/// Where a word's example comes from.
+pub struct Example {
+    pub book: String,
+    pub title: String,
+    pub lang: hanstat_reading_core::lang::Lang,
+    pub chapter: usize,
+    pub label: String,
+    pub paragraph: usize,
+    pub sentence: String,
+}
+/// Use this sentence for `word`, saving the word first if it is new. Notes and
+/// everything else about a saved word stay.
+pub fn use_example(word: &str, x: Example, group: Option<PopupGroup>) -> Result<bool, String> {
+    let db = open(&path()).map_err(|e| e.to_string())?;
+    let new = use_example_in(&db, word, &x, group)?;
+    hanstat::progress_history::event(
+        if new { "save" } else { "edit" },
+        x.lang.tag(),
+        word,
+        &x.book,
+        "",
+        serde_json::json!({}),
+    );
+    Ok(new)
+}
+
+fn use_example_in(
+    db: &Connection,
+    word: &str,
+    x: &Example,
+    group: Option<PopupGroup>,
+) -> Result<bool, String> {
+    let old: Option<(String, i64)> = db
+        .query_row(
+            "SELECT fields, updated_at FROM saved_words WHERE word=?1",
+            [word],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let mut fields: Fields = match &old {
+        Some((json, _)) => serde_json::from_str(json).map_err(|e| e.to_string())?,
+        None => Fields::from([
+            ("saved_at".into(), jiff::Timestamp::now().to_string()),
+            ("headword".into(), word.to_owned()),
+        ]),
+    };
+    if old.is_none()
+        && let Some(g) = &group
+    {
+        fields.insert("headword".into(), g.headword.clone());
+        fields.insert("pronunciation".into(), g.pron.join(" "));
+        let reading = g.reading_tones.iter().map(|(s, _)| s.as_str());
+        fields.insert(
+            if x.lang.is_zh() { "pinyin" } else { "reading" }.into(),
+            reading.collect::<Vec<_>>().join(" "),
+        );
+        add_sources(&mut fields, g)
+    }
+    for (k, v) in [
+        ("sentence", x.sentence.clone()),
+        ("book", x.title.clone()),
+        ("chapter", x.label.clone()),
+        ("chapter_number", (x.chapter + 1).to_string()),
+        ("paragraph", (x.paragraph + 1).to_string()),
+        ("language", x.lang.tag().to_owned()),
+    ] {
+        fields.insert(k.into(), v);
+    }
+    let Some((_, at)) = old else {
+        return insert(db, &x.book, word, &fields);
+    };
+    db.execute(
+        "UPDATE saved_words SET fields=?1, updated_at=?2, book_id=?3 WHERE word=?4",
+        params![
+            serde_json::to_string(&fields).map_err(|e| e.to_string())?,
+            (now_unix_ms() as i64).max(at.saturating_add(1)),
+            x.book,
+            word
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(false)
+}
+
 pub fn edit_note(word: &str, note: &str) -> Result<(), String> {
     let mut db = open(&path()).map_err(|e| e.to_string())?;
-    edit_note_into(&mut db, word, note)
+    edit_note_into(&mut db, word, note)?;
+    let (lang, book) = evidence_scope(&db, word);
+    hanstat::progress_history::event("edit", &lang, word, &book, "", serde_json::json!({}));
+    Ok(())
 }
 
 fn edit_note_into(db: &mut Connection, word: &str, note: &str) -> Result<(), String> {
@@ -139,6 +232,7 @@ pub fn delete_word(word: &str) -> Result<bool, String> {
         )
         .unwrap_or(0);
     let ts = (now_unix_ms().max(1) as i64).max(previous.saturating_add(1));
+    let (lang, book) = evidence_scope(&db, word);
     let removed = db
         .execute("DELETE FROM saved_words WHERE word = ?1", params![word])
         .map_err(|e| e.to_string())?;
@@ -148,6 +242,9 @@ pub fn delete_word(word: &str) -> Result<bool, String> {
         params![word, ts],
     )
     .map_err(|e| e.to_string())?;
+    if removed > 0 {
+        hanstat::progress_history::event("remove", &lang, word, &book, "", serde_json::json!({}));
+    }
     Ok(removed > 0)
 }
 
@@ -277,7 +374,7 @@ fn merge_sync_into(
 /// Anchor on the root lookup, even for nested dictionary popups. Searching
 /// for the spelling instead would pick the wrong sentence for repeated words
 /// and miss separable verbs such as 帮了我一个忙.
-fn sentence_at(text: &str, pos: usize, lang: hanstat_reading_core::lang::Lang) -> String {
+pub fn sentence_at(text: &str, pos: usize, lang: hanstat_reading_core::lang::Lang) -> String {
     if pos >= text.len() || !text.is_char_boundary(pos) {
         return String::new();
     }
@@ -419,7 +516,18 @@ fn add_sources(fields: &mut Fields, group: &PopupGroup) {
 pub fn save(book_id: &str, group: PopupGroup, mut fields: Fields) -> Result<bool, String> {
     add_sources(&mut fields, &group);
     let db = open(&path()).map_err(|e| e.to_string())?;
-    insert(&db, book_id, &group.book_word, &fields)
+    let saved = insert(&db, book_id, &group.book_word, &fields)?;
+    if saved {
+        hanstat::progress_history::event(
+            "save",
+            fields.get("language").map(String::as_str).unwrap_or("und"),
+            &group.book_word,
+            book_id,
+            "",
+            serde_json::json!({}),
+        );
+    }
+    Ok(saved)
 }
 
 pub fn export(book_id: Option<&str>) -> Result<Option<String>, String> {
@@ -496,6 +604,31 @@ mod tests {
     use super::*;
     use crate::dict_popup::{AnkiCardSettings, DictEntry, check_anki_duplicates_blocking};
 
+    #[test]
+    fn progress_example_keeps_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("a.db")).unwrap();
+        let mut x = Example {
+            book: "b1".into(),
+            title: "One".into(),
+            lang: hanstat_reading_core::lang::Lang::Zh,
+            chapter: 2,
+            label: "Three".into(),
+            paragraph: 4,
+            sentence: "他喝茶。".into(),
+        };
+        assert!(use_example_in(&db, "茶", &x, None).unwrap());
+        edit_note_into(&mut db, "茶", "mine").unwrap();
+        x.book = "b2".into();
+        x.sentence = "茶很好。".into();
+        assert!(!use_example_in(&db, "茶", &x, None).unwrap());
+        let saved = export_sync_from(&db).unwrap().items.remove(0);
+        let f: Fields = serde_json::from_str(&saved.fields_json).unwrap();
+        assert_eq!(saved.book_id, "b2");
+        assert_eq!(f["sentence"], "茶很好。");
+        assert_eq!(f["custom_definition"], "mine");
+        assert_eq!(f["chapter_number"], "3");
+    }
     #[test]
     fn notebook_note_edits_and_deletions_merge_to_other_device() {
         let dir = tempfile::tempdir().unwrap();
@@ -633,6 +766,7 @@ mod tests {
         let group = PopupGroup {
             written: "书".into(),
             book_word: "书".into(),
+            form: "书".into(),
             headword: "书".into(),
             raw_reading: "shū".into(),
             scripts_simp: None,

@@ -589,6 +589,8 @@ fn korean_lemma_unlisted_and_inner_syllables() {
         ["박", "", "", "n", 0, ["gourd"], 2, ""],
         ["서", "", "", "n", 0, ["west"], 3, ""],
         ["먹다", "", "", "v", 0, ["to eat"], 4, ""],
+        ["박이", "", "", "n", 0, ["studded thing"], 5, ""],
+        ["서쪽", "", "", "n", 0, ["the west"], 6, ""],
     ]);
     let ko_zip = root.join("ko.zip");
     let terms_json = terms.to_string();
@@ -610,7 +612,7 @@ fn korean_lemma_unlisted_and_inner_syllables() {
 
     // Unlisted Korean lemma with a shorter dictionary prefix (애 in 애들):
     // unlisted entry goes first spanning the full word, keeping 애 below.
-    let (r, matched) = e.lookup_korean_lemma("애들 중에", "애들", 2, true);
+    let (r, matched) = e.lookup_korean_lemma("애들 중에", "애들", 2, true, usize::MAX, false);
     assert!(matched);
     assert_eq!(r.groups.len(), 2);
     assert_eq!(r.groups[0].headword, "애들");
@@ -620,7 +622,7 @@ fn korean_lemma_unlisted_and_inner_syllables() {
     assert_eq!(r.groups[1].matched, 1);
 
     // Unlisted Korean lemma with no dictionary match at all still opens.
-    let (r, matched) = e.lookup_korean_lemma("초딩이", "초딩", 2, true);
+    let (r, matched) = e.lookup_korean_lemma("초딩이", "초딩", 2, true, usize::MAX, false);
     assert!(matched);
     assert_eq!(r.groups.len(), 1);
     assert_eq!(r.groups[0].headword, "초딩");
@@ -628,15 +630,34 @@ fn korean_lemma_unlisted_and_inner_syllables() {
     assert!(r.groups[0].is_unlisted());
 
     // Inside an unlisted Korean word (allow_unlisted = false): don't claim match.
-    let (_, matched) = e.lookup_korean_lemma("박서은", "박서은", 3, false);
+    let (_, matched) = e.lookup_korean_lemma("박서은", "박서은", 3, false, usize::MAX, false);
     assert!(!matched);
 
     // Listed Korean lemma via surface deinflection preserves trace & matched span.
-    let (r, matched) = e.lookup_korean_lemma("먹었어요", "먹다", 1, false);
+    let (r, matched) = e.lookup_korean_lemma("먹었어요", "먹다", 1, false, usize::MAX, false);
     assert!(matched);
     assert_eq!(r.groups[0].headword, "먹다");
     assert_eq!(r.groups[0].matched, 4);
     assert!(!r.groups[0].is_unlisted());
+
+    // What is marked known: the word, or the form where each counts apart.
+    let marked = |g: &super::lookup::Group, text: &str| {
+        let m = g.marked_as(text, hanstat_reading_core::lang::Lang::Ko, None, |_| None);
+        (m.word, m.form, m.written)
+    };
+    assert_eq!(
+        marked(&r.groups[0], "먹었어요"),
+        ("먹다".into(), "먹었어요".into(), "먹었어요".into())
+    );
+
+    // 박이 (its own entry) only adds a particle to the word 박; 서쪽 is more
+    // than 서.
+    let (r, _) = e.lookup_korean_lemma("박이 익었다", "박", 1, true, usize::MAX, false);
+    assert_eq!(r.groups[0].headword, "박");
+    assert_eq!(r.groups[1].headword, "박이");
+    let (r, _) = e.lookup_korean_lemma("서쪽 하늘", "서", 1, true, usize::MAX, false);
+    assert_eq!(r.groups[0].headword, "서쪽");
+    assert_eq!(r.groups[1].headword, "서");
 
     // Service integration: back == 0 on unlisted word shows whole unlisted word;
     // back > 0 on unlisted word looks up from the hovered syllable; back > 0 on

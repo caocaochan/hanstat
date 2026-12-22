@@ -7,7 +7,7 @@
 
 use gpui::{Bounds, Pixels, Point};
 use hanstat::anki_connect::{Client as AnkiClient, DEFAULT_URL, DuplicateScope, Note};
-use hanstat::dict::lookup::{Engine, Group, JaHint};
+use hanstat::dict::lookup::{Engine, Group, JaHint, MarkedAs};
 use hanstat::dict::{format as dict_format, import as dict_import, manage as dict_manage, split};
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::pinyin;
@@ -596,10 +596,12 @@ pub use hanstat_reading_core::anki_template::{
 #[derive(Clone, Debug)]
 pub struct PopupGroup {
     pub headword: String,
-    /// What is marked known, counted and looked up in the history: the text
-    /// as written for Chinese and Korean, the analysis key for Japanese
-    /// (呼んでいた → 呼ぶ; [`ja_book_word`]).
+    /// What is marked known, counted and looked up in the history
+    /// ([`hanstat::dict::lookup::MarkedAs::word`]: 뽀뽀했다 → 뽀뽀하다).
     pub book_word: String,
+    /// `book_word` where every form counts apart
+    /// ([`hanstat::dict::lookup::MarkedAs::form`]).
+    pub form: String,
     /// The matched text as the book writes it (cloze, forced names).
     pub written: String,
     /// Raw dictionary reading before tone splitting (e.g. Pinyin or Korean reading).
@@ -1127,28 +1129,34 @@ impl DictPopupEngine {
             }
             _ => guard.engine.lookup_limit(trimmed, 5, true),
         };
+        let text = if res.text.is_empty() {
+            trimmed
+        } else {
+            &res.text
+        };
+        let word_lang = lang
+            .filter(|l| l.is_latin())
+            .unwrap_or_else(|| guard.engine.lang_of(trimmed));
+        let hint = word_lang
+            .is_ja()
+            .then(|| hanstat::japanese::hint_at(trimmed, 0))
+            .flatten();
         res.groups
             .iter()
             .take(5)
             .enumerate()
             .filter_map(|(gi, g)| {
-                let mut pg = build_popup_group(
+                let pg = build_popup_group(
                     &guard.engine,
                     &guard.sheets,
                     &guard.collapsed_titles,
                     g,
-                    if res.text.is_empty() {
-                        trimmed
-                    } else {
-                        &res.text
-                    },
+                    text,
+                    marked_as(g, text, word_lang, hint.as_ref()),
                     gi < 3,
                 );
                 if !g.is_unlisted() && pg.entries.is_empty() {
                     return None;
-                }
-                if lang.is_some_and(Lang::is_latin) && !g.headword.is_empty() {
-                    pg.book_word = g.headword.clone();
                 }
                 Some(pg)
             })
@@ -1162,13 +1170,14 @@ impl DictPopupEngine {
         rendered_para: &str,
         byte_start: usize,
         book_word_chars: usize,
+        ko_lemma: Option<&str>,
     ) -> Option<Option<LookupHit>> {
         let slice = rendered_para.get(byte_start..)?;
         let first = slice.chars().next()?;
         if first.is_whitespace() || is_non_word_punct(first) {
             return Some(None);
         }
-        let cache_key = (slice.chars().take(16).collect::<String>(), book_word_chars);
+        let cache_key = lookup_cache_key(slice, book_word_chars, ko_lemma);
         if let Some((tick, cached)) = self.lookup_cache.get_mut(&cache_key) {
             self.lookup_clock = self.lookup_clock.wrapping_add(1);
             *tick = self.lookup_clock;
@@ -1218,11 +1227,11 @@ impl DictPopupEngine {
         byte_start: usize,
         book_word_chars: usize,
     ) -> Option<(Vec<Range<usize>>, Vec<PopupGroup>)> {
-        if let Some(hit) = self.lookup_cache_get(rendered_para, byte_start, book_word_chars) {
+        if let Some(hit) = self.lookup_cache_get(rendered_para, byte_start, book_word_chars, None) {
             return hit;
         }
         let slice = rendered_para.get(byte_start..)?;
-        let cache_key = (slice.chars().take(16).collect::<String>(), book_word_chars);
+        let cache_key = lookup_cache_key(slice, book_word_chars, None);
         let rel = lookup_slice_with_inner(&self.inner, slice, book_word_chars);
         self.lookup_cache_put(cache_key, rel.clone());
         rel.map(|(rel_ranges, groups)| {
@@ -1235,10 +1244,26 @@ impl DictPopupEngine {
     }
 }
 
+/// A lookup's key in the cache. The same Korean text can be another word in
+/// another sentence, so its lemma is part of it.
+pub fn lookup_cache_key(
+    slice: &str,
+    book_word_chars: usize,
+    ko_lemma: Option<&str>,
+) -> (String, usize) {
+    let mut key: String = slice.chars().take(16).collect();
+    if let Some(lemma) = ko_lemma {
+        key.push('\0');
+        key.push_str(lemma);
+    }
+    (key, book_word_chars)
+}
+
 /// Run an uncached dictionary lookup against the shared engine with coalescing:
 /// returns `None` immediately (without doing lookup work) if `latest_seq` has
 /// already moved past `my_seq`, preventing stale hover tasks from piling up on
 /// the engine mutex during rapid pointer sweeps.
+#[allow(clippy::too_many_arguments)]
 pub fn lookup_slice_coalesced(
     inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
     slice: &str,
@@ -1247,6 +1272,7 @@ pub fn lookup_slice_coalesced(
     my_seq: u64,
     book_lang: Option<Lang>,
     ja_hint: Option<&JaHint>,
+    ko_lemma: Option<&str>,
 ) -> Option<CachedLookup> {
     use std::sync::atomic::Ordering;
     if latest_seq.load(Ordering::Acquire) != my_seq {
@@ -1270,6 +1296,7 @@ pub fn lookup_slice_coalesced(
         book_word_chars,
         book_lang,
         ja_hint,
+        ko_lemma,
     ))
 }
 
@@ -1335,20 +1362,17 @@ pub fn lookup_latin_context_coalesced(
         .take(5)
         .enumerate()
         .filter_map(|(gi, g)| {
-            let mut pg = build_popup_group(
+            let pg = build_popup_group(
                 &guard.engine,
                 &guard.sheets,
                 &guard.collapsed_titles,
                 g,
                 &res.text,
+                marked_as(g, &res.text, book_lang, None),
                 gi < 2,
             );
             if !g.is_unlisted() && pg.entries.is_empty() {
                 return None;
-            }
-            // Canonical lemma is what Latin books count & mark known (e.g. `anrufen`, `pick up`).
-            if !g.headword.is_empty() {
-                pg.book_word = g.headword.clone();
             }
             Some(pg)
         })
@@ -1447,25 +1471,27 @@ pub fn lookup_popup_context_coalesced(
     } else {
         line_text.get(hover_byte..).unwrap_or(res.text.as_str())
     };
+    let hint = resolved_lang
+        .is_ja()
+        .then(|| hanstat::japanese::hint_at(slice_for_group, 0))
+        .flatten();
     let mut groups: Vec<PopupGroup> = res
         .groups
         .iter()
         .take(5)
         .enumerate()
         .filter_map(|(gi, g)| {
-            let mut pg = build_popup_group(
+            let pg = build_popup_group(
                 &guard.engine,
                 &guard.sheets,
                 &guard.collapsed_titles,
                 g,
                 slice_for_group,
+                marked_as(g, slice_for_group, resolved_lang, hint.as_ref()),
                 gi < 2,
             );
             if !g.is_unlisted() && pg.entries.is_empty() {
                 return None;
-            }
-            if resolved_lang.is_latin() && !g.headword.is_empty() {
-                pg.book_word = g.headword.clone();
             }
             Some(pg)
         })
@@ -1500,17 +1526,19 @@ pub fn lookup_slice_with_inner(
     let Ok(mut guard) = inner.lock() else {
         return None;
     };
-    lookup_slice_locked(&mut guard, slice, book_word_chars, None, None)
+    lookup_slice_locked(&mut guard, slice, book_word_chars, None, None, None)
 }
 
 /// `book_lang`: the open book's language (kanji text is looked up as it);
-/// `ja_hint`: the book's analysis of the Japanese word there.
+/// `ja_hint`: the book's analysis of the Japanese word there; `ko_lemma`:
+/// the dictionary form of the Korean one.
 fn lookup_slice_locked(
     guard: &mut DictEngineInner,
     slice: &str,
     book_word_chars: usize,
     book_lang: Option<Lang>,
     ja_hint: Option<&JaHint>,
+    ko_lemma: Option<&str>,
 ) -> CachedLookup {
     let first = slice.chars().next()?;
     if let Some(lang) = book_lang {
@@ -1523,9 +1551,18 @@ fn lookup_slice_locked(
         Some(h) if book_word_chars == 0 => h.len,
         _ => book_word_chars,
     };
-    let mut res = match ja_hint {
-        Some(h) => guard.engine.lookup_ja_hinted(slice, h, 5, true),
-        None => guard.engine.lookup_limit(slice, 5, true),
+    // Korean: Kiwi's word at the pointer names the entry (뽀뽀했다 → 뽀뽀하다),
+    // listed or not.
+    let ko_lemma = ko_lemma.filter(|_| book_word_chars > 0);
+    let mut res = match (ja_hint, ko_lemma) {
+        (Some(h), _) => guard.engine.lookup_ja_hinted(slice, h, 5, true),
+        (None, Some(lemma)) => {
+            guard
+                .engine
+                .lookup_korean_lemma(slice, lemma, book_word_chars, true, 5, true)
+                .0
+        }
+        (None, None) => guard.engine.lookup_limit(slice, 5, true),
     };
     // Also check separable verbs & doubled forms (e.g. 说了梦话 → 说梦话, 高高兴兴 → 高兴)
     if guard.dict_count > 0
@@ -1579,7 +1616,7 @@ fn lookup_slice_locked(
     } else {
         res.groups.iter().any(|g| g.matched == book_word_chars)
     };
-    if book_word_chars > 0 && !has_book_word {
+    if book_word_chars > 0 && !has_book_word && ko_lemma.is_none() {
         let word: String = slice.chars().take(book_word_chars).collect();
         if word.chars().count() == book_word_chars {
             let mut merged = (*res).clone();
@@ -1608,21 +1645,17 @@ fn lookup_slice_locked(
             let rel_ranges: Vec<Range<usize>> = std::iter::once(0..len_bytes).collect();
             // A kanji/hanzi no dictionary has as a word still gets its kanji entry (Ja/Zh/Ko).
             let lang = guard.engine.lang_of(slice);
-            let ja = lang == Lang::Ja;
             let kanji = if matches!(lang, Lang::Ja | Lang::Zh | Lang::Ko) {
                 kanji_entries(&guard.engine, &guard.collapsed_titles, &word)
             } else {
                 Vec::new()
             };
-            let book_word = if ja {
-                ja_book_word(&Group::unlisted(&word), ja_hint)
-            } else {
-                word.clone()
-            };
+            let marked = marked_as(&Group::unlisted(&word), &word, lang, ja_hint);
             let groups = std::sync::Arc::new(vec![PopupGroup {
-                headword: word.clone(),
-                written: word,
-                book_word,
+                headword: word,
+                written: marked.written,
+                book_word: marked.word,
+                form: marked.form,
                 raw_reading: String::new(),
                 scripts_simp: None,
                 scripts_trad: None,
@@ -1648,29 +1681,25 @@ fn lookup_slice_locked(
         return None;
     }
 
-    let ja = guard.engine.lang_of(slice) == Lang::Ja;
+    let lang = guard.engine.lang_of(slice);
     let mut groups: Vec<PopupGroup> = res
         .groups
         .iter()
         .take(5)
         .enumerate()
         .map(|(gi, g)| {
-            let mut pg = build_popup_group(
+            build_popup_group(
                 &guard.engine,
                 &guard.sheets,
                 &guard.collapsed_titles,
                 g,
                 slice,
+                marked_as(g, slice, lang, ja_hint),
                 gi < 3,
-            );
-            if ja {
-                pg.book_word = ja_book_word(g, ja_hint);
-            }
-            pg
+            )
         })
         .collect();
     // The first word's kanji/hanzi, from installed kanji dictionaries (Ja/Zh/Ko).
-    let lang = guard.engine.lang_of(slice);
     if matches!(lang, Lang::Ja | Lang::Zh | Lang::Ko)
         && let Some(g0) = groups.first_mut()
     {
@@ -2077,6 +2106,10 @@ pub fn check_anki_duplicates_blocking(
 }
 
 pub fn gui_browse_word_blocking(word: &str) -> Result<(), String> {
+    gui_browse_query_blocking(&format!("\"{word}\""))
+}
+
+pub fn gui_browse_query_blocking(query: &str) -> Result<(), String> {
     let cfg = PopupConfig::load().anki;
     let client = AnkiClient::new(
         if cfg.url.trim().is_empty() {
@@ -2090,16 +2123,43 @@ pub fn gui_browse_word_blocking(word: &str) -> Result<(), String> {
             Some(&cfg.key)
         },
     );
-    let _ = client.call(
-        "guiBrowse",
-        serde_json::json!({ "query": format!("\"{word}\"") }),
-    )?;
+    let _ = client.call("guiBrowse", serde_json::json!({ "query": query }))?;
     Ok(())
 }
 
 /// Add a looked-up word to Anki via AnkiConnect using the configured card template,
 /// attaching DuChinese / native chapter narration or Read Aloud TTS audio when
 /// `{audio}` / `{sentence-audio}` are used in the profile's templates.
+/// What became of a card, with the book and dictionary it came from.
+fn record_card(
+    data: &AnkiCardData,
+    ctx: Option<&crate::tts_engine::CardAudioContext>,
+    made: &Result<i64, String>,
+) {
+    let mut extra = serde_json::json!({});
+    if let Some(g) = data.glossaries.first().filter(|_| !data.unlisted) {
+        extra["dict"] = g.dict_title.clone().into()
+    }
+    let kind = match made {
+        Ok(id) => {
+            extra["note"] = (*id).into();
+            "card"
+        }
+        Err(e) => {
+            let exists = e.to_lowercase().contains("duplicate");
+            extra["reason"] = if exists { "exists" } else { "failed" }.into();
+            "attempt"
+        }
+    };
+    hanstat::progress_history::event(
+        kind,
+        data.lang.tag(),
+        &data.book_word,
+        ctx.map_or("", |c| &c.book_id),
+        "",
+        extra,
+    )
+}
 pub fn add_to_anki_blocking(
     data: &AnkiCardData,
     audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
@@ -2196,9 +2256,12 @@ fn add_to_anki_with_settings(
         missing.push("no sentence audio (no read-aloud voice set up)".to_owned());
     }
 
-    let note = build_note_from_profile(profile, &client, data, &audio)?;
+    let note = build_note_from_profile(profile, &client, data, &audio)
+        .inspect_err(|e| record_card(data, audio_ctx, &Err(e.clone())))?;
     let deck = note.deck.clone();
-    let _id = client.add_note(&note, force_duplicate || profile.allow_duplicates)?;
+    let made = client.add_note(&note, force_duplicate || profile.allow_duplicates);
+    record_card(data, audio_ctx, &made);
+    made?;
     let display_word = if !data.headword.is_empty() {
         data.headword.as_str()
     } else {
@@ -2374,7 +2437,9 @@ pub fn add_edited_fields_to_anki_blocking(
         duplicate_scope: profile.duplicate_scope,
         check_all_models: profile.check_all_models,
     };
-    let _id = client.add_note(&note, force_duplicate || profile.allow_duplicates)?;
+    let made = client.add_note(&note, force_duplicate || profile.allow_duplicates);
+    record_card(data, audio_ctx, &made);
+    made?;
     let display_word = if !data.headword.is_empty() {
         data.headword.as_str()
     } else {
@@ -2699,10 +2764,9 @@ fn build_popup_group(
     collapsed_titles: &std::collections::HashSet<String>,
     g: &Group,
     slice: &str,
+    marked: MarkedAs,
     eager_parse: bool,
 ) -> PopupGroup {
-    let book_word = g.book_word(slice);
-    let written = book_word.clone();
     let headword_han = g
         .headword
         .chars()
@@ -2854,8 +2918,9 @@ fn build_popup_group(
 
     PopupGroup {
         headword: g.headword.clone(),
-        book_word,
-        written,
+        book_word: marked.word,
+        form: marked.form,
+        written: marked.written,
         raw_reading: g.reading.clone(),
         scripts_simp,
         scripts_trad,
@@ -2871,22 +2936,9 @@ fn build_popup_group(
     }
 }
 
-/// What a Japanese group marks known: Sudachi's key for the word at the
-/// pointer when the group is that word (or the unlisted entry for it), else
-/// the headword's own key when Sudachi reads it as one word, else the
-/// headword (一緒に).
-fn ja_book_word(g: &Group, hint: Option<&JaHint>) -> String {
-    if let Some(h) = hint {
-        let same = if g.is_unlisted() {
-            h.plain && !h.inner && g.matched == h.len
-        } else {
-            h.fits(g)
-        };
-        if same {
-            return h.key.clone();
-        }
-    }
-    hanstat::japanese::word_key(&g.headword).unwrap_or_else(|| g.headword.clone())
+/// [`Group::marked_as`] with the desktop's Japanese analyzer.
+fn marked_as(g: &Group, text: &str, lang: Lang, hint: Option<&JaHint>) -> MarkedAs {
+    g.marked_as(text, lang, hint, hanstat::japanese::word_key)
 }
 
 /// At most this many kanji of a headword get kanji entries.
@@ -3778,7 +3830,7 @@ mod lookup_key_close_tests {
         );
 
         let (_, groups) =
-            lookup_slice_locked(&mut inner, "先生が来た", 0, Some(Lang::Ja), None).unwrap();
+            lookup_slice_locked(&mut inner, "先生が来た", 0, Some(Lang::Ja), None, None).unwrap();
         let g = &groups[0];
         assert_eq!(g.headword, "先生");
         let titles: Vec<&str> = g.entries.iter().map(|e| e.dict_title.as_str()).collect();
@@ -3801,7 +3853,8 @@ mod lookup_key_close_tests {
         );
         assert_eq!(card.glossaries.len(), 1);
 
-        let (_, groups) = lookup_slice_locked(&mut inner, "鬱だ", 0, Some(Lang::Ja), None).unwrap();
+        let (_, groups) =
+            lookup_slice_locked(&mut inner, "鬱だ", 0, Some(Lang::Ja), None, None).unwrap();
         assert!(groups[0].unlisted);
         assert_eq!(groups[0].entries.len(), 1);
         assert!(
@@ -3843,8 +3896,15 @@ mod lookup_key_close_tests {
         );
         assert_eq!(hint.key, "呼ぶ");
         let at = "彼を".len();
-        let (_, groups) =
-            lookup_slice_locked(&mut inner, &para[at..], 0, Some(Lang::Ja), Some(&hint)).unwrap();
+        let (_, groups) = lookup_slice_locked(
+            &mut inner,
+            &para[at..],
+            0,
+            Some(Lang::Ja),
+            Some(&hint),
+            None,
+        )
+        .unwrap();
         let g = &groups[0];
         assert_eq!(
             (
@@ -3857,8 +3917,15 @@ mod lookup_key_close_tests {
 
         let at = para.find("鉛筆").unwrap();
         let hint = hanstat::japanese::hint_at(para, at).unwrap();
-        let (_, groups) =
-            lookup_slice_locked(&mut inner, &para[at..], 0, Some(Lang::Ja), Some(&hint)).unwrap();
+        let (_, groups) = lookup_slice_locked(
+            &mut inner,
+            &para[at..],
+            0,
+            Some(Lang::Ja),
+            Some(&hint),
+            None,
+        )
+        .unwrap();
         assert!(groups[0].unlisted);
         assert_eq!(groups[0].book_word, "鉛筆");
         assert_eq!(groups[0].written, "鉛筆");
@@ -3906,7 +3973,7 @@ mod lookup_key_close_tests {
 
         let ja_slice = "座りますか？」";
         let (ja_ranges, ja_groups) =
-            lookup_slice_locked(&mut inner, ja_slice, 0, Some(Lang::Ja), None).unwrap();
+            lookup_slice_locked(&mut inner, ja_slice, 0, Some(Lang::Ja), None, None).unwrap();
         assert_eq!(ja_groups[0].headword, "座る");
         assert_eq!(ja_groups[0].written, "座ります");
         assert_eq!(ja_ranges, vec![0.."座ります".len()]);
@@ -3914,14 +3981,14 @@ mod lookup_key_close_tests {
 
         let kana_slice = "たべていた。";
         let (kana_ranges, kana_groups) =
-            lookup_slice_locked(&mut inner, kana_slice, 0, Some(Lang::Ja), None).unwrap();
+            lookup_slice_locked(&mut inner, kana_slice, 0, Some(Lang::Ja), None, None).unwrap();
         assert_eq!(kana_groups[0].headword, "食べる");
         assert_eq!(kana_ranges, vec![0.."たべていた".len()]);
         assert_eq!(&kana_slice[kana_ranges[0].clone()], "たべていた");
 
         let ko_slice = "먹었어요.";
         let (ko_ranges, ko_groups) =
-            lookup_slice_locked(&mut inner, ko_slice, 0, Some(Lang::Ko), None).unwrap();
+            lookup_slice_locked(&mut inner, ko_slice, 0, Some(Lang::Ko), None, None).unwrap();
         assert_eq!(ko_groups[0].headword, "먹다");
         assert_eq!(ko_ranges, vec![0.."먹었어요".len()]);
         assert_eq!(&ko_slice[ko_ranges[0].clone()], "먹었어요");

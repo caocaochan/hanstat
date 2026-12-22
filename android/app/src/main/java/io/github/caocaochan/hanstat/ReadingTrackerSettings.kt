@@ -233,7 +233,8 @@ internal fun localReadingDayEpoch(
     zone: ZoneId = ZoneId.systemDefault(),
 ): Long {
     val zoned = Instant.ofEpochMilli(nowMs).atZone(zone)
-    val shifted = zoned.minusHours(dayStartHour.coerceIn(0, 23).toLong())
+    // Subtract wall-clock hours. An elapsed-hour shift moves a 04:00 boundary on DST days.
+    val shifted = zoned.toLocalDateTime().minusHours(dayStartHour.coerceIn(0, 23).toLong())
     return shifted.toLocalDate().toEpochDay()
 }
 

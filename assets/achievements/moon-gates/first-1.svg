@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Moon Gates · First book I</title>
+<defs>
+<linearGradient id="m" x2="0" y2="1"><stop offset="0" stop-color="#a0e5d7"/><stop offset="0.5" stop-color="#8bd5ca"/><stop offset="1" stop-color="#74c5c6"/></linearGradient>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+<linearGradient id="u" x2="0" y2="1"><stop offset="0" stop-color="#ae93e8"/><stop offset="0.5" stop-color="#8072c9"/><stop offset="1" stop-color="#6457b0"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M-137 315A160 160 0 1 1 137 315" stroke="#8bd5ca" stroke-width="8"/>
+<path fill="none" d="M85 97V123H117M108 114V151H137M132 145V181H152" stroke="#8bd5ca" stroke-width="6"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M85 97V123H117M108 114V151H137M132 145V181H152" stroke="#8bd5ca" stroke-width="6"/>
+</g>
+<path fill="url(#b)" d="M80 406C111 374 138 418 162 391C195 390 199 349 161 349C135 338 114 367 133 379C148 389 158 371 145 369C141 360 163 360 159 376C153 400 112 368 80 406Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#b)" d="M80 406C111 374 138 418 162 391C195 390 199 349 161 349C135 338 114 367 133 379C148 389 158 371 145 369C141 360 163 360 159 376C153 400 112 368 80 406Z"/>
+</g>
+<path fill="none" d="M0 404L15 419L0 434L-15 419Z" stroke="#8bd5ca" stroke-width="7"/>
+<g transform="translate(0 95) scale(0.98)">
+<g transform="translate(0 0)">
+<path fill="url(#v)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<path fill="url(#b)" d="M0 397Q43 352 107 365L133 395Q45 377 0 407ZM0 387Q43 342 118 355L98 333Q34 327 0 387Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#b)" d="M0 397Q43 352 107 365L133 395Q45 377 0 407ZM0 387Q43 342 118 355L98 333Q34 327 0 387Z"/>
+</g>
+<path fill="url(#m)" d="M2 361Q36 311 95 312L108 330Q36 345 2 379Z"/>
+<path fill="url(#v)" d="M24 264L146 189L106 285L19 335Z"/>
+<path fill="url(#u)" d="M26 303L106 285L19 335Z"/>
+<path fill="#24273a" d="M23 299L138 196L29 303L104 285L32 306L19 335Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#m)" d="M2 361Q36 311 95 312L108 330Q36 345 2 379Z"/>
+<path fill="url(#v)" d="M24 264L146 189L106 285L19 335Z"/>
+<path fill="url(#u)" d="M26 303L106 285L19 335Z"/>
+<path fill="#24273a" d="M23 299L138 196L29 303L104 285L32 306L19 335Z"/>
+</g>
+<path fill="url(#v)" d="M-22 299L8 195L19 185L45 209L21 204L19 300L0 359Z" stroke="#24273a" stroke-width="4"/>
+<path fill="#8072c9" d="M0 348L16 209L14 301Z"/>
+</g>
+</svg>

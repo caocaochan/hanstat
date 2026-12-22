@@ -118,6 +118,8 @@ internal fun HomeScreen(
     loadDailyTotalsForLang: (suspend (String, Long, Long) -> Map<Long, DailyReading>)? = null,
     loadTodaySummaryForLang: (suspend (String?, Long, Boolean) -> TodayReadingSummary)? = null,
     knownWordCount: Int = 0,
+    onProgressDay: ((BookLanguage, Int) -> Unit)? = null,
+    goalCard: (@Composable (BookLanguage) -> Unit)? = null,
     bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
     styleWeight: Float = 1.0f,
     onEditGoal: (() -> Unit)? = null,
@@ -201,35 +203,8 @@ internal fun HomeScreen(
         ) {
             item {
                 val p = LocalYedu.current
-                val hour = remember { java.time.LocalTime.now().hour }
-                val greeting = when {
-                    hour < 5 -> "Late-night reading"
-                    hour < 12 -> "Good morning"
-                    hour < 18 -> "Good afternoon"
-                    else -> "Good evening"
-                }
-                val dateLabel = remember(todayDate) {
-                    todayDate.format(DateTimeFormatter.ofPattern("EEEE, d MMM"))
-                }
                 val bookCount = library.books.size
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            greeting,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = p.text,
-                        )
-                        Text(
-                            dateLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.muted,
-                        )
-                    }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Text(
                         text = if (bookCount == 1) "1 book in your Library ›" else "$bookCount books in your Library ›",
                         style = MaterialTheme.typography.labelMedium,
@@ -330,6 +305,7 @@ internal fun HomeScreen(
                     modifier = snow?.ridge(1) ?: Modifier,
                 )
             }
+            if (goalCard != null) item { goalCard(activeHomeLang) }
             // Up to 8 recently read books (excluding the Continue card's book), arranged in consistent rows.
             val recent = visibleBooks.filter { it.id != current?.id }.take(8)
             if (recent.isNotEmpty()) item {
@@ -443,6 +419,7 @@ internal fun HomeScreen(
                         goalListening = trackerSettings.goalListening,
                         goalForDay = trackerSettings::goalForDay,
                         totals = langHeatmapTotals,
+                        onDay = { date -> onProgressDay?.invoke(activeHomeLang, date.toEpochDay().toInt()) ?: onActivity() },
                         onActivity = onActivity,
                     )
                 }
@@ -725,6 +702,7 @@ private fun HomeYearHeatmapCard(
     goalListening: Boolean,
     goalForDay: (Long) -> Pair<Int, Int> = { goal to charGoal },
     totals: Map<Long, DailyReading>,
+    onDay: (LocalDate) -> Unit,
     onActivity: () -> Unit,
 ) {
     val dateTitle = remember { DateTimeFormatter.ofPattern("d MMM") }
@@ -739,7 +717,7 @@ private fun HomeYearHeatmapCard(
             dateTitle = dateTitle,
             goalListening = goalListening,
             goalForDay = goalForDay,
-            onDay = { onActivity() },
+            onDay = onDay,
         )
     }
 }
@@ -806,7 +784,7 @@ private fun AllTimeCard(
 ) {
     val p = LocalYedu.current
     YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
-        SectionHeading("All-time reading", "Stats ›", onActivity)
+        SectionHeading("All-time reading", "Activity ›", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))
             Metric(formatCompactCount(chars.toLong()), "Characters", Modifier.weight(1f))
@@ -1112,6 +1090,7 @@ internal fun LibraryScreen(
     styleWeight: Float = 1.0f,
     batchReanalysing: Boolean = false,
     onReanalyzeBooks: ((List<ImportedBook>) -> Unit)? = null,
+    onPrepare: ((List<ImportedBook>) -> Unit)? = null,
     onReanalyzeAll: (() -> Unit)? = null,
     onStopReanalysis: (() -> Unit)? = null,
     onContinueBook: ((LibraryBook) -> Unit)? = null,
@@ -1415,6 +1394,11 @@ internal fun LibraryScreen(
                                                 },
                                             ) { Text("Unmark read") }
                                         }
+                                        onPrepare?.let { fn ->
+                                            OutlinedButton({ fn(selectedBooks) }, enabled = selectedBooks.isNotEmpty()) {
+                                                Text(if (selectedBooks.size == 1) "Prepare to read" else "Compare coverage")
+                                            }
+                                        }
                                         onReanalyzeBooks?.let { fn ->
                                             OutlinedButton(
                                                 enabled = selectedBooks.isNotEmpty() && !batchReanalysing,
@@ -1650,6 +1634,9 @@ internal fun LibraryScreen(
                                                     DropdownMenuItem(text = { Text("Read now") }, onClick = { rowMenuOpen = false; onContinueBook(book) })
                                                 }
                                                 DropdownMenuItem(text = { Text("Overview") }, onClick = { rowMenuOpen = false; onBook(book) })
+                                                onPrepare?.let { fn ->
+                                                    DropdownMenuItem(text = { Text("Prepare to read") }, onClick = { rowMenuOpen = false; fn(listOf(imp)) })
+                                                }
                                                 onBulkMarkRead?.let { fn ->
                                                     DropdownMenuItem(
                                                         text = { Text(if (imp.read) "Unmark read" else "Mark read") },
@@ -2298,6 +2285,9 @@ internal fun BookScreen(
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
     onOptions: () -> Unit,
+    onGoal: (() -> Unit)? = null,
+    onVocabularyHistory: (() -> Unit)? = null,
+    onBookWords: ((String) -> Unit)? = null,
     existingReadRecord: ReadBookRecord? = null,
     dayStartHour: Int = 4,
     loadBookReadingTotals: (suspend () -> BookReadingTotals)? = null,
@@ -2456,6 +2446,13 @@ internal fun BookScreen(
                 ActionRow("Book analysis", detail, onClick = onAnalysis)
             }
         }
+        if (onVocabularyHistory != null) item { ActionRow("Vocabulary history", "View language progress", onClick = onVocabularyHistory) }
+        if (onBookWords != null) {
+            item { ActionRow("Prepare to read", "Plan the words this book needs", onClick = { onBookWords("Prepare") }) }
+            item { ActionRow("Words from this book", "What reading it taught", onClick = { onBookWords("Transfer") }) }
+            item { ActionRow("Compare rereads", "Pace, lookups and words known each time", onClick = { onBookWords("Rereads") }) }
+        }
+        if (onGoal != null) item { ActionRow("Set a reading goal", "Track this book in Progress", onClick = onGoal) }
         if (mergedSessions.isNotEmpty() && onSelectSession != null) {
             item {
                 BookReadingSessionsCard(

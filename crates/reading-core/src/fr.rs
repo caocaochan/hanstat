@@ -1811,8 +1811,10 @@ fn deinflect_verbs(word: &str, out: &mut Vec<Candidate>) {
         ("e", "subjunctive"),
     ];
     for &(suf, trace) in RE_ENDINGS {
+        // No infinitive ends in -are or -ere: `regardait` is not `regardare`.
         if let Some(stem) = word.strip_suffix(suf)
             && stem.chars().count() >= 2
+            && !stem.ends_with(['a', 'e', 'é'])
         {
             out.push(Candidate::new(format!("{stem}re"), trace, pos::VERB));
             // `-gn-` stem → `-ndre` (`craignit`→`craindre`, `peignit`→`peindre`, `rejoignit`→`rejoindre`)

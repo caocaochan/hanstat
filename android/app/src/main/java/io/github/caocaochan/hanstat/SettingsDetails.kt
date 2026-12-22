@@ -263,7 +263,7 @@ internal fun SettingsDetail(
                 preferJieba = preferJieba,
                 onPreferJieba = onPreferJieba,
                 matchScriptVariants = offlineLibrary.vocabulary.matchScriptVariants,
-                matchKoreanForms = offlineLibrary.vocabulary.matchKoreanForms,
+                matchWordForms = offlineLibrary.vocabulary.matchWordForms,
                 onSetMatchingRules = offlineLibrary::setMatchingRules,
             )
             SettingsGroup.Anki -> AnkiSettingsScreen(
@@ -1325,7 +1325,7 @@ private fun AnalysisSettings(
     preferJieba: Boolean = false,
     onPreferJieba: (Boolean) -> Unit = {},
     matchScriptVariants: Boolean = true,
-    matchKoreanForms: Boolean = true,
+    matchWordForms: Boolean = true,
     onSetMatchingRules: (Boolean, Boolean) -> Unit = { _, _ -> },
 ) {
     SectionHeading("Coverage rules")
@@ -1342,12 +1342,13 @@ private fun AnalysisSettings(
         "Treat Simplified and Traditional spellings as equivalent",
         matchScriptVariants,
     ) { enabled ->
-        onSetMatchingRules(enabled, matchKoreanForms)
+        onSetMatchingRules(enabled, matchWordForms)
     }
     AnalysisCheckRow(
-        "Match Korean dictionary forms",
-        "Strip common particles and match base words",
-        matchKoreanForms,
+        "Count every form of a known word as known",
+        "Conjugations and other forms of a word you know are not underlined (먹었다 with 먹다, went with go). " +
+            "Turn off to mark each form on its own. Library counts always go by dictionary forms.",
+        matchWordForms,
     ) { enabled ->
         onSetMatchingRules(matchScriptVariants, enabled)
     }

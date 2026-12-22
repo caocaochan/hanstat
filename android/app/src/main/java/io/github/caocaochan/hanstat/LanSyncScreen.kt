@@ -351,6 +351,10 @@ private fun PairedDesktopCard(
                     SyncOptionChip("Popup settings", prefs.popupSettings) { onUpdatePrefs { it.copy(popupSettings = !it.popupSettings) } }
                     SyncOptionChip("Anki config", prefs.ankiSettings) { onUpdatePrefs { it.copy(ankiSettings = !it.ankiSettings) } }
                     SyncOptionChip("Goals & timer", prefs.tracker) { onUpdatePrefs { it.copy(tracker = !it.tracker) } }
+                    listOf(1 to "Progress goals", 2 to "Reading history", 4 to "Word history", 8 to "Anki history").forEach { (bit, title) ->
+                        SyncOptionChip(title, (prefs.progress and bit) != 0) { onUpdatePrefs { it.copy(progress = it.progress xor bit) } }
+                    }
+                    Text("History can be large and reveal reading positions, lookups or Anki words. Reading needs Sessions. Word history needs Sessions, Vocabulary and Saved words. Anki history needs Vocabulary.", style = MaterialTheme.typography.bodySmall)
                     SyncOptionChip("Goal history", prefs.goalHistory) { onUpdatePrefs { it.copy(goalHistory = !it.goalHistory) } }
                     SyncOptionChip("Reading speeds", prefs.readingSpeeds) { onUpdatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
                     SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }

@@ -973,8 +973,10 @@ internal class LanSyncModel(
             localTombstones.synced,
             downloadAssets,
             uploadAssets,
+            prefs.progressMask(),
         )
         val plan = session.confirm(proposal)
+        if (plan.progress != 0) session.exchangeProgress(plan.progress, library.history)
         val stored = mutableListOf<String>()
         val relocated = mutableListOf<String>()
         val updated = mutableListOf<String>()

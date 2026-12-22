@@ -9,6 +9,7 @@ publish = false
 # (src/dict) and Android (crates/android-reader).
 [dependencies]
 base64 = "0.22.1"
+encoding_rs = "0.8.44"
 hanstat-analysis = { path = "../analysis" }
 hanstat-reading-core = { path = "../reading-core" }
 memmap2 = "0.9"

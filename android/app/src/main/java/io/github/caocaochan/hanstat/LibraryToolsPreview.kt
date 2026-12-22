@@ -1042,6 +1042,11 @@ internal fun ReadingPathPreview(
                     }
                 }
 
+                val used = plan.reinforced(lang)
+                androidx.compose.material3.FilterChip(used != null, {
+                    offlineLibrary.vocabularyHistory = lang to progressStart(null, "tab" to "Reinforce")
+                }, label = { Text(if (used != null) "Repeats words from the last ${used.days} days" else "Repeat recently learned words…") })
+
                 if (showAdvanced) {
                     Column(
                         Modifier
@@ -1275,6 +1280,9 @@ internal fun ReadingPathPreview(
                                             }
                                         }) { Text("Export .tsv") }
                                         TextButton(onClick = { onOpenBook(book) }) { Text("Open book") }
+                                        TextButton(onClick = {
+                                            offlineLibrary.vocabularyHistory = book.language to progressStart(null, "tab" to "Prepare", "book" to book.id)
+                                        }) { Text("Prepare") }
                                     }
                                 }
                                 if (step.wordsToStudy == 0u) {

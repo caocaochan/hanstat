@@ -639,6 +639,25 @@ pub fn render_session_summary_modal(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    .child({
+                        let (id, lang) = (data.book_id.clone(), data.lang);
+                        button(
+                            "session-summary-words",
+                            "Words from this book",
+                            None,
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.close_active_modal(Some(window), cx);
+                                crate::views::progress::vocabulary::book(
+                                    this, lang, "Transfer", &id, cx,
+                                );
+                            },
+                        ))
+                    })
                     .when(data.can_resume_reader, |row| {
                         row.child(
                             button(

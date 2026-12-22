@@ -9,7 +9,7 @@ use hanstat_reading_core::lang::Lang;
 use std::sync::Arc;
 
 #[derive(uniffi::Object)]
-pub struct ChineseCutter(CoreCutter);
+pub struct ChineseCutter(pub(crate) CoreCutter);
 
 #[uniffi::export]
 impl ChineseCutter {
@@ -98,7 +98,7 @@ mod tests {
                 ..Default::default()
             }],
             match_script_variants: true,
-            match_korean_forms: true,
+            match_word_forms: true,
             ..Default::default()
         }
     }

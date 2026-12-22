@@ -266,7 +266,7 @@ internal class MainActivity : ComponentActivity() {
 
 private enum class Destination(val title: String, val glyph: Glyph) {
     Home("Home", Glyph.Home), Library("Library", Glyph.Books),
-    Vocabulary("Vocabulary", Glyph.Vocabulary), Stats("Stats", Glyph.Stats), Settings("Settings", Glyph.Settings),
+    Vocabulary("Vocabulary", Glyph.Vocabulary), Stats("Progress", Glyph.Stats), Settings("Settings", Glyph.Settings),
 }
 
 private enum class DetailScreen(val title: String) {
@@ -408,7 +408,8 @@ private fun YeduApp(
     val shelfColumns = offlineLibrary.shelfPrefs.columns
     var largeShelf by rememberSaveable { mutableStateOf(false) }
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
-    var statsPage by rememberSaveable { mutableStateOf(StatsPage.Activity) }
+    val progressPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("progress", 0)
+    var statsPage by rememberSaveable { mutableStateOf(StatsPage.Overview) }
     val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
         activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.studiedLanguages)
     }
@@ -416,7 +417,8 @@ private fun YeduApp(
         BookLanguage.languageGroups.firstOrNull { it.dictCode in activeLangCodes } ?: BookLanguage.Simplified
     }
     var vocabLangName by rememberSaveable { mutableStateOf<String?>(null) }
-    var statsLangName by rememberSaveable { mutableStateOf<String?>(null) }
+    var statsLangName by rememberSaveable { mutableStateOf(progressPrefs.getString("language", null)) }
+    LaunchedEffect(statsLangName) { progressPrefs.edit().putString("language", statsLangName).apply() }
     val vocabLang = BookLanguage.languageGroups.firstOrNull { it.name == vocabLangName } ?: defaultActiveLang
     val statsLang = BookLanguage.languageGroups.firstOrNull { it.name == statsLangName } ?: defaultActiveLang
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
@@ -525,11 +527,28 @@ private fun YeduApp(
     }
     val openReader: (LibraryBook) -> Unit = {
         readerPerformance.begin("Yedu.reader.open")
+        offlineLibrary.readerThen = null
         returnToBook = detail == DetailScreen.Book
         recentBooks = ArrayList((listOf(it.id) + recentBooks.filterNot { id -> id == it.id }).take(24))
         bookId = it.id
         readerVisitNonce++
         detail = DetailScreen.Reader
+    }
+    var passagePlace by remember { mutableStateOf<Pair<String, ImportedPlace>?>(null) }
+    /** Opens a book where a page of Progress found a word. */
+    val openPassage: suspend (org.json.JSONObject) -> Unit = { item ->
+        val book = visibleLibrary.books.firstOrNull { it.id == item.getString("book") } ?: error("Book unavailable")
+        val imp = book.imported ?: error("Passage unavailable")
+        val spine = item.getInt("chapter")
+        val offset = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            Passages().use { it.at(imp, item).offset }
+        }
+        val position = io.github.caocaochan.hanstat.readerbridge.SourcePosition(spine.toUInt(), offset.toUInt())
+        val place = offlineLibrary.currentPlace(imp.id)?.copy(position = position)
+            ?: ImportedPlace(position, book.progress, System.currentTimeMillis(), "", null)
+        passagePlace = book.id to place
+        offlineLibrary.vocabularyHistory = null
+        openReader(book)
     }
     val openBook: (LibraryBook) -> Unit = {
         bookParent = detail
@@ -538,6 +557,7 @@ private fun YeduApp(
     }
     val back: () -> Unit = {
         if (detail == DetailScreen.Reader) {
+            offlineLibrary.readerThen = null
             readerExitHook[0]?.invoke()
             readerExitHook[0] = null
             if (scratch != null && offlineLibrary.scratch?.id == scratch.id) offlineLibrary.discardScratch()
@@ -604,6 +624,34 @@ private fun YeduApp(
             }
         }
     }
+    /** What a page of Progress asks of the rest of the app. */
+    val fromProgress: (String, org.json.JSONObject) -> Unit = { action, b ->
+        val over = offlineLibrary.vocabularyHistory
+        val lang = over?.first ?: statsLang
+        offlineLibrary.vocabularyHistory = null
+        val book = visibleLibrary.books.firstOrNull { it.id == b.optString("book") }
+        fun settings(group: SettingsGroup) { settingsGroup = group; tab = Destination.Settings; detail = DetailScreen.SettingsDetail }
+        fun page(page: StatsPage) { statsLangName = lang.name; statsPage = page; tab = Destination.Stats; detail = null }
+        when (action) {
+            "open" -> book?.let(openBook)
+            "book" -> book?.let(openReader)
+            "path" -> { detail = null; tab = Destination.Library; librarySubTab = LibrarySubTab.Path }
+            "library" -> { detail = null; tab = Destination.Library; librarySubTab = LibrarySubTab.Books }
+            "add_book" -> pickBook()
+            "anki_settings" -> settings(SettingsGroup.Anki)
+            "storage_settings" -> settings(SettingsGroup.Storage)
+            "sound_settings" -> settings(SettingsGroup.Goals)
+            "sync_settings" -> detail = DetailScreen.Dropbox
+            "emblem_settings" -> { Emblems.asked = true; detail = null; tab = Destination.Settings }
+            "saved" -> { vocabLangName = lang.name; offlineLibrary.savedWordAsked = b.optString("word"); detail = null; tab = Destination.Vocabulary }
+            "library_stats" -> if (b.optString("page") == "Vocabulary") { vocabLangName = lang.name; detail = null; tab = Destination.Vocabulary } else page(StatsPage.Collection)
+            "collection_picture" -> page(StatsPage.Collection)
+            "stats" -> page(StatsPage.Activity)
+        }
+    }
+    offlineLibrary.vocabularyHistory?.let { ask ->
+        ProgressOver(offlineLibrary, ask, activeLangCodes, fromProgress, openPassage) { offlineLibrary.vocabularyHistory = null }
+    }
     val pickDictionary: () -> Unit = {
         if (offlineLibrary.ready && offlineLibrary.working == null) {
             filePickerError = null
@@ -663,6 +711,7 @@ private fun YeduApp(
     CompositionLocalProvider(
         LocalYeduSnackbar provides snackbarHostState,
         LocalSeason provides rememberSeason(seasonal),
+        LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
     ) {
     if (detail == DetailScreen.Reader && selectedBook != null) {
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
@@ -705,51 +754,16 @@ private fun YeduApp(
                     onToggleName = offlineLibrary::toggleName,
                     savedWordsVersion = offlineLibrary.savedWordsVersion,
                     isWordSaved = offlineLibrary::isWordSaved,
+                    onWordHistory = { lang, term -> offlineLibrary.vocabularyHistory = lang to progressStart(term) },
                     onToggleSaveWord = { group, lang, contextMeta ->
-                        val term = group.term.trim()
-                        if (offlineLibrary.isWordSaved(term)) {
-                            offlineLibrary.deleteSavedWord(term)
+                        val term = group.vocabWord.trim()
+                        // Older versions saved the dictionary's headword.
+                        val saved = listOf(term, group.term.trim()).distinct().filter(offlineLibrary::isWordSaved)
+                        if (saved.isNotEmpty()) {
+                            saved.forEach { offlineLibrary.deleteSavedWord(it, lang.dictCode, selectedBook.id) }
                         } else {
-                            val scripts = if (lang.isChinese) {
-                                io.github.caocaochan.hanstat.readerbridge.ankiResolveScripts(term, group.forms, lang.dictCode)
-                            } else null
-                            val levels = io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang(term, lang.dictCode)
-                            val infoLine = offlineLibrary.wordInfoLine(term, lang, selectedBook.id).orEmpty()
-                            val status = offlineLibrary.wordStatus(term, lang)
-                            val fields = linkedMapOf<String, String>()
-                            fields["word"] = term
-                            fields["headword"] = term
-                            fields["book_word"] = term
-                            fields["reading"] = group.readings.firstOrNull().orEmpty()
-                            fields["pronunciation"] = group.pronunciations.joinToString(" · ")
-                            fields["deinflection"] = group.trace.joinToString(", ")
-                            if (scripts != null) {
-                                fields["simplified"] = scripts.simplified
-                                fields["traditional"] = scripts.traditional
-                            }
-                            if (levels.isNotEmpty()) fields["levels"] = levels.joinToString(" / ")
-                            if (group.forms.isNotEmpty()) fields["forms"] = group.forms.joinToString(" · ")
-                            fields["definition"] = group.ankiMeaning()
-                            fields["language"] = lang.dictCode
-                            fields["book"] = selectedBook.title
-                            fields["status"] = status.name.lowercase()
-                            if (infoLine.isNotBlank()) fields["counts_summary"] = infoLine
+                            val fields = offlineLibrary.notebookFields(group, lang, selectedBook.id, selectedBook.title)
                             contextMeta.forEach { (k, v) -> if (v.isNotBlank()) fields[k] = v }
-                            for (e in group.senses) {
-                                val plain = e.glosses.joinToString("\n").trim()
-                                if (plain.isNotBlank()) {
-                                    val key = "definition_" + e.dictionaryTitle.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').lowercase()
-                                    if (key.length > 11 && key !in fields) fields[key] = plain
-                                }
-                            }
-                            for (f in group.freqs) {
-                                val valStr = f.display.ifBlank { f.value.toString() }
-                                if (valStr.isNotBlank()) {
-                                    val key = "frequency_" + f.dictionaryTitle.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').lowercase()
-                                    if (key.length > 10) fields[key] = valStr
-                                }
-                            }
-                            fields["saved_at"] = java.time.Instant.now().toString()
                             offlineLibrary.saveWordToNotebook(selectedBook.id, term, fields)
                         }
                     },
@@ -764,8 +778,11 @@ private fun YeduApp(
                     loadLanguageTotals = offlineLibrary::loadLanguageTotals,
                     wordInfo = { word, lang -> offlineLibrary.wordInfoLine(word, lang, selectedBook.id) },
                     wordInfoVersion = offlineLibrary.lookupsVersion * 31 + offlineLibrary.wordCountsVersion,
+                    history = offlineLibrary.history,
                     onLookedUp = { word, lang -> offlineLibrary.recordLookup(word, lang, selectedBook.id) },
                     highlightChapter = { text, lang, mode -> offlineLibrary.highlightChapter(text, lang, mode, selectedBook.id) },
+                    then = offlineLibrary.readerThen?.takeIf { it.bookId == selectedBook.id }?.day,
+                    onShowCurrent = { offlineLibrary.readerThen = null },
                     bookWordAt = { text, offset -> offlineLibrary.bookWordAt(selectedBook.id, text, offset) },
                     onFullscreen = { fullscreen = it },
                     onTapToToggle = onTapToToggle,
@@ -823,6 +840,7 @@ private fun YeduApp(
                     onWarmLookupContext = {
                         offlineLibrary.warmReaderLookupContext(selectedBook.id)
                     },
+                    onSessionEnded = if (scratch != null) null else { { offlineLibrary.checkAchievements(selectedBook.language) } },
                     onSessionFinished = if (scratch != null) null else { snapshot, startProg, endProg, canResume ->
                         val ts = offlineLibrary.trackerSettings
                         val today = offlineLibrary.todayStats
@@ -868,7 +886,11 @@ private fun YeduApp(
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
-                    val initialPlace = remember(imported.id) { if (scratch != null) offlineLibrary.scratchPlace else offlineLibrary.currentPlace(imported.id) }
+                    val initialPlace = remember(imported.id, readerVisitNonce) {
+                        passagePlace?.takeIf { it.first == imported.id }?.second
+                            ?: if (scratch != null) offlineLibrary.scratchPlace else offlineLibrary.currentPlace(imported.id)
+                    }
+                    LaunchedEffect(readerVisitNonce) { passagePlace = null }
                     var lastReaderSpine by remember(imported.id) {
                         mutableIntStateOf(initialPlace?.position?.spine?.toInt() ?: 0)
                     }
@@ -943,6 +965,15 @@ private fun YeduApp(
             }
             BookScreen(
                 book = targetBook,
+                onVocabularyHistory = { offlineLibrary.vocabularyHistory = targetBook.language to progressWords() },
+                onBookWords = if (imported == null) null else ({ tab ->
+                    offlineLibrary.vocabularyHistory = targetBook.language to progressStart(null, "tab" to tab, "book" to targetBook.id)
+                }),
+                onGoal = if (imported == null) null else ({
+                    offlineLibrary.vocabularyHistory = targetBook.language to progressStart(null, "tab" to "Goal", "g_new" to true, "g_metric" to "Book", "g_scope" to "book",
+                        "g_life" to true, "g_books" to org.json.JSONArray(listOf(targetBook.id)), "g_label" to targetBook.title, "g_heading" to "Finish a book",
+                        "g_end" to java.time.LocalDate.ofEpochDay(localReadingDayEpoch(offlineLibrary.trackerSettings.dayStartHour).toLong() + 29).toString())
+                }),
                 series = allSeries[targetBook.id].orEmpty(),
                 summary = offlineLibrary.shelfSummaries[targetBook.id],
                 readSeconds = offlineLibrary.bookSeconds[targetBook.id] ?: 0,
@@ -1149,6 +1180,13 @@ private fun YeduApp(
                     styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
                     batchReanalysing = offlineLibrary.batchReanalysing,
                     onReanalyzeBooks = offlineLibrary::reanalyzeBooks,
+                    onPrepare = { picked ->
+                        val one = picked.singleOrNull()
+                        offlineLibrary.vocabularyHistory = picked.first().language to
+                            if (one != null) progressStart(null, "tab" to "Prepare", "book" to one.id)
+                            else progressStart(null, "tab" to "Coverage", "set" to "picked",
+                                "picked" to org.json.JSONArray(picked.filter { it.language.dictCode == picked.first().language.dictCode }.map { it.id }))
+                    },
                     onReanalyzeAll = offlineLibrary::reanalyzeAllBooks,
                     onStopReanalysis = offlineLibrary::stopBatchReanalysis,
                     onContinueBook = openReader,
@@ -1329,7 +1367,8 @@ private fun YeduApp(
                         modifier = Modifier.widthIn(max = 520.dp),
                     )
                 },
-                topBar = {
+                // Progress has a header of its own, with its pages in it.
+                topBar = if (effectiveDetail == null && tab == Destination.Stats && statsPage == StatsPage.Overview) ({}) else ({
                     val scrolled = topBarScrollBehavior.state.overlappedFraction.coerceIn(0f, 1f)
                     val topBarColor = if (BuildConfig.EREADER_BUILD) p.base else lerp(p.base, p.mantle, scrolled)
                     Surface(color = topBarColor) {
@@ -1338,10 +1377,12 @@ private fun YeduApp(
                             Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(start = if (effectiveDetail == null) 20.dp else 4.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
+                                .padding(start = if (effectiveDetail == null && tab != Destination.Stats) 20.dp else 4.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            val inside = effectiveDetail == null && tab == Destination.Stats
+                            if (inside) GlyphButton(Glyph.Back, "Back") { statsPage = StatsPage.Overview }
                             if (effectiveDetail != null) {
                                 GlyphButton(Glyph.Back, "Back") {
                                     if (backDispatcher != null) backDispatcher.onBackPressed() else back()
@@ -1355,7 +1396,7 @@ private fun YeduApp(
                                         when (effectiveDetail) {
                                             DetailScreen.ShelfTools -> shelfTool.title
                                             DetailScreen.SettingsDetail -> settingsGroup.title
-                                            else -> effectiveDetail?.title ?: tab.title
+                                            else -> effectiveDetail?.title ?: if (tab == Destination.Stats) statsPage.label else tab.title
                                         },
                                         style = MaterialTheme.typography.headlineSmall,
                                         modifier = Modifier.semantics { heading() },
@@ -1421,7 +1462,7 @@ private fun YeduApp(
                         }
                         }
                     }
-                },
+                }),
                 bottomBar = {
                     if (showBottomBar) {
                         NavigationBar(
@@ -1468,7 +1509,8 @@ private fun YeduApp(
                         }
                     }
                 }
-                val contentMaxWidth = if (twoPaneLibrary || twoPaneSettings) 1440.dp else 1060.dp
+                val contentMaxWidth = if (effectiveDetail == null && tab == Destination.Stats && statsPage == StatsPage.Overview) androidx.compose.ui.unit.Dp.Unspecified
+                    else if (twoPaneLibrary || twoPaneSettings) 1440.dp else 1060.dp
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1644,6 +1686,11 @@ private fun YeduApp(
                                         loadDailyTotalsForLang = offlineLibrary::loadDailyTotalsForLang,
                                         loadTodaySummaryForLang = offlineLibrary::loadTodaySummaryForLang,
                                         knownWordCount = wordIds.size,
+                                        goalCard = { lang -> GoalHome(offlineLibrary, lang) },
+                                        onProgressDay = { lang, day ->
+                                            statsLangName = BookLanguage.languageGroups.firstOrNull { it.dictCode == lang.dictCode }?.name
+                                            offlineLibrary.vocabularyHistory = lang to progressDay(day.toLong())
+                                        },
                                         bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
                                         styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
                                         onEditGoal = {
@@ -1683,6 +1730,10 @@ private fun YeduApp(
                                 Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {
                                     StatsScreen(
                                         page = statsPage,
+                                        active = activeLangCodes,
+                                        spoke = { statsLangName = it.name },
+                                        go = fromProgress,
+                                        passage = openPassage,
                                         onPage = { statsPage = it },
                                         selectedLang = statsLang,
                                         books = visibleLibrary.books,
@@ -1783,12 +1834,20 @@ private fun YeduApp(
             offlineLibrary.update(book, options)
         }, { editingBook = null })
     }
+    // The summary of the session says it itself, and the page being read is left alone.
+    offlineLibrary.achievement?.takeIf { activeSessionSummary == null && detail != DetailScreen.Reader }
+        ?.let { AchievementNote(it) { offlineLibrary.achievement = null } }
     activeSessionSummary?.let { summary ->
         val summaryBook = visibleLibrary.books.firstOrNull { it.id == summary.bookId }
         ReadingSessionSummaryDialog(
             model = summary,
             book = summaryBook,
-            onDismiss = { activeSessionSummary = null },
+            onDismiss = { activeSessionSummary = null; offlineLibrary.achievement = null },
+            achievement = offlineLibrary.achievement,
+            onWords = summaryBook?.imported?.let { {
+                activeSessionSummary = null
+                offlineLibrary.vocabularyHistory = summary.language to progressStart(null, "tab" to "Transfer", "book" to summary.bookId)
+            } },
             onResumeReading = if (summary.canResumeReader && detail == DetailScreen.Reader) {
                 {
                     activeSessionSummary = null
@@ -1804,6 +1863,7 @@ private fun HomeEditorialHeader() {
     val p = LocalYedu.current
     val greeting = remember {
         when (LocalTime.now().hour) {
+            in 0..4 -> "Late-night reading"
             in 5..11 -> "Good morning"
             in 12..17 -> "Good afternoon"
             else -> "Good evening"

@@ -116,6 +116,7 @@ internal fun VocabularyScreen(
     val vocabVersion = offlineLibrary.vocabVersion
 
     var tab by rememberSaveable { mutableStateOf(VocabularyTab.Known) }
+    if (offlineLibrary.savedWordAsked != null) tab = VocabularyTab.Saved
     val selectedLangCode = selectedLang.dictCode
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(KnownFilter.AllKnown) }
@@ -340,6 +341,11 @@ internal fun VocabularyScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 12.dp),
         ) {
+            item(key = "vocabulary-history") {
+                TextButton({ offlineLibrary.vocabularyHistory = selectedLang to progressWords(query.trim().ifEmpty { null }) }) {
+                    Text(if (query.isBlank()) "Vocabulary history" else "History for “$query”")
+                }
+            }
             when (tab) {
                 VocabularyTab.Saved -> Unit
                 VocabularyTab.Known -> {

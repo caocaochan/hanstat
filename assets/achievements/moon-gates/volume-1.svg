@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Moon Gates · Long road I</title>
+<defs>
+<linearGradient id="m" x2="0" y2="1"><stop offset="0" stop-color="#a0e5d7"/><stop offset="0.5" stop-color="#8bd5ca"/><stop offset="1" stop-color="#74c5c6"/></linearGradient>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M-137 315A160 160 0 1 1 137 315" stroke="#8bd5ca" stroke-width="8"/>
+<path fill="none" d="M0 404L15 419L0 434L-15 419Z" stroke="#8bd5ca" stroke-width="7"/>
+<g transform="translate(0 95) scale(0.98)">
+<g transform="translate(0 0)">
+<path fill="url(#v)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<ellipse cx="0" cy="226" rx="34" ry="34" fill="url(#v)"/>
+<g transform="translate(78 232) scale(0.78)">
+<path fill="url(#v)" d="M-10 92Q28 44-1 35Q-18 34-32 19Q-20 28-8 24Q4 19 3 2Q9 11 4 23Q28 35 26 45Q39 32 31 12Q46 25 36 42Q48 42 57 30Q54 47 35 52Q32 86-10 92Z"/>
+<g transform="translate(5 0)">
+<path fill="url(#m)" d="M-41 4Q-43-10-28-10Q-15-32 0-17Q19-29 32-9Q50-7 44 6Q29 11 18 6Q5 16-10 8Q-28 15-41 4Z"/>
+<path fill="#8072c9" d="M-4 12L-9-6L1 8L10-2L3 11Z"/>
+</g>
+<g transform="translate(50 27)">
+<ellipse cx="0" cy="0" rx="19" ry="10" fill="#8bd5ca"/>
+<ellipse cx="0" cy="-8" rx="10" ry="10" fill="#8bd5ca"/>
+</g>
+</g>
+<path fill="url(#v)" d="M0 275Q82 276 115 369L106 394Q80 286 0 285ZM0 403Q60 382 112 394Q77 365 0 403Z"/>
+<path fill="url(#v)" d="M65 291H76V354H65ZM103 333H114V392H103Z"/>
+<ellipse cx="70" cy="287" rx="8" ry="8" fill="#c6a0f6"/>
+<ellipse cx="108" cy="328" rx="9" ry="9" fill="#c6a0f6"/>
+<g transform="scale(-1 1)">
+<g transform="translate(78 232) scale(0.78)">
+<path fill="url(#v)" d="M-10 92Q28 44-1 35Q-18 34-32 19Q-20 28-8 24Q4 19 3 2Q9 11 4 23Q28 35 26 45Q39 32 31 12Q46 25 36 42Q48 42 57 30Q54 47 35 52Q32 86-10 92Z"/>
+<g transform="translate(5 0)">
+<path fill="url(#m)" d="M-41 4Q-43-10-28-10Q-15-32 0-17Q19-29 32-9Q50-7 44 6Q29 11 18 6Q5 16-10 8Q-28 15-41 4Z"/>
+<path fill="#8072c9" d="M-4 12L-9-6L1 8L10-2L3 11Z"/>
+</g>
+<g transform="translate(50 27)">
+<ellipse cx="0" cy="0" rx="19" ry="10" fill="#8bd5ca"/>
+<ellipse cx="0" cy="-8" rx="10" ry="10" fill="#8bd5ca"/>
+</g>
+</g>
+<path fill="url(#v)" d="M0 275Q82 276 115 369L106 394Q80 286 0 285ZM0 403Q60 382 112 394Q77 365 0 403Z"/>
+<path fill="url(#v)" d="M65 291H76V354H65ZM103 333H114V392H103Z"/>
+<ellipse cx="70" cy="287" rx="8" ry="8" fill="#c6a0f6"/>
+<ellipse cx="108" cy="328" rx="9" ry="9" fill="#c6a0f6"/>
+</g>
+<g transform="translate(0 289)">
+<path fill="url(#b)" d="M-26 0h52l7 11H-33Z"/>
+</g>
+<g transform="translate(0 305)">
+<path fill="url(#b)" d="M-37 0h74l7 14H-44Z"/>
+</g>
+<g transform="translate(0 324)">
+<path fill="url(#b)" d="M-48 0h96l7 17H-55Z"/>
+</g>
+<g transform="translate(0 346)">
+<path fill="url(#b)" d="M-59 0h118l7 20H-66Z"/>
+</g>
+<g transform="translate(0 371)">
+<path fill="url(#b)" d="M-70 0h140l7 23H-77Z"/>
+</g>
+</g>
+</svg>

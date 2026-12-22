@@ -376,6 +376,10 @@ internal fun DropboxSyncScreen(
                             SyncOptionChip("Popup settings", prefs.popupSettings) { model.updatePrefs { it.copy(popupSettings = !it.popupSettings) } }
                             SyncOptionChip("Anki config", prefs.ankiSettings) { model.updatePrefs { it.copy(ankiSettings = !it.ankiSettings) } }
                             SyncOptionChip("Goals & timer", prefs.tracker) { model.updatePrefs { it.copy(tracker = !it.tracker) } }
+                            listOf(1 to "Progress goals", 2 to "Reading history", 4 to "Word history", 8 to "Anki history").forEach { (bit, title) ->
+                                SyncOptionChip(title, (prefs.progress and bit) != 0) { model.updatePrefs { it.copy(progress = it.progress xor bit) } }
+                            }
+                            Text("History can be large and reveal reading positions, lookups or Anki words. Reading needs Sessions. Word history needs Sessions, Vocabulary and Saved words. Anki history needs Vocabulary.", style = MaterialTheme.typography.bodySmall)
                             SyncOptionChip("Goal history", prefs.goalHistory) { model.updatePrefs { it.copy(goalHistory = !it.goalHistory) } }
                             SyncOptionChip("Reading speeds", prefs.readingSpeeds) { model.updatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
                             SyncOptionChip("Custom columns", prefs.customColumns) { model.updatePrefs { it.copy(customColumns = !it.customColumns) } }

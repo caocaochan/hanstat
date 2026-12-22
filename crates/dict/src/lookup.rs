@@ -170,6 +170,9 @@ pub fn extract_gender(lang: Lang, parts: &[Part]) -> Option<GrammaticalGender> {
     }
 }
 
+/// [`Group::trace_note`] of an entry for one part of a German compound.
+const COMPOUND_PART: &str = "compound part";
+
 #[derive(Clone, Debug)]
 pub struct Group {
     pub headword: String,
@@ -247,6 +250,19 @@ fn forms_of(parts: &[Part], headword: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// What a popup entry goes by outside the dictionary ([`Group::marked_as`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkedAs {
+    /// The word the book's counts and highlights know it by: marked known,
+    /// counted, kept in the history.
+    pub word: String,
+    /// The same for a vocabulary that counts every form apart: the form the
+    /// text has, or `word` when it is written as in the dictionary.
+    pub form: String,
+    /// The matched text as the book writes it (forced names, the cloze).
+    pub written: String,
 }
 
 /// What the book's analysis (Sudachi) says of the Japanese word at the
@@ -364,6 +380,67 @@ impl Group {
                 .collect();
         }
         w
+    }
+
+    /// What this entry, found for `text` in `lang`, is marked known as, on
+    /// every platform. `hint`: the book's analysis of the Japanese word
+    /// there; `word_key`: the analysis key of a Japanese word that is one
+    /// word.
+    ///
+    /// Chinese: as the book writes it. Japanese: the analysis key of the
+    /// word at the pointer when the entry is that word, else the headword's
+    /// own (一緒に has none: the headword). Others: the headword, their
+    /// dictionary form (뽀뽀했다 → 뽀뽀하다).
+    pub fn marked_as(
+        &self,
+        text: &str,
+        lang: Lang,
+        hint: Option<&JaHint>,
+        word_key: impl Fn(&str) -> Option<String>,
+    ) -> MarkedAs {
+        let written = self.book_word(text);
+        if lang == Lang::Zh || self.headword.is_empty() {
+            return MarkedAs {
+                word: written.clone(),
+                form: written.clone(),
+                written,
+            };
+        }
+        let word = if lang == Lang::Ja {
+            let same = |h: &&JaHint| {
+                if self.is_unlisted() {
+                    h.plain && !h.inner && self.matched == h.len
+                } else {
+                    h.fits(self)
+                }
+            };
+            hint.filter(same)
+                .map(|h| h.key.clone())
+                .or_else(|| word_key(&self.headword))
+                .unwrap_or_else(|| self.headword.clone())
+        } else {
+            self.headword.clone()
+        };
+        let form = match lang {
+            Lang::Ja if self.trace.is_empty() => word.clone(),
+            Lang::Ja => written.clone(),
+            // 바다에서 is no form of 바다: only the ending of a verb is.
+            Lang::Ko if written.starts_with(&word) => word.clone(),
+            Lang::Ko => written.clone(),
+            // A verb written apart, a phrase, a compound's part.
+            _ if self.extra_spans.len() > 1
+                || word.contains(char::is_whitespace)
+                || self.trace_note.as_deref() == Some(COMPOUND_PART) =>
+            {
+                word.clone()
+            }
+            _ => hanstat_reading_core::vocab::european_form_key(lang, &written, &word),
+        };
+        MarkedAs {
+            word,
+            form,
+            written,
+        }
     }
 
     /// The characters it covers, from the looked-up text's start: one range,
@@ -1302,7 +1379,7 @@ impl Engine {
                     3,
                     false,
                     Vec::new(),
-                    Some("compound part".to_owned()),
+                    Some(COMPOUND_PART.to_owned()),
                     single_span.clone(),
                     None,
                 );
@@ -1432,22 +1509,41 @@ impl Engine {
     /// `len` characters (so the whole word is highlighted and can be marked
     /// known, forced as a name, or added to Anki). Returns `(lookup, matched)`,
     /// where `matched` is true if `lemma` was found or inserted as unlisted.
+    ///
+    /// Of the entries covering as much text the lemma's comes first (볼 read
+    /// as 보다: before 볼 "cheek"); a longer one stays above it (고등학교
+    /// where the book's word is 고등) unless all it adds is a particle (말이
+    /// for the word 말).
     pub fn lookup_korean_lemma(
         &mut self,
         text: &str,
         lemma: &str,
         len: usize,
         allow_unlisted: bool,
+        max_groups: usize,
+        skip_form_strip: bool,
     ) -> (Arc<Lookup>, bool) {
-        let surface = self.lookup(text);
+        let surface = self.lookup_limit(text, max_groups, skip_form_strip);
         let mut result = (*surface).clone();
-        if result.groups.iter().any(|g| g.headword == lemma) {
+        // The word's length, as an entry's that only adds its particle.
+        let covers = |g: &Group, len: usize| {
+            let rest: String = text.chars().take(g.matched).skip(len).collect();
+            if g.matched > len && hanstat_reading_core::knowledge::is_korean_particle(&rest) {
+                len
+            } else {
+                g.matched
+            }
+        };
+        if let Some(own) = result.groups.iter().find(|g| g.headword == lemma) {
             // Existing matches carry the deinflection trace from the source.
-            result.groups.sort_by_key(|g| g.headword != lemma);
+            let own = own.matched;
+            result
+                .groups
+                .sort_by_key(|g| (std::cmp::Reverse(covers(g, own)), g.headword != lemma));
             return (Arc::new(result), true);
         }
-        let dictionary = self.lookup(lemma);
-        let mut matching: Vec<_> = dictionary
+        let dictionary = self.lookup_limit(lemma, max_groups, skip_form_strip);
+        let matching: Vec<_> = dictionary
             .groups
             .iter()
             .filter(|g| g.headword == lemma)
@@ -1461,8 +1557,12 @@ impl Engine {
             if result.text.chars().count() < len {
                 result.text = text.chars().take(len).collect();
             }
-            matching.append(&mut result.groups);
-            result.groups = matching;
+            let at = result
+                .groups
+                .iter()
+                .position(|g| covers(g, len) <= len)
+                .unwrap_or(result.groups.len());
+            result.groups.splice(at..at, matching);
             return (Arc::new(result), true);
         }
         if allow_unlisted && len > 0 && !lemma.is_empty() {
@@ -1476,7 +1576,7 @@ impl Engine {
             let at = result
                 .groups
                 .iter()
-                .position(|g| g.matched < len)
+                .position(|g| covers(g, len) < len)
                 .unwrap_or(result.groups.len());
             result.groups.insert(at, unlisted);
             return (Arc::new(result), true);
@@ -1690,7 +1790,7 @@ impl Engine {
                     let folded = hanstat_reading_core::script::fold_t2s(&g.headword);
                     let folded_ref =
                         (folded != g.headword).then(|| (folded.as_str(), xxh64::key(&folded)));
-                    self.freq_in(fs, Lang::Zh, &g.headword, hk, folded_ref, &g.reading)
+                    self.freq_in(fs, Lang::Zh, &g.headword, hk, folded_ref, Some(&g.reading))
                 })
                 .collect()
         } else {
@@ -1751,7 +1851,7 @@ impl Engine {
                     let badge = if self.freq_sort == Some(si) {
                         sort_badge.take()
                     } else {
-                        self.freq_in(si, Lang::Zh, &g.headword, hk, folded_ref, &g.reading)
+                        self.freq_in(si, Lang::Zh, &g.headword, hk, folded_ref, Some(&g.reading))
                     };
                     if let Some(b) = badge {
                         g.freqs.push(b);
@@ -2087,7 +2187,7 @@ impl Engine {
             .map(|g| {
                 let listed = sort_list.and_then(|si| {
                     let key = xxh64::key(&g.headword);
-                    self.freq_in(si, Lang::Ja, &g.headword, key, None, &g.reading)
+                    self.freq_in(si, Lang::Ja, &g.headword, key, None, Some(&g.reading))
                 });
                 match listed {
                     Some(b) => b.values.iter().map(|v| v.value as i64).min(),
@@ -2345,6 +2445,8 @@ impl Engine {
         Vec::new()
     }
 
+    /// The headword's frequencies in store `si`, for `reading` or, with
+    /// `None`, for all its readings.
     fn freq_in(
         &self,
         si: usize,
@@ -2352,7 +2454,7 @@ impl Engine {
         headword: &str,
         headword_key: u64,
         folded: Option<(&str, u64)>,
-        reading: &str,
+        reading: Option<&str>,
     ) -> Option<FreqBadge> {
         let s = &self.stores[si];
         // Each language's lists for its own headwords.
@@ -2367,9 +2469,12 @@ impl Engine {
                 k
             }
         };
-        let target_key = norm(reading);
+        let target_key = norm(reading.unwrap_or_default());
         let headword_key_ja = (lang == Lang::Ja && target_key.is_empty()).then(|| norm(headword));
         let keep = |v: Vec<Freq>| -> Vec<Freq> {
+            let Some(reading) = reading else {
+                return v;
+            };
             v.into_iter()
                 .filter(|f| {
                     if f.reading.is_empty() || f.reading == reading {
@@ -2428,6 +2533,55 @@ impl Engine {
         self.freqs_in(lang, headword, reading)
     }
 
+    /// The titles of the frequency lists of `lang`, in the popup's order.
+    pub fn frequency_lists(&self, lang: Lang) -> Vec<&str> {
+        self.frequency_stores(lang)
+            .map(|si| self.dicts[si].title.as_str())
+            .collect()
+    }
+
+    fn frequency_stores(&self, lang: Lang) -> impl Iterator<Item = usize> {
+        self.stores
+            .iter()
+            .enumerate()
+            .filter(move |(_, s)| s.lang == lang && s.meta.has_freq())
+            .map(|(si, _)| si)
+    }
+
+    /// `word`'s number in each of [`Engine::frequency_lists`], that of its
+    /// most frequent reading: a word on its own, as in an analysis, has none
+    /// to go by.
+    pub fn word_ranks(&self, lang: Lang, word: &str) -> Vec<Option<i64>> {
+        let key = xxh64::key(word);
+        let folded = Self::freq_fold(lang, word);
+        let folded = folded.as_deref().map(|f| (f, xxh64::key(f)));
+        self.frequency_stores(lang)
+            .map(|si| {
+                let found = self.freq_in(si, lang, word, key, folded, None)?;
+                let values = found.values.iter().map(|f| i64::from(f.value));
+                let values = values.filter(|&v| v > 0);
+                if self.stores[si].meta.frequency_mode.as_deref() == Some("occurrence-based") {
+                    values.max()
+                } else {
+                    values.min()
+                }
+            })
+            .collect()
+    }
+
+    /// The other spelling frequency lists may have `word` under: Simplified
+    /// for Chinese, lower case for European languages.
+    fn freq_fold(lang: Lang, word: &str) -> Option<String> {
+        let folded = if lang.is_ja() {
+            return None;
+        } else if lang.is_latin() {
+            hanstat_reading_core::eu_morph::normalize_apostrophes(word).to_lowercase()
+        } else {
+            hanstat_reading_core::script::fold_t2s(word)
+        };
+        (folded != word).then_some(folded)
+    }
+
     /// Whether any loaded dictionary for `lang` carries frequency metadata.
     pub fn has_freq_for(&self, lang: Lang) -> bool {
         self.stores
@@ -2440,19 +2594,16 @@ impl Engine {
         if lang == Lang::Ja {
             let key = xxh64::key(headword);
             return (0..self.stores.len())
-                .filter_map(|si| self.freq_in(si, lang, headword, key, None, reading))
+                .filter_map(|si| self.freq_in(si, lang, headword, key, None, Some(reading)))
                 .collect();
         }
         let headword_key = xxh64::key(headword);
-        let folded: String = if lang.is_latin() {
-            hanstat_reading_core::eu_morph::normalize_apostrophes(headword).to_lowercase()
-        } else {
-            hanstat_reading_core::script::fold_t2s(headword)
-        };
-        let folded_ref = (folded != headword).then(|| (folded.as_str(), xxh64::key(&folded)));
+        let folded = Self::freq_fold(lang, headword);
+        let folded_ref = folded.as_deref().map(|f| (f, xxh64::key(f)));
         let mut out = Vec::new();
         for si in 0..self.stores.len() {
-            if let Some(badge) = self.freq_in(si, lang, headword, headword_key, folded_ref, reading)
+            if let Some(badge) =
+                self.freq_in(si, lang, headword, headword_key, folded_ref, Some(reading))
             {
                 out.push(badge);
             }
@@ -2816,7 +2967,9 @@ fn clean_latin_ipa_tokens(raw: &str) -> Vec<String> {
                 continue;
             }
         }
-        let start = i;
+        // A bracket nothing closes (`[ˈɛsn̩`) is stepped over: `find` would
+        // stop on it again, forever.
+        let start = i + usize::from(bytes.get(i) == Some(&b'['));
         let next = raw[start..]
             .find(['[', '/'])
             .map(|r| start + r)
@@ -2832,6 +2985,20 @@ fn clean_latin_ipa_tokens(raw: &str) -> Vec<String> {
 mod latin_tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn unclosed_ipa_delimiters_end() {
+        for (raw, want) in [
+            ("[ˈɛsn̩", vec!["/ˈɛsn̩/"]),
+            ("/[ˈɛsn̩", vec!["/ˈɛsn̩/"]),
+            ("[ˈɛsn̩], [ˈɛs", vec!["[ˈɛsn̩]", "/ˈɛs/"]),
+            ("[", vec![]),
+            ("/", vec![]),
+            ("ab [", vec!["/ab/"]),
+        ] {
+            assert_eq!(clean_latin_ipa_tokens(raw), want, "{raw}");
+        }
+    }
 
     fn make_yomitan_zip(lang: &str, title: &str, rows: &[(&str, &str, &str, &str)]) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());

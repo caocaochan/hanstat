@@ -12,6 +12,30 @@ use super::import::Index;
 use hanstat_reading_core::lang::Lang;
 use std::path::{Path, PathBuf};
 
+/// Enabled frequency dictionaries of a language, as (id, title).
+pub fn rank_lists(root: &Path, lang: Lang) -> Vec<(String, String)> {
+    list(root)
+        .into_iter()
+        .filter_map(|(entry, meta)| {
+            let m = meta.filter(|m| entry.enabled && m.has_freq())?;
+            (resolved_lang(root, &entry, &m, None) == lang).then_some((entry.id, m.title))
+        })
+        .collect()
+}
+/// One of them as a list file: its title, how to read the numbers, its text.
+pub fn rank_list(root: &Path, id: &str) -> Result<(String, &'static str, String), String> {
+    if !list(root).iter().any(|(e, _)| e.id == id) {
+        return Err("This dictionary is no longer installed.".into());
+    }
+    let s = super::store::Store::open(&root.join(id))?;
+    let numbers = match s.meta.frequency_mode.as_deref() {
+        Some("rank-based") => "Ranks",
+        Some("occurrence-based") => "Counts",
+        _ => "Detect",
+    };
+    Ok((s.meta.title.clone(), numbers, s.ranks()))
+}
+
 pub fn tmp_dir(root: &Path, id: &str) -> PathBuf {
     root.join(format!(".tmp-{id}"))
 }
@@ -600,7 +624,21 @@ mod tests {
         assert_eq!(found.groups[0].freqs.len(), 1);
         assert_eq!(found.groups[0].freqs[0].values[0].value, 42);
 
+        // The same dictionary as a frequency list for Progress.
         drop(eng);
+        assert_eq!(
+            rank_lists(&root, Lang::Fr),
+            [(freq_id.clone(), "FleLex_B".to_owned())]
+        );
+        assert!(rank_lists(&root, Lang::Zh).is_empty());
+        let (name, numbers, text) = rank_list(&root, &freq_id).unwrap();
+        assert_eq!((name.as_str(), numbers), ("FleLex_B", "Detect"));
+        let mut lines = text.lines().collect::<Vec<_>>();
+        lines.sort_unstable();
+        assert_eq!(lines.len(), 6);
+        assert!(lines.contains(&"42\tmaison") && lines.contains(&"1\têtre"));
+        assert!(rank_list(&root, "gone").is_err());
+
         std::fs::remove_dir_all(&root).ok();
     }
 

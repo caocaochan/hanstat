@@ -1134,6 +1134,55 @@ fn render_settings_appearance(
         );
     }
 
+    let mut emblem_chips = div().flex().flex_wrap().gap(px(10.0));
+    for (i, style) in hanstat::settings::EmblemStyle::ALL.into_iter().enumerate() {
+        let active = app.store.settings.emblem_style == style;
+        let hover_bg = th.hover_fill;
+        let mut row = div().flex().gap(px(6.0));
+        for name in ["books-1", "hours-2", "authors-3"] {
+            if let Some(art) = crate::emblems::emblem(style, name, 56.0) {
+                row = row.child(img(art).w(th.sz(52.0)).h(th.sz(52.0)))
+            }
+        }
+        emblem_chips = emblem_chips.child(
+            div()
+                .id(("emblem-style", i))
+                .py(px(10.0))
+                .px(px(12.0))
+                .rounded(px(10.0))
+                .bg(if active {
+                    with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
+                } else {
+                    th.mantle
+                })
+                .border_1()
+                .border_color(if active { th.mauve } else { th.hairline })
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| if !active { s.bg(hover_bg) } else { s })
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.settings.emblem_style = style;
+                    let _ = this.store.settings.save();
+                    cx.notify();
+                }))
+                .child(row)
+                .child(
+                    div()
+                        .text_size(th.sz(11.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active { th.mauve_ink } else { th.subtext1 })
+                        .child(style.label()),
+                ),
+        );
+    }
+
     let cur_scale = app.store.settings.text_scale();
     let cur_pct = (cur_scale * 100.0).round() as i32;
     let night_start = app.store.settings.night_start();
@@ -1938,6 +1987,21 @@ fn render_settings_appearance(
                         .child(APP_ICON_WHERE),
                 )
                 .child(app_icon_chips),
+        )
+        .child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(kicker("ACHIEVEMENT EMBLEMS", th.muted))
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child("How earned achievements are drawn in Progress. What you earned stays the same."),
+                )
+                .child(emblem_chips),
         )
         .when(app.store.settings.mascot, |root| {
             root.child(
@@ -3023,6 +3087,15 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                                 }))
                             }),
                     ),
+                    th,
+                ))
+                .child(setting_row(
+                    crate::reader_state::WORD_FORMS_LABEL,
+                    crate::reader_state::WORD_FORMS_HELP,
+                    toggle_switch("set-word-forms", app.store.known.match_word_forms, th)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_match_word_forms(!this.store.known.match_word_forms, cx);
+                        })),
                     th,
                 ))
                 .child(setting_row(
@@ -5876,86 +5949,7 @@ fn render_settings_anki(
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(
-                                    segmented_track(th)
-                                        .child(
-                                            segmented_item("ac-zh", "中文", lang == Lang::Zh, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::Zh {
-                                                        this.anki_card_lang = Lang::Zh;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item("ac-ko", "한국어", lang == Lang::Ko, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::Ko {
-                                                        this.anki_card_lang = Lang::Ko;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item("ac-ja", "日本語", lang == Lang::Ja, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::Ja {
-                                                        this.anki_card_lang = Lang::Ja;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item("ac-en", "English", lang == Lang::En, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::En {
-                                                        this.anki_card_lang = Lang::En;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item("ac-de", "Deutsch", lang == Lang::De, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::De {
-                                                        this.anki_card_lang = Lang::De;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item("ac-fr", "Français", lang == Lang::Fr, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::Fr {
-                                                        this.anki_card_lang = Lang::Fr;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            segmented_item("ac-es", "Español", lang == Lang::Es, th).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    if this.anki_card_lang != Lang::Es {
-                                                        this.anki_card_lang = Lang::Es;
-                                                        this.sync_anki_card_inputs(cx);
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        ),
-                                )
+                                .child(anki_language_track(lang, th, cx))
                                 .child(
                                     button(
                                         "ac-fetch",
@@ -6768,6 +6762,52 @@ fn render_anki_collection(
         )
 }
 
+/// The language whose Anki choices are shown, for cards and for counting.
+fn anki_language_track(
+    lang: hanstat_reading_core::lang::Lang,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    use hanstat_reading_core::lang::Lang;
+    let mut track = segmented_track(th);
+    for (id, label, l) in [
+        ("ac-zh", "中文", Lang::Zh),
+        ("ac-ko", "한국어", Lang::Ko),
+        ("ac-ja", "日本語", Lang::Ja),
+        ("ac-en", "English", Lang::En),
+        ("ac-de", "Deutsch", Lang::De),
+        ("ac-fr", "Français", Lang::Fr),
+        ("ac-es", "Español", Lang::Es),
+    ] {
+        track = track.child(
+            segmented_item(id, label, lang == l, th).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if this.anki_card_lang != l {
+                        this.anki_card_lang = l;
+                        this.sync_anki_card_inputs(cx);
+                        cx.notify();
+                    }
+                },
+            )),
+        );
+    }
+    track
+}
+
+/// Change the decks or fields that count for the language shown.
+fn edit_anki_source(
+    app: &mut YeduApp,
+    cx: &mut Context<YeduApp>,
+    edit: impl FnOnce(&mut hanstat::anki::Source),
+) {
+    let (mut s, _) = hanstat::anki::Settings::load();
+    edit(s.source_mut(app.anki_card_lang));
+    let _ = s.save();
+    crate::sync_backend::touch_sync_settings(&["anki_config"]);
+    crate::views::vocab_modal::invalidate_anki_view_cache();
+    app.trigger_library_recompute(cx);
+}
+
 fn render_anki_decks_and_fields(
     app: &YeduApp,
     th: &YeduTheme,
@@ -6799,6 +6839,23 @@ fn render_anki_decks_and_fields(
     };
 
     let (anki_s, _) = crate::views::vocab_modal::cached_anki_settings_and_profiles();
+    let lang = app.anki_card_lang;
+    let source = anki_s.source(lang).cloned().unwrap_or_default();
+    let summary = match (
+        source.decks.is_empty(),
+        source.note_types.is_empty(),
+    ) {
+        (true, true) => format!(
+            "No deck is chosen, so no Anki cards count as known {} words.",
+            lang.name()
+        ),
+        (false, true) => {
+            "The first field of every note type in these decks counts. Choose fields below to count others."
+                .to_owned()
+        }
+        (true, false) => "No deck is chosen, so these fields count in every deck.".to_owned(),
+        (false, false) => "The chosen fields count in the chosen decks.".to_owned(),
+    };
     let deck_q = app.anki_deck_search.read(cx).value.trim().to_lowercase();
     let model_q = app.anki_model_search.read(cx).value.trim().to_lowercase();
 
@@ -6807,7 +6864,7 @@ fn render_anki_decks_and_fields(
         .iter()
         .enumerate()
         .filter(|(_, d)| deck_q.is_empty() || d.name.to_lowercase().contains(&deck_q))
-        .map(|(i, d)| (i, d.clone(), anki_s.deck_selected(d)))
+        .map(|(i, d)| (i, d.clone(), source.deck_selected(d)))
         .collect();
     let shown_decks = filtered_decks.len();
 
@@ -6827,7 +6884,7 @@ fn render_anki_decks_and_fields(
             let fields: Vec<(String, bool)> = nt
                 .fields
                 .iter()
-                .map(|f| (f.clone(), anki_s.field_selected(nt, f)))
+                .map(|f| (f.clone(), source.field_selected(nt, f)))
                 .collect();
             (ni, nt.clone(), fields)
         })
@@ -6880,12 +6937,10 @@ fn render_anki_decks_and_fields(
                                     .on_click(move |_, _, cx| {
                                         let d_c = d_clone.clone();
                                         ent.update(cx, |this, cx| {
-                                            let (mut s, _) = hanstat::anki::Settings::load();
-                                            let cur = s.deck_selected(&d_c);
-                                            s.set_deck(&d_c, !cur);
-                                            let _ = s.save();
-                                            crate::views::vocab_modal::invalidate_anki_view_cache();
-                                            this.trigger_library_recompute(cx);
+                                            edit_anki_source(this, cx, |s| {
+                                                let on = s.deck_selected(&d_c);
+                                                s.set_deck(&d_c, !on);
+                                            });
                                         });
                                     })
                                     .child(
@@ -6996,13 +7051,11 @@ fn render_anki_decks_and_fields(
                                                 let nt_c = nt_clone.clone();
                                                 let f_c = f_clone.clone();
                                                 ent.update(cx, |this, cx| {
-                                            let (mut s, _) = hanstat::anki::Settings::load();
-                                            let cur = s.field_selected(&nt_c, &f_c);
-                                            s.set_field(&nt_c, &f_c, !cur);
-                                            let _ = s.save();
-                                            crate::views::vocab_modal::invalidate_anki_view_cache();
-                                            this.trigger_library_recompute(cx);
-                                        });
+                                                    edit_anki_source(this, cx, |s| {
+                                                        let on = s.field_selected(&nt_c, &f_c);
+                                                        s.set_field(&nt_c, &f_c, !on);
+                                                    });
+                                                });
                                             },
                                         ),
                                     );
@@ -7045,6 +7098,29 @@ fn render_anki_decks_and_fields(
         .flex()
         .flex_col()
         .gap(px(14.0))
+        .child(
+            card(th)
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(kicker("COUNTS AS KNOWN IN", th.mauve_ink))
+                        .child(anki_language_track(lang, th, cx)),
+                )
+                .child(
+                    div()
+                        .text_size(th.sz(12.0))
+                        .text_color(th.muted)
+                        .child(summary),
+                ),
+        )
         .child(
             card(th)
                 .p(px(16.0))
@@ -10777,7 +10853,7 @@ fn render_anki_card_preview_modal(
         ),
         None,
         close_btn,
-        body.into_any_element(),
+        crate::views::vocab_modal::minding(body, cx).into_any_element(),
         Some(footer.into_any_element()),
         th,
     )

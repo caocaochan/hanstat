@@ -34,6 +34,7 @@ pub mod models;
 pub mod plan;
 pub mod portal;
 pub mod profile;
+pub mod progress_history;
 pub mod reading_stats;
 pub mod saver;
 pub use hanstat_reading_core::script;
@@ -43,6 +44,7 @@ pub mod seg_llm;
 pub mod segment;
 pub mod series;
 pub mod settings;
+pub mod study_list;
 pub mod style;
 pub mod style_scale;
 pub mod update;
@@ -91,6 +93,8 @@ pub mod jjwxc_core {
     pub mod web;
     #[cfg(target_os = "linux")]
     pub mod web_gtk;
+    #[cfg(target_os = "macos")]
+    mod web_mac;
 }
 
 /// Pure-Rust Slow Chinese archive scraper, timing verifier, and EPUB 3 + SMIL builder.

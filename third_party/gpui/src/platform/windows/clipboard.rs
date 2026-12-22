@@ -12,7 +12,7 @@ use windows::Win32::{
             RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
@@ -226,7 +226,34 @@ fn write_image_to_clipboard(item: &Image) -> Result<()> {
             set_data_to_clipboard(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
     }
+    // Programs that do not know the registered PNG format take a bitmap.
+    if !matches!(item.format, ImageFormat::Svg) {
+        let dib = convert_image_to_dib(item.bytes(), item.format)?;
+        set_data_to_clipboard(&dib, CF_DIB.0 as u32)?;
+    }
     Ok(())
+}
+
+/// A 24-bit bottom-up bitmap behind a BITMAPINFOHEADER, on white where the
+/// image is transparent.
+fn convert_image_to_dib(bytes: &[u8], image_format: ImageFormat) -> Result<Vec<u8>> {
+    let image = image::load_from_memory_with_format(bytes, image_format.into())?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let row = (width as usize * 3).next_multiple_of(4);
+    let size = row * height as usize;
+    let mut out = Vec::with_capacity(40 + size);
+    for n in [40, width, height, 1 | 24 << 16, 0, size as u32, 0, 0, 0, 0] {
+        out.extend(n.to_le_bytes())
+    }
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            let over = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
+            out.extend([over(b), over(g), over(r)])
+        }
+        out.resize(out.len().next_multiple_of(4), 0)
+    }
+    Ok(out)
 }
 
 fn convert_image_to_png_format(bytes: &[u8], image_format: ImageFormat) -> Result<Vec<u8>> {

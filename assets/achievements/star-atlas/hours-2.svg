@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Star Atlas · Lamp oil II</title>
+<defs>
+<linearGradient id="p" x2="0" y2="1"><stop offset="0" stop-color="#ffbb9b"/><stop offset="0.5" stop-color="#f5a97f"/><stop offset="1" stop-color="#ed878b"/></linearGradient>
+<linearGradient id="r" x2="0" y2="1"><stop offset="0" stop-color="#f6a0b7"/><stop offset="0.5" stop-color="#ed8796"/><stop offset="1" stop-color="#da648a"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<path fill="url(#p)" d="M98 166L125 134L132 150ZM120 185L141 166L145 180Z"/>
+<path fill="url(#r)" d="M139 271L179 241L169 274L139 288ZM141 300L170 287L161 308L141 317Z"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<path fill="url(#p)" d="M98 166L125 134L132 150ZM120 185L141 166L145 180Z"/>
+<path fill="url(#r)" d="M139 271L179 241L169 274L139 288ZM141 300L170 287L161 308L141 317Z"/>
+</g>
+<path fill="url(#r)" d="M0 408l14 25 -14 25 -14 -25Z"/>
+<path fill="url(#p)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#p)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+</g>
+<path fill="url(#r)" d="M82 405H100L76 425L65 425Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#r)" d="M82 405H100L76 425L65 425Z"/>
+</g>
+<g transform="translate(0 64) scale(0.55)">
+<path fill="#cad3f5" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<g transform="translate(0 105) scale(0.83)">
+<g transform="translate(-23.5 0)">
+<path fill="url(#p)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+<g transform="translate(23.5 0)">
+<path fill="url(#p)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<g transform="translate(0 255)">
+<g transform="rotate(-44)">
+<path fill="url(#p)" d="M53 0L115-11L129 0L115 11Z"/>
+</g>
+<g transform="rotate(-23)">
+<path fill="url(#r)" d="M47 0L114-7V7Z"/>
+</g>
+<g transform="rotate(0)">
+<path fill="url(#p)" d="M53 0L115-11L129 0L115 11Z"/>
+</g>
+<g transform="rotate(23)">
+<path fill="url(#r)" d="M47 0L114-7V7Z"/>
+</g>
+<g transform="rotate(44)">
+<path fill="url(#p)" d="M53 0L115-11L129 0L115 11Z"/>
+</g>
+</g>
+<g transform="scale(-1 1)">
+<g transform="translate(0 255)">
+<g transform="rotate(-44)">
+<path fill="url(#p)" d="M53 0L115-11L129 0L115 11Z"/>
+</g>
+<g transform="rotate(-23)">
+<path fill="url(#r)" d="M47 0L114-7V7Z"/>
+</g>
+<g transform="rotate(0)">
+<path fill="url(#p)" d="M53 0L115-11L129 0L115 11Z"/>
+</g>
+<g transform="rotate(23)">
+<path fill="url(#r)" d="M47 0L114-7V7Z"/>
+</g>
+<g transform="rotate(44)">
+<path fill="url(#p)" d="M53 0L115-11L129 0L115 11Z"/>
+</g>
+</g>
+</g>
+<path fill="url(#r)" d="M-38 282H38V372H-38Z"/>
+<path fill="#24273a" d="M16 376L23 321L24 376"/>
+<path fill="url(#p)" d="M-43 290C-43 275-7 282 20 270Q45 261 45 310Q41 324 36 306C24 286 13 294 13 310Q12 329 1 325C-13 320 1 301-15 301C-33 301-12 343-37 338Q-45 337-43 325Z" stroke="#24273a" stroke-width="4"/>
+<path fill="url(#p)" d="M-6 269C-58 253-3 226-5 185Q59 244 6 269Q13 255 0 241Q-14 260-6 269Z"/>
+<path fill="url(#r)" d="M-78 380H78L63 392H-63ZM-44 397H44L33 404H-33Z"/>
+</g>
+</svg>

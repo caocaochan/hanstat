@@ -9,7 +9,7 @@
 //! - [`highlight_korean_morphemes`]: judges Korean Kiwi morphemes by their
 //!   dictionary lemmas (`먹었다 → 먹다`, `학교에서 → 학교`), skipping names.
 //! - [`highlight_korean_fallback`]: contiguous Hangul/Hanja fallback (with
-//!   optional particle stripping via [`Knowledge::word_form`]) when Kiwi is not
+//!   particle stripping via [`Knowledge::word_form`]) when Kiwi is not
 //!   installed/loaded.
 //! - [`marks_to_utf16`]: converts sorted UTF-8 byte spans into UTF-16 spans for
 //!   Android.
@@ -389,16 +389,23 @@ pub fn segment_chinese_run_jieba<'a>(
 
 /// Korean highlights from Kiwi [`Morpheme`]s: each content morpheme is judged
 /// by its dictionary lemma (`먹었다 → 먹다`, `학교에서 → 학교`), skipping names
-/// and overlapping spans.
+/// and overlapping spans. `base_byte`: where the morphemes' paragraph starts
+/// in `text`.
+///
+/// `match_forms` off: an inflected verb or adjective is a word of its own,
+/// known only if that form is (or it is written as in the dictionary).
+#[allow(clippy::too_many_arguments)]
 pub fn highlight_korean_morphemes(
+    text: &str,
     base_byte: usize,
     morphemes: &[Morpheme],
     knowledge: &Knowledge,
     names: &Names,
+    match_forms: bool,
     show: impl Fn(Status) -> bool,
     out: &mut Vec<HighlightMark>,
 ) {
-    for token in morphemes {
+    for (i, token) in morphemes.iter().enumerate() {
         let Some(lemma) = token.lemma() else {
             continue;
         };
@@ -410,7 +417,11 @@ pub fn highlight_korean_morphemes(
         if names.is_name(&lemma) {
             continue;
         }
-        let st = knowledge.word(&lemma);
+        let st = if match_forms || !token.tag.starts_with('V') {
+            knowledge.word(&lemma)
+        } else {
+            korean_form_status(text, base_byte, morphemes, i, &lemma, knowledge)
+        };
         if show(st) {
             out.push(HighlightMark {
                 start,
@@ -421,13 +432,46 @@ pub fn highlight_korean_morphemes(
     }
 }
 
-/// Korean highlights without Kiwi: contiguous Hangul/Hanja runs, using
-/// [`Knowledge::word_form`] when `match_korean_forms` is enabled.
+/// The status of the verb or adjective at `morphemes[i]` as the text writes
+/// it. The popup marks the longest text a dictionary matched, which may stop
+/// before a last ending or run on into a particle, so each of those counts.
+fn korean_form_status(
+    text: &str,
+    base: usize,
+    morphemes: &[Morpheme],
+    i: usize,
+    lemma: &str,
+    knowledge: &Knowledge,
+) -> Status {
+    let start = morphemes[i].bytes.start;
+    let mut end = morphemes[i].bytes.end;
+    let mut st = Status::NotInAnki;
+    let mut form = |end: usize| {
+        if let Some(w) = text.get(base + start..base + end) {
+            st = st.max(knowledge.word(if w.starts_with(lemma) { lemma } else { w }));
+        }
+    };
+    let mut endings = false;
+    for t in &morphemes[i + 1..] {
+        if !t.grammar() || t.bytes.start > end {
+            break;
+        }
+        endings = true;
+        end = end.max(t.bytes.end);
+        form(end);
+    }
+    if !endings {
+        form(end);
+    }
+    st
+}
+
+/// Korean highlights without Kiwi: contiguous Hangul/Hanja runs, a noun's
+/// particles cut off ([`Knowledge::word_form`]).
 pub fn highlight_korean_fallback(
     text: &str,
     knowledge: &Knowledge,
     names: &Names,
-    match_korean_forms: bool,
     include_hanja: bool,
     show: impl Fn(Status) -> bool,
 ) -> Vec<HighlightMark> {
@@ -438,41 +482,21 @@ pub fn highlight_korean_fallback(
         if is_w(ch) {
             start.get_or_insert(bi);
         } else if let Some(s0) = start.take() {
-            push_korean_fallback_word(
-                text,
-                s0,
-                bi,
-                knowledge,
-                names,
-                match_korean_forms,
-                &show,
-                &mut out,
-            );
+            push_korean_fallback_word(text, s0, bi, knowledge, names, &show, &mut out);
         }
     }
     if let Some(s0) = start {
-        push_korean_fallback_word(
-            text,
-            s0,
-            text.len(),
-            knowledge,
-            names,
-            match_korean_forms,
-            &show,
-            &mut out,
-        );
+        push_korean_fallback_word(text, s0, text.len(), knowledge, names, &show, &mut out);
     }
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_korean_fallback_word(
     text: &str,
     start: usize,
     end: usize,
     knowledge: &Knowledge,
     names: &Names,
-    match_korean_forms: bool,
     show: &impl Fn(Status) -> bool,
     out: &mut Vec<HighlightMark>,
 ) {
@@ -480,11 +504,7 @@ fn push_korean_fallback_word(
     if word.is_empty() || names.is_name(word) {
         return;
     }
-    let st = if match_korean_forms {
-        knowledge.word_form(word)
-    } else {
-        knowledge.word(word)
-    };
+    let st = knowledge.word_form(word);
     if show(st) && end > start {
         out.push(HighlightMark {
             start,
@@ -498,10 +518,14 @@ fn push_korean_fallback_word(
 /// (`食べていた → 食べる`), extending each verb/adjective highlight across
 /// attached inflection auxiliaries and skipping proper names, grammar,
 /// numbers, foreign tokens, symbols, and user-forced names.
+///
+/// `match_forms` off: an inflected verb or adjective is a word of its own,
+/// known only if that form is (or it is written as in the dictionary).
 pub fn highlight_japanese_units(
     units: &[&JaUnit],
     knowledge: &Knowledge,
     names: &Names,
+    match_forms: bool,
     show: impl Fn(Status) -> bool,
 ) -> Vec<HighlightMark> {
     let mut out = Vec::new();
@@ -521,7 +545,21 @@ pub fn highlight_japanese_units(
         {
             let start = u.bytes.start;
             let end = units[j - 1].bytes.end;
-            let st = knowledge.word(u.key());
+            let inflects = matches!(u.pos.first().map(String::as_str), Some("動詞" | "形容詞"));
+            let st = if match_forms || !inflects || (j == i + 1 && u.surface == u.dictionary_form) {
+                knowledge.word(u.key())
+            } else {
+                // Any length of it: the popup's match may stop before the end.
+                let mut form = String::new();
+                units[i..j]
+                    .iter()
+                    .map(|u| {
+                        form.push_str(&u.surface);
+                        knowledge.word(&form)
+                    })
+                    .max()
+                    .unwrap_or(Status::NotInAnki)
+            };
             if show(st) && end > start {
                 out.push(HighlightMark {
                     start,
@@ -637,11 +675,14 @@ fn han_run_at_utf16(text: &str, utf16_offset: u32) -> Option<(&str, usize, u32)>
 /// - Credits English US↔UK spelling variants (`color` ↔ `colour`).
 /// - Keeps spelled-out numbers (`deux`, `trois`, `six`) and only skips non-alphabetic
 ///   tokens and explicit names (`names`), never suppressing words on POS-tagger `Propn`.
+/// - `match_forms` off: a form other than the dictionary's (`regardait`, `houses`) is a
+///   word of its own. A separable verb written apart still goes by its lemma.
 pub fn highlight_european(
     lang: hanstat_reading_core::lang::Lang,
     text: &str,
     knowledge: &Knowledge,
     names: &Names,
+    match_forms: bool,
     show: impl Fn(Status) -> bool,
 ) -> Vec<HighlightMark> {
     if text.is_empty() || !lang.is_latin() {
@@ -664,6 +705,24 @@ pub fn highlight_european(
                     || names.is_name(&tok.surface)
                     || (!surface_norm.is_empty() && names.is_name(&surface_norm))
                 {
+                    continue;
+                }
+                let form =
+                    hanstat_reading_core::vocab::european_form_key(lang, &tok.surface, &tok.lemma);
+                if !match_forms
+                    && tok.spans.len() == 1
+                    && form != tok.lemma
+                    && !(lang == hanstat_reading_core::lang::Lang::En
+                        && hanstat_reading_core::en::us_uk_variants(&tok.lemma).contains(&form))
+                {
+                    let st = knowledge.word(&form);
+                    if show(st) {
+                        out.extend(tok.spans.iter().map(|s| HighlightMark {
+                            start: base + s.start,
+                            end: base + s.end,
+                            status: st,
+                        }));
+                    }
                     continue;
                 }
                 let mut st = knowledge.word(&tok.lemma);
@@ -798,29 +857,72 @@ mod tests {
                 bytes: "학교에서 밥을 ".len().."학교에서 밥을 먹".len(),
                 sentence: 0,
             },
+            Morpheme {
+                form: "었".into(),
+                tag: "EP".into(),
+                bytes: "학교에서 밥을 먹".len().."학교에서 밥을 먹었".len(),
+                sentence: 0,
+            },
+            Morpheme {
+                form: "다".into(),
+                tag: "EF".into(),
+                bytes: "학교에서 밥을 먹었".len()..text.len(),
+                sentence: 0,
+            },
         ];
-        let mut k = Knowledge::new(false);
-        k.add_listed(["학교", "먹다"]);
-        let mut out = Vec::new();
-        highlight_korean_morphemes(
-            0,
-            &morphemes,
-            &k,
-            &Names::default(),
-            |s| !s.is_known(),
-            &mut out,
-        );
-        let words: Vec<&str> = out.iter().map(|m| &text[m.start..m.end]).collect();
-        assert_eq!(words, vec!["밥"]);
+        let marked = |known: &[&str], match_forms: bool| {
+            let mut k = Knowledge::new(false);
+            k.add_listed(known.iter().copied());
+            let mut out = Vec::new();
+            highlight_korean_morphemes(
+                text,
+                0,
+                &morphemes,
+                &k,
+                &Names::default(),
+                match_forms,
+                |s| !s.is_known(),
+                &mut out,
+            );
+            out.iter()
+                .map(|m| text[m.start..m.end].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&["학교", "먹다"], true), ["밥"]);
+        // Each form on its own: 먹었다 is another word than 먹다, a particle
+        // still makes none.
+        let apart = marked(&["학교", "먹다"], false);
+        assert_eq!(apart.len(), 2);
+        assert!(apart[0] == "밥" && apart[1].starts_with('먹'), "{apart:?}");
+        assert_eq!(marked(&["학교", "먹었다"], false), ["밥"]);
     }
 
     #[test]
-    fn korean_fallback_strips_particles_when_enabled() {
+    fn european_forms_known_by_word_or_each_apart() {
+        use hanstat_reading_core::lang::Lang;
+        let text = "She went home and they go home.";
+        let marked = |match_forms: bool| {
+            let mut k = Knowledge::new(false);
+            k.add_listed(["go"]);
+            highlight_european(Lang::En, text, &k, &Names::default(), match_forms, |s| {
+                !s.is_known()
+            })
+            .iter()
+            .map(|m| text[m.start..m.end].to_owned())
+            .collect::<Vec<_>>()
+        };
+        let (on, off) = (marked(true), marked(false));
+        assert!(!on.contains(&"went".to_owned()) && !on.contains(&"go".to_owned()));
+        assert!(off.contains(&"went".to_owned()) && !off.contains(&"go".to_owned()));
+    }
+
+    #[test]
+    fn korean_fallback_strips_particles() {
         let mut k = Knowledge::new(false);
         k.add_listed(["학교"]);
         let text = "학교에서 밥을";
         let with_forms =
-            highlight_korean_fallback(text, &k, &Names::default(), true, false, |s| !s.is_known());
+            highlight_korean_fallback(text, &k, &Names::default(), false, |s| !s.is_known());
         let words: Vec<&str> = with_forms.iter().map(|m| &text[m.start..m.end]).collect();
         assert_eq!(words, vec!["밥을"]);
     }
@@ -881,13 +983,23 @@ mod tests {
         // Unknown 食べる highlights the full inflected span 食べていた; 田中 (name) is skipped.
         let mut k = Knowledge::new(false);
         k.add_listed(["林檎"]);
-        let marks = highlight_japanese_units(&refs, &k, &Names::default(), |s| !s.is_known());
+        let marks = highlight_japanese_units(&refs, &k, &Names::default(), true, |s| !s.is_known());
         let words: Vec<&str> = marks.iter().map(|m| &text[m.start..m.end]).collect();
         assert_eq!(words, vec!["食べていた"]);
 
         // Once 食べる is known, neither 食べ nor the attached ていた is highlighted.
         k.add_listed(["食べる"]);
-        let marks = highlight_japanese_units(&refs, &k, &Names::default(), |s| !s.is_known());
+        let marks = highlight_japanese_units(&refs, &k, &Names::default(), true, |s| !s.is_known());
+        assert!(marks.is_empty());
+
+        // Each form on its own: 食べていた stays unknown until it is marked.
+        let marks =
+            highlight_japanese_units(&refs, &k, &Names::default(), false, |s| !s.is_known());
+        let words: Vec<&str> = marks.iter().map(|m| &text[m.start..m.end]).collect();
+        assert_eq!(words, vec!["食べていた"]);
+        k.add_listed(["食べていた"]);
+        let marks =
+            highlight_japanese_units(&refs, &k, &Names::default(), false, |s| !s.is_known());
         assert!(marks.is_empty());
     }
 
@@ -898,12 +1010,16 @@ mod tests {
         let de_text = "Er ruft seine Mutter an.";
         let mut k = Knowledge::new(false);
         k.add_listed(["er", "sein", "Mutter"]);
-        let m1 = highlight_european(Lang::De, de_text, &k, &Names::default(), |s| !s.is_known());
+        let m1 = highlight_european(Lang::De, de_text, &k, &Names::default(), true, |s| {
+            !s.is_known()
+        });
         let w1: Vec<&str> = m1.iter().map(|m| &de_text[m.start..m.end]).collect();
         assert!(w1.contains(&"ruft") && w1.contains(&"an"), "got {w1:?}");
 
         k.add_listed(["anrufen"]);
-        let m2 = highlight_european(Lang::De, de_text, &k, &Names::default(), |s| !s.is_known());
+        let m2 = highlight_european(Lang::De, de_text, &k, &Names::default(), true, |s| {
+            !s.is_known()
+        });
         let w2: Vec<&str> = m2.iter().map(|m| &de_text[m.start..m.end]).collect();
         assert!(!w2.contains(&"ruft") && !w2.contains(&"an"), "got {w2:?}");
 
@@ -911,7 +1027,9 @@ mod tests {
         let en_text = "The colour faded.";
         let mut ke = Knowledge::new(false);
         ke.add_listed(["the", "color"]);
-        let me = highlight_european(Lang::En, en_text, &ke, &Names::default(), |s| !s.is_known());
+        let me = highlight_european(Lang::En, en_text, &ke, &Names::default(), true, |s| {
+            !s.is_known()
+        });
         let we: Vec<&str> = me.iter().map(|m| &en_text[m.start..m.end]).collect();
         assert!(
             !we.contains(&"colour"),
@@ -928,7 +1046,8 @@ mod tests {
         // Surface form ("reading") marked known suppresses highlight even when lemmatized to "read".
         let mut by_surface = Knowledge::new(false);
         by_surface.add_listed(["reading"]);
-        let m_surface = highlight_european(Lang::En, text, &by_surface, &names, |s| !s.is_known());
+        let m_surface =
+            highlight_european(Lang::En, text, &by_surface, &names, true, |s| !s.is_known());
         let w_surface: Vec<&str> = m_surface.iter().map(|m| &text[m.start..m.end]).collect();
         assert!(
             !w_surface.contains(&"reading"),
@@ -946,7 +1065,8 @@ mod tests {
         // Lemma ("read") marked known also suppresses highlight for inflected surface ("reading").
         let mut by_lemma = Knowledge::new(false);
         by_lemma.add_listed(["read"]);
-        let m_lemma = highlight_european(Lang::En, text, &by_lemma, &names, |s| !s.is_known());
+        let m_lemma =
+            highlight_european(Lang::En, text, &by_lemma, &names, true, |s| !s.is_known());
         let w_lemma: Vec<&str> = m_lemma.iter().map(|m| &text[m.start..m.end]).collect();
         assert!(
             !w_lemma.contains(&"reading"),
@@ -971,7 +1091,7 @@ mod tests {
         // Before knowing "decir", the enclitic form "diciéndoselo" is highlighted; "Sancho" is excluded.
         let mut k = Knowledge::new(false);
         k.add_listed(["estar", "a", "el"]);
-        let m1 = highlight_european(Lang::Es, text, &k, &names, |s| !s.is_known());
+        let m1 = highlight_european(Lang::Es, text, &k, &names, true, |s| !s.is_known());
         let w1: Vec<&str> = m1.iter().map(|m| &text[m.start..m.end]).collect();
         assert!(
             !w1.contains(&"Sancho"),
@@ -988,7 +1108,7 @@ mod tests {
 
         // Knowing lemma "decir" suppresses the highlight on "diciéndoselo".
         k.add_listed(["decir"]);
-        let m2 = highlight_european(Lang::Es, text, &k, &names, |s| !s.is_known());
+        let m2 = highlight_european(Lang::Es, text, &k, &names, true, |s| !s.is_known());
         let w2: Vec<&str> = m2.iter().map(|m| &text[m.start..m.end]).collect();
         assert!(
             !w2.contains(&"diciéndoselo"),
@@ -1016,7 +1136,9 @@ mod tests {
         // pure digits like `2`, `1`, `15` are not.
         let empty_k = Knowledge::new(false);
         let empty_names = Names::default();
-        let marks = highlight_european(Lang::Fr, &text, &empty_k, &empty_names, |s| !s.is_known());
+        let marks = highlight_european(Lang::Fr, &text, &empty_k, &empty_names, true, |s| {
+            !s.is_known()
+        });
         let words: Vec<&str> = marks.iter().map(|m| &text[m.start..m.end]).collect();
         for expected in [
             "Jean", "Henri", "deux", "Chapitre", "Puis", "Yvonne", "Paul", "Louise", "six", "Nous",
@@ -1034,7 +1156,7 @@ mod tests {
         let mut k = Knowledge::new(false);
         k.add_listed(["soudain", "maison", "deux"]);
         let names = Names::new(["Jean", "Nicole"], false);
-        let marks2 = highlight_european(Lang::Fr, &text, &k, &names, |s| !s.is_known());
+        let marks2 = highlight_european(Lang::Fr, &text, &k, &names, true, |s| !s.is_known());
         let words2: Vec<&str> = marks2.iter().map(|m| &text[m.start..m.end]).collect();
         assert!(!words2.contains(&"Jean") && !words2.contains(&"Nicole"));
         assert!(
@@ -1048,7 +1170,7 @@ mod tests {
         let de = "Er ruft seine Mutter.\0Dann kommt er an.";
         let mut kde = Knowledge::new(false);
         kde.add_listed(["er", "sein", "Mutter", "dann", "kommen", "anrufen"]);
-        let mde = highlight_european(Lang::De, de, &kde, &empty_names, |s| !s.is_known());
+        let mde = highlight_european(Lang::De, de, &kde, &empty_names, true, |s| !s.is_known());
         let wde: Vec<&str> = mde.iter().map(|m| &de[m.start..m.end]).collect();
         assert!(
             wde.contains(&"ruft"),

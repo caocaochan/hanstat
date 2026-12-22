@@ -227,6 +227,13 @@ internal fun SettingsPreview(
                     glyph = Glyph.Open,
                     onClick = { showIconSheet = true },
                 )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "Achievement emblems",
+                    detail = "${(Emblems.style ?: Emblems.load(context)).label} · Look of the achievements in Progress",
+                    glyph = Glyph.Medal,
+                    onClick = { Emblems.asked = true },
+                )
                 if (!surface.eink) {
                     PreferenceDivider()
                     Row(
@@ -544,6 +551,12 @@ internal fun SettingsPreview(
         }
     }
 
+    if (Emblems.asked) ModalBottomSheet(
+        onDismissRequest = { Emblems.asked = false },
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        containerColor = p.base,
+        contentColor = p.text,
+    ) { EmblemPicker(Modifier.navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) }
     if (showIconSheet) {
         ModalBottomSheet(
             onDismissRequest = {

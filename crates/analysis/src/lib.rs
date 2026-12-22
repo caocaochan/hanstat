@@ -6,11 +6,13 @@
 
 pub mod analyze;
 pub mod discover;
+pub mod encounters;
 pub mod european;
 pub mod japanese;
 pub mod korean;
 pub mod lexicon;
 pub mod reader_words;
 pub mod segment;
+pub mod study_list;
 
 pub use hanstat_reading_core::{chars, extract, script};

@@ -189,6 +189,7 @@ impl Helper {
                 self.window.set_title(Some(&title));
                 self.window.present();
                 self.view.grab_focus();
+                emit(&json!({ "ev": "shown", "visible": self.window.is_visible() }));
             }
             Cmd::Hide => self.window.set_visible(false),
             Cmd::Cookies => {

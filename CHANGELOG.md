@@ -1,5 +1,50 @@
 # Changelog
 
+## [Unreleased]
+
+## [2026.12.22.00] - 2026-12-22
+
+### Added
+
+- **Progress**, a new section on desktop and Android with the same pages on both. It replaces Stats in the Android navigation and keeps everything Stats showed.
+  - **Goals.** Follow dated goals for reading, vocabulary, characters, books, series, coverage, levels, pace and more. They can have schedules, rest days, milestones and several conditions, show what is needed each day, and one can be pinned to Home.
+  - **Vocabulary.** See how your vocabulary grew by source, why each word was gained or lost, the history of a single word, how well new words stay, known characters, level lists and frequency lists.
+  - **Library.** Coverage of your books over time, books that became readable, and a word list that prepares a chosen novel.
+  - **Reading.** Pace, dictionary use, words you keep looking up, words learned while reading, comfortable difficulty and comparisons of rereads.
+  - **Anki.** Import your review history on request to rebuild earlier vocabulary, see forecasts with their uncertainty, plan new cards and compare review time with reading time. Your collection and its schedule are never changed.
+  - **Journal.** Calendar, day view, timeline, personal records, monthly and yearly recaps with a picture to share, and optional achievements.
+  - **A layout made for both screens.** Every page shows one main figure, a chart or list and what to do next. Desktop and tablets have the sections in a side bar and use the room of a maximized window; phones have Overview, Goals, Calendar and Explore, with a search for reports. The exact figures and older controls stay under “All figures and settings”.
+  - **Achievement emblems.** Choose between three sets, Moon Gates, Star Atlas and Night Library, in Settings → Appearance.
+- **Progress history.** The app now records vocabulary changes, lookups, saved words and new cards on your device. Detailed reading history, off unless you turn it on, also keeps which words you met and where. No passage text is saved. You can pause, export or delete the history, and syncing it is a separate choice.
+- **More in the study list TSV.** Book → Export → “Study list TSV…” on desktop and “Unknown study list (.tsv)” in Book Analysis on Android now also give, for each word, how often it appears in your whole Library, its number in every frequency dictionary you have enabled, their harmonic mean, and the full paragraph the book first uses it in. The study lists of Reading Path have the same columns, and so do those of `hanstat-cli --plan --study-lists`, now `.tsv` files. Both platforms write the same file; new columns come after `word`, `count` and `level`.
+- **Backups include the Progress history** (`.yedubak` version 2). Older backups still restore. An older 夜读 cannot open the new ones and asks for an update.
+
+### Changed
+
+- **Every form of a known word counts as known.** Mark 뽀뽀하다, 食べる, *gehen* or *go* as known and 뽀뽀했다, 食べていた, *ging* and *went* are no longer underlined, in every language, on desktop and Android. To mark each form on its own, turn off “Count every form of a known word as known” (desktop: Settings → Reader and Vocabulary; Android: Settings → Analysis options). The choice syncs with your reading speeds. Library counts always go by dictionary forms.
+- **Anki decks per language.** The decks and note types that count as known words are now chosen for each language, on desktop and Android. Your current choice is sorted into languages once, by what the cards hold; check it in Settings → Anki. A language with nothing chosen counts no Anki cards.
+- **One-time Library re-analysis.** Text analysis and coverage were updated for Progress, so your Library is analysed again in the background after the update.
+
+### Fixed
+
+- **Korean words still underlined after marking them known.** The popup marked the form in the text (뽀뽀했다) while the reader looks for the dictionary form (뽀뽀하다). Desktop and Android now mark the same word in every language, and the forms you marked before count for their dictionary form too. A Korean word with a particle opens on the word itself (말이 on 말).
+- **Wrong dictionary forms in French, Spanish, English and German.** *regardait* became “regardare”, *Straßen* and *neuen* stayed as they were, so marking *regarder*, *Straße* or *neu* known changed nothing. Each form now leads to a real word.
+- **Words marked while a book was being analysed** could turn unknown again on desktop when the analysis finished.
+- **The app froze** when looking up some German words, such as *essen*.
+- **JJWXC sign-in never opened a window on Mac.** Both “Sign in” and “Open WebView login” waited for a page that never reported back, so signing in and VIP chapters could not work there. The window now opens in front, notices when you are signed in, shows captchas and accepts ⌘V. Free chapters, Windows, Linux and Android were not affected.
+- **Search in the desktop reader hid the word it found.** On narrower windows the panel could cover the match. It now moves to the other side of the page, or becomes a one-line bar if the word would be under it on both sides. In scrolling mode, a match deep in a long paragraph is scrolled into view.
+- **Overlapping buttons in the desktop reader's top bar** on narrow windows, or with large interface text.
+- **The `count` column of Reading Path study lists** held the word's place in the list on desktop. It is now how often the book uses the word.
+- **A crash on very long words** in English, German, French and Spanish books. A drawn-out cry or a pasted link of more than 45 letters stopped the book's analysis, and could stop the reader.
+- **No word audio on AnkiDroid cards.** Since 2026.12.19.01, `{audio}` stayed empty on every new card. It has the word's audio again. If audio is ever missing, the message after adding a card now says so. A word also never gets another word's clip, and Azure is used again once it can be reached.
+- **Boxes around every paragraph and heading** in the e-reader version. Many books set a page background, often just “transparent”, and it was drawn as a frame around each paragraph. Page backgrounds are now left to the reader's own page on Android and desktop, where they could also show as pale or dark blocks behind the text. Boxes the book really has, such as notes and coloured headings, stay.
+- **Known words from another language’s Anki cards.** Chinese cards also counted as known Japanese words (印度 as インド), Japanese ones as Chinese, and English, German, French and Spanish cards for one another. Totals and coverage can go down in languages that were counted this way.
+- **Replacing your profile from a backup** kept the old daily goals, lookups, finished dates and hidden books and mixed them with the restored ones.
+- **Replacing your profile from a backup with dictionaries** failed on Windows with “Access is denied”.
+- **Finished dates set on Android** never reached your other devices.
+- **A synced or restored daily goal** no longer adds a second entry for today.
+- **A damaged history file** no longer blocks Progress. It is kept next to a new one, and the app says so.
+
 ## [2026.12.19.01] - 2026-12-19
 
 ### Added

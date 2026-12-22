@@ -605,6 +605,27 @@ pub fn field_keys(an: &Analyzer, text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The analysis key of `word` when Sudachi reads it as one word (分かった →
+/// 分かる, いる → いる), so a dictionary headword is marked known under the
+/// key the book's counts use. `None` for several words (一緒に).
+pub fn word_key(an: &Analyzer, word: &str) -> Option<String> {
+    let tokens = an.tokens(word).ok()?;
+    match mode_b_units(&tokens).as_slice() {
+        [u] if matches!(u.kind(), Kind::Word | Kind::Name) => Some(u.key().to_owned()),
+        _ => None,
+    }
+}
+
+/// The key of `word` when it is one word with at most the units that
+/// inflect it (呼んでいた → 呼ぶ) and is not written that way already.
+pub fn dictionary_form(an: &Analyzer, word: &str) -> Option<String> {
+    let tokens = an.tokens(word).ok()?;
+    let units = mode_b_units(&tokens);
+    let (span, u) = inflected_word_at(&units, 0)?;
+    (span == (0..word.len()) && matches!(u.kind(), Kind::Word) && u.key() != word)
+        .then(|| u.key().to_owned())
+}
+
 /// JLPT levels as stored: 1 = N5 (easiest) … 5 = N1, so a higher level is
 /// harder, as in the other lists. Shown with [`level_name`].
 pub const LEVELS: [u8; 5] = [1, 2, 3, 4, 5];
@@ -644,56 +665,7 @@ pub fn curriculum_level(key: &str) -> Option<u8> {
     vocab::word_level(Curriculum::Jlpt, key)
 }
 
-/// The Jiten list unpacked: its text, and where each data line starts. The
-/// file is sorted by key, so the lines are binary-searched as they are
-/// (about 7 MB in all, against twice that for a map of 310,000 keys).
-struct Ranks {
-    text: String,
-    lines: Vec<u32>,
-}
-
-impl Ranks {
-    fn load() -> Ranks {
-        use std::io::Read;
-        let mut text = String::new();
-        if let Err(e) =
-            flate2::read::GzDecoder::new(&include_bytes!("../../../data/Jiten-Novel.tsv.gz")[..])
-                .read_to_string(&mut text)
-        {
-            eprintln!("Japanese frequency list: {e}");
-            text.clear();
-        }
-        let mut lines = Vec::new();
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            if !line.starts_with('#') && line.contains('\t') {
-                lines.push(at as u32);
-            }
-            at += line.len();
-        }
-        let r = Ranks { text, lines };
-        debug_assert!(r.lines.is_sorted_by(|&a, &b| r.row(a).1 <= r.row(b).1));
-        r
-    }
-
-    /// (rank, key) of the line starting at `at`.
-    fn row(&self, at: u32) -> (&str, &str) {
-        let line = &self.text[at as usize..];
-        let line = line.split('\n').next().unwrap_or_default();
-        line.split_once('\t').unwrap_or_default()
-    }
-}
-
-/// A word's rank in the Jiten Novel frequency list (1 = most frequent; CC
-/// BY-SA 4.0, `data/Jiten-LICENSE.txt`), by analysis key. The whole list is
-/// bundled, unpacked on first use.
-pub fn frequency_rank(key: &str) -> Option<u32> {
-    use std::sync::LazyLock;
-    static RANKS: LazyLock<Ranks> = LazyLock::new(Ranks::load);
-    let r = &*RANKS;
-    let i = r.lines.binary_search_by(|&at| r.row(at).1.cmp(key)).ok()?;
-    r.row(r.lines[i]).0.parse().ok()
-}
+pub use hanstat_reading_core::jiten::frequency_rank;
 
 /// Jiten Novel frequency rank for a Japanese dictionary headword or analysis
 /// key, trying hiragana for all-kana katakana forms (matching dictionary lookup).

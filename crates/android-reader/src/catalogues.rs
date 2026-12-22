@@ -1031,9 +1031,10 @@ mod tests {
                 names: Vec::new(),
                 learned_reading: Vec::new(),
                 taken_back: Vec::new(),
+                ..Default::default()
             }],
             match_script_variants: true,
-            match_korean_forms: true,
+            match_word_forms: true,
             skip_hapax: false,
             ..Default::default()
         });

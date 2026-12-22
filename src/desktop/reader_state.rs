@@ -734,6 +734,36 @@ pub fn set_active_chinese_cutter(cutter: Option<Arc<reader_words::ChineseCutter>
     invalidate_word_mark_cache();
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn history_span(
+    book: &str,
+    lang: Lang,
+    session: &str,
+    chapter: usize,
+    paragraph: usize,
+    start: usize,
+    text: &str,
+    duration: f64,
+) {
+    use hanstat::progress_history as history;
+    if !history::DETAIL.load(std::sync::atomic::Ordering::Relaxed) || text.is_empty() {
+        return;
+    }
+    let text = text.to_owned();
+    let cutter = active_chinese_cutter();
+    let input = serde_json::json!({"op":"event","kind":"span","clock":history::stamp(),"lang":lang.tag(),"book":book,"session":session,
+ "extra":{"chapter":chapter,"paragraph":paragraph,"start":start,"units":count_counted_chars(&text,lang),"duration":(duration*1000.) as u32,"reason":if duration>0.{"audio"}else{"read"}}});
+    history::enqueue(move || {
+        let mut db = hanstat_reading_core::progress::history::Store::open(&history::path())?;
+        let ja = lang.is_ja().then(hanstat::japanese::shared_any).flatten();
+        db.span(input, &text, |t| {
+            hanstat_analysis::encounters::words(t, lang, cutter.as_deref(), ja.as_deref(), |t| {
+                reader_kiwi()?.analyze(t).ok()
+            })
+        })
+    })
+}
+
 fn active_chinese_cutter() -> Option<Arc<reader_words::ChineseCutter>> {
     ACTIVE_CHINESE_CUTTER.read().ok().and_then(|g| g.clone())
 }
@@ -757,10 +787,32 @@ pub fn prewarm_reader_jieba() {
     READER_JIEBA_WARM.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// Return the character length of the segmented book word starting at `byte_start` in `para`
-/// (0 if `byte_start` is not at the start of a real word). Used to offer unlisted/custom
+/// The character length of the segmented book word starting at `byte_start` in `para`, and
+/// a Korean word's dictionary form. (0 if `byte_start` is not at the start of a real word). Used to offer unlisted/custom
 /// entries when a word in the book is not present in any installed dictionary.
-pub fn segmented_word_len_at(
+pub fn segmented_word_at(
+    para: &str,
+    byte_start: usize,
+    lang: hanstat_reading_core::lang::Lang,
+) -> (usize, Option<String>) {
+    if lang.is_ko()
+        && let Some(slice) = para.get(byte_start..)
+        && slice.starts_with(|c| hanstat::korean::is_syllable(c) || hanstat::chars::is_han(c))
+        && let Some(Some(kiwi)) = READER_KIWI.get()
+        && let Ok(tokens) = kiwi.analyze(para)
+        && let Some((i, lemma)) = tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.bytes.start == byte_start)
+            .find_map(|(i, t)| Some((i, t.lemma()?)))
+        && let Some(word) = para.get(byte_start..hanstat::korean::inflected_end(&tokens, i))
+    {
+        return (word.chars().count(), Some(lemma));
+    }
+    (segmented_word_len_at(para, byte_start, lang), None)
+}
+
+fn segmented_word_len_at(
     para: &str,
     byte_start: usize,
     lang: hanstat_reading_core::lang::Lang,
@@ -778,15 +830,6 @@ pub fn segmented_word_len_at(
         let is_w = |c: char| hanstat::korean::is_syllable(c) || hanstat::chars::is_han(c);
         if !is_w(first) {
             return 0;
-        }
-        if let Some(Some(kiwi)) = READER_KIWI.get()
-            && let Ok(tokens) = kiwi.analyze(para)
-            && let Some(tok) = tokens
-                .iter()
-                .find(|t| t.bytes.start == byte_start && t.lemma().is_some())
-            && let Some(seg) = para.get(tok.bytes.clone())
-        {
-            return seg.chars().count();
         }
         // Only treat as a whole book word when at the start of a Hangul/Hanja run.
         if para[..byte_start].chars().next_back().is_some_and(is_w) {
@@ -810,7 +853,11 @@ pub fn segmented_word_len_at(
     1
 }
 
-type MarkCacheKey = (u64, usize, u8, u8, usize, usize);
+/// The [`hanstat::known::Settings::match_word_forms`] switch, wherever it is shown.
+pub const WORD_FORMS_LABEL: &str = "Count every form of a known word as known";
+pub const WORD_FORMS_HELP: &str = "Conjugations and other forms of a word you know are not underlined (먹었다 with 먹다, went with go). Turn off to mark each form on its own. Library counts always go by dictionary forms.";
+
+type MarkCacheKey = (u64, usize, u8, u8, usize, usize, bool);
 const MARK_CACHE_CAP: usize = 1024;
 
 type FuriganaCacheKey = (u64, usize, u8, usize, usize);
@@ -978,6 +1025,7 @@ pub fn compute_para_ruby(
 /// Jieba + 4-token compound joining for Chinese, Kiwi dictionary lemmas
 /// (`먹었다 → 먹다`, `학교에서 → 학교`) when cached for Korean (falling back to
 /// particle-stripped runs otherwise), and skipping user-dictionary names.
+/// `match_forms`: every form of a known word is known ([`hanstat::known::Settings::match_word_forms`]).
 /// Cached per paragraph in thread-local LRU storage for instant 120 FPS rendering.
 pub fn compute_word_marks(
     rendered_text: &str,
@@ -985,6 +1033,7 @@ pub fn compute_word_marks(
     user_names: &HashSet<String>,
     mode: WordHighlightMode,
     lang: Lang,
+    match_forms: bool,
 ) -> std::sync::Arc<Vec<WordMark>> {
     use std::hash::{Hash, Hasher};
 
@@ -1007,6 +1056,7 @@ pub fn compute_word_marks(
         lang as u8,
         knowledge.words.len(),
         user_names.len(),
+        match_forms,
     );
 
     if let Some(hit) = MARK_CACHE.with(|c| c.borrow_mut().get(&key)) {
@@ -1026,7 +1076,14 @@ pub fn compute_word_marks(
         lang.is_zh() && knowledge.fold,
     );
     let marks = if lang.is_latin() {
-        reader_words::highlight_european(lang, rendered_text, knowledge, &names, should_show)
+        reader_words::highlight_european(
+            lang,
+            rendered_text,
+            knowledge,
+            &names,
+            match_forms,
+            should_show,
+        )
     } else if lang.is_ja() {
         let Some(tokens) = hanstat::japanese::tokens_cached(rendered_text) else {
             return std::sync::Arc::clone(
@@ -1034,17 +1091,19 @@ pub fn compute_word_marks(
             );
         };
         let units = hanstat::japanese::mode_b_units(&tokens);
-        reader_words::highlight_japanese_units(&units, knowledge, &names, should_show)
+        reader_words::highlight_japanese_units(&units, knowledge, &names, match_forms, should_show)
     } else if lang.is_ko() {
         if let Some(kiwi) = reader_kiwi()
             && let Ok(morphemes) = kiwi.analyze(rendered_text)
         {
             let mut m = Vec::new();
             reader_words::highlight_korean_morphemes(
+                rendered_text,
                 0,
                 &morphemes,
                 knowledge,
                 &names,
+                match_forms,
                 should_show,
                 &mut m,
             );
@@ -1054,7 +1113,6 @@ pub fn compute_word_marks(
                 rendered_text,
                 knowledge,
                 &names,
-                true,
                 true,
                 should_show,
             )
@@ -1078,6 +1136,14 @@ pub fn compute_word_marks(
         c.borrow_mut().insert(key, std::sync::Arc::clone(&arc_out));
     });
     arc_out
+}
+
+/// The words known at an earlier moment, for one book. Only the highlighting
+/// uses it: marks, furigana and lookups follow today's vocabulary.
+pub struct ReaderThen {
+    pub book: String,
+    pub day: String,
+    pub knowledge: std::sync::Arc<Knowledge>,
 }
 
 /// Live reading timer for the current GPUI Reader session.

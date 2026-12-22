@@ -156,6 +156,20 @@ internal data class ReadAloudConfig(
 
 internal fun validAzureRegion(region: String): Boolean = rustValidAzureRegion(region)
 
+/**
+ * The kept clip of a word for `{audio}` on Anki cards: Azure's `.mp3`, or the device voice's `.wav`.
+ * AnkiDroid reads it from here, so the folder has to be in `res/xml/update_paths.xml`.
+ */
+internal fun wordAudioClip(filesDir: File, config: ReadAloudConfig, language: BookLanguage, word: String, azure: Boolean): File {
+    val name = if (azure) {
+        azureClipFilename(config.voiceFor(language), config.rateFor(language), word)
+    } else {
+        val voice = "device/${config.systemTtsEngine}/${language.name}/${config.systemTtsLocaleEs}"
+        azureClipFilename(voice, 0, word).removeSuffix(".mp3") + ".wav"
+    }
+    return File(File(filesDir, "word-audio-cache"), name)
+}
+
 internal class BookAudioStore(context: Context, prefsName: String = "read_aloud") {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)

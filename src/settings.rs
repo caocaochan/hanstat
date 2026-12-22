@@ -93,6 +93,8 @@ pub struct Settings {
     pub chinese_ui_font: Option<String>,
     /// The app's icon, from `assets/icons` (the desktop app's `app_icon` module).
     pub app_icon: AppIcon,
+    /// How earned achievements are drawn, from `assets/achievements`.
+    pub emblem_style: EmblemStyle,
     /// Local calendar decorations on Home and the floating mascot.
     pub seasonal_effects: bool,
     /// Show the mascot (the app's `mascot` module).
@@ -306,6 +308,28 @@ impl AppIcon {
             Self::Echo => "echo",
             Self::Rooftop => "rooftop",
             Self::BlossomLake => "blossom-lake",
+        }
+    }
+}
+
+/// The drawings of the achievements. Changing them changes no achievement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmblemStyle {
+    #[default]
+    MoonGates,
+    StarAtlas,
+    NightLibrary,
+}
+
+impl EmblemStyle {
+    pub const ALL: [Self; 3] = [Self::MoonGates, Self::StarAtlas, Self::NightLibrary];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MoonGates => "Moon Gates",
+            Self::StarAtlas => "Star Atlas",
+            Self::NightLibrary => "Night Library",
         }
     }
 }
@@ -593,6 +617,7 @@ impl Default for Settings {
             ui_text: 1.0,
             chinese_ui_font: None,
             app_icon: AppIcon::Default,
+            emblem_style: EmblemStyle::default(),
             seasonal_effects: true,
             mascot: true,
             reduce_motion: false,

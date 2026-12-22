@@ -245,6 +245,8 @@ fn worker(
                             lemma,
                             word.len,
                             word.back == 0,
+                            usize::MAX,
+                            false,
                         ) {
                             (result, true) => (result, true),
                             (_, false) => (engine.lookup(&text), false),

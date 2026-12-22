@@ -915,6 +915,7 @@ impl BatchGenProgress {
 }
 
 pub use hanstat_reading_core::tts_split::{split_sentences, split_spoken_sentences};
+pub type CompletedSentence = (u64, f64, usize, usize, String);
 
 /// Book metadata needed to locate native human narration (DuChinese `.mp3`+`.crd`,
 /// Slow Chinese / EPUB 3 Media Overlays SMIL, or `.hbook` `native/` clips).
@@ -952,7 +953,7 @@ pub struct TtsController {
     pub current_sentence_text: Arc<Mutex<String>>,
     pub chapter_finished: Arc<AtomicBool>,
     pub sleep_timer: Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
-    pub completed_sentences: Arc<Mutex<Vec<(u64, f64)>>>,
+    pub completed_sentences: Arc<Mutex<Vec<CompletedSentence>>>,
     pub speed_bits: Arc<AtomicU32>,
     pub error: Arc<Mutex<Option<String>>>,
     pub active_source_label: Arc<Mutex<Option<String>>>,
@@ -1123,7 +1124,7 @@ impl TtsController {
         self.active_sentence.lock().ok().and_then(|g| g.clone())
     }
 
-    pub fn drain_completed_sentences(&self) -> Vec<(u64, f64)> {
+    pub fn drain_completed_sentences(&self) -> Vec<CompletedSentence> {
         self.completed_sentences
             .lock()
             .ok()
@@ -1721,7 +1722,7 @@ impl TtsController {
                             && played_dur > 0.05
                             && let Ok(mut g) = completed_sentences.lock()
                         {
-                            g.push((chars, played_dur));
+                            g.push((chars, played_dur, p_idx, range.start, trimmed.to_string()));
                         }
                     }
                     if delta < 0 {
@@ -3603,7 +3604,7 @@ fn push_completed_native_cue(
     speed: f32,
     paragraphs: &[String],
     lang: Lang,
-    completed_sentences: &Arc<Mutex<Vec<(u64, f64)>>>,
+    completed_sentences: &Arc<Mutex<Vec<CompletedSentence>>>,
 ) {
     let clip_text = paragraphs
         .get(cue.para_idx)
@@ -3626,7 +3627,13 @@ fn push_completed_native_cue(
         && audio_secs > 0.05
         && let Ok(mut g) = completed_sentences.lock()
     {
-        g.push((chars, audio_secs));
+        g.push((
+            chars,
+            audio_secs,
+            cue.para_idx,
+            cue.range.start,
+            clip_text.to_owned(),
+        ));
     }
 }
 
@@ -3650,7 +3657,7 @@ fn play_native_track_blocking(
     active_sentence: &ActiveSentence,
     sentence_index: &Arc<AtomicUsize>,
     current_sentence_text: &Arc<Mutex<String>>,
-    completed_sentences: &Arc<Mutex<Vec<(u64, f64)>>>,
+    completed_sentences: &Arc<Mutex<Vec<CompletedSentence>>>,
 ) -> Result<bool, String> {
     if track.pcm.is_empty() || track.cues.is_empty() || track.rate == 0 {
         return Ok(false);

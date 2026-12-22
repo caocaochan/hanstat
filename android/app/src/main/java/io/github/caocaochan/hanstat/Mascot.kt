@@ -752,8 +752,10 @@ internal fun MascotGoalCheerOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    line: String? = null,
 ) {
     if (BuildConfig.EREADER_BUILD) return
+    val moves = LocalYeduMotion.current.enabled
     var everVisible by remember { mutableStateOf(false) }
     if (visible) everVisible = true
     if (!everVisible) return
@@ -781,16 +783,16 @@ internal fun MascotGoalCheerOverlay(
     }
     AnimatedVisibility(
         visible = visible && sheet != null,
-        enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-        exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+        enter = if (moves) slideInHorizontally(initialOffsetX = { it }) + fadeIn() else androidx.compose.animation.EnterTransition.None,
+        exit = if (moves) slideOutHorizontally(targetOffsetX = { it }) + fadeOut() else androidx.compose.animation.ExitTransition.None,
         modifier = modifier,
     ) {
         val bmp = sheet ?: return@AnimatedVisibility
-        val t = (tick / 1e9)
-        val mouth = computeLipSyncMouth(t)
+        val t = if (moves) (tick / 1e9) else 0.0
+        val mouth = if (moves) computeLipSyncMouth(t) else 0
         val frame = (t * FAST_FPS * 0.8).toInt() % FRAMES
         val hop = (sin((t % 0.8) / 0.8 * PI) * 3).roundToInt()
-        val cheerLine = io.github.caocaochan.hanstat.readerbridge.mascotGoalMetText(prefs.design.toUByte())
+        val cheerLine = line ?: io.github.caocaochan.hanstat.readerbridge.mascotGoalMetText(prefs.design.toUByte())
         Column(
             Modifier
                 .clickable(interactionSource = null, indication = null, onClick = onDismiss)
@@ -813,7 +815,7 @@ internal fun MascotGoalCheerOverlay(
                     filterQuality = FilterQuality.None,
                 )
                 hat?.draw(this, frame, hop, scale)
-                drawCheerSparks(t)
+                if (moves) drawCheerSparks(t)
             }
         }
     }

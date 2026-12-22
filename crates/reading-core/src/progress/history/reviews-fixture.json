@@ -1,0 +1,10 @@
+{
+    "version":1,"lang":"zh","identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","fingerprint":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "scanned":1736640000000,"threshold":35.0,"suspended":false,
+    "cards":[
+     {"id":1,"note":10,"deck":"Books","words":{"阅读":"閱讀"},"status":"Mature","filtered":false,"suspended":false},
+     {"id":2,"note":10,"deck":"Books","words":{"阅读":"閱讀"},"status":"New","filtered":true,"suspended":false},
+     {"id":3,"note":11,"deck":"Books","words":{"雪":"雪"},"status":"Mature","filtered":false,"suspended":true}
+    ],
+    "reviews":[{"id":1728000000001,"card":1,"rating":3,"interval":1,"previous":0,"kind":0,"duration":2000,"day":20000,"anki_day":19999},{"id":1728086400001,"card":1,"rating":4,"interval":30,"previous":1,"kind":1,"duration":2000,"day":20001,"anki_day":null},{"id":1728172800001,"card":1,"rating":1,"interval":-60,"previous":30,"kind":1,"duration":2000,"day":20002,"anki_day":null},{"id":1728259200001,"card":1,"rating":3,"interval":24,"previous":-60,"kind":2,"duration":2000,"day":20003,"anki_day":null},{"id":1728345600001,"card":2,"rating":0,"interval":60,"previous":0,"kind":4,"duration":2000,"day":20004,"anki_day":null},{"id":1728432000001,"card":3,"rating":3,"interval":28,"previous":2,"kind":1,"duration":2000,"day":20005,"anki_day":null}]
+}

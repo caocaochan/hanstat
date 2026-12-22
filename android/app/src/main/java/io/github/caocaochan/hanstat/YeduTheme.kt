@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -94,6 +95,9 @@ internal data class YeduPalette(
     /** Body text ink colour in the reader viewport when distinct from UI [text]. */
     val ink: Color? = null,
     val gradientEnd: Color? = null,
+    /** Chart colours beside [accent]: plain series, and the second of two. */
+    val lavender: Color = gradientEnd ?: accent,
+    val sapphire: Color = blue,
     val family: ThemeFamily = ThemeFamily.Catppuccin,
 ) {
     val bodyInk: Color get() = ink ?: text
@@ -142,6 +146,7 @@ private fun darkCatppuccin(theme: ReaderTheme): YeduPalette {
         accent = mauve, mauve = mauve, onAccent = c.desk, accentInk = mauve,
         teal = c.cyan, tealInk = c.cyan, blue = c.accent, blueInk = c.accent,
         red = c.red, yellow = c.yellow, peach = c.orange, green = c.words[4], words = c.words,
+        lavender = rgb(p.lavender), sapphire = rgb(p.sapphire),
     )
 }
 
@@ -167,6 +172,8 @@ internal val Latte = YeduPalette(
     accentInk = Color(0xFF8438E9),
     blueInk = Color(0xFF1D5EE1),
     tealInk = Color(0xFF16727A),
+    lavender = Color(0xFF7287FD),
+    sapphire = Color(0xFF209FB5),
     words = listOf(Color(0xFFD20F39), Color(0xFF1E66F5), Color(0xFFDF8E1D), Color(0xFF179299), Color(0xFF327526)),
 )
 
@@ -181,7 +188,7 @@ private fun yeduPalette(dark: Boolean): YeduPalette {
         mauve = c.accent, gradientEnd = rgb(p.gradientEnd),
         red = c.red, blue = c.words[1], blueInk = c.words[1], green = c.words[4],
         teal = c.cyan, tealInk = rgb(p.tealInk), peach = rgb(p.peachInk), yellow = rgb(p.yellowInk),
-        words = c.words,
+        words = c.words, sapphire = lerp(c.cyan, c.words[1], .55f),
     )
 }
 
@@ -193,7 +200,7 @@ internal val LocalBaseDensity = staticCompositionLocalOf { Density(1f, 1f) }
 internal val LocalChineseUiFont = staticCompositionLocalOf<FontFamily?> { null }
 
 internal val Inter = FontFamily(
-    Font(R.font.inter_regular), Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_regular), Font(R.font.inter_medium, FontWeight.Medium), Font(R.font.inter_semibold, FontWeight.SemiBold),
 )
 
 private fun textStyle(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =

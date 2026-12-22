@@ -417,6 +417,7 @@ internal fun ReaderScreen(
     onToggleName: (String, BookLanguage) -> Unit = { _, _ -> },
     savedWordsVersion: Int = 0,
     isWordSaved: (String) -> Boolean = { false },
+    onWordHistory: ((BookLanguage, String) -> Unit)? = null,
     onToggleSaveWord: ((DictionaryLookupGroup, BookLanguage, Map<String, String>) -> Unit)? = null,
     todaySeconds: Int = 0,
     todaySummary: TodayReadingSummary = TodayReadingSummary(secondsToday = todaySeconds),
@@ -429,8 +430,12 @@ internal fun ReaderScreen(
     loadLanguageTotals: suspend (BookLanguage) -> LanguageReadingTotals = { LanguageReadingTotals() },
     wordInfo: (String, BookLanguage) -> String? = { _, _ -> null },
     wordInfoVersion: Int = 0,
+    history: ProgressHistory? = null,
     onLookedUp: (String, BookLanguage) -> Unit = { _, _ -> },
     highlightChapter: (suspend (String, BookLanguage, VocabularyHighlightMode) -> List<HighlightSpan>)? = null,
+    /** The day whose vocabulary the highlighting shows instead of today's. */
+    then: String? = null,
+    onShowCurrent: () -> Unit = {},
     onFullscreen: (Boolean) -> Unit,
     onTapToToggle: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -464,6 +469,7 @@ internal fun ReaderScreen(
     onOpenLastingTales: ((Int) -> Unit)? = null,
     onChapterChanged: ((Int) -> Unit)? = null,
     onWarmLookupContext: (() -> Unit)? = null,
+    onSessionEnded: (() -> Unit)? = null,
     onSessionFinished: ((ReadingSessionRecord, Float?, Float, Boolean) -> Unit)? = null,
     onRegisterExitHook: ((() -> Unit)?) -> Unit = {},
     resumeTrackingNonce: Int = 0,
@@ -706,6 +712,17 @@ internal fun ReaderScreen(
     val charPrefixIndex = remember(entry, book.language) {
         ChapterCharPrefixIndex(entry, book.language)
     }
+    val forwardTarget = remember(book.id, sessionId, layout) { ForwardPageTarget() }
+    fun recordForward(start: Int, end: Int, commit: ProgressHistory.Commit): Int {
+        val n = (charPrefixIndex.countBefore(end) - charPrefixIndex.countBefore(start)).coerceAtLeast(0)
+        history?.span(book, sessionId, visible.chapter, entry, start, end, n, layout, commit,
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), peek != null, timerPaused, timerEngine.idlePaused)
+        return n
+    }
+    // Lookups are recorded from here on, so none can be told from "not recorded".
+    LaunchedEffect(sessionId) {
+        if (book.imported != null) history?.event("watch", book.language.dictCode, "", book.id, sessionId)
+    }
     val currentEntryRef = remember { arrayOf(entry) }
     currentEntryRef[0] = entry
     val currentChapterIndexRef = remember { intArrayOf(visible.chapter) }
@@ -921,9 +938,9 @@ internal fun ReaderScreen(
     val wordMarks = vocabularyOverlay(
         chapter = entry,
         language = book.language,
-        mode = vocabMode,
+        mode = if (then != null) VocabularyHighlightMode.Unknown else vocabMode,
         decoration = vocabDecoration,
-        vocabVersion = vocabVersion,
+        vocabVersion = if (then != null) -1 - vocabVersion else vocabVersion,
         highlightChapter = highlightChapter,
         known = knownWords,
         cards = cards,
@@ -999,7 +1016,7 @@ internal fun ReaderScreen(
                         val targetEnd = if (snap.atBottom) snap.bottomOffset else snap.topOffset
                         if (targetEnd > hw) {
                             if (canCount) {
-                                hud.charsRead += (charPrefixIndex.countBefore(targetEnd) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                                hud.charsRead += recordForward(hw, targetEnd, ProgressHistory.Commit.Scroll)
                             }
                             scrollHighWater[visible.chapter] = targetEnd
                         }
@@ -1141,8 +1158,10 @@ internal fun ReaderScreen(
         val prevMeasured = hud.page
         val prevOffset = hud.liveOffset
         performance.begin("Yedu.reader.turn")
-        val turnedInPlace = !chapterChanged && viewportController.turnImmediate(target.offset)
         val canCount = canCountReadingChars()
+        forwardTarget.turn(target, canCount && peek == null &&
+            (if (chapterChanged) target.chapter > visible.chapter else target.offset > prevOffset))
+        val turnedInPlace = !chapterChanged && viewportController.turnImmediate(target.offset)
         noteInteraction()
         if (peek == null) {
             if (canCount) {
@@ -1150,7 +1169,7 @@ internal fun ReaderScreen(
                 val forward = if (chapterChanged) target.chapter > visible.chapter else target.offset > prevOffset
                 if (forward && prevMeasured != null && countedPages.add(visible.chapter to prevMeasured.start)) {
                     val end = prevMeasured.next ?: Int.MAX_VALUE
-                    hud.addForwardChars((charPrefixIndex.countBefore(end) - charPrefixIndex.countBefore(prevMeasured.start)).coerceAtLeast(0))
+                    hud.addForwardChars(recordForward(prevMeasured.start, end, ProgressHistory.Commit.Page))
                 } else if (!forward && prevMeasured != null && !chapterChanged) {
                     if (countedPages.remove(visible.chapter to target.offset)) {
                         hud.subtractBackwardChars((charPrefixIndex.countBefore(prevMeasured.start) - charPrefixIndex.countBefore(target.offset)).coerceAtLeast(0))
@@ -1186,7 +1205,7 @@ internal fun ReaderScreen(
                     val hw = scrollHighWater[visible.chapter] ?: 0
                     if (bottomOff > hw) {
                         if (canCount) {
-                            hud.charsRead += (charPrefixIndex.countBefore(bottomOff) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                            hud.charsRead += recordForward(hw, bottomOff, ProgressHistory.Commit.Scroll)
                         }
                         scrollHighWater[visible.chapter] = bottomOff
                     }
@@ -1222,7 +1241,7 @@ internal fun ReaderScreen(
             noteInteraction()
             if (canCount) {
                 if (forward && prevSlide is VnSlide.Text && countedVnSlides.add(visible.chapter to prevIdx)) {
-                    hud.addForwardChars((charPrefixIndex.countBefore(prevSlide.utf16End) - charPrefixIndex.countBefore(prevSlide.utf16Start)).coerceAtLeast(0))
+                    hud.addForwardChars(recordForward(prevSlide.utf16Start, prevSlide.utf16End, ProgressHistory.Commit.Slide))
                     hud.pageTurns++
                 } else if (!forward && target is VnSlide.Text && countedVnSlides.remove(visible.chapter to nextIdx)) {
                     hud.subtractBackwardChars((charPrefixIndex.countBefore(target.utf16End) - charPrefixIndex.countBefore(target.utf16Start)).coerceAtLeast(0))
@@ -1372,6 +1391,9 @@ internal fun ReaderScreen(
     DisposableEffect(book.id) {
         val listener: (CompletedSpokenSentence) -> Unit = { done ->
             if (done.bookId == book.id) {
+                history?.span(book, sessionId, currentChapterIndexRef[0], currentEntryRef[0], done.start,
+                    done.start + done.text.length, done.chars, layout, ProgressHistory.Commit.Audio,
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), peek != null, timerPaused, timerEngine.idlePaused, done)
                 audioChars += done.chars
                 audioSeconds += done.audioSecondsAtSpeed
                 listenChars += done.chars
@@ -1516,13 +1538,13 @@ internal fun ReaderScreen(
         sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
         sessionStartProgress = endProg
 
-        if (trackerSettings.sessionSummaryPopup &&
-            statsShouldShowSessionSummary(
-                snapshot.seconds.toDouble(),
-                snapshot.listenSeconds.toDouble(),
-                trackerSettings.goalListening,
-            )
-        ) {
+        val worthy = statsShouldShowSessionSummary(
+            snapshot.seconds.toDouble(),
+            snapshot.listenSeconds.toDouble(),
+            trackerSettings.goalListening,
+        )
+        if (worthy) onSessionEnded?.invoke()
+        if (worthy && trackerSettings.sessionSummaryPopup) {
             onSessionFinished?.invoke(snapshot, startProg, endProg, !leavingReader)
         }
     }
@@ -1560,6 +1582,7 @@ internal fun ReaderScreen(
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 flushPendingProgress(true)
                 flushSession(true)
+                if (history != null) lookupScope.launch(Dispatchers.IO) { history.drain() }
             }
         }
         lifecycle.addObserver(observer)
@@ -1768,6 +1791,13 @@ internal fun ReaderScreen(
                         TrackingToggle(tracking = !timerPaused, onClick = toggleTracking)
                     }
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    if (then != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Highlighting words you didn’t know on $then", Modifier.weight(1f),
+                                color = p.muted, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onShowCurrent) { Text("Show current") }
+                        }
+                    }
                     if (peek != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             val peekTitle = if (searchHit != null && searchHits.isNotEmpty() && searchHitIndex in searchHits.indices) {
@@ -1931,7 +1961,7 @@ internal fun ReaderScreen(
                                         return@launch
                                     } else {
                                         showLookup(ctxResults)
-                                        if (ctxResults.any { !it.unlisted }) return@launch
+                                        if (ctxResults.isNotEmpty()) return@launch
                                     }
                                 } else {
                                     showLookup(lookupWord(tapped.text))
@@ -2095,6 +2125,7 @@ internal fun ReaderScreen(
                     useImperativeLookupOverlay = true,
                     controller = viewportController,
                     onPage = { measured ->
+                        val turnedHere = forwardTarget.measured(visible.chapter, measured.start)
                         hud.page = measured
                         if (!lookupPrepared) {
                             lookupScope.launch {
@@ -2109,7 +2140,12 @@ internal fun ReaderScreen(
                                 saveMeasured(measured)
                                 if (canCountReadingChars() && !creditedFinish && visible.chapter == book.chapters.lastIndex && measured.next == null) {
                                     if (countedPages.add(visible.chapter to measured.start)) {
-                                        hud.addForwardChars((charPrefixIndex.total - charPrefixIndex.countBefore(measured.start)).coerceAtLeast(0))
+                                        // Keep the existing final-page total even on restore, without inventing an encounter.
+                                        hud.addForwardChars(if (turnedHere) {
+                                            recordForward(measured.start, Int.MAX_VALUE, ProgressHistory.Commit.Page)
+                                        } else {
+                                            (charPrefixIndex.countBefore(Int.MAX_VALUE) - charPrefixIndex.countBefore(measured.start)).coerceAtLeast(0)
+                                        })
                                         creditedFinish = true
                                         flushSession(false)
                                     }
@@ -2147,7 +2183,7 @@ internal fun ReaderScreen(
                                 val targetEnd = if (sp.atBottom) sp.bottomOffset else sp.topOffset
                                 if (targetEnd > hw) {
                                     if (canCount) {
-                                        hud.charsRead += (charPrefixIndex.countBefore(targetEnd) - charPrefixIndex.countBefore(hw)).coerceAtLeast(0)
+                                        hud.charsRead += recordForward(hw, targetEnd, ProgressHistory.Commit.Scroll)
                                     }
                                     scrollHighWater[visible.chapter] = targetEnd
                                 }
@@ -2297,6 +2333,7 @@ internal fun ReaderScreen(
             onToggleName = onToggleName,
             savedWordsVersion = savedWordsVersion,
             isWordSaved = isWordSaved,
+            onWordHistory = onWordHistory,
             onToggleSaveWord = onToggleSaveWord?.let { cb ->
                 { grp, lng ->
                     val ch = entry
@@ -2320,6 +2357,8 @@ internal fun ReaderScreen(
             wordInfo = wordInfo,
             wordInfoVersion = wordInfoVersion,
             onKnownWord = onKnownWord,
+            history = history,
+            historySession = sessionId,
             onLookedUp = onLookedUp,
             cachedLookup = cachedLookup,
             lookupWord = lookupWord,
@@ -3339,10 +3378,13 @@ private fun ReaderLookupOverlay(
     onToggleName: (String, BookLanguage) -> Unit,
     savedWordsVersion: Int = 0,
     isWordSaved: (String) -> Boolean = { false },
+    onWordHistory: ((BookLanguage, String) -> Unit)? = null,
     onToggleSaveWord: ((DictionaryLookupGroup, BookLanguage) -> Unit)? = null,
     wordInfo: (String, BookLanguage) -> String?,
     wordInfoVersion: Int,
     onKnownWord: (PreviewWord, Boolean) -> Unit,
+    history: ProgressHistory?,
+    historySession: String,
     onLookedUp: (String, BookLanguage) -> Unit,
     cachedLookup: (String) -> List<DictionaryLookupGroup>?,
     lookupWord: suspend (String) -> List<DictionaryLookupGroup>,
@@ -3380,11 +3422,27 @@ private fun ReaderLookupOverlay(
         syncLookup
     }
     // Shown for a second: counted as a lookup of the first headword (desktop `note_dwell`).
-    val dwellTerm = groups?.firstOrNull()?.term?.takeIf { visible && !isSample }
+    val dwellTerm = groups?.firstOrNull()?.vocabWord?.takeIf { visible && !isSample }
     if (dwellTerm != null) {
         LaunchedEffect(groups) {
+            val started = SystemClock.elapsedRealtime()
             delay(1000)
             onLookedUp(dwellTerm, book.language)
+            val occurrence = org.json.JSONObject().put("occurrence", UUID.randomUUID().toString())
+            val at = state.selectionPosition
+            if (history?.detailed == true && at != null) {
+                val (paragraph, offset) = history.place(currentEntry(), at.offset)
+                occurrence.put("chapter", at.chapter).put("paragraph", paragraph).put("start", offset)
+                    .put("end", offset + selectedText.toByteArray().size)
+            }
+            history?.event("lookup", book.language.dictCode, dwellTerm, book.id, historySession, occurrence)
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                val duration = SystemClock.elapsedRealtime() - started
+                history?.event("close", book.language.dictCode, dwellTerm, book.id, historySession,
+                    org.json.JSONObject(occurrence.toString()).put("duration", duration))
+            }
         }
     }
     val freqDictTitles = remember(dictionaries) {
@@ -3425,6 +3483,7 @@ private fun ReaderLookupOverlay(
         onToggleName = onToggleName,
         savedWordsVersion = savedWordsVersion,
         isWordSaved = isWordSaved,
+        onWordHistory = onWordHistory,
         onToggleSaveWord = onToggleSaveWord,
         wordInfo = wordInfo,
         wordInfoVersion = wordInfoVersion,

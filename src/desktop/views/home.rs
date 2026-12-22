@@ -100,9 +100,12 @@ fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
 
     col = col.child(header);
 
+    let goals = crate::views::progress::goals::home(app, &th, cx);
     // 2. Empty-Library Welcome vs Hero + Today Split
     if app.store.books.is_empty() {
-        col = col.child(render_empty_welcome(app, &th, cx));
+        col = col
+            .child(render_empty_welcome(app, &th, cx))
+            .children(goals);
     } else {
         let hero = app.store.hero_book().cloned();
         let hero_row = div()
@@ -113,7 +116,7 @@ fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
                 row.child(render_hero_card(app, &b, &th, reduce, cx))
             })
             .child(render_today_card(app, &th, reduce, cx));
-        col = col.child(hero_row);
+        col = col.child(hero_row).children(goals);
 
         // 3. Recently Read Shelf
         let recent: Vec<BookRow> = app.store.recent_books().into_iter().cloned().collect();

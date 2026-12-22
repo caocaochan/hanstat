@@ -743,6 +743,8 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
             } else if lower.contains("none") {
                 style.background = None;
             }
+            // `transparent` is no fill, not a box.
+            style.background = style.background.filter(|c| c.a() > 0);
         }
         "vertical-align" => {
             style.valign = match lower.as_str() {

@@ -724,6 +724,9 @@ fn store() -> MutexGuard<'static, Store> {
             s.meta_dirty = true;
             s.stats = old;
         }
+        if s.broken.is_none() {
+            crate::progress_history::reconcile(None);
+        }
     }
     s
 }
@@ -976,6 +979,7 @@ pub fn discard_session(book_id: &str, session_id: &str) -> bool {
     if session_id.trim().is_empty() {
         return false;
     }
+    crate::progress_history::send(serde_json::json!({"op":"erase","session":session_id}));
     let mut deleted = BTreeMap::new();
     deleted.insert(session_id.to_owned(), now_ms().max(1));
     let changed = prune_deleted_sessions(&deleted);
@@ -1602,6 +1606,36 @@ pub fn reset_all() -> Result<Option<std::path::PathBuf>, String> {
     Ok(backup)
 }
 
+/// [`reset_all`] for a restored backup that replaces this profile: the goals,
+/// lookups, hidden books and the Library's places go too, so nothing of the
+/// old profile mixes with the new one.
+pub fn reset_for_replace() -> Result<(), String> {
+    reset_all()?;
+    {
+        let mut guard = store();
+        let s = &mut *guard;
+        s.stats.goals.clear();
+        s.stats.hidden_recent.clear();
+        s.stats.sync_meta = StatsSyncMeta::default();
+        s.lookups_dirty.clear();
+        s.lookups_removed
+            .extend(std::mem::take(&mut s.stats.lookups).into_keys());
+        let mut gone = Vec::new();
+        s.stats.places.retain(|id, _| {
+            let keep = !hanstat_reading_core::lan::is_book_id(id);
+            if !keep {
+                gone.push(id.clone());
+            }
+            keep
+        });
+        s.places_dirty.retain(|id| !gone.contains(id));
+        s.places_removed.extend(gone);
+        s.meta_dirty = true;
+        s.revision += 1;
+    }
+    save()
+}
+
 /// A copy of the database at `p`, beside it: `reading-stats-before-reset-
 /// <date>.sqlite` (then `-2`, `-3`… on the same day).
 fn backup(p: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -1628,6 +1662,7 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
     if old == new {
         return;
     }
+    crate::progress_history::send(serde_json::json!({"op":"alias","old":old,"book":new}));
     let mut s = store();
     let day_start = s.stats.settings.day_start_hour;
     if let Some(old_book) = s.stats.books.remove(old) {
@@ -1950,6 +1985,7 @@ pub fn merge_lookups(incoming: &[(Lang, LookedUp)]) -> usize {
 /// Forget a word's lookups and record a cross-device removal tombstone.
 pub fn forget_lookup(word: &str, lang: Lang) {
     let key = lookup_key(word, lang);
+    crate::progress_history::send(serde_json::json!({"op":"erase","lang":lang.tag(),"word":word}));
     let ts = now_ms().max(1);
     let mut s = store();
     s.stats.sync_meta.lookup_removed.insert(key.clone(), ts);
@@ -2204,20 +2240,21 @@ pub fn save() -> Result<(), String> {
         return writer::take_error().map_or(Ok(()), Err);
     }
     let dirty = std::mem::take(&mut s.dirty);
+    let meta_dirty = std::mem::take(&mut s.meta_dirty);
     let batch = db::Batch {
         books: dirty
             .into_iter()
             .filter_map(|id| s.stats.books.get(&id).cloned().map(|b| (id, b)))
             .collect(),
         removed: std::mem::take(&mut s.removed).into_iter().collect(),
-        meta: std::mem::take(&mut s.meta_dirty).then(|| {
+        meta: meta_dirty.then(|| {
             (
                 s.stats.settings.clone(),
                 s.stats.goals.clone(),
                 s.stats.hidden_recent.clone(),
             )
         }),
-        sync_meta: if s.stats.sync_meta.is_empty() {
+        sync_meta: if s.stats.sync_meta.is_empty() && !meta_dirty {
             None
         } else {
             Some(s.stats.sync_meta.clone())
@@ -2246,6 +2283,7 @@ pub fn problem() -> Option<String> {
 /// Wait until everything queued is written (on exit).
 pub fn flush() {
     writer::flush();
+    crate::progress_history::flush();
 }
 
 /// Flush any pending reading-stats changes to disk and close the background
@@ -2253,6 +2291,7 @@ pub fn flush() {
 pub fn close_connection() {
     let _ = save();
     writer::close_connection();
+    crate::progress_history::flush();
 }
 
 /// Drop the in-memory cache so the next access reloads `reading-stats.sqlite`
@@ -2871,6 +2910,16 @@ mod writer {
                 Some((_, c)) => db::write(c, &batch).map_err(|e| e.to_string()),
                 None => Err(format!("Cannot open {}", path.display())),
             };
+            if result.is_ok() && (!batch.books.is_empty() || !batch.removed.is_empty()) {
+                crate::progress_history::reconcile(Some(
+                    batch
+                        .books
+                        .iter()
+                        .map(|(id, _)| id.clone())
+                        .chain(batch.removed.iter().cloned())
+                        .collect(),
+                ));
+            }
             let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = result {
                 st.error = Some(format!("Cannot save the reading stats: {e}"));
@@ -2883,6 +2932,21 @@ mod writer {
 }
 
 // Local time.
+
+/// Unix time `ms` on this computer's clock. `jiff` is built without its own time zones,
+/// so `Zoned::now()` and `TimeZone::system()` would silently be UTC.
+pub fn local(ms: i64) -> jiff::Zoned {
+    let offset = jiff::tz::Offset::from_seconds(utc_offset(ms.div_euclid(1000)) as i32);
+    jiff::Timestamp::from_millisecond(ms)
+        .unwrap_or_default()
+        .to_zoned(jiff::tz::TimeZone::fixed(
+            offset.unwrap_or(jiff::tz::Offset::UTC),
+        ))
+}
+
+pub fn local_now() -> jiff::Zoned {
+    local(jiff::Timestamp::now().as_millisecond())
+}
 
 /// Seconds east of UTC at Unix time `t`, as the OS's time zone has it
 /// (0 where unknown). Cached per hour across historical timestamps.
@@ -3164,9 +3228,21 @@ pub fn now() -> f64 {
     if let Some(t) = *TEST_CLOCK.lock().unwrap() {
         return t;
     }
+    // Screens are compared with their design on the day the design shows.
+    #[cfg(debug_assertions)]
+    if let Some(t) = fixed_now() {
+        return t;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// `HANSTAT_FIXED_NOW`, in Unix seconds, stops the clock of a debug build.
+#[cfg(debug_assertions)]
+fn fixed_now() -> Option<f64> {
+    static AT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| std::env::var("HANSTAT_FIXED_NOW").ok()?.parse().ok())
 }
 
 #[cfg(test)]
@@ -3635,6 +3711,51 @@ mod tests {
             lookups: vec![],
             lookups_removed: vec![],
         }
+    }
+
+    #[test]
+    fn progress_reconciles_tracker_without_mutating_sessions_or_goals() {
+        use hanstat_reading_core::progress::history::Store as Progress;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = dir.path().join("stats.sqlite");
+        let path = dir.path().join("progress.sqlite");
+        let mut fixture = sample();
+        fixture.books.retain(|id, _| id == "lib-1");
+        let h = fixture.settings.day_start_hour;
+        let book = fixture.books.get_mut("lib-1").unwrap();
+        let start = 20_000 * 86400 + 12 * 3600;
+        let day = local_day(start as f64, h);
+        let mut tracked = book.days.remove(&20_000).unwrap();
+        tracked.read_secs = 750.123;
+        let old = book.days.remove(&20_001).unwrap();
+        book.days.insert(day, tracked);
+        book.days.insert(day - 1, old);
+        book.sessions.truncate(1);
+        book.sessions[0].start = start;
+        book.sessions[0].end = start + 750;
+        book.sessions[0].totals = tracked;
+        let mut c = db::open(&tracker).unwrap();
+        db::write(&mut c, &batch_all(&fixture)).unwrap();
+        let before = db::read(&c).unwrap();
+        let summary = before.summary(day);
+        assert!(summary.goals.len() >= 2);
+        for _ in 0..2 {
+            let mut store = Progress::open(&path).unwrap();
+            let input = crate::progress_history::snapshot("lib-1", &before.books["lib-1"], h);
+            store.apply(input).unwrap();
+            store.apply(json!({"op":"rebuild"})).unwrap();
+            let status = store.apply(json!({"op":"status","lang":"zh"})).unwrap();
+            assert_eq!(status["ms"], 750123);
+            assert_eq!(status["listening"], 61250);
+            assert_eq!(status["sessions"], 1);
+            assert_eq!(status["covered_days"], 1);
+            assert_eq!(status["aggregate_days"], 1);
+        }
+        let after = db::read(&db::open(&tracker).unwrap()).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(summary.read_streak, after.summary(day).read_streak);
+        assert_eq!(summary.goal_streak, after.summary(day).goal_streak);
     }
 
     #[test]

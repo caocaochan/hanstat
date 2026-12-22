@@ -1896,9 +1896,12 @@ mod imp {
                 let picked = cx
                     .background_executor()
                     .spawn(async {
-                        rfd::FileDialog::new()
-                            .add_filter("Images", &["jpg", "jpeg", "webp", "png"])
-                            .pick_file()
+                        crate::views::progress::ask_file(|| {
+                            rfd::FileDialog::new()
+                                .add_filter("Images", &["jpg", "jpeg", "webp", "png"])
+                                .pick_file()
+                        })
+                        .flatten()
                     })
                     .await;
                 if let Some(path) = picked {

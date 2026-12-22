@@ -234,6 +234,8 @@ internal fun ReadingSessionSummaryDialog(
     book: LibraryBook?,
     onDismiss: () -> Unit,
     onResumeReading: (() -> Unit)? = null,
+    onWords: (() -> Unit)? = null,
+    achievement: String? = null,
 ) {
     val p = LocalYedu.current
     val eink = BuildConfig.EREADER_BUILD
@@ -514,6 +516,9 @@ internal fun ReadingSessionSummaryDialog(
                 }
             }
 
+            if (achievement != null) Text(achievement, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodyMedium, color = p.accentText)
+
             // 3. Footer actions
             HorizontalDivider(color = p.border.copy(alpha = 0.6f))
             Row(
@@ -530,6 +535,7 @@ internal fun ReadingSessionSummaryDialog(
                     color = p.muted,
                     modifier = Modifier.weight(1f),
                 )
+                onWords?.let { TextButton(it) { Text("Words learned") } }
                 if (model.canResumeReader && onResumeReading != null) {
                     OutlinedButton(
                         onClick = onResumeReading,

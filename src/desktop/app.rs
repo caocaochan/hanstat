@@ -28,8 +28,8 @@ use crate::dict_popup::{
 };
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::mascot::{
-    CustomMascotLine, MascotOverlayView, add_custom_line_blocking, delete_custom_line,
-    load_custom_lines, play_goal_met_voice,
+    CustomMascotLine, MascotOverlayView, achievement_cheer, add_custom_line_blocking,
+    delete_custom_line, load_custom_lines, play_goal_met_voice,
 };
 use crate::motion;
 use crate::quote_export::{QuoteAspect, QuoteOptions, rgba_to_render_image, save_quote_card_png};
@@ -76,6 +76,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Home,
+    Progress,
     Library,
     Book,
     Reader,
@@ -1011,6 +1012,7 @@ pub struct YeduApp {
     pub local_date: jiff::civil::Date,
     pub home_snow: Option<home::Snow>,
     pub route: Route,
+    pub progress: crate::views::progress::ProgressState,
     pub reader_return_route: Route,
     pub route_epoch: usize,
     pub open_menu: Option<OpenMenu>,
@@ -1085,6 +1087,9 @@ pub struct YeduApp {
     /// Library word counts per language, for the popup.
     pub lib_word_counts: PerLang<Option<std::sync::Arc<crate::dict_popup::WordCounts>>>,
     pub book_word_counts: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
+    /// Counts the words marked by hand, so a result computed from an older
+    /// state is told apart.
+    pub known_rev: u64,
     pub user_names: HashSet<String>,
     pub book_analyzing: bool,
     pub book_analysis_gen: u64,
@@ -1115,6 +1120,13 @@ pub struct YeduApp {
     pub reader_search_hits: Arc<Vec<SearchHit>>,
     pub reader_search_norm_query: Arc<Vec<char>>,
     pub reader_search_active_hit: Option<usize>,
+    pub reader_search_panel: crate::search_panel::SearchPanel,
+    /// Counts the jumps to a match.
+    pub reader_search_jumps: u64,
+    pub reader_search_placed: Option<crate::search_panel::Placed>,
+    /// The jump whose match was last scrolled into view.
+    pub reader_search_scrolled: u64,
+    pub reader_search_rects: crate::search_panel::MatchRects,
     pub reader_search_searching: bool,
     pub reader_search_scroll: gpui::UniformListScrollHandle,
     pub reader_pending_search_jump: Option<PendingSearchJump>,
@@ -1131,6 +1143,10 @@ pub struct YeduApp {
     pub reader_word_highlights: WordHighlightMode,
     pub reader_furigana: FuriganaMode,
     pub reader_peek_return: Option<ReaderPeekReturn>,
+    /// Marks the words that were unknown at an earlier reading instead of today's.
+    pub reader_then: Option<crate::reader_state::ReaderThen>,
+    /// The last session whose lookups are being recorded.
+    reader_watched: String,
     /// 16-entry navigation back stack for links, TOC/bookmark/passage/search jumps.
     pub reader_back_stack: Vec<ReaderPeekReturn>,
     pub reader_saved_search_input: Entity<TextInput>,
@@ -1192,6 +1208,8 @@ pub struct YeduApp {
     pub popup_show_all_groups: bool,
     pub popup_dismissed_at: Instant,
     pub popup_dwell_seq: u64,
+    history_foreground: Option<bool>,
+    history_lookup: Option<(Instant, String, Lang, String, String, String)>,
     pub popup_lookup_seq: u64,
     pub popup_lookup_latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub popup_child_lookup_seq: u64,
@@ -2442,15 +2460,15 @@ impl YeduApp {
                             app.lt_last_reader_pos = Some(cur);
                         }
                         if is_second {
-                            let date = jiff::Zoned::now().date();
+                            let date = hanstat::reading_stats::local_now().date();
                             if date != app.local_date {
                                 app.local_date = date;
                                 changed = true;
                             }
                             app.maybe_auto_sync_dropbox(cx);
                             if app.route == Route::Reader {
-                                for (chars, audio_secs) in app.tts.drain_completed_sentences() {
-                                    app.reader_timer.record_tts_sentence(chars, audio_secs);
+                                for sentence in app.tts.drain_completed_sentences() {
+                                    app.record_audio(sentence);
                                 }
                                 if app.reader_layout == ReaderLayoutMode::ContinuousScroll {
                                     app.sync_continuous_scroll_chars(false);
@@ -2476,6 +2494,20 @@ impl YeduApp {
                                     let prog = app.current_open_book_progress();
                                     app.reader_timer
                                         .ensure_started(crate::store::now_unix(), prog);
+                                    // Lookups are recorded from here on, so none can be told from "not recorded".
+                                    if app.reader_watched != app.reader_timer.session_id
+                                        && let Some(b) = &app.store.open_book
+                                    {
+                                        app.reader_watched = app.reader_timer.session_id.clone();
+                                        hanstat::progress_history::event(
+                                            "watch",
+                                            b.lang.tag(),
+                                            "",
+                                            &b.id,
+                                            &app.reader_watched,
+                                            serde_json::json!({}),
+                                        );
+                                    }
                                 }
                                 app.reader_timer.tick(
                                     menus,
@@ -2597,9 +2629,10 @@ impl YeduApp {
             system_dark: dark_mode,
             reduce_motion: init_reduce_motion,
             mascot_last_shuffle: Instant::now(),
-            local_date: jiff::Zoned::now().date(),
+            local_date: hanstat::reading_stats::local_now().date(),
             home_snow: None,
             route: initial_route,
+            progress: crate::views::progress::ProgressState::new(library_lang, cx),
             reader_return_route: Route::Home,
             route_epoch: 1,
             open_menu: None,
@@ -2667,6 +2700,7 @@ impl YeduApp {
             book_lookup: None,
             full_analysis: None,
             reader_knowledge: PerLang::default(),
+            known_rev: 0,
             lib_word_counts: PerLang::default(),
             book_word_counts: None,
             user_names,
@@ -2699,6 +2733,11 @@ impl YeduApp {
             reader_search_hits: Arc::new(Vec::new()),
             reader_search_norm_query: Arc::new(Vec::new()),
             reader_search_active_hit: None,
+            reader_search_panel: Default::default(),
+            reader_search_jumps: 0,
+            reader_search_placed: None,
+            reader_search_scrolled: 0,
+            reader_search_rects: Default::default(),
             reader_search_searching: false,
             reader_search_scroll: gpui::UniformListScrollHandle::new(),
             reader_pending_search_jump: None,
@@ -2720,6 +2759,8 @@ impl YeduApp {
                     .and_then(|v| v.as_str()),
             ),
             reader_peek_return: None,
+            reader_then: None,
+            reader_watched: String::new(),
             reader_back_stack: Vec::new(),
             reader_saved_search_input,
             reader_note_editor: None,
@@ -2780,6 +2821,8 @@ impl YeduApp {
             popup_show_all_groups: false,
             popup_dismissed_at: Instant::now() - Duration::from_secs(10),
             popup_dwell_seq: 0,
+            history_foreground: None,
+            history_lookup: None,
             popup_lookup_seq: 0,
             popup_lookup_latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             popup_child_lookup_seq: 0,
@@ -3471,20 +3514,25 @@ impl YeduApp {
             ) = cx
                 .background_executor()
                 .spawn(async {
-                    let (anki_s, _) = hanstat::anki::Settings::load();
+                    let (mut anki_s, _) = hanstat::anki::Settings::load();
                     let path_str = anki_s
                         .collection
                         .as_ref()
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
-                    let Some(col_path) = anki_s.collection.as_deref() else {
+                    let Some(col_path) = anki_s.collection.clone() else {
                         return (None, None, path_str);
                     };
                     if !anki_s.enabled {
                         return (None, None, path_str);
                     }
-                    match hanstat::anki::Collection::open(col_path) {
-                        Ok(c) => (Some((*c.info).clone()), None, path_str),
+                    match hanstat::anki::Collection::open(&col_path) {
+                        Ok(c) => {
+                            // Before the choice of decks is shown.
+                            c.sort_sources(&mut anki_s);
+                            crate::views::vocab_modal::invalidate_anki_view_cache();
+                            (Some((*c.info).clone()), None, path_str)
+                        }
                         Err(e) => (None, Some(e), path_str),
                     }
                 })
@@ -3744,6 +3792,7 @@ impl YeduApp {
         self.lib_stats_gen = self.lib_stats_gen.wrapping_add(1);
         let run_gen = self.lib_stats_gen;
         self.lib_stats_loading = true;
+        let known_rev = self.known_rev;
         self.load_missing_covers_async(cx);
 
         let lang = self.library_lang;
@@ -3821,11 +3870,18 @@ impl YeduApp {
                     app.store.known_words_total = stats.knowledge_summary.total_words;
                     app.lib_vocab_stats = Some(stats);
                     app.computed_plan = Some(plan);
-                    app.reader_knowledge = know;
+                    // A word marked meanwhile isn't in it; its own recompute
+                    // is on the way.
+                    for (l, k) in Lang::ALL.into_iter().zip(know.0) {
+                        if app.known_rev == known_rev || app.reader_knowledge[l].is_none() {
+                            app.reader_knowledge[l] = k;
+                        }
+                    }
                     app.lib_word_counts = counts;
                     app.user_names = fresh_names;
                     crate::reader_state::invalidate_word_mark_cache();
                     app.lib_stats_loading = false;
+                    crate::views::progress::vocabulary::path_ready(app, cx);
                     app.start_auto_refresh_if_needed(cx);
                     if !app.style_auto_started
                         && app.store.settings.writing_style
@@ -3854,6 +3910,7 @@ impl YeduApp {
         let run_gen = self.book_analysis_gen;
         self.book_analyzing = true;
         self.full_analysis = None;
+        let known_rev = self.known_rev;
 
         let id = open.id;
         let path = open.path;
@@ -3956,6 +4013,10 @@ impl YeduApp {
                             app.full_analysis = Some(full);
                             app.auto_detect_library_series(Some(&detected_id), cx);
                             app.trigger_library_recompute(cx);
+                            if app.known_rev != known_rev {
+                                // Words were marked while it ran.
+                                app.schedule_vocab_recompute(true, cx);
+                            }
                         }
                         Err(e) => {
                             app.push_toast(format!("Analysis failed: {e}"), cx);
@@ -4758,20 +4819,22 @@ impl YeduApp {
 
     pub fn mark_word_known_for(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
         if !lang.is_zh() {
-            self.store.known.mark_lang(lang, word, true);
+            self.store.known.set_lang_known_by_hand(lang, word, true);
         } else {
             self.store
                 .known
                 .set_known_by_hand(word, true, self.fold_trad_simp);
         }
         let _ = self.store.known.save();
-        if let Some(k_arc) = self.reader_knowledge[lang].as_mut() {
-            std::sync::Arc::make_mut(k_arc).add_listed([word], "Known".to_owned());
-        }
-        if let Some(a) = &mut self.full_analysis {
-            std::sync::Arc::make_mut(&mut a.knowledge).add_listed([word], "Known".to_owned());
-        }
-        crate::reader_state::invalidate_word_mark_cache();
+        // A form marked on its own makes its dictionary form known too, as
+        // the recompute will have it.
+        let forms = self.store.known.dictionary_forms(lang, [word]);
+        self.edit_knowledge(lang, |k| {
+            k.add_listed(
+                forms.iter().map(String::as_str).chain([word]),
+                "Known".to_owned(),
+            );
+        });
         self.schedule_vocab_recompute(self.full_analysis.is_some(), cx);
         self.push_toast(format!("Marked “{word}” known"), cx);
     }
@@ -4827,6 +4890,7 @@ impl YeduApp {
             let known = self.store.known.clone();
             self.book_analysis_gen = self.book_analysis_gen.wrapping_add(1);
             let run_gen = self.book_analysis_gen;
+            let known_rev = self.known_rev;
             self.book_analyzing = true;
             cx.notify();
             cx.spawn(async move |this, cx| {
@@ -4844,6 +4908,9 @@ impl YeduApp {
                         app.store.rebuild_books_from_history();
                         app.full_analysis = Some(updated);
                         app.trigger_library_recompute(cx);
+                        if app.known_rev != known_rev {
+                            app.schedule_vocab_recompute(true, cx);
+                        }
                         cx.notify();
                     }
                 });
@@ -5025,7 +5092,9 @@ impl YeduApp {
         self.quote_title_input
             .update(cx, |i, _| i.value = book_title);
         self.quote_author_input.update(cx, |i, _| i.value.clear());
-        let today = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
+        let today = hanstat::reading_stats::local_now()
+            .strftime("%Y-%m-%d")
+            .to_string();
         self.quote_date_input.update(cx, |i, _| i.value = today);
         self.quote_theme_id = if let Some(ref qp) = self.reader_prefs.quote_prefs {
             self.quote_aspect = match qp.ratio.as_str() {
@@ -7301,10 +7370,14 @@ impl YeduApp {
             self.store.settings.mark_languages_prompted(langs);
             settings_dirty = true;
         }
-        if let Some(rs_sync) = outcome.applied_reading_speeds
-            && crate::sync_backend::apply_desktop_reading_speeds(&mut self.store.settings, &rs_sync)
-        {
-            settings_dirty = true;
+        if let Some(rs_sync) = outcome.applied_reading_speeds {
+            if crate::sync_backend::apply_desktop_word_forms(&mut self.store.known, &rs_sync) {
+                crate::reader_state::invalidate_word_mark_cache();
+            }
+            if crate::sync_backend::apply_desktop_reading_speeds(&mut self.store.settings, &rs_sync)
+            {
+                settings_dirty = true;
+            }
         }
         if let Some(ms) = outcome.applied_mascot_sound
             && crate::sync_backend::apply_desktop_mascot_sound(&mut self.store.settings, &ms)
@@ -8670,12 +8743,64 @@ impl YeduApp {
         self.store.open_book.as_ref().map_or(fallback, |b| b.lang)
     }
 
-    pub fn word_known_state(&self, word: &str, lang: Lang) -> WordKnownState {
-        let knowledge = self.reader_knowledge[lang]
-            .as_deref()
-            .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+    /// The words known in `lang`, for the popup and the reader's highlights
+    /// alike: kept up to date as words are marked. The open analysis only
+    /// stands in for it, and only for its own language.
+    pub fn knowledge_of(&self, lang: Lang) -> Option<&Arc<hanstat::anki::Knowledge>> {
+        self.reader_knowledge[lang].as_ref().or_else(|| {
+            self.full_analysis
+                .as_ref()
+                .filter(|a| a.book.lang == lang)
+                .map(|a| &a.knowledge)
+        })
+    }
 
-        if let Some(k) = knowledge {
+    /// Change the words known in `lang` at once, ahead of the recompute.
+    fn edit_knowledge(&mut self, lang: Lang, edit: impl Fn(&mut hanstat::anki::Knowledge)) {
+        // Results computed from an older state must not undo this.
+        self.known_rev = self.known_rev.wrapping_add(1);
+        for k in self.reader_knowledge[lang].as_mut().into_iter().chain(
+            self.full_analysis
+                .as_mut()
+                .filter(|a| a.book.lang == lang)
+                .map(|a| &mut a.knowledge),
+        ) {
+            edit(Arc::make_mut(k));
+        }
+        crate::reader_state::invalidate_word_mark_cache();
+    }
+
+    /// The names of `lang` the reader leaves unmarked.
+    pub fn reader_names(&self, lang: Lang) -> HashSet<String> {
+        match self.store.known.lang_words(lang) {
+            Some(lw) => lw.names.iter().cloned().collect(),
+            None if lang.is_zh() => self.user_names.clone(),
+            None => HashSet::new(),
+        }
+    }
+
+    /// What a popup entry's known mark is about: the word, or the form the
+    /// book has where every form counts apart.
+    pub fn known_word_of<'a>(&self, g: &'a PopupGroup) -> &'a str {
+        if self.store.known.match_word_forms {
+            &g.book_word
+        } else {
+            &g.form
+        }
+    }
+
+    pub fn set_match_word_forms(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.store.known.match_word_forms = on;
+        let _ = self.store.known.save();
+        crate::sync_backend::touch_sync_settings(&["reading_speeds"]);
+        crate::reader_state::invalidate_word_mark_cache();
+        // Words saved as a form of another count for it only when on.
+        self.schedule_vocab_recompute(true, cx);
+        cx.notify();
+    }
+
+    pub fn word_known_state(&self, word: &str, lang: Lang) -> WordKnownState {
+        if let Some(k) = self.knowledge_of(lang) {
             let status = k.word(word);
             if matches!(
                 status,
@@ -8713,46 +8838,55 @@ impl YeduApp {
         WordKnownState::Unknown
     }
 
-    pub fn mark_word_unknown(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
-        if let Some(lw) = self.store.known.lang_words_mut(lang) {
-            let was_marked = lw.marked.iter().any(|w| w == word);
-            lw.marked.retain(|w| w != word);
-            if !was_marked && !lw.unknown.iter().any(|w| w == word) {
-                lw.unknown.push(word.to_owned());
+    /// Drop what was said about `word` by hand, so lists, books and Anki decide.
+    pub fn clear_word_mark(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
+        let fold = self.fold_trad_simp;
+        let back = if let Some(lw) = self.store.known.lang_words_mut(lang) {
+            let n = lw.unknown.len();
+            lw.unknown.retain(|w| w != word);
+            let back = n != lw.unknown.len();
+            self.store.known.mark_lang(lang, word, false);
+            back
+        } else {
+            self.store.known.set_marked(word, false);
+            self.store.known.set_unknown(word, false, fold)
+        };
+        let _ = self.store.known.save();
+        self.edit_knowledge(lang, |k| {
+            if back {
+                k.add_listed([word], "Known".to_owned())
+            } else {
+                k.words.remove(word);
+                k.words
+                    .remove(&hanstat::anki::fold(word, fold && lang.is_zh()));
             }
+        });
+        self.schedule_vocab_recompute(self.full_analysis.is_some(), cx);
+        self.push_toast(format!("“{word}” is back to what it was"), cx);
+    }
+
+    pub fn mark_word_unknown(&mut self, word: &str, lang: Lang, cx: &mut Context<Self>) {
+        if !lang.is_zh() {
+            self.store.known.set_lang_known_by_hand(lang, word, false);
         } else {
             self.store
                 .known
                 .set_known_by_hand(word, false, self.fold_trad_simp);
         }
         let _ = self.store.known.save();
-        let folded = if lang.is_zh() {
-            hanstat::script::fold_t2s(word)
-        } else {
-            word.to_owned()
-        };
-        if let Some(k_arc) = self.reader_knowledge[lang].as_mut() {
-            let k = std::sync::Arc::make_mut(k_arc);
+        let folded = hanstat::anki::fold(word, lang.is_zh());
+        self.edit_knowledge(lang, |k| {
             k.words.remove(word);
             k.words.remove(&folded);
-        }
-        if let Some(a) = &mut self.full_analysis {
-            let k = std::sync::Arc::make_mut(&mut a.knowledge);
-            k.words.remove(word);
-            k.words.remove(&folded);
-        }
-        crate::reader_state::invalidate_word_mark_cache();
-        self.schedule_vocab_recompute(false, cx);
+        });
+        self.schedule_vocab_recompute(self.full_analysis.is_some(), cx);
         self.push_toast(format!("Marked “{word}” unknown"), cx);
     }
 
     /// Raw Anki status for `word` (including `New` and `Learning`, which are not
     /// counted as known yet but shown as badges in the lookup popup header).
     pub fn word_anki_status(&self, word: &str, lang: Lang) -> Option<hanstat::anki::Status> {
-        let knowledge = self.reader_knowledge[lang]
-            .as_deref()
-            .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()))?;
-        let st = knowledge.word(word);
+        let st = self.knowledge_of(lang)?.word(word);
         matches!(
             st,
             hanstat::anki::Status::New
@@ -8822,23 +8956,58 @@ impl YeduApp {
         self.push_toast("Removed from Recently read", cx);
     }
 
-    pub fn export_study_list_tsv(
+    /// The open book's unknown words with their Library counts, frequency
+    /// ranks and first paragraphs.
+    pub fn export_book_study_list_tsv(&mut self, cx: &mut Context<Self>) {
+        let Some(analysis) = self.full_analysis.clone() else {
+            return;
+        };
+        let title = analysis.report.title.clone();
+        let library = self.library_ids(analysis.report.lang);
+        let known = self.store.known.clone();
+        self.save_study_list_tsv(title.as_deref().unwrap_or("book"), cx, move || {
+            let (text, count) = crate::stats_engine::study_list_tsv(&analysis, &library, &known);
+            (text, count, None)
+        });
+    }
+
+    /// The words to study before a book of the reading path, with the same
+    /// columns as [`Self::export_book_study_list_tsv`].
+    pub fn export_path_study_list_tsv(
         &mut self,
-        book_title: &str,
-        rows: &[(String, u64, String)],
+        step: crate::stats_engine::PlanStepRow,
         cx: &mut Context<Self>,
     ) {
-        let default_name = format!("{book_title}-study-list.tsv");
-        let count = rows.len();
-        let mut body = String::from("word\tcount\tlevel\n");
-        for (w, n, lvl) in rows {
-            body.push_str(&format!(
-                "{}\t{}\t{}\n",
-                w.replace('\t', " "),
-                n,
-                lvl.replace('\t', " ")
-            ));
-        }
+        let Some(entry) = self.store.history.find(&step.book_id).cloned() else {
+            return;
+        };
+        let lang = self.library_lang;
+        let library = self.library_ids(lang);
+        let kind = self.default_segmenter;
+        let settings = self.store.settings.clone();
+        let known = self.store.known.clone();
+        let words = step.study_words;
+        self.save_study_list_tsv(&step.title, cx, move || {
+            let sources = hanstat::study_list::Sources::load(lang, &library);
+            let (text, problem) = sources.library_tsv(&entry, kind, &settings, &known, &words);
+            (text, words.len(), problem)
+        });
+    }
+
+    fn library_ids(&self, lang: Lang) -> Vec<String> {
+        let books = self.store.books.iter().filter(|b| b.lang == lang);
+        books.map(|b| b.id.clone()).collect()
+    }
+
+    /// Ask where to save a study list, then make it in the background:
+    /// `make` gives the text, its number of words and what is missing from it.
+    fn save_study_list_tsv(
+        &mut self,
+        title: &str,
+        cx: &mut Context<Self>,
+        make: impl FnOnce() -> (String, usize, Option<String>) + Send + 'static,
+    ) {
+        let default_name = format!("{title}-study-list.tsv");
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
                 .set_file_name(&default_name)
@@ -8849,12 +9018,22 @@ impl YeduApp {
                 return;
             };
             let path = handle.path().to_path_buf();
+            let _ = this.update(cx, |app, cx| {
+                app.push_toast("Writing the study list…", cx);
+            });
             let res = cx
                 .background_executor()
-                .spawn(async move { std::fs::write(&path, body) })
+                .spawn(async move {
+                    let (text, count, problem) = make();
+                    std::fs::write(&path, text).map(|()| (count, problem))
+                })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(()) => app.push_toast(format!("Exported {count} words to TSV"), cx),
+                Ok((count, None)) => app.push_toast(format!("Exported {count} words to TSV"), cx),
+                Ok((count, Some(e))) => app.push_toast(
+                    format!("Exported {count} words to TSV without paragraphs: {e}"),
+                    cx,
+                ),
                 Err(e) => app.push_toast(format!("TSV export failed: {e}"), cx),
             });
         })
@@ -8917,7 +9096,8 @@ impl YeduApp {
             return;
         };
         let top_ix = list_state.logical_scroll_top().item_ix;
-        let block_end = top_ix.min(chapter.blocks.len());
+        // Item zero is the title. Only blocks above the visible one are complete.
+        let block_end = top_ix.saturating_sub(1).min(chapter.blocks.len());
         let hw = *self
             .reader_timer
             .scroll_high_water
@@ -8929,6 +9109,15 @@ impl YeduApp {
         }
         if block_end > hw {
             if can_count {
+                crate::reader_history::Capture {
+                    timer: &self.reader_timer,
+                    foreground: self.history_foreground == Some(true),
+                    peek: self.reader_peek_return.is_some(),
+                    book: &open.id,
+                    lang: open.lang,
+                    index: *ch_idx,
+                }
+                .scroll(chapter, block_end);
                 let mut gained = 0u64;
                 for blk in &chapter.blocks[hw..block_end] {
                     match blk {
@@ -9107,6 +9296,9 @@ impl YeduApp {
     }
 
     pub fn discard_reading_session(&mut self, cx: &mut Context<Self>) {
+        hanstat::progress_history::send(
+            serde_json::json!({"op":"erase","session":self.reader_timer.session_id}),
+        );
         if let Some(book_id) = self.reader_timer.session_flushed_book_id.take() {
             let base_id = self.reader_timer.session_id.clone();
             let prefix = format!("{base_id}-d");
@@ -9261,8 +9453,8 @@ impl YeduApp {
         // Always persist the exact reading place first (even if the user read
         // for < 5 seconds or had the reading timer paused!).
         self.save_reading_position();
-        for (chars, audio_secs) in self.tts.drain_completed_sentences() {
-            self.reader_timer.record_tts_sentence(chars, audio_secs);
+        for sentence in self.tts.drain_completed_sentences() {
+            self.record_audio(sentence);
         }
         if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
             self.sync_continuous_scroll_chars(false);
@@ -9315,6 +9507,9 @@ impl YeduApp {
             self.store.refresh_reading_summary();
         }
 
+        if worthy && let Some(meta) = &open_meta {
+            crate::views::progress::vocabulary::check_achievements(self, meta.2, cx)
+        }
         if keep_paused {
             self.reader_timer.reset_paused();
         } else {
@@ -9354,12 +9549,30 @@ impl YeduApp {
         false
     }
 
+    fn record_audio(
+        &mut self,
+        (chars, seconds, para, start, text): crate::tts_engine::CompletedSentence,
+    ) {
+        if let Some(open) = &self.store.open_book {
+            crate::reader_history::Capture {
+                timer: &self.reader_timer,
+                foreground: self.history_foreground == Some(true),
+                peek: self.reader_peek_return.is_some(),
+                book: &open.id,
+                lang: open.lang,
+                index: open.current_chapter,
+            }
+            .completed(para, start, &text, seconds);
+        }
+        self.reader_timer.record_tts_sentence(chars, seconds);
+    }
+
     pub fn flush_reading_session(&mut self) {
         // Always persist the exact reading place first (even if the user read
         // for < 5 seconds or had the reading timer paused!).
         self.save_reading_position();
-        for (chars, audio_secs) in self.tts.drain_completed_sentences() {
-            self.reader_timer.record_tts_sentence(chars, audio_secs);
+        for sentence in self.tts.drain_completed_sentences() {
+            self.record_audio(sentence);
         }
         if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
             self.sync_continuous_scroll_chars(false);
@@ -9579,9 +9792,7 @@ impl YeduApp {
         if profile.duplicate_scope == hanstat::anki_connect::DuplicateScope::Collection
             && !self.popup_anki_checked.contains(&key)
         {
-            let knowledge = self.reader_knowledge[lang]
-                .as_deref()
-                .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
+            let knowledge = self.knowledge_of(lang);
             let in_local_anki = knowledge.is_some_and(|k| {
                 let is_card = |s: hanstat::anki::Status| {
                     matches!(
@@ -10164,7 +10375,22 @@ impl YeduApp {
         self.dict_popup_view.update(cx, |_, cx| cx.notify());
     }
 
+    fn finish_history_lookup(&mut self) {
+        if let Some((started, word, lang, book, session, id)) = self.history_lookup.take() {
+            let duration = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            hanstat::progress_history::event(
+                "close",
+                lang.tag(),
+                &word,
+                &book,
+                &session,
+                serde_json::json!({"occurrence":id,"duration":duration}),
+            );
+        }
+    }
+
     pub fn close_all_popups(&mut self) -> bool {
+        self.finish_history_lookup();
         let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
         self.popup_children.clear();
         self.popup_open_folds.clear();
@@ -10605,10 +10831,13 @@ impl YeduApp {
             .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
         let text = original.as_deref().unwrap_or(text);
         // Japanese and Latin: no CJK book word (ranked by Sudachi / Latin context instead).
-        let word_len = crate::reader_state::segmented_word_len_at(text, byte_idx, book_lang);
+        let (word_len, ko_lemma) =
+            crate::reader_state::segmented_word_at(text, byte_idx, book_lang);
 
         if !book_lang.is_latin()
-            && let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len)
+            && let Some(hit) =
+                self.dict_engine
+                    .lookup_cache_get(text, byte_idx, word_len, ko_lemma.as_deref())
         {
             self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
             self.popup_lookup_latest
@@ -10708,7 +10937,7 @@ impl YeduApp {
         let Some(slice) = text.get(byte_idx..) else {
             return;
         };
-        let cache_prefix: String = slice.chars().take(16).collect();
+        let cache_key = crate::dict_popup::lookup_cache_key(slice, word_len, ko_lemma.as_deref());
         let slice_owned: String = slice.chars().take(32).collect();
         let shared = self.dict_engine.shared_inner();
         self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
@@ -10733,6 +10962,7 @@ impl YeduApp {
                         seq,
                         Some(book_lang),
                         hint.as_ref(),
+                        ko_lemma.as_deref(),
                     )
                 })
                 .await
@@ -10741,8 +10971,7 @@ impl YeduApp {
                 return;
             };
             let _ = this.update(cx, |app, cx| {
-                app.dict_engine
-                    .lookup_cache_put((cache_prefix, word_len), rel.clone());
+                app.dict_engine.lookup_cache_put(cache_key, rel.clone());
                 if app.popup_lookup_seq != seq || app.route != Route::Reader {
                     return;
                 }
@@ -10815,6 +11044,7 @@ impl YeduApp {
         self.popup_show_all_groups = false;
         self.popup_lookup_rev[0] = self.popup_lookup_rev[0].wrapping_add(1);
         self.popup_layout_rev[0] = self.popup_layout_rev[0].wrapping_add(1);
+        self.finish_history_lookup();
         self.active_lookup = Some(lookup);
         self.sync_unlisted_inputs(cx);
         self.check_lookup_duplicates(dup_items, dwell_lang, cx);
@@ -10824,11 +11054,38 @@ impl YeduApp {
         self.popup_dwell_seq = self.popup_dwell_seq.wrapping_add(1);
         let seq = self.popup_dwell_seq;
         if let (Some(w), Some(bid)) = (dwell_word, dwell_book) {
+            let started = Instant::now();
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let _ = this.update(cx, |app, cx| {
                     if app.popup_dwell_seq == seq && app.active_lookup.is_some() {
-                        rs::looked_up(&w, &bid, crate::store::now_unix(), dwell_lang);
+                        if rs::looked_up(&w, &bid, crate::store::now_unix(), dwell_lang) {
+                            let session = app.reader_timer.session_id.clone();
+                            let id = format!("{session}.{seq}");
+                            let mut extra = serde_json::json!({"occurrence":id});
+                            if hanstat::progress_history::DETAIL
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                                && let Some(cur) = &app.active_lookup
+                            {
+                                let shown = &cur.highlight_byte_ranges;
+                                let len = shown.last().map_or(0, |r| r.end)
+                                    - shown.first().map_or(0, |r| r.start);
+                                extra["chapter"] = cur.chapter_idx.into();
+                                extra["paragraph"] = cur.para_idx.into();
+                                extra["start"] = cur.byte_start.into();
+                                extra["end"] = (cur.byte_start + len).into();
+                            }
+                            hanstat::progress_history::event(
+                                "lookup",
+                                dwell_lang.tag(),
+                                &w,
+                                &bid,
+                                &session,
+                                extra,
+                            );
+                            app.history_lookup =
+                                Some((started, w.clone(), dwell_lang, bid.clone(), session, id));
+                        }
                         if let Some(groups) =
                             app.active_lookup.as_ref().map(|cur| cur.groups.clone())
                         {
@@ -10925,7 +11182,7 @@ impl YeduApp {
             && script_matches_book_cache
             && let Some(hit) = self
                 .dict_engine
-                .lookup_cache_get(source_text, byte_start, 0)
+                .lookup_cache_get(source_text, byte_start, 0, None)
         {
             self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
             self.popup_child_lookup_latest.store(
@@ -12606,6 +12863,34 @@ impl YeduApp {
         false
     }
 
+    /// One line about new achievements, spoken by the mascot when it is on.
+    /// Nothing sounds while the daily goal is celebrated or a book is read aloud.
+    pub fn tell_achievement(&mut self, say: String, cx: &mut Context<Self>) {
+        let settings = self.store.settings.clone();
+        let busy = self
+            .goal_celebrate_until
+            .is_some_and(|u| Instant::now() < u)
+            || self.tts.is_playing()
+            || self.active_modal.is_some()
+            || self.route == Route::Reader;
+        if !settings.mascot || busy {
+            self.push_toast(say, cx);
+        } else {
+            let sound = rs::with(|st| st.settings.goal_sound);
+            let (text, secs, voice) = achievement_cheer(
+                settings.mascot_design,
+                &self.mascot_custom_lines,
+                &say,
+                sound,
+            );
+            self.mascot_view.update(cx, |mv, cx| {
+                mv.state.trigger_cheer(text, secs, voice, &settings);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
     pub fn shortcut_combo(&self, id: &str) -> String {
         if let Some(custom) = self.store.settings.shortcuts.get(id) {
             return custom.clone();
@@ -13016,6 +13301,7 @@ impl YeduApp {
                             // when exporting, then deduplicate against known.json via `fold`.
                             let mut export_anki = anki_settings.clone();
                             export_anki.match_across_scripts = false;
+                            col.sort_sources(&mut export_anki);
                             if let Ok(ak) = col.knowledge(&export_anki, &seg) {
                                 anki_words = ak
                                     .words
@@ -13881,7 +14167,9 @@ impl YeduApp {
         }
         let data = crate::book_report_export::CollectionExportData {
             language_label: lang_label.to_owned(),
-            date: jiff::Zoned::now().strftime("%Y-%m-%d").to_string(),
+            date: hanstat::reading_stats::local_now()
+                .strftime("%Y-%m-%d")
+                .to_string(),
             total_books: books_in_lang.len(),
             finished_books,
             total_chars,
@@ -13954,6 +14242,9 @@ impl YeduApp {
         if self.route != route {
             self.route = route;
             self.route_epoch += 1;
+            if route == Route::Progress {
+                crate::views::progress::vocabulary::entered(self, cx)
+            }
         }
         if leaving_reader {
             if let Some(b) = &self.store.open_book {
@@ -15056,6 +15347,10 @@ impl YeduApp {
     pub fn schedule_reader_search(&mut self, query: String, cx: &mut Context<Self>) {
         self.reader_search_seq = self.reader_search_seq.wrapping_add(1);
         let seq = self.reader_search_seq;
+        // A new search needs its results shown.
+        if self.reader_search_panel.is_bar() {
+            self.reader_search_panel = Default::default();
+        }
         let norm_q = hanstat_reading_core::search::norm_query(&query);
         self.reader_search_norm_query = Arc::new(norm_q);
         self.reader_search_active_hit = None;
@@ -15656,6 +15951,7 @@ impl YeduApp {
                 byte_offset: hit.byte_range.start,
             });
             self.reader_search_active_hit = Some(hit_idx);
+            self.reader_search_jumps += 1;
             self.vn_reveal_start = None;
             self.vn_card_hidden = false;
             self.close_all_popups();
@@ -16024,6 +16320,9 @@ impl YeduApp {
     }
 
     pub fn open_book_in_reader(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.reader_then.take().is_some() {
+            crate::reader_state::invalidate_word_mark_cache();
+        }
         let switching_book_in_reader = self.route == Route::Reader
             && self.store.open_book.as_ref().is_some_and(|b| b.id != id);
         self.tts.stop();
@@ -17125,6 +17424,38 @@ impl YeduApp {
                 let will_advance = target < total_pages as isize || ch_idx + 1 < total_chapters;
                 let credit_end_of_book = !will_advance && !self.reader_timer.credited_finish;
                 if will_advance || credit_end_of_book {
+                    let vertical = if self
+                        .last_vertical_key
+                        .as_ref()
+                        .is_some_and(|(book, ch)| book == &open.id && *ch == ch_idx)
+                    {
+                        self.last_vertical_para_byte_pages.as_slice()
+                    } else {
+                        &[]
+                    };
+                    let pages = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
+                        2
+                    } else {
+                        1
+                    };
+                    crate::reader_history::Capture {
+                        timer: &self.reader_timer,
+                        foreground: self.history_foreground == Some(true),
+                        peek: self.reader_peek_return.is_some(),
+                        book: &open.id,
+                        lang: open.lang,
+                        index: ch_idx,
+                    }
+                    .forward(
+                        crate::reader_history::Pages {
+                            layout: self.reader_layout,
+                            chapter: &open.chapters[ch_idx],
+                            pages: &self.reader_pages_cache,
+                            slides: &self.vn_slides_cache,
+                            vertical,
+                        },
+                        cur_page..(cur_page + pages).min(total_pages),
+                    );
                     if credit_end_of_book {
                         self.reader_timer.credited_finish = true;
                     }
@@ -17253,6 +17584,15 @@ impl YeduApp {
                         .scroll_high_water
                         .get(&cur_ch)
                         .unwrap_or(&0);
+                    crate::reader_history::Capture {
+                        timer: &self.reader_timer,
+                        foreground: self.history_foreground == Some(true),
+                        peek: self.reader_peek_return.is_some(),
+                        book: &b.id,
+                        lang: b.lang,
+                        index: cur_ch,
+                    }
+                    .scroll(ch, ch.blocks.len());
                     let mut rem = 0u64;
                     for blk in ch.blocks.get(hw..).unwrap_or(&[]) {
                         match blk {
@@ -17291,6 +17631,7 @@ impl YeduApp {
             }
         }
         if let Some(ch) = need_imgs {
+            self.finish_history_lookup();
             if self.reader_peek_return.is_none() {
                 self.save_reading_position();
             }
@@ -17507,6 +17848,14 @@ impl YeduApp {
                 cx.notify();
             } else if self.route == Route::Reader {
                 self.exit_reader(cx);
+            } else if self.route == Route::Progress {
+                // Leaves a field first, then closes what is open.
+                if !self.focus_handle.is_focused(window) {
+                    self.focus_handle.focus(window);
+                    cx.notify();
+                } else {
+                    crate::views::progress::key(self, key, window, cx);
+                }
             }
             return;
         }
@@ -17556,6 +17905,17 @@ impl YeduApp {
         }
 
         let modal_open = self.active_modal.is_some();
+        if !modal_open && cmd && mods.shift && key == "p" {
+            self.navigate(Route::Progress, cx);
+            return;
+        }
+        if !modal_open
+            && self.route == Route::Progress
+            && !cmd
+            && crate::views::progress::key(self, key, window, cx)
+        {
+            return;
+        }
         if !modal_open && matches_action(self, "open") {
             self.pick_and_open_book(cx);
             return;
@@ -17587,15 +17947,7 @@ impl YeduApp {
         if !modal_open && matches_action(self, "filter") {
             match self.route {
                 Route::Reader => {
-                    let next = !self.reader_search_open;
-                    self.close_reader_overlays();
-                    self.reader_search_open = next;
-                    if next {
-                        self.reader_search_input.read(cx).focus(window);
-                    } else {
-                        self.focus_handle.focus(window);
-                    }
-                    cx.notify();
+                    self.toggle_reader_search(window, cx);
                     return;
                 }
                 Route::Library => {
@@ -17615,7 +17967,7 @@ impl YeduApp {
                     cx.notify();
                     return;
                 }
-                Route::Home => {
+                Route::Home | Route::Progress => {
                     self.library_tab = LibraryTab::Books;
                     self.navigate(Route::Library, cx);
                     self.lib_search.read(cx).focus(window);
@@ -17742,7 +18094,7 @@ impl YeduApp {
                     .last()
                     .or(self.active_lookup.as_ref())
                     .and_then(|l| l.groups.first())
-                    .map(|g| g.book_word.clone())
+                    .map(|g| self.known_word_of(g).to_owned())
                 {
                     let lang = self.store.open_book.as_ref().map_or(Lang::Zh, |b| b.lang);
                     match self.word_known_state(&word, lang) {
@@ -17885,6 +18237,11 @@ impl YeduApp {
     }
 
     pub fn open_reading_day(&mut self, day_num: i32, cx: &mut Context<Self>) {
+        if self.route == Route::Home && day_num <= self.store.summary.today {
+            self.progress.set_day(self.library_lang, day_num);
+            self.navigate(Route::Progress, cx);
+            return;
+        }
         self.route = Route::Library;
         self.route_epoch += 1;
         self.library_tab = LibraryTab::Stats;
@@ -18046,7 +18403,9 @@ impl YeduApp {
             .items_center()
             .justify_between();
 
-        // Left navigation + action menus (exact current placement!)
+        // Keep the caption controls reachable even at the minimum window width.
+        let short_nav = window.viewport_size().width < th.sz(970.0);
+        let short_actions = window.viewport_size().width < th.sz(1120.0);
         let left = div()
             .flex()
             .items_center()
@@ -18054,7 +18413,7 @@ impl YeduApp {
             .child(
                 compact_button(
                     "nav-home",
-                    "Home",
+                    if short_nav { "" } else { "Home" },
                     Some(Icon::House),
                     None,
                     self.route == Route::Home,
@@ -18067,7 +18426,7 @@ impl YeduApp {
             .child(
                 compact_button(
                     "nav-library",
-                    "Library",
+                    if short_nav { "" } else { "Library" },
                     Some(Icon::Books),
                     None,
                     self.route == Route::Library,
@@ -18079,8 +18438,21 @@ impl YeduApp {
             )
             .child(
                 compact_button(
+                    "nav-progress",
+                    if short_nav { "" } else { "Progress" },
+                    Some(Icon::Calendar),
+                    None,
+                    self.route == Route::Progress,
+                    false,
+                    &th,
+                )
+                .tooltip(tip("Progress · Ctrl+Shift+P · F6 for a text summary", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Progress, cx))),
+            )
+            .child(
+                compact_button(
                     "nav-book",
-                    "Book",
+                    if short_nav { "" } else { "Book" },
                     Some(Icon::BookBookmark),
                     None,
                     self.route == Route::Book,
@@ -18102,7 +18474,7 @@ impl YeduApp {
             .child(
                 compact_button(
                     "nav-reader",
-                    "Reader",
+                    if short_nav { "" } else { "Reader" },
                     Some(Icon::BookOpen),
                     None,
                     self.route == Route::Reader,
@@ -18122,7 +18494,7 @@ impl YeduApp {
             .child(
                 compact_button(
                     "menu-add-books",
-                    "Add books",
+                    if short_actions { "" } else { "Add books" },
                     Some(Icon::FolderOpen),
                     Some(Icon::CaretDown),
                     self.open_menu == Some(OpenMenu::AddBooks),
@@ -18149,7 +18521,7 @@ impl YeduApp {
             .child(
                 compact_button(
                     "menu-vocab",
-                    "Vocabulary",
+                    if short_actions { "" } else { "Vocabulary" },
                     Some(Icon::ListChecks),
                     None,
                     self.active_modal == Some(ActiveModal::Vocabulary),
@@ -18170,7 +18542,7 @@ impl YeduApp {
             .child(
                 compact_button(
                     "menu-help",
-                    "Help",
+                    if short_actions { "" } else { "Help" },
                     Some(Icon::Info),
                     Some(Icon::CaretDown),
                     self.open_menu == Some(OpenMenu::Help),
@@ -18447,6 +18819,16 @@ impl YeduApp {
             12.0
         };
         let vp_w: f32 = window.viewport_size().width.into();
+        let nav_width = if vp_w < 970.0 * th.ui_scale {
+            230.0
+        } else {
+            418.0
+        };
+        let actions_width = if vp_w < 1120.0 * th.ui_scale {
+            114.0
+        } else {
+            230.0
+        };
         let (left_px, pop) = match menu {
             OpenMenu::Update => unreachable!(),
             OpenMenu::Theme => {
@@ -18465,7 +18847,7 @@ impl YeduApp {
                 )
             }
             OpenMenu::AddBooks => (
-                left_inset + 296.0 * th.ui_scale + 24.0,
+                left_inset + nav_width * th.ui_scale,
                 popover_surface(&th)
                     .min_w(th.sz(246.0))
                     .flex()
@@ -18536,7 +18918,7 @@ impl YeduApp {
                     ),
             ),
             OpenMenu::Help => (
-                left_inset + 506.0 * th.ui_scale + 32.0,
+                left_inset + (nav_width + actions_width) * th.ui_scale,
                 popover_surface(&th)
                     .min_w(th.sz(230.0))
                     .flex()
@@ -19901,6 +20283,13 @@ impl Focusable for YeduApp {
 
 impl Render for YeduApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.history_foreground.is_none() {
+            self.history_foreground = Some(window.is_window_active());
+            cx.observe_window_activation(window, |app, w, _| {
+                app.history_foreground = Some(w.is_window_active());
+            })
+            .detach();
+        }
         let th = self.theme();
         if !self.media_controls_attempted {
             self.media_controls_attempted = true;
@@ -19929,6 +20318,7 @@ impl Render for YeduApp {
         }
         let body: AnyElement = match self.route {
             Route::Home => home::render_home(self, window, cx),
+            Route::Progress => crate::views::progress::render(self, window, cx).into_any_element(),
             Route::Library => library::render_library(self, window, cx).into_any_element(),
             Route::Book => book::render_book(self, window, cx),
             Route::Reader => reader::render_reader(self, window, cx).into_any_element(),

@@ -10,7 +10,7 @@
 //! 6. Looked up (full list, min-count filter, hide-known toggle, + Known, Forget)
 //! 7. Names & terms (Quick Add input, Export dictionary, two-step Remove all, full list)
 
-use crate::app::{SettingsPage, VocabPage, YeduApp, ZhCurriculum};
+use crate::app::{ActiveModal, SettingsPage, VocabPage, YeduApp, ZhCurriculum};
 use crate::components::{
     ButtonVariant, bind_nested_uniform_list_scroll, button, card, icon_button, kicker, menu_row,
     pill_badge, popover_surface, segmented_item, segmented_track, text_input, toggle_switch,
@@ -357,6 +357,18 @@ pub fn render_vocab_modal(
         );
     }
 
+    rail = rail.child(
+        div()
+            .id("vocab-progress")
+            .cursor_pointer()
+            .p(px(10.))
+            .text_color(th.mauve_ink)
+            .child("History")
+            .on_click(cx.listener(move |app, _, win, cx| {
+                app.close_active_modal(Some(win), cx);
+                crate::views::progress::vocabulary::open(app, lang, None, cx);
+            })),
+    );
     let content: Div = match app.vocab_page {
         VocabPage::Overview => render_overview(app, lang, th, window, cx),
         VocabPage::Levels => render_levels(app, lang, th, cx),
@@ -365,7 +377,10 @@ pub fn render_vocab_modal(
         VocabPage::Learned => render_learned(app, lang, th, window, cx),
         VocabPage::LookedUp => render_looked_up(app, lang, th, window, cx),
         VocabPage::Names => render_names(app, lang, th, window, cx),
-        VocabPage::Saved => render_saved(app, lang, th, window, cx),
+        VocabPage::Saved => {
+            let page = render_saved(app, lang, th, window, cx);
+            minding(page, cx)
+        }
     };
 
     let lang_badge = pill_badge(
@@ -742,7 +757,7 @@ fn render_overview(
         );
     }
 
-    if lang.is_ko() {
+    if !lang.is_zh() {
         col = col.child(
             card(th)
                 .p(px(16.0))
@@ -762,23 +777,19 @@ fn render_overview(
                                 .text_size(th.sz(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
-                                .child("Match Korean dictionary forms"),
+                                .child(crate::reader_state::WORD_FORMS_LABEL),
                         )
                         .child(
                             div()
                                 .text_size(th.sz(12.0))
                                 .text_color(th.muted)
-                                .child("Match inflected/particle-attached Korean words against dictionary stems when Kiwi morphology is unavailable."),
+                                .child(crate::reader_state::WORD_FORMS_HELP),
                         ),
                 )
                 .child(
-                    toggle_switch("vocab-ko-forms", app.store.known.match_korean_forms, th)
+                    toggle_switch("vocab-word-forms", app.store.known.match_word_forms, th)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.store.known.match_korean_forms =
-                                !this.store.known.match_korean_forms;
-                            let _ = this.store.known.save();
-                            crate::reader_state::invalidate_word_mark_cache();
-                            this.trigger_library_recompute(cx);
+                            this.set_match_word_forms(!this.store.known.match_word_forms, cx);
                         })),
                 ),
         );
@@ -3144,8 +3155,22 @@ pub struct SavedManager {
     pub detail: Option<String>,
     pub inputs: [gpui::Entity<crate::text_input::TextInput>; 5],
     pub error: Option<String>,
+    /// Moments of input during this visit, for the time spent on cards.
+    touches: Vec<i64>,
+    /// The card-making page those belong to.
+    page_now: Option<(&'static str, Lang)>,
+    visit: u64,
 }
 impl SavedManager {
+    fn end_visit(&mut self) {
+        let touches = std::mem::take(&mut self.touches);
+        if let Some((source, lang)) = self.page_now.take()
+            && touches.len() > 1
+        {
+            hanstat::progress_history::send(serde_json::json!({"op":"mining","lang":lang.tag(),
+                "source":source,"touches":touches,"clock":hanstat::progress_history::stamp()}))
+        }
+    }
     pub fn new(cx: &mut Context<YeduApp>) -> Self {
         let inputs = [
             "Search saved words…",
@@ -3169,10 +3194,70 @@ impl SavedManager {
             detail: None,
             inputs,
             error: None,
+            touches: Vec::new(),
+            page_now: None,
+            visit: 0,
         }
     }
 }
 impl YeduApp {
+    /// The card-making page on screen.
+    fn mining_page(&self) -> Option<(&'static str, Lang)> {
+        match self.active_modal {
+            Some(ActiveModal::Vocabulary) if self.vocab_page == VocabPage::Saved => {
+                Some(("saved words", self.vocab_lang))
+            }
+            Some(ActiveModal::AnkiCardPreview) => {
+                Some(("card editor", self.anki_card_preview.as_ref()?.data.lang))
+            }
+            _ => None,
+        }
+    }
+    /// Input on a card-making page. The visit is stored when the page closes
+    /// or changes, or after a minute without input.
+    fn mining_touch(&mut self, cx: &mut Context<Self>) {
+        let page = self.mining_page();
+        let now = (rs::now() * 1000.) as i64;
+        let state = &mut self.saved_manager;
+        if state.touches.last().is_some_and(|t| now - t < 1000) {
+            return;
+        }
+        if state.page_now != page {
+            state.end_visit();
+        }
+        state.page_now = page;
+        state.touches.push(now);
+        if state.touches.len() > 1 {
+            return;
+        }
+        state.visit += 1;
+        let visit = state.visit;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let done = this.update(cx, |app, _| {
+                    let now = (rs::now() * 1000.) as i64;
+                    let page = app.mining_page();
+                    let state = &mut app.saved_manager;
+                    if state.visit != visit {
+                        return true;
+                    }
+                    let idle = state.touches.last().is_none_or(|t| now - t > 60_000);
+                    let over = idle || page != state.page_now;
+                    if over {
+                        state.end_visit()
+                    }
+                    over
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     pub fn reload_saved_manager(&mut self, cx: &mut Context<Self>) {
         match crate::saved_words::list() {
             Ok(items) => {
@@ -3184,6 +3269,15 @@ impl YeduApp {
         self.saved_words = crate::saved_words::words().unwrap_or_default();
         cx.notify();
     }
+}
+/// Counts input on `page` as time spent on cards.
+pub(crate) fn minding(page: impl IntoElement, cx: &mut Context<YeduApp>) -> Div {
+    div()
+        .on_mouse_move(cx.listener(|app, _, _, cx| app.mining_touch(cx)))
+        .on_any_mouse_down(cx.listener(|app, _, _, cx| app.mining_touch(cx)))
+        .on_scroll_wheel(cx.listener(|app, _, _, cx| app.mining_touch(cx)))
+        .capture_key_down(cx.listener(|app, _, _, cx| app.mining_touch(cx)))
+        .child(page)
 }
 fn render_saved(
     app: &YeduApp,

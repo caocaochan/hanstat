@@ -500,9 +500,11 @@ pub struct Settings {
     /// still does (the popup can't change Anki).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
-    /// Match Korean inflected/particle-stripped dictionary forms when Kiwi is unavailable.
-    #[serde(default = "default_true")]
-    pub match_korean_forms: bool,
+    /// Every form of a known word is known (뽀뽀했다 with 뽀뽀하다, `went`
+    /// with `go`). Off: the reader takes each form for a word of its own;
+    /// counts go by dictionary forms either way.
+    #[serde(default = "default_true", alias = "match_korean_forms")]
+    pub match_word_forms: bool,
     /// Per-item LWW sync timestamps and removal tombstones for cross-device sync.
     #[serde(default, skip_serializing_if = "VocabSyncMeta::is_empty")]
     pub sync_meta: VocabSyncMeta,
@@ -523,10 +525,60 @@ impl Default for Settings {
             across: Vec::new(),
             taken_back: Vec::new(),
             unknown: Vec::new(),
-            match_korean_forms: true,
+            match_word_forms: true,
             sync_meta: VocabSyncMeta::default(),
         }
     }
+}
+
+/// The dictionary forms of those `words` that are written as another form of
+/// one word (뽀뽀했다 → 뽀뽀하다, 呼んでいた → 呼ぶ). Korean and Japanese, once
+/// their analysis model is downloaded; the other languages' words are saved
+/// in their dictionary form. Each word is analysed once.
+pub fn dictionary_forms<'a>(lang: Lang, words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    type Forms = std::collections::HashMap<String, Option<String>>;
+    static KO: std::sync::Mutex<Option<Forms>> = std::sync::Mutex::new(None);
+    static JA: std::sync::Mutex<Option<Forms>> = std::sync::Mutex::new(None);
+    let cache = match lang {
+        Lang::Ko => &KO,
+        Lang::Ja => &JA,
+        _ => return Vec::new(),
+    };
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_default();
+    let mut ko = None;
+    let mut out = Vec::new();
+    for w in words {
+        if let Some(form) = cache.get(w) {
+            out.extend(form.clone());
+            continue;
+        }
+        let form = if lang.is_ko() {
+            // The model is only opened for a word that needs it.
+            if crate::korean::curriculum_level(w).is_some() {
+                None
+            } else {
+                let Some(kiwi) = ko
+                    .get_or_insert_with(|| crate::korean::Analyzer::shared(&[]).ok())
+                    .as_ref()
+                else {
+                    continue;
+                };
+                let Ok(tokens) = kiwi.analyze(w) else {
+                    continue;
+                };
+                crate::korean::dictionary_form(w, &tokens)
+            }
+        } else {
+            let Some(an) = crate::japanese::shared_any() else {
+                continue;
+            };
+            crate::japanese::dictionary_form(&an, w)
+        };
+        out.extend(form.clone());
+        cache.insert(w.to_owned(), form);
+    }
+    out
 }
 
 /// The words known in a language other than Chinese (Chinese has its own
@@ -610,8 +662,22 @@ impl Settings {
             }
             _ => Vec::new(),
         };
+        // Marks and lists hold the word as it was saved, which can be a form
+        // of it: older versions marked the text of the book (뽀뽀했다), and
+        // Android's lists are as imported. The dictionary form counts too.
+        let forms: Vec<String> = self.dictionary_forms(
+            lang,
+            lw.lists
+                .iter()
+                .filter(|l| l.enabled)
+                .flat_map(|l| &l.words)
+                .chain(&lw.marked)
+                .map(String::as_str)
+                .filter(|w| !unknown.contains(w)),
+        );
         let words: Vec<&str> = levels
             .into_iter()
+            .chain(forms.iter().map(String::as_str))
             .chain(
                 lw.lists
                     .iter()
@@ -628,6 +694,62 @@ impl Settings {
         let mut knowledge = base.cloned().unwrap_or_else(|| Knowledge::empty(false));
         knowledge.add_listed(words, format!("{} vocabulary", lang.name()));
         Some(knowledge)
+    }
+
+    /// [`dictionary_forms`], or none where every form is a word of its own.
+    pub fn dictionary_forms<'a>(
+        &self,
+        lang: Lang,
+        words: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        if self.match_word_forms {
+            dictionary_forms(lang, words)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Mark `word` known or not known from the reader, in a language that
+    /// keeps its words in a [`LangWords`]. Not known also drops the marks on
+    /// its forms and, as [`Self::set_known_by_hand`], outweighs the lists,
+    /// levels and books it is in.
+    pub fn set_lang_known_by_hand(&mut self, lang: Lang, word: &str, on: bool) {
+        if on {
+            self.mark_lang(lang, word, true);
+            if let Some(lw) = self.lang_words_mut(lang)
+                && lw.unknown.iter().any(|w| w == word)
+            {
+                lw.unknown.retain(|w| w != word);
+                self.record_word_state(lang, word, VocabWordStatus::Known);
+            }
+            return;
+        }
+        let Some(lw) = self.lang_words(lang) else {
+            return;
+        };
+        let marks: Vec<String> = lw
+            .marked
+            .iter()
+            .filter(|m| {
+                *m == word
+                    || self
+                        .dictionary_forms(lang, [m.as_str()])
+                        .iter()
+                        .any(|f| f == word)
+            })
+            .cloned()
+            .collect();
+        for m in &marks {
+            self.mark_lang(lang, m, false);
+        }
+        if self
+            .lang_knowledge(lang, None)
+            .is_some_and(|k| k.word(word).is_known())
+            && let Some(lw) = self.lang_words_mut(lang)
+        {
+            lw.unknown.push(word.to_owned());
+            self.record_word_state(lang, word, VocabWordStatus::Unknown);
+        }
     }
 
     pub fn mark_korean(&mut self, word: &str, on: bool) -> bool {
@@ -745,7 +867,9 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        self.save_to(&Self::path())
+        self.save_to(&Self::path())?;
+        crate::progress_history::edited(self);
+        Ok(())
     }
 
     /// Missing → nothing known. An unreadable file is kept aside (never
@@ -2307,6 +2431,70 @@ mod tests {
         }
         for w in ["我", "猫咪", "书架", "먹다", "책장"] {
             assert!(!knows(&ja, w), "{w} known in Japanese");
+        }
+    }
+
+    #[test]
+    fn word_forms_setting_keeps_the_old_name_and_defaults_on() {
+        let read = |s: &str| {
+            serde_json::from_str::<Settings>(s)
+                .unwrap()
+                .match_word_forms
+        };
+        assert!(read("{}"));
+        assert!(!read(r#"{"match_korean_forms":false}"#));
+        assert!(!read(r#"{"match_word_forms":false}"#));
+        let json = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(json.contains(r#""match_word_forms":true"#));
+    }
+
+    #[test]
+    fn known_by_hand_in_other_languages() {
+        let mut s = Settings::default();
+        let known = |s: &Settings, w: &str| {
+            s.lang_knowledge(Lang::De, None)
+                .is_some_and(|k| k.word(w).is_known())
+        };
+        s.set_lang_known_by_hand(Lang::De, "gehen", true);
+        assert!(known(&s, "gehen"));
+        s.set_lang_known_by_hand(Lang::De, "gehen", false);
+        assert!(!known(&s, "gehen"));
+        assert!(s.lang_words(Lang::De).unwrap().unknown.is_empty());
+        // A list still has it: marked not known.
+        s.lang_words_mut(Lang::De).unwrap().lists = vec![WordList {
+            words: vec!["gehen".into()],
+            ..Default::default()
+        }];
+        assert!(known(&s, "gehen"));
+        s.set_lang_known_by_hand(Lang::De, "gehen", false);
+        assert!(!known(&s, "gehen"));
+        s.set_lang_known_by_hand(Lang::De, "gehen", true);
+        assert!(known(&s, "gehen"));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Kiwi CoNg model and SudachiDict"]
+    fn words_saved_as_a_form_know_their_dictionary_form() {
+        for (lang, form, word) in [
+            (Lang::Ko, "뽀뽀했다", "뽀뽀하다"),
+            (Lang::Ko, "까먹었어", "까먹다"),
+            (Lang::Ja, "呼んでいた", "呼ぶ"),
+        ] {
+            let mut s = Settings::default();
+            s.mark_lang(lang, form, true);
+            let known = |s: &Settings, w: &str| {
+                s.lang_knowledge(lang, None)
+                    .is_some_and(|k| k.word(w).is_known())
+            };
+            assert!(known(&s, form) && known(&s, word), "{form} -> {word}");
+            // Each form on its own.
+            s.match_word_forms = false;
+            assert!(known(&s, form) && !known(&s, word));
+            s.match_word_forms = true;
+            // Not known: the form's mark goes with it.
+            s.set_lang_known_by_hand(lang, word, false);
+            assert!(!known(&s, form) && !known(&s, word));
+            assert!(!s.lang_words(lang).unwrap().marked.iter().any(|m| m == form));
         }
     }
 

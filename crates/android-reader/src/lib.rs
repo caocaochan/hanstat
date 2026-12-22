@@ -14,9 +14,11 @@ mod japanese;
 mod korean;
 mod library;
 mod library_stats;
+mod progress;
 mod script;
 mod shared_ui;
 mod stats;
+pub use progress::{progress_overview, progress_range};
 mod sync;
 mod typeset;
 pub use script::ScriptTarget;
@@ -1274,6 +1276,56 @@ mod tests {
         assert!(close(para("正文二").space_before, 0.0));
         // A blank line between them is a text paragraph too: the reader folds it.
         assert!(para("　　").reader_gap);
+    }
+
+    /// Boxes in real books: `YEDU_BOX_BOOKS` is a folder of EPUBs. Prints the
+    /// boxed paragraphs of the books that have any in their first chapters.
+    #[test]
+    #[ignore = "needs real books"]
+    fn boxed_paragraphs_in_real_books() {
+        let mut dirs = vec![std::path::PathBuf::from(
+            std::env::var("YEDU_BOX_BOOKS").unwrap(),
+        )];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "epub") {
+                    files.push(p);
+                }
+            }
+        }
+        let (total, start) = (files.len(), std::time::Instant::now());
+        println!("{total} books, 12 chapters each");
+        let (mut books, mut paragraphs) = (0, 0);
+        for (i, f) in files.iter().enumerate() {
+            let path = f.to_string_lossy().into_owned();
+            let Ok(book) = ReaderBook::open(path, TextEncoding::Auto, TextLanguage::Auto) else {
+                continue;
+            };
+            let (mut all, mut boxed) = (0, 0);
+            for c in 0..12 {
+                let Ok(ch) = book.chapter(c) else { continue };
+                all += ch.paragraphs.len();
+                boxed += ch
+                    .paragraphs
+                    .iter()
+                    .filter(|p| p.background.is_some() || p.border_top > 0.0)
+                    .count();
+            }
+            paragraphs += all;
+            if boxed > 0 {
+                books += 1;
+                let name = f.file_stem().unwrap().to_string_lossy();
+                println!("{i}/{total} {:.0?} {boxed}/{all} {name}", start.elapsed());
+            }
+        }
+        println!(
+            "{books} of {total} books have boxes, {paragraphs} paragraphs read, {:.0?}",
+            start.elapsed()
+        );
     }
 
     #[test]

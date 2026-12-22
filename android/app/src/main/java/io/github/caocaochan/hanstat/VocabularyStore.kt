@@ -12,7 +12,7 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val ALL_VOCAB_LANGS = listOf("zh", "ko", "ja", "en", "de", "fr", "es")
+internal val ALL_VOCAB_LANGS = listOf("zh", "ko", "ja", "en", "de", "fr", "es")
 
 internal fun normalizeVocabLang(code: String?): String = when (code?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
     "ko", "kor" -> "ko"
@@ -71,7 +71,8 @@ internal data class VocabularyState(
     val acrossByLang: Map<String, List<String>> = emptyMap(),
     val takenBackByLang: Map<String, List<String>> = emptyMap(),
     val matchScriptVariants: Boolean = true,
-    val matchKoreanForms: Boolean = true,
+    /** Every form of a known word is known; off, each form is a word of its own in the reader. */
+    val matchWordForms: Boolean = true,
     // LWW sync metadata so unchecked levels, removed words, Unknown->Known promotions,
     // deleted lists, and removed names/taken-back words propagate reliably across devices.
     val levelStates: Map<String, Long> = emptyMap(),
@@ -123,6 +124,7 @@ internal data class VocabularyState(
         hsk2Levels = hsk2Levels.sorted().map(Int::toByte).toByteArray(),
         tocflLevels = tocflLevels.sorted().map(Int::toByte).toByteArray(),
         perLang = ALL_VOCAB_LANGS.map { code ->
+            val cards = anki[code]
             LangVocabInput(
                 lang = code,
                 curriculumLevels = levelsForLang(code).sorted().map(Int::toByte).toByteArray(),
@@ -132,14 +134,14 @@ internal data class VocabularyState(
                 names = names(code),
                 learnedReading = learnedWords(code),
                 takenBack = takenBack(code),
+                ankiNew = cards.newWords,
+                ankiLearning = cards.learningWords,
+                ankiYoung = cards.youngWords,
+                ankiMature = cards.matureWords,
             )
         },
         matchScriptVariants = matchScriptVariants,
-        matchKoreanForms = matchKoreanForms,
-        ankiNew = anki.newWords,
-        ankiLearning = anki.learningWords,
-        ankiYoung = anki.youngWords,
-        ankiMature = anki.matureWords,
+        matchWordForms = matchWordForms,
         skipHapax = skipHapax,
     )
 }
@@ -229,6 +231,7 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    /** Drops what was said about [word] by hand, so lists, books and Anki decide. */
     fun restoreMarkedUnknown(word: String, lang: String): VocabularyState = synchronized(lock) {
         val clean = word.trim()
         if (clean.isEmpty()) return load()
@@ -241,6 +244,7 @@ internal class VocabularyStore(context: Context) {
             if (foldZh) foldChineseT2s(candidate) == key else candidate == clean
         }
         val updated = cur.copy(
+            markedKnownByLang = cur.markedKnownByLang + (code to cur.markedKnown(code).filterNot(matches)),
             markedUnknownByLang = cur.markedUnknownByLang + (code to cur.markedUnknown(code).filterNot(matches)),
             wordStates = nextWordMark(cur, code, clean, "removed", nowMs),
         )
@@ -409,10 +413,10 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
-    fun setMatchingRules(matchScriptVariants: Boolean, matchKoreanForms: Boolean): VocabularyState = synchronized(lock) {
+    fun setMatchingRules(matchScriptVariants: Boolean, matchWordForms: Boolean): VocabularyState = synchronized(lock) {
         val updated = load().copy(
             matchScriptVariants = matchScriptVariants,
-            matchKoreanForms = matchKoreanForms,
+            matchWordForms = matchWordForms,
         )
         save(updated)
         updated
@@ -938,7 +942,7 @@ internal class VocabularyStore(context: Context) {
             }
         })
         put("matchScriptVariants", state.matchScriptVariants)
-        put("matchKoreanForms", state.matchKoreanForms)
+        put("matchWordForms", state.matchWordForms)
         put("readBooks", JSONArray().apply {
             state.readBooks.forEach { book ->
                 put(JSONObject().apply {
@@ -1184,7 +1188,7 @@ internal class VocabularyStore(context: Context) {
             acrossByLang = acrossByLang,
             takenBackByLang = takenBackByLang,
             matchScriptVariants = json.optBoolean("matchScriptVariants", true),
-            matchKoreanForms = json.optBoolean("matchKoreanForms", true),
+            matchWordForms = json.optBoolean("matchWordForms", json.optBoolean("matchKoreanForms", true)),
             levelStates = levelStates,
             wordStates = wordStates,
             nameStates = nameStates,

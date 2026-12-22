@@ -180,7 +180,7 @@ fn tag_name(tag: i8) -> String {
 pub(crate) fn analyzer(
     morphology: Arc<dyn KoreanMorphology>,
     names: &[String],
-) -> impl Fn(&[String]) -> Result<Vec<Vec<Morpheme>>, String> {
+) -> impl Fn(&[String]) -> Result<Vec<Vec<Morpheme>>, String> + use<> {
     let words = korean::user_words(names);
     move |paragraphs: &[String]| {
         let inputs: Vec<String> = paragraphs.iter().map(|p| kiwi_text(p)).collect();

@@ -5,7 +5,8 @@
 //! sites ([`update`]).
 
 pub use hanstat_dict::{
-    format, forms, hangul, import, ko, lookup, manage, revision, sc, split, store, xxh64,
+    format, forms, hangul, import, ko, lookup, manage, revision, sc, split, store, study_list,
+    xxh64,
 };
 pub mod jobs;
 pub mod service;

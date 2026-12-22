@@ -19,11 +19,13 @@ val defaultAbis = if (isCiOrRelease) "arm64-v8a,armeabi-v7a,x86_64" else "arm64-
 val readerAbis = providers.gradleProperty("yedu.androidAbis").orElse(defaultAbis)
 // Release builds in CI (YEDU_RELEASE_TAG set) make one APK per ABI; other builds stay one APK.
 val abiSplits = providers.gradleProperty("yedu.abiSplits").map { it.toBoolean() }.orElse(releaseTag != null)
+// -Pyedu.scratch installs beside the preview app with data of its own, for tests that write or delete.
+val scratch = providers.gradleProperty("yedu.scratch").isPresent
 val ndkRevision = "30.0.16248370"
 
 abstract class GenerateBrandAssets : DefaultTask() {
     @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val inputsToBundle: ConfigurableFileCollection
 
     @get:OutputDirectory abstract val resOutput: DirectoryProperty
@@ -38,6 +40,7 @@ abstract class GenerateBrandAssets : DefaultTask() {
                 "png" -> resOutput.file("drawable-nodpi/${file.nameWithoutExtension}_icon.png")
                 "webp" -> assetOutput.file("vn/$name")
                 "md" -> assetOutput.file(file.name)
+                "svg" -> assetOutput.file("achievements/${file.parentFile.name}/${file.name}")
                 else -> assetOutput.file("licenses/${file.name}")
             }
             file.copyTo(target.get().asFile, overwrite = true)
@@ -117,7 +120,7 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".preview"
+            applicationIdSuffix = if (scratch) ".scratch" else ".preview"
             versionNameSuffix = "-preview"
             buildConfigField("boolean", "SAMPLE_BOOKS", "true")
         }
@@ -236,8 +239,9 @@ androidComponents.onVariants { variant ->
             rootProject.layout.projectDirectory.file("../CHANGELOG.md"),
             desktopAssets.dir("vn").asFileTree.matching { include("*.webp") },
             desktopAssets.file("lastingtales.png"),
+            desktopAssets.dir("achievements").asFileTree.matching { include("*/*.svg") },
             desktopAssets.dir("fonts").asFileTree.matching {
-                include("Inter-Regular.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")
+                include("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")
             },
         )
         resOutput.set(layout.buildDirectory.dir("generated/yedu/${variant.name}/res"))

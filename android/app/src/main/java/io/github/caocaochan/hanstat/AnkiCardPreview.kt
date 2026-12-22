@@ -151,10 +151,10 @@ internal fun AnkiDroidCardSheet(
                             val fieldsToSave = fieldValues.toList()
                             val forceDup = duplicate || profile.allowDuplicates
                             when (val res = onAddNoteFields(cardLanguage, fieldsToSave, cardContext.word, cardContext, forceDup)) {
-                                AnkiAddResult.Added -> {
+                                is AnkiAddResult.Added -> {
                                     duplicate = true
                                     resultFailed = false
-                                    resultText = "Added \"${firstFieldValue.trim()}\" to $activeDeck."
+                                    resultText = "Added \"${firstFieldValue.trim()}\" to $activeDeck" + res.warning?.let { " ($it)" }.orEmpty() + "."
                                 }
                                 AnkiAddResult.Duplicate -> {
                                     duplicate = true

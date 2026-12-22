@@ -173,6 +173,25 @@ internal class LanClient(
         return plan
     }
 
+    fun exchangeProgress(mask: Int, store: ProgressHistory) {
+        store.drain()
+        for (category in listOf(1, 2, 4, 8).filter { (mask and it) != 0 }) {
+            while (true) {
+                val chunk = read()
+                if (chunk.optBoolean("done")) break
+                write(store.receive(category, chunk))
+            }
+            var cursor = 0L
+            while (true) {
+                val chunk = store.page(category, cursor)
+                write(chunk)
+                if (chunk.optBoolean("done")) break
+                require(read().getString("ack") == chunk.getString("checksum"))
+                cursor = chunk.getLong("cursor")
+            }
+        }
+    }
+
     fun incoming(bytes: Long): IncomingBook = IncomingBook(input, bytes)
 
     fun downloaded(receipt: LanReceipt) = write(receipt.json())

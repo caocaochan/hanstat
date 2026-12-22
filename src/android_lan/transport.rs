@@ -575,6 +575,15 @@ pub fn exchange(
     }
     write_frame(stream, &plan)?;
     stream.sock.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
+    if plan.progress != 0 {
+        if plan.progress & !proposal.progress != 0 {
+            return Err(io::Error::other("Unselected progress transfer"));
+        }
+        crate::progress_history::flush();
+        exchange_progress(stream, plan.progress, |v| {
+            crate::progress_history::request(v).map_err(io::Error::other)
+        })?;
+    }
     for (mut file, bytes) in outgoing {
         copy_exact(&mut file, stream, bytes)?;
         stream.flush()?;
@@ -1239,6 +1248,106 @@ fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io
     Ok(())
 }
 
+fn exchange_progress(
+    stream: &mut (impl Read + Write),
+    mask: u8,
+    mut apply: impl FnMut(serde_json::Value) -> io::Result<serde_json::Value>,
+) -> io::Result<()> {
+    use serde_json::{Value, json};
+    for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
+        let mut cursor = 0;
+        loop {
+            let page = apply(json!({"op":"page","cursor":cursor,"category":category}))?;
+            write_frame(stream, &page)?;
+            if page["done"] == true {
+                break;
+            }
+            let ack: Value = read_frame(stream)?;
+            if ack["ack"] != page["checksum"] {
+                return Err(io::Error::other("Missing Progress receipt"));
+            }
+            cursor = page["cursor"]
+                .as_i64()
+                .ok_or_else(|| io::Error::other("Bad cursor"))?;
+        }
+        loop {
+            let chunk: Value = read_frame(stream)?;
+            if chunk["done"] == true {
+                break;
+            }
+            let ack = apply(json!({"op":"receive","chunk":chunk,"category":category}))?;
+            write_frame(stream, &ack)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn progress_lan_retries_with_real_frames_and_independent_stores() {
+    use hanstat_reading_core::progress::history::Store;
+    use serde_json::{Value, json};
+    #[derive(Default)]
+    struct Wire {
+        incoming: io::Cursor<Vec<u8>>,
+        outgoing: Vec<u8>,
+    }
+    impl Read for Wire {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            self.incoming.read(dst)
+        }
+    }
+    impl Write for Wire {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.outgoing.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut desktop = Store::open(Path::new(":memory:")).unwrap();
+    let mut phone = Store::open(Path::new(":memory:")).unwrap();
+    let page = json!({"op":"page","category":4});
+    for peer in [&mut desktop, &mut phone] {
+        peer.apply(
+            json!({"op":"event","lang":"zh","kind":"lookup","word":"明","clock":{"at":10000}}),
+        )
+        .unwrap();
+    }
+    let mut wire = Wire::default();
+    exchange_progress(&mut wire, 0, |_| panic!("legacy peer")).unwrap();
+    assert!(wire.outgoing.is_empty());
+    assert!(
+        exchange_progress(&mut wire, 4, |v| desktop.apply(v).map_err(io::Error::other)).is_err()
+    );
+    for _ in 0..2 {
+        let mut wire = Wire::default();
+        let data = desktop.apply(page.clone()).unwrap();
+        let ack = phone
+            .apply(json!({"op":"receive","category":4,"chunk":data}))
+            .unwrap();
+        let upload = phone.apply(page.clone()).unwrap();
+        for v in [ack, upload.clone(), json!({"done":true})] {
+            write_frame(&mut wire.incoming, &v).unwrap();
+        }
+        wire.incoming.set_position(0);
+        exchange_progress(&mut wire, 4, |v| desktop.apply(v).map_err(io::Error::other)).unwrap();
+        let mut frames = io::Cursor::new(wire.outgoing);
+        assert_eq!(read_frame::<Value>(&mut frames).unwrap(), data);
+        assert_eq!(read_frame::<Value>(&mut frames).unwrap()["done"], true);
+        assert_eq!(
+            read_frame::<Value>(&mut frames).unwrap()["ack"],
+            upload["checksum"]
+        );
+        for peer in [&mut desktop, &mut phone] {
+            assert_eq!(
+                peer.apply(json!({"op":"status","lang":"zh"})).unwrap()["lookups"],
+                2
+            );
+        }
+    }
+}
+
 pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
@@ -1529,6 +1638,7 @@ mod tests {
 
             let phone_rev = hex(&Sha256::digest(b"rev-phone-1"));
             let proposal = Proposal {
+                progress: 0,
                 download: vec![Choice {
                     id: desktop_id_copy.clone(),
                     file: true,

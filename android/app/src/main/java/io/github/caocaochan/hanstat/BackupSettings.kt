@@ -52,6 +52,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             }
                             val data = File(temp, "profile.json").apply { writeText(portable) }
                             add("profile.json", "profile", data)
+                            add(ProgressBackup, "profile", File(temp, ProgressBackup).also(model.history::writeBackup))
                             if (selected[0]) books.forEach { add("books/${it.id}/${it.filename}", "books", it.document) }
                             if (selected[1]) {
                                 collect(File(context.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")
@@ -65,7 +66,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             "Backup created."
                         } finally { temp.deleteRecursively() }
                     }
-                }.getOrElse { it.message ?: "Backup failed." }
+                }.getOrElse { it.told ?: "Backup failed." }
                 busy = false
             }
         }
@@ -90,7 +91,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                     prepared = result.first
                     manifest = result.second
                     "All backup checksums verified."
-                }.getOrElse { it.message ?: "Could not inspect backup." }
+                }.getOrElse { it.told ?: "Could not inspect backup." }
                 busy = false
             }
         }
@@ -99,7 +100,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
         Text("Backup and restore", style = MaterialTheme.typography.titleMedium)
         Text("Profile & Data is always included. Sign-in tokens and API keys are excluded.")
         listOf("Books", "Custom fonts & VN backgrounds", "Generated audio", "Dictionaries").forEachIndexed { index, label ->
-            Row { Checkbox(selected[index], { selected = selected.mapIndexed { i, v -> if (i == index) it else v } }, enabled = !busy); Text(label) }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(selected[index], { selected = selected.mapIndexed { i, v -> if (i == index) it else v } }, enabled = !busy); Text(label) }
         }
         OutlinedButton({ exporter.launch("夜读.yedubak") }, enabled = !busy) { Text("Create backup") }
         OutlinedButton({ importer.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Inspect backup…") }
@@ -135,7 +136,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                         model.mergeBackupProfile(File(requireNotNull(prepared), "verified"))
                         prepared?.deleteRecursively(); prepared = null; manifest = null
                         "Merged backup into current profile."
-                    }.getOrElse { it.message ?: "Restore failed." }
+                    }.getOrElse { it.told ?: "Restore failed." }
                     busy = false
                 } }, enabled = !busy) { Text("Merge into current profile") }
                 OutlinedButton(
@@ -178,7 +179,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                                     )
                                     prepared?.deleteRecursively(); prepared = null; manifest = null
                                     "Replaced local profile. Automatic rollback saved to $rollback."
-                                }.getOrElse { it.message ?: "Replace restore failed." }
+                                }.getOrElse { it.told ?: "Replace restore failed." }
                                 busy = false
                             }
                         },

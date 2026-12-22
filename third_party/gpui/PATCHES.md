@@ -27,6 +27,10 @@
 3. `src/taffy.rs:312`: `0.0_f32` and `1.0_f32` literals. A path dependency's
    warnings are not capped like a registry crate's, and current rustc warns
    that this f32 fallback (rust-lang/rust#154024) will become an error.
+4. `src/platform/windows/clipboard.rs`: a copied image is also offered as
+   `CF_DIB`. Upstream offers only the registered `PNG` format, and Windows
+   makes no bitmap from that, so programs that ask for one had nothing to
+   paste.
 
 ## Updating
 

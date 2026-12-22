@@ -116,11 +116,6 @@ pub fn read_copy_path_in(history: &Path, id: &str) -> PathBuf {
     history.with_file_name("read").join(format!("{id}.json.gz"))
 }
 
-/// Occurrences of a word whose place is kept; the rest are taken as spread
-/// evenly over the book after them. Covers learning after up to this many
-/// meetings exactly.
-pub const POSITION_CAP: u32 = 32;
-
 /// One included section of a book, in reading order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PosSection {
@@ -141,8 +136,7 @@ pub struct PosSection {
 pub struct Positions {
     pub sections: Vec<PosSection>,
     /// Parallel to [`Profile::words`]: (index into `sections`, count there)
-    /// for the sections the word occurs in, in order, until
-    /// [`POSITION_CAP`] occurrences are covered.
+    /// for all sections the word occurs in, in order.
     pub words: Vec<Vec<(u32, u32)>>,
 }
 
@@ -166,7 +160,6 @@ impl Positions {
             sections: Vec::new(),
             words: vec![Vec::new(); words.len()],
         };
-        let mut covered = vec![0u32; words.len()];
         let mut start = 0u64;
         for ((sec, st), _) in book
             .sections
@@ -191,10 +184,7 @@ impl Positions {
                 .collect();
             here.sort_unstable();
             for (i, c) in here {
-                if covered[i] < POSITION_CAP {
-                    out.words[i].push((si, c));
-                    covered[i] = covered[i].saturating_add(c);
-                }
+                out.words[i].push((si, c));
             }
         }
         out
@@ -287,7 +277,7 @@ impl Positions {
         let mut out = Vec::with_capacity(words);
         for _ in 0..words {
             let k = r.get()? as usize;
-            let mut v = Vec::with_capacity(k.min(POSITION_CAP as usize));
+            let mut v = Vec::with_capacity(k.min(32));
             let mut s = 0u32;
             for _ in 0..k {
                 s = s.checked_add(u32::try_from(r.get()?).ok()?)?;
@@ -575,14 +565,14 @@ mod tests {
             p.words,
             vec![vec![(0, 30), (1, 10)], vec![(0, 2), (1, 8)], vec![(1, 4)]]
         );
-        // Past the cap, no more sections are kept.
+        // Every section is kept, past the share the Reading Path needs.
         let words2: Vec<(String, u32)> = vec![("我们".into(), 40)];
         let (book2, prep2) = analysed(vec![
             section("a", "x", &[("我们", 33)]),
             section("b", "x", &[("我们", 7)]),
         ]);
         let q = Positions::from_analysis(&book2, &prep2, &[true, true], &words2);
-        assert_eq!(q.words, vec![vec![(0, 33)]]);
+        assert_eq!(q.words, vec![vec![(0, 33), (1, 7)]]);
         // Reader places: a share of c2 is that share of its words.
         assert_eq!(p.running_word_at("C2.xhtml", 0.0), Some(32));
         assert_eq!(p.running_word_at("c2.xhtml", 0.4), Some(32 + 9));

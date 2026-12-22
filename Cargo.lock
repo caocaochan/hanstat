@@ -3434,12 +3434,13 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1219.1"
+version = "2026.1222.0"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
  "async-channel 2.5.0",
  "base64 0.22.1",
+ "block2 0.6.2",
  "chardetng",
  "cpal",
  "ego-tree",
@@ -3467,6 +3468,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-avf-audio",
  "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "ogg",
  "opus",
  "percent-encoding",
@@ -3563,6 +3565,7 @@ name = "hanstat-dict"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "hanstat-analysis",
  "hanstat-reading-core",
  "libc",
@@ -3595,6 +3598,7 @@ dependencies = [
  "rayon",
  "regex",
  "roxmltree 0.21.2",
+ "rusqlite",
  "rustc-hash 2.1.3",
  "scraper",
  "serde",

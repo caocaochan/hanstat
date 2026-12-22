@@ -3357,7 +3357,7 @@ pub fn book_fallback_accent(id: &str, th: &crate::theme::YeduTheme) -> Hsla {
 
 /// Contextual greeting and formatted local date for Home.
 pub fn greeting_and_date() -> (String, String) {
-    let now = jiff::Zoned::now();
+    let now = hanstat::reading_stats::local_now();
     let hour = now.hour();
     let greet = if hour < 5 {
         "Late night reading"

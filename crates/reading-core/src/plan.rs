@@ -2056,7 +2056,7 @@ impl Library {
 }
 
 /// Known running words still needed to reach `target` percent.
-fn need_tokens(target: f64, known: u64, total: u64) -> u64 {
+pub(crate) fn need_tokens(target: f64, known: u64, total: u64) -> u64 {
     let want = (target / 100.0 * total as f64 - 1e-9).ceil().max(0.0) as u64;
     want.min(total).saturating_sub(known)
 }

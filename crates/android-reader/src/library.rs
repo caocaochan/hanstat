@@ -23,23 +23,23 @@ const ANDROID_SEARCH_BUDGET: f64 = 2e8;
 const ANDROID_MAX_BEAM_WIDTH: usize = 16;
 
 #[derive(Serialize, Deserialize)]
-struct PersistedProfile {
+pub(crate) struct PersistedProfile {
     version: u32,
     lang: Lang,
     total_characters: u32,
     total_words: u32,
     chars: Vec<(char, u32)>,
-    words: Vec<(String, u32)>,
+    pub(crate) words: Vec<(String, u32)>,
     /// Names the analysis forced on its own (desktop profile `names`), for
     /// the reader's cut. Absent in older profiles.
     #[serde(default)]
-    names: Vec<String>,
+    pub(crate) names: Vec<String>,
 }
 
 /// How often some books use a word, for the dictionary popup's header
 /// (shared core in `hanstat_reading_core::word_counts`).
 #[derive(uniffi::Object, Default)]
-pub struct WordCounts(core_wc::WordCounts);
+pub struct WordCounts(pub(crate) core_wc::WordCounts);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct WordCount {
@@ -231,7 +231,9 @@ fn save_positions(profile_path: &Path, pos: &hanstat_reading_core::plan::BookPos
     let _ = fs::write(&target, compressed);
 }
 
-fn load_positions(profile_path: &Path) -> Option<hanstat_reading_core::plan::BookPositions> {
+pub(crate) fn load_positions(
+    profile_path: &Path,
+) -> Option<hanstat_reading_core::plan::BookPositions> {
     let raw = fs::read(positions_sidecar_path(profile_path)).ok()?;
     let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
     let p: PersistedPositions = serde_json::from_slice(&decoded).ok()?;
@@ -254,7 +256,7 @@ fn load_positions(profile_path: &Path) -> Option<hanstat_reading_core::plan::Boo
     })
 }
 
-fn load_profile(path: &Path) -> Option<PersistedProfile> {
+pub(crate) fn load_profile(path: &Path) -> Option<PersistedProfile> {
     let raw = fs::read(path).ok()?;
     let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
     let profile: PersistedProfile = serde_json::from_slice(&decoded).ok()?;
@@ -781,6 +783,9 @@ pub fn reading_path_step_study_tsv(
     matcher: Arc<VocabMatcher>,
     target_book_id: String,
     target_percent: f32,
+    session: Arc<crate::vocab::BookAnalysisSession>,
+    library: Arc<WordCounts>,
+    dictionaries: Arc<crate::dict::DictionaryEngine>,
 ) -> String {
     reading_path_step_study_tsv_v2(
         inputs,
@@ -799,30 +804,34 @@ pub fn reading_path_step_study_tsv(
             manual_order: Vec::new(),
             read_profile_paths: Vec::new(),
         },
+        session,
+        library,
+        dictionaries,
     )
 }
 
+/// The words to study before the target book, as the book's own study list
+/// TSV has them. `session`: the target book's analysis; `library`: the counts
+/// of the Library's books in its language. Call off the main thread.
 #[uniffi::export]
 pub fn reading_path_step_study_tsv_v2(
     inputs: Vec<ReadingPathBookInput>,
     matcher: Arc<VocabMatcher>,
     target_book_id: String,
     mut options: ReadingPathOptions,
+    session: Arc<crate::vocab::BookAnalysisSession>,
+    library: Arc<WordCounts>,
+    dictionaries: Arc<crate::dict::DictionaryEngine>,
 ) -> String {
     options.study_before_book = true;
-    let Some(planned) = plan_reading_path(inputs, &matcher, &options) else {
-        return "word\tcount\n".to_owned();
-    };
-    if let Some(step) = planned
-        .path
-        .steps
-        .iter()
-        .find(|s| planned.lib.books[s.book].id == target_book_id)
-    {
-        let items = planned.lib.study_list(step.book, &step.study);
-        return hanstat_reading_core::vocab::format_study_list_tsv(&items);
-    }
-    "word\tcount\n".to_owned()
+    let words = plan_reading_path(inputs, &matcher, &options)
+        .and_then(|planned| {
+            let mut steps = planned.path.steps.iter();
+            let step = steps.find(|s| planned.lib.books[s.book].id == target_book_id)?;
+            Some(planned.lib.study_list(step.book, &step.study))
+        })
+        .unwrap_or_default();
+    session.path_study_tsv(&matcher, &words, &library, &dictionaries)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -873,7 +882,7 @@ mod tests {
                 ..Default::default()
             }],
             match_script_variants: true,
-            match_korean_forms: true,
+            match_word_forms: true,
             skip_hapax,
             ..Default::default()
         })
@@ -909,6 +918,65 @@ mod tests {
         let path = dir.join(format!("{name}.bin"));
         save_profile(&path, &profile).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    /// The Progress sections and Book Overview must show one number.
+    #[test]
+    fn progress_shelf_equals_book_overview() {
+        let dir = std::env::temp_dir().join(format!("yedu-shelf-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = write_test_profile(
+            &dir,
+            "s",
+            &[
+                ("閱讀", 50),
+                ("朋友", 30),
+                ("顾飞", 10),
+                ("滑板", 5),
+                ("茶", 1),
+                ("你", 1),
+            ],
+        );
+        let mut profile = load_profile(Path::new(&path)).unwrap();
+        profile.names = vec!["顾飞".into()];
+        save_profile(Path::new(&path), &profile).unwrap();
+        for skip in [false, true] {
+            for known in [vec!["阅读", "你"], vec!["閱讀", "顾飞", "茶"], vec![]] {
+                let matcher = test_matcher_with_hapax(known.clone(), skip);
+                let shown = summarize_profile(&profile, &matcher);
+                let book = |id: &str, profile: &str| crate::progress::ShelfBook {
+                    id: id.into(),
+                    title: "Title".into(),
+                    author: String::new(),
+                    series: String::new(),
+                    volume: None,
+                    guess: true,
+                    collections: vec![],
+                    finished: None,
+                    added: None,
+                    settings: "jieba".into(),
+                    style: None,
+                    document: "none.txt".into(),
+                    profile: profile.into(),
+                };
+                let shelf = crate::progress::ProgressShelf::new(
+                    dir.to_string_lossy().into_owned(),
+                    vec![book("a", &path), book("gone", "missing.bin")],
+                    "zh".into(),
+                    matcher,
+                )
+                .unwrap();
+                let (k, n) = shelf.coverage("a").unwrap();
+                assert_eq!(
+                    k,
+                    u64::from(shown.known_word_occurrences),
+                    "{skip} {known:?}"
+                );
+                assert_eq!((k as f64 / n as f64 * 100.) as f32, shown.coverage_percent);
+                assert_eq!(shelf.coverage("gone"), None);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1042,9 +1110,34 @@ mod tests {
         let pos_v1 = study_ids.iter().position(|&id| id == "vol1").unwrap();
         let pos_v2 = study_ids.iter().position(|&id| id == "vol2").unwrap();
         assert!(pos_v1 < pos_v2);
-        let tsv = reading_path_step_study_tsv(inputs, matcher, "easy".into(), 95.0);
-        assert!(tsv.starts_with("word\tcount\n"));
-        assert!(tsv.contains("灯笼"));
+        let path = dir.join("easy.txt");
+        fs::write(&path, "第一章\n\n他到了渡口。\n\n灯笼亮了。\n").unwrap();
+        let book = ReaderBook::open(
+            path.to_string_lossy().into_owned(),
+            crate::TextEncoding::Utf8,
+            crate::TextLanguage::Chinese,
+        )
+        .unwrap();
+        let session =
+            crate::vocab::BookAnalysisSession::build(book, matcher.clone(), Some("zh".into()));
+        let library = WordCounts::of_profiles(vec![p_easy, p_vol1, p_vol2]);
+        let in_library = library.0.get("灯笼").unwrap().0;
+        let dicts = dir.join("dictionaries").to_string_lossy().into_owned();
+        let dicts = Arc::new(crate::dict::DictionaryEngine::open(dicts).unwrap());
+        let tsv = reading_path_step_study_tsv(
+            inputs,
+            matcher,
+            "easy".into(),
+            95.0,
+            session,
+            library,
+            dicts,
+        );
+        assert!(tsv.starts_with("word\tcount\tlevel\tlibrary_count\tfrequency\tparagraph\n"));
+        let row = tsv.lines().find(|l| l.starts_with("灯笼\t")).unwrap();
+        let row: Vec<&str> = row.split('\t').collect();
+        assert_eq!(row[3], in_library.to_string());
+        assert_eq!(row[5], "灯笼亮了。");
 
         let _ = fs::remove_dir_all(&dir);
     }

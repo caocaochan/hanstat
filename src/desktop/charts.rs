@@ -188,7 +188,7 @@ pub fn activity_heatmap_interactive(
                     .tooltip(rich_tip(
                         title,
                         lines,
-                        Some("Click to inspect this day in Reading Activity".to_owned()),
+                        Some("Click to inspect this day".to_owned()),
                         th.dark,
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {

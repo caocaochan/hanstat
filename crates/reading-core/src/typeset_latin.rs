@@ -925,6 +925,27 @@ mod tests {
     }
 
     #[test]
+    fn a_word_of_any_length_is_counted_and_composed() {
+        let word = format!("N{}n", "ei".repeat(40));
+        assert!(count_syllables(Lang::De, &word) > 0);
+        let text = format!("Er rief {word} und ging.");
+        let em = 16.0;
+        let c = compose(
+            &cells_of(&text, em),
+            200.0,
+            0.0,
+            em,
+            Opts {
+                justify: true,
+                latin: Some(LatinOpts::new(Lang::De)),
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(c.lines.last().unwrap().end, text.chars().count());
+    }
+
+    #[test]
     fn french_ascii_spaces_before_high_punct_never_orphan_marks() {
         let text = "Il lui répondit avec calme : « Bonjour ! Comment allez-vous ? C'est extraordinaire ; vraiment ! »";
         let em = 16.0;

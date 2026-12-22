@@ -11,7 +11,7 @@
 //! Protocol: one JSON object per line. The app sends commands on stdin
 //! (`{"op":"load","url":…}`, `eval`, `show`, `hide`, `cookies`,
 //! `set_cookies`, `clear_cookies`, `quit`); the helper answers on stdout
-//! (`{"ev":"ready","ua":…}`, `eval`, `cookies`, `alert`, `closed`). Stdin
+//! (`{"ev":"ready","ua":…}`, `eval`, `cookies`, `alert`, `shown`, `closed`). Stdin
 //! closing (the app gone) ends it.
 
 use serde::Deserialize;
@@ -41,12 +41,11 @@ const HOOKS: &str = r#"(() => {
 })();"#;
 
 /// The Domain to give wry for a cookie on `domain` and its subdomains.
-/// wry passes `Cookie::domain()` on to WebView2's `CreateCookie` (and to
-/// `NSHTTPCookie`), and the `cookie` crate's getter drops one leading dot:
+/// wry passes `Cookie::domain()` on to WebView2's `CreateCookie`, and the `cookie` crate's getter drops one leading dot:
 /// `.jjwxc.net` reached WebView2 as `jjwxc.net`, a host-only cookie that
 /// m./my./www.jjwxc.net never see (WebView2 keeps `.jjwxc.net` and
 /// `jjwxc.net` apart). With two dots, one survives.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn wry_domain(domain: &str) -> String {
     format!("..{}", domain.trim_start_matches('.'))
 }
@@ -71,6 +70,11 @@ enum UserEvent {
     Cmd(Cmd),
     /// An http:// JJWXC page, loaded again over https.
     Upgrade(String),
+    /// A page finished loading.
+    Loaded,
+    /// A page off JJWXC opened at the top level.
+    #[cfg(target_os = "macos")]
+    Strayed,
     Quit,
 }
 
@@ -95,6 +99,19 @@ pub(super) fn jjwxc_host(url: &str) -> Option<(bool, &str)> {
     ok.then_some((https, host))
 }
 
+/// Whether a cookie for `domain` is sent to `host` (one of [`HOSTS`]): a
+/// leading dot covers the subdomains, no dot means that host alone.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn cookie_reaches(domain: &str, host: &str) -> bool {
+    let host = host.trim_start_matches("https://").trim_end_matches('/');
+    match domain.strip_prefix('.') {
+        Some(d) => host
+            .strip_suffix(d)
+            .is_some_and(|sub| sub.is_empty() || sub.ends_with('.')),
+        None => domain == host,
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 struct Helper {
     data_dir: PathBuf,
@@ -102,6 +119,8 @@ struct Helper {
     window: Option<winit::window::Window>,
     webview: Option<wry::WebView>,
     context: Option<wry::WebContext>,
+    /// `ready` was sent.
+    ready: bool,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -116,8 +135,11 @@ impl Helper {
             .context
             .insert(wry::WebContext::new(Some(self.data_dir.clone())));
         let upgrade = self.proxy.clone();
-        let webview = wry::WebViewBuilder::new_with_web_context(context)
+        let loaded = self.proxy.clone();
+        let builder = wry::WebViewBuilder::new_with_web_context(context)
             .with_url("about:blank")
+            // The hidden window must not take the focus from 夜读.
+            .with_focused(false)
             .with_initialization_script(HOOKS)
             .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
             .with_ipc_handler(|req| {
@@ -138,22 +160,64 @@ impl Helper {
                         let _ = upgrade.send_event(UserEvent::Upgrade(https));
                         false
                     }
-                    None => false,
+                    // WKWebView asks about frames too, without saying so.
+                    // Captchas load in frames, so there a top-level page is
+                    // stopped when it opens instead (`Strayed`).
+                    None => {
+                        cfg!(target_os = "macos")
+                            && ["https:", "about:", "blob:", "data:"]
+                                .iter()
+                                .any(|s| url.starts_with(s))
+                    }
                 }
             })
-            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-            .build(&window)
-            .map_err(|e| e.to_string())?;
+            .with_on_page_load_handler(move |event, _url| match event {
+                wry::PageLoadEvent::Finished => {
+                    let _ = loaded.send_event(UserEvent::Loaded);
+                }
+                #[cfg(target_os = "macos")]
+                wry::PageLoadEvent::Started
+                    if !_url.is_empty() && _url != "about:blank" && jjwxc_host(&_url).is_none() =>
+                {
+                    let _ = loaded.send_event(UserEvent::Strayed);
+                }
+                wry::PageLoadEvent::Started => {}
+            })
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+        // On macOS `build` would replace the window's content view, which
+        // winit keeps using as its own (it does when the window loses the
+        // focus). As a child, the page sits inside winit's view.
+        #[cfg(target_os = "macos")]
+        let webview = {
+            let wv = builder.build_as_child(&window).map_err(|e| e.to_string())?;
+            super::web_mac::fill_window(&wv);
+            super::web_mac::add_edit_menu();
+            wv
+        };
+        #[cfg(not(target_os = "macos"))]
+        let webview = builder.build(&window).map_err(|e| e.to_string())?;
         self.window = Some(window);
         self.webview = Some(webview);
-        let wv = self.webview.as_ref().unwrap();
+        Ok(())
+    }
+
+    /// Say `ready` once the first page is there. Not before: until then, wry
+    /// on macOS keeps scripts for later and forgets their callbacks.
+    fn loaded(&mut self) {
+        if self.ready {
+            return;
+        }
+        let Some(wv) = &self.webview else {
+            return;
+        };
+        self.ready = true;
         let _ = wv.evaluate_script_with_callback("navigator.userAgent", |ua| {
             let ua: String = serde_json::from_str(&ua).unwrap_or_default();
             emit(&json!({ "ev": "ready", "ua": ua }));
         });
-        Ok(())
     }
 
+    #[cfg(windows)]
     fn cookies(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         let Some(wv) = &self.webview else {
@@ -188,10 +252,21 @@ impl Helper {
                 window.set_title(&title);
                 window.set_visible(true);
                 window.focus_window();
+                #[cfg(target_os = "macos")]
+                super::web_mac::bring_to_front(wv);
                 let _ = wv.focus();
+                emit(&json!({ "ev": "shown", "visible": window.is_visible() }));
             }
             Cmd::Hide => window.set_visible(false),
+            #[cfg(target_os = "macos")]
+            Cmd::Cookies => super::web_mac::cookies(wv),
+            #[cfg(target_os = "macos")]
+            Cmd::SetCookies { cookies } => super::web_mac::set_cookies(wv, cookies),
+            #[cfg(target_os = "macos")]
+            Cmd::ClearCookies => super::web_mac::clear_cookies(wv),
+            #[cfg(windows)]
             Cmd::Cookies => emit(&json!({ "ev": "cookies", "cookies": self.cookies() })),
+            #[cfg(windows)]
             Cmd::SetCookies { cookies } => {
                 let mut failed = Vec::new();
                 for (name, value) in cookies {
@@ -212,6 +287,7 @@ impl Helper {
                     emit(&json!({ "ev": "done", "error": failed.join("; ") }));
                 }
             }
+            #[cfg(windows)]
             Cmd::ClearCookies => {
                 for host in HOSTS {
                     for c in wv.cookies_for_url(host).unwrap_or_default() {
@@ -269,6 +345,13 @@ impl winit::application::ApplicationHandler<UserEvent> for Helper {
                     let _ = wv.load_url(&url);
                 }
             }
+            UserEvent::Loaded => self.loaded(),
+            #[cfg(target_os = "macos")]
+            UserEvent::Strayed => {
+                if let Some(wv) = &self.webview {
+                    let _ = wv.load_url("about:blank");
+                }
+            }
             UserEvent::Quit => event_loop.exit(),
         }
     }
@@ -278,7 +361,15 @@ impl winit::application::ApplicationHandler<UserEvent> for Helper {
 #[cfg(not(target_os = "linux"))]
 pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
     let _ = std::fs::create_dir_all(&data_dir);
-    let event_loop = match winit::event_loop::EventLoop::<UserEvent>::with_user_event().build() {
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut builder = winit::event_loop::EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        // Started hidden: 夜读 stays the active app until a window is shown.
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = match builder.build() {
         Ok(l) => l,
         Err(e) => {
             emit(&json!({ "ev": "failed", "error": e.to_string() }));
@@ -308,6 +399,7 @@ pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
         window: None,
         webview: None,
         context: None,
+        ready: false,
     };
     match event_loop.run_app(&mut helper) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -546,5 +638,18 @@ mod tests {
         assert_eq!(jjwxc_host("https://evil.com/?jjwxc.net"), None);
         assert_eq!(jjwxc_host("https://jjwxc.net.evil.com/"), None);
         assert_eq!(jjwxc_host("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn cookie_domains() {
+        for host in HOSTS {
+            assert!(cookie_reaches(".jjwxc.net", host), "{host}");
+            assert!(!cookie_reaches("jjwxc.net", host), "{host}");
+            assert!(!cookie_reaches(".wxc.net", host), "{host}");
+            assert!(!cookie_reaches(".example.com", host), "{host}");
+        }
+        assert!(cookie_reaches("m.jjwxc.net", HOSTS[0]));
+        assert!(cookie_reaches(".m.jjwxc.net", HOSTS[0]));
+        assert!(!cookie_reaches("m.jjwxc.net", HOSTS[1]));
     }
 }

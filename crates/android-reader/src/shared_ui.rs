@@ -77,6 +77,8 @@ pub struct SharedCatppuccinPalette {
     pub surface: u32,
     pub border: u32,
     pub mauve: u32,
+    pub lavender: u32,
+    pub sapphire: u32,
 }
 
 #[uniffi::export]
@@ -90,6 +92,8 @@ pub fn theme_catppuccin_dark(id: String) -> Option<SharedCatppuccinPalette> {
         surface: p.surface0,
         border: p.surface1,
         mauve: p.mauve,
+        lavender: p.lavender,
+        sapphire: p.sapphire,
     })
 }
 

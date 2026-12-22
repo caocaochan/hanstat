@@ -311,7 +311,7 @@ pub(crate) fn highlight_tokens_utf16(
         2 => !matches!(st, Status::Mature | Status::Listed),
         _ => false,
     };
-    let marks = reader_words::highlight_japanese_units(&units, knowledge, names, show);
+    let marks = reader_words::highlight_japanese_units(&units, knowledge, names, true, show);
     reader_words::marks_to_utf16(text, &marks)
         .into_iter()
         .map(|(start, end, status)| HighlightSpan {

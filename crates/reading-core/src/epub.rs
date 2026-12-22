@@ -127,6 +127,8 @@ pub struct Epub {
     names: HashMap<String, String>,
     pub title: String,
     pub author: String,
+    /// `<dc:subject>` entries, as the publisher wrote them.
+    pub subjects: Vec<String>,
     /// EPUB language metadata, retained for reader typography.
     pub language: Option<String>,
     pub cover: Option<String>,
@@ -231,6 +233,7 @@ impl Epub {
             names,
             title: String::new(),
             author: String::new(),
+            subjects: Vec::new(),
             language: None,
             cover: None,
             text_encoding: None,
@@ -380,6 +383,7 @@ impl Epub {
             names,
             title,
             author: String::new(),
+            subjects: Vec::new(),
             language: None,
             cover: None,
             text_encoding: Some(decoded_as.name()),
@@ -434,6 +438,17 @@ impl Epub {
             .trim()
             .to_owned();
         self.author = extract_author(&doc);
+        self.subjects = doc
+            .descendants()
+            .filter(|n| {
+                n.tag_name().name() == "subject"
+                    && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+            })
+            .filter_map(|n| n.text().map(str::trim))
+            .filter(|s| !s.is_empty() && s.len() <= 200)
+            .take(12)
+            .map(str::to_owned)
+            .collect();
         for identifier in doc
             .descendants()
             .filter(|n| {

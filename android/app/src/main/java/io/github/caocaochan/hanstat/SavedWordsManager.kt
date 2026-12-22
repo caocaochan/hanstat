@@ -12,17 +12,45 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Moments of input on this page. Leaving it stores the visit, with pauses trimmed by the shared rules. */
+internal class MiningVisit(private val history: ProgressHistory, private val lang: String) {
+    private val touches = ArrayList<Long>()
+    fun touch() {
+        val now = System.currentTimeMillis()
+        if (touches.lastOrNull().let { it == null || now - it >= 1000 }) touches += now
+    }
+    fun end() {
+        if (touches.size > 1) history.send(JSONObject().put("op", "mining").put("lang", lang)
+            .put("source", "saved words").put("touches", JSONArray(touches)).put("clock", history.clock()))
+        touches.clear()
+    }
+}
+internal fun Modifier.minding(visit: MiningVisit) = pointerInput(visit) {
+    awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); visit.touch() } }
+}
 
 @Composable
 internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguage) {
     val context = LocalContext.current
+    val visit = remember(language) { MiningVisit(model.history, language.dictCode) }
+    LifecycleResumeEffect(visit) {
+        visit.touch()
+        onPauseOrDispose { visit.end() }
+    }
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(model.savedWordAsked) { model.savedWordAsked?.let { query = it; model.savedWordAsked = null } }
     var book by rememberSaveable { mutableStateOf("") }
     var from by rememberSaveable { mutableStateOf("") }
     var through by rememberSaveable { mutableStateOf("") }
@@ -54,7 +82,8 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
             }.getOrElse { it.message ?: "Export failed." } }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LaunchedEffect(query, book, from, through, note, detail) { visit.touch() }
+    LazyColumn(Modifier.fillMaxSize().minding(visit), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Saved words · ${shown.size}", style = MaterialTheme.typography.titleLarge)
@@ -68,7 +97,7 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                     TextButton({ selected = shown.map { it.word }.toSet() }) { Text("Select shown") }
                     TextButton({ selected = emptySet() }) { Text("Clear") }
                     TextButton({ scope.launch {
-                        withContext(Dispatchers.IO) { selected.forEach { model.savedWordsStore.deleteWord(it) } }
+                        withContext(Dispatchers.IO) { selected.forEach { if (model.savedWordsStore.deleteWord(it)) model.history.event("remove", language.dictCode, it) } }
                         selected = emptySet()
                         model.notifySavedWordsChanged()
                         revision++
@@ -92,7 +121,7 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
             value = withContext(Dispatchers.IO) { model.savedWordLookupCount(entry.word, language) }
         }
         AlertDialog(onDismissRequest = { detail = null }, title = { Text(entry.word) },
-            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            text = { Column(Modifier.minding(visit).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (lookupCount > 0) {
                     Text("Looked up ${lookupCount}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
@@ -110,20 +139,20 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                         typedDefinition = note.ifBlank { entry.fields["definition"].orEmpty() },
                         bookId = entry.bookId,
                     ), language).let { result -> when (result) {
-                        AnkiAddResult.Added -> "Added to Anki."
+                        is AnkiAddResult.Added -> "Added to Anki" + result.warning?.let { " ($it)" }.orEmpty() + "."
                         is AnkiAddResult.Failed -> result.message
                         else -> result.toString()
                     } } }.getOrElse { it.message }
                 } }) { Text("Send to Anki") }
                 TextButton({ scope.launch {
-                    withContext(Dispatchers.IO) { model.savedWordsStore.deleteWord(entry.word) }
+                    withContext(Dispatchers.IO) { if (model.savedWordsStore.deleteWord(entry.word)) model.history.event("remove", language.dictCode, entry.word, entry.bookId) }
                     model.notifySavedWordsChanged()
                     detail = null; revision++
                 } }) { Text("Delete word") }
             } },
             confirmButton = { TextButton({ scope.launch {
-                withContext(Dispatchers.IO) { model.savedWordsStore.saveWord(entry.bookId, entry.word,
-                    entry.fields + ("custom_definition" to note), maxOf(System.currentTimeMillis(), entry.updatedAt + 1)) }
+                withContext(Dispatchers.IO) { if (model.savedWordsStore.saveWord(entry.bookId, entry.word,
+                    entry.fields + ("custom_definition" to note), maxOf(System.currentTimeMillis(), entry.updatedAt + 1))) model.history.event("edit", language.dictCode, entry.word, entry.bookId) }
                 model.notifySavedWordsChanged()
                 detail = null; revision++
             } }) { Text("Save note") } },

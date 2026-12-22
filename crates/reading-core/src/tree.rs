@@ -3,7 +3,7 @@
 
 use super::css::{Decl, Parser, RuleSet};
 use super::epub::{self, Epub};
-use super::style::{self, Display, Len, ListStyle, Style, WhiteSpace};
+use super::style::{self, Color32, Display, Len, ListStyle, Style, WhiteSpace};
 use crate::lang::Lang;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -478,7 +478,8 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         },
         Source::Epub { .. } => Style::default(),
     };
-    let root_style = b.compute(&html, &top);
+    let mut root_style = b.compute(&html, &top);
+    drop_page_ink(&mut root_style, &b.source);
     b.root_font = root_style.font;
     let root_id = b.push(root_style.clone());
     let mut root = Block {
@@ -496,7 +497,8 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         .filter_map(scraper::ElementRef::wrap)
         .find(|e| e.value().name() == "body")
     {
-        let body_style = b.compute(&body, &root_style);
+        let mut body_style = b.compute(&body, &root_style);
+        drop_page_ink(&mut body_style, &b.source);
         let mut block = b.block(&body, body_style);
         // The body's margins are the reader's.
         let st = &mut b.styles[block.style as usize];
@@ -504,6 +506,9 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         st.padding = [Len::Base(0.0); 4];
         block.id = None;
         root.children.push(Child::Block(block));
+    }
+    if matches!(b.source, Source::Epub { .. }) {
+        drop_page_fills(&mut root, &mut b.styles);
     }
     let mut chars = Vec::new();
     let mut spoiler_ranges = Vec::new();
@@ -537,6 +542,139 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         korean_sentences: None,
         lang,
     }
+}
+
+fn luminance(c: Color32) -> f64 {
+    crate::theme::relative_luminance(u32::from_be_bytes([0, c.r(), c.g(), c.b()]))
+}
+
+/// White, or so close to it that it can only mean the paper.
+fn paper_white(c: Color32) -> bool {
+    c.r().min(c.g()).min(c.b()) >= 0xf8
+}
+
+/// Light text set for a book's own dark page goes with that page
+/// ([`drop_page_fills`]): it would vanish on the reader's.
+fn drop_page_ink(style: &mut Style, source: &Source) {
+    if matches!(source, Source::Epub { .. })
+        && style.background.is_some_and(|c| luminance(c) < 0.18)
+    {
+        style.color = None;
+    }
+}
+
+/// Take out the fills that are a book's page colour, since the page is the
+/// reader's: those of `html` and `body`, paper white, and a light fill under
+/// most of the chapter's text (a wrapper round all of it, or one on every
+/// paragraph). Drawn, each would be a box round every paragraph. A fill of a
+/// block with a border stays with its box, unless it is white.
+fn drop_page_fills(root: &mut Block, styles: &mut Vec<Style>) {
+    /// The letters over each light fill (`under`: those of the enclosing
+    /// blocks, whatever covers them), and all letters.
+    fn tally(
+        block: &Block,
+        styles: &[Style],
+        under: &mut Vec<Color32>,
+        fills: &mut Vec<(Color32, usize)>,
+    ) -> usize {
+        let style = &styles[block.style as usize];
+        let boxed = style.border.iter().any(|b| b.visible());
+        let depth = under.len();
+        under.extend(
+            style
+                .background
+                .filter(|&c| !boxed && c.a() > 0 && luminance(c) >= 0.5 && !under.contains(&c)),
+        );
+        let mut all = 0;
+        for child in &block.children {
+            match child {
+                Child::Block(b) => all += tally(b, styles, under, fills),
+                Child::Inline(items) => {
+                    let n = letters(items);
+                    all += n;
+                    for &c in under.iter() {
+                        match fills.iter_mut().find(|(f, _)| *f == c) {
+                            Some((_, k)) => *k += n,
+                            None => fills.push((c, n)),
+                        }
+                    }
+                }
+            }
+        }
+        under.truncate(depth);
+        all
+    }
+    fn letters(items: &[Inline]) -> usize {
+        items
+            .iter()
+            .map(|i| match i {
+                Inline::Text { text, .. } => text.chars().filter(|c| !c.is_whitespace()).count(),
+                Inline::Box { items, .. } => letters(items),
+                _ => 0,
+            })
+            .sum()
+    }
+    /// Equal styles share an entry, so a changed one gets its own.
+    fn without_fill(id: &mut StyleId, styles: &mut Vec<Style>) {
+        let style = Style {
+            background: None,
+            ..styles[*id as usize].clone()
+        };
+        if styles.last() != Some(&style) {
+            styles.push(style);
+        }
+        *id = (styles.len() - 1) as StyleId;
+    }
+    /// `filled`: inside a block whose fill stays, where white is a colour.
+    fn clear(block: &mut Block, styles: &mut Vec<Style>, page: &[Color32], filled: bool) {
+        let style = &styles[block.style as usize];
+        let boxed = style.border.iter().any(|b| b.visible());
+        let mut filled = filled;
+        if let Some(c) = style.background {
+            if !filled && (paper_white(c) || (page.contains(&c) && !boxed)) {
+                without_fill(&mut block.style, styles);
+            } else {
+                filled = true;
+            }
+        }
+        for child in &mut block.children {
+            match child {
+                Child::Block(b) => clear(b, styles, page, filled),
+                Child::Inline(items) if !filled => clear_inline(items, styles, page),
+                Child::Inline(_) => {}
+            }
+        }
+    }
+    /// Text straight in a block has the block's style, fill included.
+    fn clear_inline(items: &mut [Inline], styles: &mut Vec<Style>, page: &[Color32]) {
+        for item in items {
+            match item {
+                Inline::Text { style, .. } => {
+                    let fill = styles[*style as usize].background;
+                    if fill.is_some_and(|c| paper_white(c) || page.contains(&c)) {
+                        without_fill(style, styles);
+                    }
+                }
+                Inline::Box { items, .. } => clear_inline(items, styles, page),
+                _ => {}
+            }
+        }
+    }
+
+    without_fill(&mut root.style, styles);
+    for child in &mut root.children {
+        if let Child::Block(body) = child {
+            without_fill(&mut body.style, styles);
+        }
+    }
+    let mut fills = Vec::new();
+    let all = tally(root, styles, &mut Vec::new(), &mut fills);
+    let page: Vec<Color32> = fills
+        .into_iter()
+        .filter(|&(_, n)| n > 0 && n * 4 >= all * 3)
+        .map(|(c, _)| c)
+        .collect();
+    clear(root, styles, &page, false);
 }
 
 /// Enclosing blocks that mark their text, for [`index_text`].
@@ -1331,6 +1469,102 @@ mod tests {
             },
         );
         (ch.chars.iter().filter(|c| **c != '\0').collect(), ch.links)
+    }
+
+    /// The fill under each text of a book chapter: its innermost block's,
+    /// and the run's own.
+    fn fills(css: &str, body: &str) -> Vec<(String, Option<Color32>, Option<Color32>)> {
+        let doc = scraper::Html::parse_document(&format!("<html><body>{body}</body></html>"));
+        let rules = rules(css);
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &rules,
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+                lang: Lang::Zh,
+            },
+        );
+        fn walk(
+            b: &Block,
+            ch: &Chapter,
+            under: Option<Color32>,
+            out: &mut Vec<(String, Option<Color32>, Option<Color32>)>,
+        ) {
+            let under = ch.styles[b.style as usize].background.or(under);
+            for c in &b.children {
+                match c {
+                    Child::Block(b) => walk(b, ch, under, out),
+                    Child::Inline(items) => {
+                        for i in items {
+                            if let Inline::Text { text, style, .. } = i {
+                                let own = ch.styles[*style as usize].background;
+                                out.push((text.clone(), under, own));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&ch.root, &ch, None, &mut out);
+        out
+    }
+
+    /// A page colour is no box round every paragraph.
+    #[test]
+    fn page_fills_are_the_readers() {
+        let text = "<h2>第四十五章</h2><p>他沉默了很长时间。</p><p>他不知道自己在想什么。</p>";
+        let main = format!("<div class=\"main\">{text}</div>");
+        // novel-downloader's sheet, a fill on body, one on each paragraph.
+        for (css, body) in [
+            (
+                "body{background-color:#f0f0f2} div.main{background-color:#fdfdff;border-radius:.5em}",
+                main.as_str(),
+            ),
+            ("body{background:#fff}", text),
+            (
+                "body,h2{background:transparent} p{background-color:rgba(9,9,9,0)}",
+                text,
+            ),
+            ("html{background:#000} body{background:#222}", text),
+            ("div.main{background:#f5f0dc}", &main),
+            ("p{background:#f5f0dc}", text),
+            ("p,h2{background:white}", text),
+            ("div.main{background:#eee} p{background:#fff}", &main),
+        ] {
+            let got = fills(css, body);
+            assert_eq!(got.len(), 3, "{css}");
+            for (t, under, own) in &got {
+                assert_eq!((under, own), (&None, &None), "{css}: {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn boxes_in_the_text_keep_their_fill() {
+        let grey = Some(Color32::from_rgb(0xdc, 0xdd, 0xdd));
+        let css = ".box{background:#dcdddd} .black{background:#000;color:#fff} .w{background:#fff}
+            .frame{background:#f5f0dc;border:1px solid #333}";
+        let long = "江面起雾时岸上的声音渐渐远去，渡口就只剩下那盏灯了。";
+        let got = fills(
+            css,
+            &format!(
+                "<p>{long}{long}</p><div class=box><p>状态栏</p><p class=w>卡片</p></div><p><span class=w>白</span><span class=black>黑</span></p>"
+            ),
+        );
+        assert_eq!(got[0].1, None);
+        assert_eq!(got[1].1, grey);
+        assert_eq!(got[2].1, Some(Color32::WHITE), "a white card on grey");
+        assert_eq!((got[3].1, got[3].2), (None, None));
+        assert_eq!(got[4].2, Some(Color32::BLACK));
+        // Whole pages that are a box: a black title page, a framed letter.
+        let dark = fills(css, "<div class=black><p>第一卷</p></div>");
+        assert_eq!(dark[0].1, Some(Color32::BLACK));
+        let frame = fills(css, "<div class=frame><p>见字如面。</p></div>");
+        assert!(frame[0].1.is_some());
     }
 
     /// `<details>`: the summary with ▸ (a toggle link) while closed, the

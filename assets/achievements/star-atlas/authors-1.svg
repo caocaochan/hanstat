@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Star Atlas · Many voices I</title>
+<defs>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+<linearGradient id="r" x2="0" y2="1"><stop offset="0" stop-color="#f6a0b7"/><stop offset="0.5" stop-color="#ed8796"/><stop offset="1" stop-color="#da648a"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+</g>
+<path fill="url(#r)" d="M0 408l14 25 -14 25 -14 -25Z"/>
+<path fill="url(#v)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+</g>
+<g transform="translate(0 64) scale(0.55)">
+<path fill="#cad3f5" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<g transform="translate(0 105) scale(0.83)">
+<g transform="translate(0 0)">
+<path fill="url(#v)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<path fill="url(#v)" d="M62 237L120 184L104 252L95 215ZM84 372L125 365L106 347Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M62 237L120 184L104 252L95 215ZM84 372L125 365L106 347Z"/>
+</g>
+<g transform="translate(48 308)">
+<g transform="rotate(15)">
+<path fill="url(#b)" d="M-65-84Q0-60 65-84Q68 48 0 84Q-68 48-65-84Z" stroke="#24273a" stroke-width="6"/>
+<path fill="#24273a" d="M9-29Q32-8 47-24Q35 7 9-29Z"/>
+<g transform="scale(-1 1)">
+<path fill="#24273a" d="M9-29Q32-8 47-24Q35 7 9-29Z"/>
+</g>
+<path fill="#24273a" d="M-29 45Q0-14 29 45Q0 25-29 45Z"/>
+</g>
+</g>
+<g transform="translate(-47 289)">
+<g transform="rotate(-14)">
+<path fill="url(#r)" d="M-65-84Q0-60 65-84Q68 48 0 84Q-68 48-65-84Z" stroke="#24273a" stroke-width="6"/>
+<path fill="#24273a" d="M9-21Q32-50 47-17Q32-30 9-21Z"/>
+<g transform="scale(-1 1)">
+<path fill="#24273a" d="M9-21Q32-50 47-17Q32-30 9-21Z"/>
+</g>
+<path fill="#24273a" d="M-33 10Q0 28 33 10Q0 76-33 10Z"/>
+</g>
+</g>
+</g>
+</svg>

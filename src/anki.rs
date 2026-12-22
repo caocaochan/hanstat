@@ -21,12 +21,14 @@
 //! The user's choice of collection, decks, note types and fields is saved in
 //! `%LOCALAPPDATA%\hanstat\anki.json`, in [`crate::models::app_dir`].
 
+pub mod progress;
 use crate::chars;
 use crate::script::{self, Variant};
 use crate::segment::SegmenterKind;
+use hanstat_reading_core::lang::Lang;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Anki's maturity threshold, in days.
@@ -163,14 +165,43 @@ pub struct NoteTypeSel {
     pub fields: Vec<String>,
 }
 
+impl DeckRef {
+    /// By name too: a choice from another device has no ids of ours.
+    fn is(&self, d: &Deck) -> bool {
+        self.id == d.id || self.name == d.name
+    }
+}
+
+impl NoteTypeSel {
+    fn is(&self, n: &NoteType) -> bool {
+        self.id == n.id || self.name == n.name
+    }
+}
+
+/// The decks, note types and fields that count as known words in one language.
+/// Nothing chosen counts nothing; only decks: the first field of every note
+/// type in them; only note types: all decks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Source {
+    /// Selecting a deck includes its subdecks.
+    pub decks: Vec<DeckRef>,
+    pub note_types: Vec<NoteTypeSel>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
     pub collection: Option<PathBuf>,
-    /// Selecting a deck includes its subdecks.
-    pub decks: Vec<DeckRef>,
-    pub note_types: Vec<NoteTypeSel>,
+    /// The choice of each language, by tag. `None` until the shared choice
+    /// below was divided ([`Collection::sort_sources`]).
+    pub sources: Option<BTreeMap<String, Source>>,
+    /// The choice all languages shared before 2026-12-22, empty for the whole
+    /// collection. Once `sources` is set this only repeats all of them, for
+    /// older versions reading the file or syncing with this one.
+    #[serde(flatten)]
+    pub shared: Source,
     /// Classify suspended cards by their interval (true) or ignore them (false).
     pub include_suspended: bool,
     /// Fold Traditional to Simplified on both sides before matching.
@@ -186,8 +217,8 @@ impl Default for Settings {
         Self {
             enabled: false,
             collection: None,
-            decks: Vec::new(),
-            note_types: Vec::new(),
+            sources: None,
+            shared: Source::default(),
             include_suspended: false,
             match_across_scripts: true,
             mature_by_stability: false,
@@ -212,7 +243,26 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        crate::saver::write(&Self::path(), serde_json::to_vec_pretty(self).unwrap())
+        let mut s = self.clone();
+        if let Some(sources) = &s.sources {
+            s.shared = Source::union(sources.values());
+        }
+        crate::saver::write(&Self::path(), serde_json::to_vec_pretty(&s).unwrap())
+    }
+
+    /// `lang`'s choice; `None` if it has none, or none was divided yet.
+    pub fn source(&self, lang: Lang) -> Option<&Source> {
+        self.sources
+            .as_ref()?
+            .get(lang.tag())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn source_mut(&mut self, lang: Lang) -> &mut Source {
+        self.sources
+            .get_or_insert_default()
+            .entry(lang.tag().to_owned())
+            .or_default()
     }
 
     /// The stability threshold in days, if maturity is judged by stability.
@@ -221,16 +271,51 @@ impl Settings {
             .then_some(self.mature_stability_days.max(1))
     }
 
-    pub fn has_selection(&self) -> bool {
-        !self.decks.is_empty() && self.note_types.iter().any(|n| !n.fields.is_empty())
+    /// Re-bind saved ids to the collection ([`Source::rebind`]).
+    pub fn rebind(&mut self, info: &CollectionInfo) {
+        self.shared.rebind(info);
+        for s in self.sources.iter_mut().flat_map(BTreeMap::values_mut) {
+            s.rebind(info);
+        }
+    }
+}
+
+impl Source {
+    pub fn is_empty(&self) -> bool {
+        self.decks.is_empty() && self.note_types.iter().all(|n| n.fields.is_empty())
+    }
+
+    /// Everything any of `sources` has.
+    fn union<'a>(sources: impl Iterator<Item = &'a Source>) -> Source {
+        let mut out = Source::default();
+        for s in sources {
+            for d in &s.decks {
+                if !out.decks.contains(d) {
+                    out.decks.push(d.clone());
+                }
+            }
+            for n in &s.note_types {
+                match out.note_types.iter_mut().find(|o| o.name == n.name) {
+                    Some(o) => {
+                        for f in &n.fields {
+                            if !o.fields.contains(f) {
+                                o.fields.push(f.clone());
+                            }
+                        }
+                    }
+                    None => out.note_types.push(n.clone()),
+                }
+            }
+        }
+        out
     }
 
     pub fn deck_selected(&self, d: &Deck) -> bool {
-        self.decks.iter().any(|r| r.id == d.id)
+        self.decks.iter().any(|r| r.is(d))
     }
 
     pub fn set_deck(&mut self, d: &Deck, on: bool) {
-        self.decks.retain(|r| r.id != d.id);
+        self.decks.retain(|r| !r.is(d));
         if on {
             self.decks.push(DeckRef {
                 id: d.id,
@@ -242,11 +327,11 @@ impl Settings {
     pub fn field_selected(&self, nt: &NoteType, field: &str) -> bool {
         self.note_types
             .iter()
-            .any(|s| s.id == nt.id && s.fields.iter().any(|f| f == field))
+            .any(|s| s.is(nt) && s.fields.iter().any(|f| f == field))
     }
 
     pub fn set_field(&mut self, nt: &NoteType, field: &str, on: bool) {
-        let idx = match self.note_types.iter().position(|s| s.id == nt.id) {
+        let idx = match self.note_types.iter().position(|s| s.is(nt)) {
             Some(i) => i,
             None => {
                 self.note_types.push(NoteTypeSel {
@@ -258,7 +343,7 @@ impl Settings {
             }
         };
         let s = &mut self.note_types[idx];
-        s.name = nt.name.clone();
+        (s.id, s.name) = (nt.id, nt.name.clone());
         s.fields.retain(|f| f != field);
         if on {
             s.fields.push(field.to_owned());
@@ -336,7 +421,7 @@ pub struct SegConfig {
     pub kind: SegmenterKind,
     /// Optional explicit language override (needed for `SegmenterKind::European` to
     /// distinguish English, German, and French article-stripping & lemmatization).
-    pub lang: Option<hanstat_reading_core::lang::Lang>,
+    pub lang: Option<Lang>,
     pub user_words: Vec<String>,
 }
 
@@ -355,11 +440,12 @@ impl SegConfig {
         }
     }
 
-    pub fn for_lang(
-        chosen: SegmenterKind,
-        lang: hanstat_reading_core::lang::Lang,
-        user_words: &[String],
-    ) -> Self {
+    /// The language whose words are asked for.
+    pub fn language(&self) -> Lang {
+        self.lang.unwrap_or_else(|| self.kind.lang())
+    }
+
+    pub fn for_lang(chosen: SegmenterKind, lang: Lang, user_words: &[String]) -> Self {
         let mut c = Self::new(chosen, None, user_words);
         c.lang = Some(lang);
         c
@@ -890,63 +976,9 @@ impl Collection {
     /// Classify every word and character in the selected fields. Field values
     /// that look like sentences are split into words with `seg`, which should
     /// match the book's segmentation so that word boundaries agree.
+    /// Only the notes chosen for `seg`'s language are read.
     pub fn knowledge(&self, s: &Settings, seg: &SegConfig) -> Result<Knowledge, String> {
-        let info = &self.info;
-        // Selected decks, including subdecks. Empty selection = all decks.
-        let all_decks = all_deck_ids(&self.conn)?;
-        let deck_ids: HashSet<i64> = if s.decks.is_empty() {
-            all_decks.into_iter().map(|(id, _)| id).collect()
-        } else {
-            let roots: Vec<&str> = s
-                .decks
-                .iter()
-                .filter_map(|r| {
-                    info.decks
-                        .iter()
-                        .find(|d| d.id == r.id)
-                        .or_else(|| info.decks.iter().find(|d| d.name == r.name))
-                        .map(|d| d.name.as_str())
-                })
-                .collect();
-            all_decks
-                .into_iter()
-                .filter(|(_, name)| {
-                    roots.iter().any(|r| {
-                        name == r || name.strip_prefix(r).is_some_and(|t| t.starts_with("::"))
-                    })
-                })
-                .map(|(id, _)| id)
-                .collect()
-        };
-        // Note type id → field ordinals. Empty selection = all note types (first field).
-        let mut ords: HashMap<i64, Vec<usize>> = HashMap::new();
-        if s.note_types.is_empty() {
-            for nt in &info.note_types {
-                if !nt.fields.is_empty() {
-                    ords.insert(nt.id, vec![0]);
-                }
-            }
-        } else {
-            for sel in &s.note_types {
-                let Some(nt) = info
-                    .note_types
-                    .iter()
-                    .find(|n| n.id == sel.id)
-                    .or_else(|| info.note_types.iter().find(|n| n.name == sel.name))
-                else {
-                    continue;
-                };
-                let o: Vec<usize> = sel
-                    .fields
-                    .iter()
-                    .filter_map(|f| nt.fields.iter().position(|x| x == f))
-                    .collect();
-                if !o.is_empty() {
-                    ords.insert(nt.id, o);
-                }
-            }
-        }
-
+        let (deck_ids, ords) = self.selection(s, seg.language())?;
         let threshold = s.stability_threshold();
         let mut summary = KnowledgeSummary {
             mature_stability_days: threshold,
@@ -1002,9 +1034,10 @@ impl Collection {
         // Sentences and long phrases, segmented together afterwards.
         let korean = seg.kind.is_korean();
         let japanese = seg.kind.lang().is_ja() || seg.lang.is_some_and(|l| l.is_ja());
-        let eu_lang = seg.lang.filter(|l| l.is_latin()).or_else(|| {
-            (seg.kind == SegmenterKind::European).then_some(hanstat_reading_core::lang::Lang::En)
-        });
+        let eu_lang = seg
+            .lang
+            .filter(|l| l.is_latin())
+            .or_else(|| (seg.kind == SegmenterKind::European).then_some(Lang::En));
         let fold_on =
             seg.kind.lang().is_zh() && !japanese && eu_lang.is_none() && s.match_across_scripts;
         let mut table = hanstat_reading_core::knowledge::Knowledge::new(fold_on);
@@ -1491,6 +1524,198 @@ impl BookCoverage {
     }
 }
 
+impl Collection {
+    /// Deck ids and, per note type, field ordinals that count for `lang`.
+    #[allow(clippy::type_complexity)]
+    fn selection(
+        &self,
+        s: &Settings,
+        lang: Lang,
+    ) -> Result<(HashSet<i64>, HashMap<i64, Vec<usize>>), String> {
+        match (&s.sources, s.source(lang)) {
+            (_, Some(source)) => self.resolve(source),
+            (Some(_), None) => Ok(Default::default()),
+            // An empty collection, or decks named on the command line.
+            (None, None) => self.resolve(&s.shared),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn resolve(&self, s: &Source) -> Result<(HashSet<i64>, HashMap<i64, Vec<usize>>), String> {
+        let info = &self.info;
+        // Selected decks, including subdecks. Empty selection = all decks.
+        let all_decks = all_deck_ids(&self.conn)?;
+        let deck_ids: HashSet<i64> = if s.decks.is_empty() {
+            all_decks.into_iter().map(|(id, _)| id).collect()
+        } else {
+            let roots: Vec<&str> = s
+                .decks
+                .iter()
+                .filter_map(|r| {
+                    info.decks
+                        .iter()
+                        .find(|d| d.id == r.id)
+                        .or_else(|| info.decks.iter().find(|d| d.name == r.name))
+                        .map(|d| d.name.as_str())
+                })
+                .collect();
+            all_decks
+                .into_iter()
+                .filter(|(_, name)| {
+                    roots.iter().any(|r| {
+                        name == r || name.strip_prefix(r).is_some_and(|t| t.starts_with("::"))
+                    })
+                })
+                .map(|(id, _)| id)
+                .collect()
+        };
+        // Note type id → field ordinals. Empty selection = all note types (first field).
+        let mut ords: HashMap<i64, Vec<usize>> = HashMap::new();
+        if s.note_types.is_empty() {
+            for nt in &info.note_types {
+                if !nt.fields.is_empty() {
+                    ords.insert(nt.id, vec![0]);
+                }
+            }
+        } else {
+            for sel in &s.note_types {
+                let Some(nt) = info
+                    .note_types
+                    .iter()
+                    .find(|n| n.id == sel.id)
+                    .or_else(|| info.note_types.iter().find(|n| n.name == sel.name))
+                else {
+                    continue;
+                };
+                let o: Vec<usize> = sel
+                    .fields
+                    .iter()
+                    .filter_map(|f| nt.fields.iter().position(|x| x == f))
+                    .collect();
+                if !o.is_empty() {
+                    ords.insert(nt.id, o);
+                }
+            }
+        }
+
+        Ok((deck_ids, ords))
+    }
+
+    /// Divide the shared choice of `s` among the languages, by what the cards
+    /// hold, and keep the result in the settings file. Does nothing once that
+    /// was done, or while the choice has no cards to tell from.
+    pub fn sort_sources(&self, s: &mut Settings) {
+        static ONCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        if s.sources.is_some() {
+            return;
+        }
+        let _one = ONCE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut file, _) = Settings::load();
+        if file.collection == s.collection && file.sources.is_some() {
+            s.sources = file.sources;
+            return;
+        }
+        let same = file.collection == s.collection && file.shared == s.shared;
+        match self.divide(&s.shared) {
+            Ok(Some(sources)) => s.sources = Some(sources),
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("Cannot sort the Anki decks by language: {e}");
+                return;
+            }
+        }
+        if same && file.collection.is_some() {
+            file.sources = s.sources.clone();
+            if let Err(e) = file.save() {
+                eprintln!("{e}");
+            }
+        }
+    }
+
+    /// `shared` by language tag; `None` without cards.
+    fn divide(&self, shared: &Source) -> Result<Option<BTreeMap<String, Source>>, String> {
+        use hanstat_dict::anki_sources::{Note, SAMPLE, sort, spread};
+        let (deck_ids, ords) = self.resolve(shared)?;
+        let names: HashMap<i64, String> = all_deck_ids(&self.conn)?.into_iter().collect();
+        let mut cells: BTreeMap<(i64, i64), Vec<i64>> = BTreeMap::new();
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT CASE WHEN c.odid != 0 THEN c.odid ELSE c.did END, n.mid, n.id \
+                 FROM cards c JOIN notes n ON n.id = c.nid ORDER BY n.id",
+            )
+            .map_err(sql_err)?;
+        let mut rows = st.query([]).map_err(sql_err)?;
+        while let Some(r) = rows.next().map_err(sql_err)? {
+            let (did, mid) = (r.get(0).map_err(sql_err)?, r.get(1).map_err(sql_err)?);
+            if deck_ids.contains(&did) && ords.contains_key(&mid) {
+                let nid = r.get(2).map_err(sql_err)?;
+                cells.entry((did, mid)).or_default().push(nid);
+            }
+        }
+        let types = &self.info.note_types;
+        let mut field = self
+            .conn
+            .prepare("SELECT flds FROM notes WHERE id = ?")
+            .map_err(sql_err)?;
+        let mut notes = Vec::new();
+        for ((did, mid), nids) in &cells {
+            let (Some(deck), Some(nt)) = (names.get(did), types.iter().find(|n| n.id == *mid))
+            else {
+                continue;
+            };
+            for i in spread(nids.len(), SAMPLE) {
+                let fields: String = field.query_row([nids[i]], |r| r.get(0)).map_err(sql_err)?;
+                let parts: Vec<&str> = fields.split('\x1f').collect();
+                let word: Vec<&str> = ords[mid]
+                    .iter()
+                    .filter_map(|&o| parts.get(o).copied())
+                    .collect();
+                notes.push(Note {
+                    deck: deck.clone(),
+                    note_type: nt.name.clone(),
+                    word: word.join(" "),
+                    fields,
+                });
+            }
+        }
+        if notes.is_empty() {
+            return Ok(None);
+        }
+        let chosen: Vec<String> = shared.decks.iter().map(|d| d.name.clone()).collect();
+        let shares = sort(&notes, &chosen, shared.note_types.is_empty());
+        let deck_id = |name: &str| names.iter().find(|(_, n)| *n == name).map(|(id, _)| *id);
+        let source = |share: &hanstat_dict::anki_sources::Share| Source {
+            decks: share
+                .decks
+                .iter()
+                .filter_map(|name| {
+                    Some(DeckRef {
+                        id: deck_id(name)?,
+                        name: name.clone(),
+                    })
+                })
+                .collect(),
+            note_types: types
+                .iter()
+                .filter(|nt| share.note_types.contains(&nt.name))
+                .map(|nt| NoteTypeSel {
+                    id: nt.id,
+                    name: nt.name.clone(),
+                    fields: ords[&nt.id].iter().map(|&o| nt.fields[o].clone()).collect(),
+                })
+                .collect(),
+        };
+        Ok(Some(
+            shares
+                .iter()
+                .map(|(l, share)| (l.tag().to_owned(), source(share)))
+                .filter(|(_, s)| !s.is_empty())
+                .collect(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1799,6 +2024,96 @@ mod tests {
         drop(kept);
         assert!(kept_dir.exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A collection with a Chinese and a Japanese deck, read for each language.
+    #[test]
+    fn a_deck_counts_only_for_its_language() {
+        let root = copy_root("sources");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("collection.anki2");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE col(ver,crt); INSERT INTO col VALUES(18,1700000000);
+             CREATE TABLE decks(id,name); INSERT INTO decks VALUES(1,'中文'),(2,'Mining');
+             CREATE TABLE notetypes(id,name); INSERT INTO notetypes VALUES(1,'Basic');
+             CREATE TABLE fields(ntid,name,ord); INSERT INTO fields VALUES(1,'Word',0),(1,'Reading',1);
+             CREATE TABLE notes(id,mid,flds); INSERT INTO notes VALUES
+                (1,1,'印度'||char(31)||'Yìndù'),(2,1,'可惜'||char(31)||'kěxī'),(3,1,'说'||char(31)||'shuō'),
+                (4,1,'食べる'||char(31)||'たべる'),(5,1,'学生'||char(31)||'がくせい');
+             CREATE TABLE cards(id,nid,did,odid,queue,type,ivl,data);
+             INSERT INTO cards VALUES(1,1,1,0,2,2,30,''),(2,2,1,0,2,2,30,''),(3,3,1,0,2,2,30,''),
+                (4,4,2,0,2,2,30,''),(5,5,2,0,2,2,30,'');",
+        )
+        .unwrap();
+        drop(db);
+        let col = Collection::open_in(&path, &root.join("copies")).unwrap();
+        let mut s = Settings::default();
+        s.sources = col.divide(&s.shared).unwrap();
+        let names = |l| {
+            s.source(l)
+                .map(|x| x.decks.iter().map(|d| d.name.as_str()).collect::<Vec<_>>())
+        };
+        assert_eq!(names(Lang::Zh), Some(vec!["中文"]));
+        assert_eq!(names(Lang::Ja), Some(vec!["Mining"]));
+        assert_eq!(names(Lang::En), None);
+
+        let read = |l, kind| {
+            col.knowledge(&s, &SegConfig::for_lang(kind, l, &[]))
+                .unwrap()
+        };
+        let zh = read(Lang::Zh, SegmenterKind::Jieba);
+        assert_eq!(zh.word("印度"), Status::Mature);
+        assert_eq!(zh.word("学生"), Status::NotInAnki);
+        assert_eq!(zh.word("食"), Status::NotInAnki);
+        let ja = read(Lang::Ja, SegmenterKind::Sudachi);
+        assert_eq!(ja.summary.notes, 2, "no Chinese note is read");
+        // The words of the report.
+        for w in ["インド", "あたら", "印度", "可惜"] {
+            assert_eq!(ja.word(w), Status::NotInAnki, "{w}");
+        }
+        let en = read(Lang::En, SegmenterKind::European);
+        assert!(en.from_anki && en.words.is_empty());
+
+        // Unticking the last deck counts nothing, not the whole collection.
+        let deck = col.info.decks.iter().find(|d| d.name == "Mining").unwrap();
+        s.source_mut(Lang::Ja).set_deck(deck, false);
+        let ja = col.knowledge(
+            &s,
+            &SegConfig::for_lang(SegmenterKind::Sudachi, Lang::Ja, &[]),
+        );
+        assert!(ja.unwrap().words.is_empty());
+        drop(col);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The file older versions wrote opens as a choice still to divide.
+    #[test]
+    fn shared_choice_in_old_files() {
+        let old = r#"{"enabled":true,"decks":[{"id":1,"name":"中文"}],"note_types":[],"mature_stability_days":22}"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        assert!(s.sources.is_none() && s.enabled);
+        assert_eq!(s.shared.decks[0].name, "中文");
+        let deck = |id, name: &str| Deck {
+            id,
+            name: name.into(),
+            cards: 1,
+        };
+        s.source_mut(Lang::Zh).set_deck(&deck(1, "中文"), true);
+        s.source_mut(Lang::Ja).set_deck(&deck(2, "日本語"), true);
+        let all = Source::union(s.sources.as_ref().unwrap().values());
+        assert_eq!(all.decks.len(), 2, "older versions still see every deck");
+        // A synced deck has no id of this collection.
+        s.source_mut(Lang::Ja).decks[0].id = 0;
+        assert!(
+            s.source(Lang::Ja)
+                .unwrap()
+                .deck_selected(&deck(2, "日本語"))
+        );
+        s.source_mut(Lang::Ja).set_deck(&deck(2, "日本語"), false);
+        assert!(s.source(Lang::Ja).is_none());
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
     }
 
     #[test]

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Moon Gates · Second look I</title>
+<defs>
+<linearGradient id="m" x2="0" y2="1"><stop offset="0" stop-color="#a0e5d7"/><stop offset="0.5" stop-color="#8bd5ca"/><stop offset="1" stop-color="#74c5c6"/></linearGradient>
+<linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#c4cffa"/><stop offset="0.5" stop-color="#b7bdf8"/><stop offset="1" stop-color="#969ee7"/></linearGradient>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+<linearGradient id="u" x2="0" y2="1"><stop offset="0" stop-color="#ae93e8"/><stop offset="0.5" stop-color="#8072c9"/><stop offset="1" stop-color="#6457b0"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M-137 315A160 160 0 1 1 137 315" stroke="#8bd5ca" stroke-width="8"/>
+<path fill="none" d="M0 404L15 419L0 434L-15 419Z" stroke="#8bd5ca" stroke-width="7"/>
+<g transform="translate(0 95) scale(0.98)">
+<g transform="translate(0 0)">
+<path fill="url(#v)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<g transform="translate(0 22) scale(0.92)">
+<g transform="translate(0 239) scale(1.35)">
+<path fill="url(#m)" d="M-9-33A35 35 0 1 0 34 9A32 32 0 0 1-9-33Z"/>
+</g>
+<path fill="url(#b)" d="M9 304Q62 237 112 249L136 281Q82 261 9 304Z"/>
+<path fill="url(#v)" d="M16 309Q93 269 121 294L135 322Q80 296 16 309Z"/>
+<path fill="url(#u)" d="M48 311Q114 297 133 331Q102 316 48 311Z"/>
+<ellipse cx="76" cy="332" rx="29" ry="4" fill="#b7bdf8"/>
+<ellipse cx="95" cy="348" rx="14" ry="3" fill="#b7bdf8"/>
+<g transform="scale(-1 1)">
+<path fill="url(#b)" d="M9 304Q62 237 112 249L136 281Q82 261 9 304Z"/>
+<path fill="url(#v)" d="M16 309Q93 269 121 294L135 322Q80 296 16 309Z"/>
+<path fill="url(#u)" d="M48 311Q114 297 133 331Q102 316 48 311Z"/>
+<ellipse cx="76" cy="332" rx="29" ry="4" fill="#b7bdf8"/>
+<ellipse cx="95" cy="348" rx="14" ry="3" fill="#b7bdf8"/>
+</g>
+<ellipse cx="0" cy="307" rx="40" ry="4" fill="#b7bdf8"/>
+<ellipse cx="0" cy="319" rx="56" ry="4" fill="#c6a0f6"/>
+<g transform="translate(0 361) scale(.93 -.93)">
+<g transform="translate(0 0)">
+<path fill="url(#m)" d="M-9-33A35 35 0 1 0 34 9A32 32 0 0 1-9-33Z"/>
+</g>
+</g>
+<path fill="none" d="M-58 344H28M-34 365H6" stroke="#b7bdf8" stroke-width="5"/>
+</g>
+</g>
+</svg>

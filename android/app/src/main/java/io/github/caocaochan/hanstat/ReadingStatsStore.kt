@@ -587,6 +587,19 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         writableDatabase.delete("sessions", null, null)
     }
 
+    /** [resetAllStats] for a restored backup that replaces this profile: the lookups go too. */
+    fun resetForReplace() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (table in listOf("sessions", "lookups", "lookup_removed")) db.delete(table, null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        lookupCountCache.clear()
+    }
+
     /** Delete sessions for [bookId] whose end (or start) timestamp is at or before [cutoffMs]. */
     fun pruneBookSessionsBefore(bookId: String, cutoffMs: Long): Boolean {
         if (cutoffMs <= 0L) return false
@@ -988,6 +1001,10 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         return out
     }
 
+    fun historyBookIds(): Set<String> = readableDatabase.rawQuery("SELECT DISTINCT book_id FROM sessions", null).use { rows ->
+        buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+
     fun allSessions(): List<ReadingSessionRecord> {
         val out = mutableListOf<ReadingSessionRecord>()
         readableDatabase.rawQuery(
@@ -1077,7 +1094,7 @@ internal fun splitSessionAcrossDayBoundary(
     val endMs = session.endedMs
     val hour = dayStartHour.coerceIn(0, 23).toLong()
     fun dayFor(ms: Long): Long =
-        java.time.Instant.ofEpochMilli(ms).atZone(zone).minusHours(hour).toLocalDate().toEpochDay()
+        localReadingDayEpoch(hour.toInt(), ms, zone)
     fun boundaryMs(dayEpoch: Long): Long =
         java.time.LocalDate.ofEpochDay(dayEpoch).atTime(hour.toInt(), 0).atZone(zone).toInstant().toEpochMilli()
 

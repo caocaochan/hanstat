@@ -83,6 +83,17 @@ pub fn export(
         scope: Scope::Profile,
         source: profile_path,
     }];
+    let progress = temporary.path().join(backup::PROGRESS);
+    hanstat::progress_history::flush();
+    hanstat::progress_history::request(
+        serde_json::json!({"op":"backup_write","path":progress.to_string_lossy()}),
+    )
+    .map_err(|e| e.to_string())?;
+    inputs.push(Input {
+        path: backup::PROGRESS.into(),
+        scope: Scope::Profile,
+        source: progress,
+    });
     if scopes[0] {
         for (id, source) in books {
             if source.is_file() {
@@ -153,6 +164,71 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
         manifest,
         profile,
     })
+}
+/// A backup made before version 2 has no Progress history and leaves this one alone.
+fn restore_progress(directory: &Path, replace: bool) -> Result<(), String> {
+    use hanstat::progress_history as history;
+    let file = directory.join(backup::PROGRESS);
+    history::flush();
+    if file.is_file() {
+        history::request(
+            serde_json::json!({"op":"backup_read","path":file.to_string_lossy(),"replace":replace}),
+        )
+        .map_err(|e| e.to_string())?;
+        history::GOAL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    history::reconcile(None);
+    Ok(())
+}
+/// Everything a restore does below the window. Replacing moves the assets it
+/// takes away to `replace`. The caller makes the rollback backup first.
+pub fn restore(
+    store: &mut crate::store::YeduStore,
+    prepared: Prepared,
+    replace: Option<&Path>,
+) -> Result<crate::sync_backend::LanPollOutcome, String> {
+    if let Some(rollback) = replace {
+        let keep = prepared
+            .profile
+            .books
+            .iter()
+            .map(|b| b.id.clone())
+            .collect();
+        replace_assets(&prepared, rollback)?;
+        crate::sync_backend::reset_portable_profile_for_replace(store, &keep)?;
+        // A backup from before languages had their own decks: take its one
+        // choice and divide that.
+        if let Some(theirs) = &prepared.profile.settings.anki_config
+            && theirs.sources.is_none()
+        {
+            let (mut anki, _) = hanstat::anki::Settings::load();
+            anki.sources = None;
+            anki.save()?;
+        }
+    } else {
+        merge_assets(&prepared)?;
+    }
+    let mut files = Vec::new();
+    for entry in prepared
+        .manifest
+        .files
+        .iter()
+        .filter(|f| f.scope == Scope::Books)
+    {
+        let id = entry
+            .path
+            .split('/')
+            .nth(1)
+            .ok_or("Missing backup book ID")?;
+        files.push(hanstat::books::import(
+            &hanstat::books::dir_in(&hanstat::history::History::path()),
+            &prepared.directory.join(&entry.path),
+            Some(id),
+        )?);
+    }
+    let outcome = crate::sync_backend::merge_backup(store, prepared.profile, files)?;
+    restore_progress(&prepared.directory, replace.is_some())?;
+    Ok(outcome)
 }
 pub fn merge_assets(prepared: &Prepared) -> Result<(), String> {
     for entry in &prepared.manifest.files {
@@ -239,7 +315,8 @@ pub fn replace_assets(prepared: &Prepared, rollback_root: &Path) -> Result<(), S
                 let _ = std::fs::remove_dir_all(&copy_stage);
             }
             copy_dir_tree(&staged_dir, &copy_stage)?;
-            backup::replace_directory(&copy_stage, live_dir, &rollback_dir)?;
+            backup::replace_directory(&copy_stage, live_dir, &rollback_dir)
+                .inspect_err(|_| drop(std::fs::remove_dir_all(&copy_stage)))?;
         } else {
             copy_dir_tree(&staged_dir, live_dir)?;
         }
@@ -364,26 +441,7 @@ impl YeduApp {
         let Some(prepared) = self.backup.prepared.take() else {
             return;
         };
-        let result = (|| {
-            merge_assets(&prepared)?;
-            let mut files = Vec::new();
-            for entry in &prepared.manifest.files {
-                if entry.scope == Scope::Books {
-                    let source = prepared.directory.join(&entry.path);
-                    let id = entry
-                        .path
-                        .split('/')
-                        .nth(1)
-                        .ok_or("Missing backup book ID")?;
-                    files.push(hanstat::books::import(
-                        &hanstat::books::dir_in(&hanstat::history::History::path()),
-                        &source,
-                        Some(id),
-                    )?);
-                }
-            }
-            crate::sync_backend::merge_backup(&mut self.store, prepared.profile, files)
-        })();
+        let result = restore(&mut self.store, prepared, None);
         match result {
             Ok(outcome) => {
                 if let Some((settings, choice)) = outcome.applied_reader_settings {
@@ -447,37 +505,11 @@ impl YeduApp {
                 &current_books,
                 rollback_scopes,
             )?;
-
-            let keep_book_ids: std::collections::HashSet<String> = prepared
-                .profile
-                .books
-                .iter()
-                .map(|b| b.id.clone())
-                .collect();
-            replace_assets(&prepared, &rollback_assets_dir)?;
-            crate::sync_backend::reset_portable_profile_for_replace(
-                &mut self.store,
-                &keep_book_ids,
-            )?;
-
-            let mut files = Vec::new();
-            for entry in &prepared.manifest.files {
-                if entry.scope == Scope::Books {
-                    let source = prepared.directory.join(&entry.path);
-                    let id = entry
-                        .path
-                        .split('/')
-                        .nth(1)
-                        .ok_or("Missing backup book ID")?;
-                    files.push(hanstat::books::import(
-                        &hanstat::books::dir_in(&hanstat::history::History::path()),
-                        &source,
-                        Some(id),
-                    )?);
-                }
-            }
-            crate::sync_backend::merge_backup(&mut self.store, prepared.profile, files)
+            // Windows does not move a folder that has open files.
+            self.dict_engine.unload();
+            restore(&mut self.store, prepared, Some(&rollback_assets_dir))
         })();
+        self.dict_engine.reload();
 
         match result {
             Ok(outcome) => {
@@ -490,7 +522,6 @@ impl YeduApp {
                 self.saved_words = crate::saved_words::words().unwrap_or_default();
                 self.custom_themes = crate::theme::load_custom_themes();
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
-                self.dict_engine.reload();
                 self.trigger_library_recompute(cx);
                 self.backup.message = Some(format!(
                     "Replaced local profile. Automatic rollback saved to backups/{rollback_name}."
@@ -704,7 +735,7 @@ mod tests {
             [true, false, false, false],
         )
         .unwrap();
-        assert_eq!(manifest.files.len(), 2);
+        assert_eq!(manifest.files.len(), 3);
 
         let prepared = prepare(&archive).unwrap();
         assert_eq!(prepared.profile.books.len(), 1);

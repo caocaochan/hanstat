@@ -65,7 +65,7 @@ pub fn highlight_european_utf16(
     let mut k = Knowledge::new(false);
     k.add_listed(known_words.iter().map(String::as_str));
     let names = Names::new(user_names.iter().map(String::as_str), false);
-    let marks = reader_words::highlight_european(lang, &text, &k, &names, |s| !s.is_known());
+    let marks = reader_words::highlight_european(lang, &text, &k, &names, true, |s| !s.is_known());
     reader_words::marks_to_utf16(&text, &marks)
         .into_iter()
         .map(|(s, e, st)| EuropeanHighlightSpan {

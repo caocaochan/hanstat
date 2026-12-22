@@ -212,7 +212,19 @@ internal data class DictionaryLookupGroup(
     val gender: String = "",
     /** Additional UTF-16 `(start, end)` highlight spans in the source paragraph (e.g. German split verb). */
     val extraSpansUtf16: List<Int> = emptyList(),
-)
+    /**
+     * What the word is marked known, saved and counted as (desktop `Group::marked_as`): its
+     * dictionary form, or in Chinese the text of the book.
+     */
+    val vocabWord: String = term,
+    /** The form the text has, marked instead where every form counts apart. */
+    val form: String = vocabWord,
+    /** The word as the text writes it: what is made a name. */
+    val written: String = term,
+) {
+    /** What the known mark is about, by "Count every form of a known word as known". */
+    fun knownWord(matchWordForms: Boolean): String = if (matchWordForms) vocabWord else form
+}
 
 internal class YomitanDictionaryStore(
     context: Context,
@@ -241,7 +253,7 @@ internal class YomitanDictionaryStore(
         prefs.edit().putLong("last_auto_check_ms", nowMs).apply()
     }
 
-    private fun openEngine(): DictionaryEngine {
+    internal fun openEngine(): DictionaryEngine {
         synchronized(lock) {
             engine?.let { return it }
             // Off the main thread: the first open after an update also moves
@@ -293,6 +305,12 @@ internal class YomitanDictionaryStore(
         synchronized(lookupCache) { lookupCache.evictAll() }
         synchronized(linesCache) { linesCache.evictAll() }
     }
+
+    /** Enabled frequency dictionaries of one language, and one of them as a list file. */
+    fun rankLists(lang: String) = list().filter {
+        it.enabled && it.freqCount > 0 && it.ipaCount == 0 && it.pitchCount == 0 && it.effectiveLanguage == lang
+    }
+    fun rankList(id: String) = openEngine().rankList(id)
 
     fun list(): List<InstalledDictionary> = openEngine().list().map { it.toModel() }
 
@@ -502,6 +520,10 @@ internal class YomitanDictionaryStore(
         },
         gender = gender,
         extraSpansUtf16 = extraSpansUtf16.map { it.toInt() },
+        unlisted = unlisted,
+        vocabWord = vocabWord,
+        form = form,
+        written = written,
     )
 }
 

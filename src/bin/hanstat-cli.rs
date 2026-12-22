@@ -171,19 +171,26 @@ fn load_anki(a: &AnkiArgs) -> Result<Option<(anki::Collection, anki::Settings)>,
     let col = anki::Collection::open(&path)?;
     let info = col.info.clone();
     s.rebind(&info);
+    if a.decks.is_empty() && a.fields.is_empty() {
+        col.sort_sources(&mut s);
+    } else if s.sources.take().is_some() {
+        // For this run the named decks count whatever the book's language is.
+        // Saved, they are sorted by language the next time they are read.
+        s.shared = anki::Source::default();
+    }
     if !a.decks.is_empty() {
-        s.decks.clear();
+        s.shared.decks.clear();
         for name in &a.decks {
             let d = info
                 .decks
                 .iter()
                 .find(|d| &d.name == name)
                 .ok_or_else(|| format!("No deck named {name:?} with cards; see --anki-list"))?;
-            s.set_deck(d, true);
+            s.shared.set_deck(d, true);
         }
     }
     if !a.fields.is_empty() {
-        s.note_types.clear();
+        s.shared.note_types.clear();
         for spec in &a.fields {
             let (nt_name, field) = spec
                 .rsplit_once(':')
@@ -199,7 +206,7 @@ fn load_anki(a: &AnkiArgs) -> Result<Option<(anki::Collection, anki::Settings)>,
                     nt.fields.join(", ")
                 ));
             }
-            s.set_field(nt, field, true);
+            s.shared.set_field(nt, field, true);
         }
     }
     if let Some(d) = a.mature_stability {
@@ -210,27 +217,37 @@ fn load_anki(a: &AnkiArgs) -> Result<Option<(anki::Collection, anki::Settings)>,
     }
     if a.list {
         println!("Collection: {}", path.display());
-        println!("Decks (cards incl. subdecks; * = selected):");
+        // The languages a deck or field counts for; * = named for this run.
+        let marks = |on: &dyn Fn(&anki::Source) -> bool| match &s.sources {
+            Some(m) => {
+                let langs: Vec<&str> = m
+                    .iter()
+                    .filter(|(_, src)| on(src))
+                    .map(|(l, _)| l.as_str())
+                    .collect();
+                langs.join(",")
+            }
+            None if on(&s.shared) => "*".to_owned(),
+            None => String::new(),
+        };
+        println!("Decks (cards incl. subdecks; first the languages they count for):");
         for d in &info.decks {
             println!(
-                "  {} {}{}  ({} cards)",
-                if s.deck_selected(d) { "*" } else { " " },
+                "  {:<5} {}{}  ({} cards)",
+                marks(&|src| src.deck_selected(d)),
                 "  ".repeat(d.depth()),
                 d.name,
                 d.cards
             );
         }
-        println!("Note types (notes; * = selected field):");
+        println!("Note types (notes; the languages a field counts for):");
         for nt in info.note_types.iter().filter(|n| n.notes > 0) {
             let f: Vec<String> = nt
                 .fields
                 .iter()
-                .map(|f| {
-                    if s.field_selected(nt, f) {
-                        format!("*{f}")
-                    } else {
-                        f.clone()
-                    }
+                .map(|f| match marks(&|src| src.field_selected(nt, f)) {
+                    m if m.is_empty() => f.clone(),
+                    m => format!("{f} [{m}]"),
                 })
                 .collect();
             println!("  {} ({}): {}", nt.name, nt.notes, f.join(", "));
@@ -239,7 +256,13 @@ fn load_anki(a: &AnkiArgs) -> Result<Option<(anki::Collection, anki::Settings)>,
             return Ok(None);
         }
     }
-    if !s.has_selection() {
+    let chosen = match &s.sources {
+        Some(m) => m.values().any(|src| !src.is_empty()),
+        None => {
+            !s.shared.decks.is_empty() && s.shared.note_types.iter().any(|n| !n.fields.is_empty())
+        }
+    };
+    if !chosen {
         return Err(
             "No Anki decks/fields selected. Choose them in the 夜读 window (Anki button), or pass --anki-deck and --anki-field (see --anki-list)."
                 .into(),
@@ -516,6 +539,13 @@ fn run_plan(a: &PlanArgs, k: Option<&Knowledge>, fold: bool, lang: Lang, json: b
             eprintln!("Cannot create {}: {e}", dir.display());
             std::process::exit(1)
         });
+        let ids: Vec<String> = hist.rows(lang).iter().map(|e| e.id.clone()).collect();
+        let sources = hanstat::study_list::Sources::load(lang, &ids);
+        let settings = hanstat::settings::Settings::load();
+        let kind = settings.segmenter_kind();
+        let known = hanstat::known::Settings::load().0;
+        eprintln!("writing {} study lists", path.steps.len());
+        let t = std::time::Instant::now();
         for (i, s) in path.steps.iter().enumerate() {
             let title: String = lib.books[s.book]
                 .title
@@ -528,15 +558,21 @@ fn run_plan(a: &PlanArgs, k: Option<&Knowledge>, fold: bool, lang: Lang, json: b
                     }
                 })
                 .collect();
-            let f = dir.join(format!("{:02} {}.txt", i + 1, title.trim()));
-            let mut text = format!(
-                "# Words to study before {} (step {} of the reading path), with their counts in the book\n",
-                lib.books[s.book].title,
-                i + 1
-            );
-            for (w, n) in lib.study_list(s.book, &s.study) {
-                text.push_str(&format!("{w}\t{n}\n"));
+            let f = dir.join(format!("{:02} {}.tsv", i + 1, title.trim()));
+            let words = lib.study_list(s.book, &s.study);
+            let Some(entry) = hist.find(&lib.books[s.book].id) else {
+                continue;
+            };
+            let (text, problem) = sources.library_tsv(entry, kind, &settings, &known, &words);
+            if let Some(e) = problem {
+                eprintln!("no paragraphs for {}: {e}", entry.title);
             }
+            eprintln!(
+                "study list {}/{} written, {:.0?}",
+                i + 1,
+                path.steps.len(),
+                t.elapsed()
+            );
             std::fs::write(&f, text).unwrap_or_else(|e| {
                 eprintln!("Cannot write {}: {e}", f.display());
                 std::process::exit(1)
@@ -1228,7 +1264,8 @@ fn main() {
                      \x20 and words met M+ times across books (as ✔ Mark read; defaults from the window), and books are ordered by how easy they start\n\
                      \x20 (up to 20,000 words, counting repeats). --objective peak (default) or total (fewest words studied / unknown words met in all).\n\
                      \x20 --keep-series reads each series' books one after another, in volume order, with no other book between them.\n\
-                     \x20 --width W sets the search's beam width (1: greedy). --study-lists DIR writes each book's study list (word<TAB>count).",
+                     \x20 --width W sets the search's beam width (1: greedy). --study-lists DIR writes each book's study list as a TSV file: counts in the book and the Library,\n\
+                     \x20 level, frequency ranks and the paragraph each word first appears in.",
                     hanstat::cache::Cache::default_dir().display(),
                     hanstat::known::Settings::path().display(),
                     hanstat::anki::Settings::path().display(),
@@ -1449,14 +1486,14 @@ fn main() {
     let anki_k = anki_col.as_ref().map(|loaded| {
         anki_knowledge(
             loaded,
-            &anki::SegConfig::new(kind, Some(book_segmenter), &words),
+            &anki::SegConfig {
+                lang: Some(book.lang),
+                ..anki::SegConfig::new(kind, Some(book_segmenter), &words)
+            },
         )
     });
     let known_k = match &known_lists {
-        // Japanese has no Anki import yet (J6).
-        Some(l) if !book.lang.is_zh() => {
-            l.lang_knowledge(book.lang, anki_k.as_ref().filter(|_| !book.lang.is_ja()))
-        }
+        Some(l) if !book.lang.is_zh() => l.lang_knowledge(book.lang, anki_k.as_ref()),
         Some(l) => l.apply(anki_k.as_ref(), fold),
         None => anki_k,
     };

@@ -10,6 +10,8 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.AnkiSampleNote
+import io.github.caocaochan.hanstat.readerbridge.sortAnkiSources
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +19,9 @@ import org.json.JSONObject
 internal const val ANKI_READ_WRITE_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
 private const val ANKI_AUTHORITY = "com.ichi2.anki.flashcards"
 private const val FIELD_SEPARATOR = "\u001f"
+
+/** Notes read per deck to tell its language. */
+private const val SORT_SAMPLE = 400
 
 internal enum class AnkiConnectionState {
     Unavailable,
@@ -29,6 +34,17 @@ internal data class AnkiModelInfo(val id: Long, val name: String, val fields: Li
 
 /** A note type whose notes count as vocabulary, and the fields holding the word (desktop `anki::NoteTypeSel`; names, since Anki has no stable field ids). */
 internal data class AnkiScanNoteType(val id: Long, val name: String, val fields: List<String>)
+
+/**
+ * The decks, note types and fields that count as known words in one language (desktop `anki::Source`).
+ * Nothing chosen counts nothing; only decks: every note type's sort field; only note types: all decks.
+ */
+internal data class AnkiSource(
+    val decks: List<AnkiDeckInfo> = emptyList(),
+    val noteTypes: List<AnkiScanNoteType> = emptyList(),
+) {
+    val isEmpty: Boolean get() = decks.isEmpty() && noteTypes.isEmpty()
+}
 
 /** Where duplicate notes are checked when creating new cards (desktop `anki_connect::DuplicateScope`). */
 internal enum class AnkiDuplicateScope(val key: String, val label: String, val locationNoun: String) {
@@ -72,13 +88,15 @@ internal data class AnkiCardProfile(
 }
 
 /**
- * [scanDecks] / [scanNoteTypes]: where vocabulary counts and card statuses come from (empty = all
- * decks / every note type's sort field; a deck includes its subdecks). [chinese] / [korean]:
+ * [sources]: where each language's vocabulary counts and card statuses come from, by language code;
+ * null until [scanDecks] / [scanNoteTypes], the choice all languages shared before 2026-12-22 (empty =
+ * the whole collection), was divided by [AnkiDroidStore.sortSources]. [chinese] / [korean]:
  * per-language destinations and Yomitan field templates for new cards from the reader.
  */
 internal data class AnkiDroidConfig(
     /** Master Anki integration toggle (when off, Anki cards are excluded from vocab & popup mining). */
     val enabled: Boolean = true,
+    val sources: Map<String, AnkiSource>? = null,
     val scanDecks: List<AnkiDeckInfo> = emptyList(),
     val scanNoteTypes: List<AnkiScanNoteType> = emptyList(),
     val includeSuspended: Boolean = false,
@@ -100,6 +118,11 @@ internal data class AnkiDroidConfig(
     val sentenceFieldIndex: Int = -1,
     val lastSyncedAtMs: Long = 0L,
 ) {
+    fun source(lang: String): AnkiSource = sources?.get(lang) ?: AnkiSource()
+
+    fun withSource(lang: String, transform: (AnkiSource) -> AnkiSource): AnkiDroidConfig =
+        copy(sources = sources.orEmpty() + (lang to transform(source(lang))))
+
     fun profile(language: BookLanguage): AnkiCardProfile = when (language) {
         BookLanguage.Korean -> korean
         BookLanguage.Japanese -> japanese
@@ -131,13 +154,30 @@ internal data class AnkiDroidConfig(
         }
 }
 
-internal data class AnkiCardSnapshot(
+/** One language's word fields by card status, as Anki has them. */
+internal data class AnkiStatusWords(
     val newWords: List<String> = emptyList(),
     val learningWords: List<String> = emptyList(),
     val youngWords: List<String> = emptyList(),
     val matureWords: List<String> = emptyList(),
 ) {
     val totalCount: Int get() = newWords.size + learningWords.size + youngWords.size + matureWords.size
+}
+
+/** [outdated]: saved before 2026-12-22 without languages; read AnkiDroid again. */
+internal data class AnkiCardSnapshot(
+    val byLang: Map<String, AnkiStatusWords> = emptyMap(),
+    val outdated: Boolean = false,
+) {
+    operator fun get(lang: String): AnkiStatusWords = byLang[lang] ?: AnkiStatusWords()
+
+    /** With a card just added, until the next sync reads it. */
+    fun withNew(lang: String, word: String): AnkiCardSnapshot =
+        copy(byLang = byLang + (lang to this[lang].let { it.copy(newWords = (it.newWords + word).distinct()) }))
+
+    fun count(words: (AnkiStatusWords) -> List<String>): Int = byLang.values.sumOf { words(it).size }
+
+    val totalCount: Int get() = byLang.values.sumOf { it.totalCount }
 }
 
 internal data class ResolvedAnkiDestination(
@@ -193,7 +233,9 @@ internal data class AnkiDroidState(
 }
 
 internal sealed interface AnkiAddResult {
-    data object Added : AnkiAddResult
+    /** [note] is 0 when AnkiDroid did not say which. */
+    /** [warning]: the card is there, but without its audio. */
+    data class Added(val note: Long = 0, val warning: String? = null) : AnkiAddResult
     data object Duplicate : AnkiAddResult
     data class Failed(val message: String) : AnkiAddResult
 }
@@ -254,21 +296,36 @@ internal class AnkiDroidStore(
         }
         return runCatching {
             val json = JSONObject(prefs.getString("scan_sources", "{}").orEmpty())
-            val decks = json.optJSONArray("decks") ?: JSONArray()
-            val types = json.optJSONArray("note_types") ?: JSONArray()
+            val shared = parseSource(json)
             base.copy(
-                scanDecks = (0 until decks.length()).mapNotNull { i ->
-                    decks.optJSONObject(i)?.let { AnkiDeckInfo(it.optLong("id", -1L), it.optString("name")) }
-                }.filter { it.name.isNotBlank() },
-                scanNoteTypes = (0 until types.length()).mapNotNull { i ->
-                    types.optJSONObject(i)?.let { o ->
-                        val f = o.optJSONArray("fields") ?: JSONArray()
-                        AnkiScanNoteType(o.optLong("id", -1L), o.optString("name"), (0 until f.length()).map { f.optString(it) }.filter(String::isNotEmpty))
-                    }
+                sources = json.optJSONObject("langs")?.let { langs ->
+                    langs.keys().asSequence().associateWith { parseSource(langs.optJSONObject(it) ?: JSONObject()) }
                 },
+                scanDecks = shared.decks,
+                scanNoteTypes = shared.noteTypes,
             )
         }.getOrDefault(base)
     }
+
+    private fun parseSource(json: JSONObject): AnkiSource {
+        val decks = json.optJSONArray("decks") ?: JSONArray()
+        val types = json.optJSONArray("note_types") ?: JSONArray()
+        return AnkiSource(
+            decks = (0 until decks.length()).mapNotNull { i ->
+                decks.optJSONObject(i)?.let { AnkiDeckInfo(it.optLong("id", -1L), it.optString("name")) }
+            }.filter { it.name.isNotBlank() },
+            noteTypes = (0 until types.length()).mapNotNull { i ->
+                types.optJSONObject(i)?.let { o ->
+                    val f = o.optJSONArray("fields") ?: JSONArray()
+                    AnkiScanNoteType(o.optLong("id", -1L), o.optString("name"), (0 until f.length()).map { f.optString(it) }.filter(String::isNotEmpty))
+                }
+            },
+        )
+    }
+
+    private fun serializeSource(source: AnkiSource): JSONObject = JSONObject()
+        .put("decks", JSONArray(source.decks.map { JSONObject().put("id", it.id).put("name", it.name) }))
+        .put("note_types", JSONArray(source.noteTypes.map { JSONObject().put("id", it.id).put("name", it.name).put("fields", JSONArray(it.fields)) }))
 
     /** False until the scan sources were saved once (configs from before 2026-12-08). */
     fun hasScanSources(): Boolean = prefs.contains("scan_sources")
@@ -363,9 +420,10 @@ internal class AnkiDroidStore(
     }
 
     fun saveConfig(config: AnkiDroidConfig) {
-        val sources = JSONObject().apply {
-            put("decks", JSONArray(config.scanDecks.map { JSONObject().put("id", it.id).put("name", it.name) }))
-            put("note_types", JSONArray(config.scanNoteTypes.map { JSONObject().put("id", it.id).put("name", it.name).put("fields", JSONArray(it.fields)) }))
+        val sources = serializeSource(AnkiSource(config.scanDecks, config.scanNoteTypes)).apply {
+            config.sources?.let { langs ->
+                put("langs", JSONObject().apply { langs.forEach { (lang, source) -> put(lang, serializeSource(source)) } })
+            }
         }
         val profiles = JSONObject().apply {
             put("chinese", serializeProfile(config.chinese))
@@ -399,8 +457,8 @@ internal class AnkiDroidStore(
         val raw = runCatching { snapshotFile.readText(Charsets.UTF_8) }.getOrNull() ?: return AnkiCardSnapshot()
         return runCatching {
             val json = JSONObject(raw)
-            fun list(key: String): List<String> {
-                val arr = json.optJSONArray(key) ?: return emptyList()
+            fun list(from: JSONObject, key: String): List<String> {
+                val arr = from.optJSONArray(key) ?: return emptyList()
                 return buildList(arr.length()) {
                     for (i in 0 until arr.length()) {
                         val s = arr.optString(i).trim()
@@ -408,23 +466,35 @@ internal class AnkiDroidStore(
                     }
                 }
             }
+            val langs = json.optJSONObject("langs") ?: return AnkiCardSnapshot(outdated = true)
             AnkiCardSnapshot(
-                newWords = list("new"),
-                learningWords = list("learning"),
-                youngWords = list("young"),
-                matureWords = list("mature"),
+                langs.keys().asSequence().associateWith { lang ->
+                    val words = langs.optJSONObject(lang) ?: JSONObject()
+                    AnkiStatusWords(
+                        newWords = list(words, "new"),
+                        learningWords = list(words, "learning"),
+                        youngWords = list(words, "young"),
+                        matureWords = list(words, "mature"),
+                    )
+                },
             )
         }.getOrDefault(AnkiCardSnapshot())
     }
 
     fun saveCachedSnapshot(snapshot: AnkiCardSnapshot) = synchronized(lock) {
         cacheDir.mkdirs()
-        val json = JSONObject().apply {
-            put("new", JSONArray(snapshot.newWords))
-            put("learning", JSONArray(snapshot.learningWords))
-            put("young", JSONArray(snapshot.youngWords))
-            put("mature", JSONArray(snapshot.matureWords))
+        val langs = JSONObject()
+        snapshot.byLang.forEach { (lang, words) ->
+            langs.put(
+                lang,
+                JSONObject()
+                    .put("new", JSONArray(words.newWords))
+                    .put("learning", JSONArray(words.learningWords))
+                    .put("young", JSONArray(words.youngWords))
+                    .put("mature", JSONArray(words.matureWords)),
+            )
         }
+        val json = JSONObject().put("langs", langs)
         val tmp = File(cacheDir, "anki_snapshot.json.tmp")
         tmp.writeText(json.toString(), Charsets.UTF_8)
         if (!tmp.renameTo(snapshotFile)) {
@@ -494,26 +564,94 @@ internal class AnkiDroidStore(
      * desktop's 21-day maturity rule.
      */
     fun syncCardStatuses(config: AnkiDroidConfig, models: List<AnkiModelInfo>): AnkiCardSnapshot {
-        val deckPrefix = scanDeckQuery(config.scanDecks)
+        val snapshot = providerSnapshot(config, models)
+        saveCachedSnapshot(snapshot)
+        saveConfig(config.copy(lastSyncedAtMs = System.currentTimeMillis()))
+        return snapshot
+    }
+
+    /** Each language's words, from the decks and note types chosen for it. */
+    internal fun providerSnapshot(config: AnkiDroidConfig, models: List<AnkiModelInfo>): AnkiCardSnapshot =
+        AnkiCardSnapshot(
+            config.sources.orEmpty().filterValues { !it.isEmpty }.mapValues { statusWords(it.value, config, models) },
+        )
+
+    /**
+     * Divide the choice that all languages shared among them by what the notes hold, with the desktop's
+     * rules (`hanstat_dict::anki_sources`). Null while there are no notes to tell from.
+     */
+    internal fun sortSources(
+        config: AnkiDroidConfig,
+        decks: List<AnkiDeckInfo>,
+        models: List<AnkiModelInfo>,
+    ): Map<String, AnkiSource>? {
+        val chosen = config.scanDecks.map { sel -> decks.firstOrNull { it.id == sel.id }?.name ?: sel.name }
+        val inScope = decks.filter { d -> chosen.isEmpty() || chosen.any { d.name == it || d.name.startsWith("$it::") } }
+        // Note type id → its word fields; without a choice, the first (the sort field, as a rule).
+        val fields: Map<Long, List<String>> = if (config.scanNoteTypes.isEmpty()) {
+            models.associate { it.id to it.fields.take(1) }
+        } else {
+            config.scanNoteTypes.mapNotNull { sel ->
+                val model = models.firstOrNull { it.id == sel.id } ?: models.firstOrNull { it.name == sel.name }
+                model?.let { m -> m.id to m.fields.filter { it in sel.fields } }
+            }.toMap()
+        }
+        val byId = models.associateBy { it.id }
+        val notes = mutableListOf<AnkiSampleNote>()
+        for (deck in inScope) {
+            val own = "deck:${ankiQuote(deck.name)} -deck:${ankiQuote(deck.name + "::*")}"
+            val result = gateway.query(notesUri, arrayOf("mid", "flds"), own) ?: error("AnkiDroid notes unavailable")
+            result.use { cursor ->
+                val midIdx = cursor.getColumnIndex("mid")
+                val fldsIdx = cursor.getColumnIndex("flds")
+                require(midIdx >= 0 && fldsIdx >= 0) { "Unsupported AnkiDroid notes provider" }
+                // Spread over the deck: its first notes may not be typical.
+                val take = minOf(cursor.count, SORT_SAMPLE)
+                for (i in 0 until take) {
+                    if (!cursor.moveToPosition((i.toLong() * cursor.count / take).toInt())) continue
+                    val model = byId[cursor.getLong(midIdx)] ?: continue
+                    val wanted = fields[model.id].orEmpty()
+                    if (wanted.isEmpty()) continue
+                    val raw = cursor.getString(fldsIdx).orEmpty()
+                    val values = raw.split(FIELD_SEPARATOR)
+                    val word = wanted.mapNotNull { values.getOrNull(model.fields.indexOf(it)) }.joinToString(" ")
+                    notes += AnkiSampleNote(deck.name, model.name, word, raw)
+                }
+            }
+        }
+        if (notes.isEmpty()) return null
+        val byName = decks.associateBy { it.name }
+        return sortAnkiSources(notes, chosen, config.scanNoteTypes.isEmpty()).associate { share ->
+            share.lang to AnkiSource(
+                decks = share.decks.map { byName[it] ?: AnkiDeckInfo(-1L, it) },
+                noteTypes = models.filter { it.name in share.noteTypes }
+                    .map { AnkiScanNoteType(it.id, it.name, fields[it.id].orEmpty()) }
+                    .filter { it.fields.isNotEmpty() },
+            )
+        }
+    }
+
+    private fun statusWords(source: AnkiSource, config: AnkiDroidConfig, models: List<AnkiModelInfo>): AnkiStatusWords {
+        val deckPrefix = scanDeckQuery(source.decks)
         // Note type id → the indices of its word fields, by name (Anki has no stable field ids).
-        val fieldsByModel: Map<Long, List<Int>>? = config.scanNoteTypes.takeIf { it.isNotEmpty() }?.associate { sel ->
+        val fieldsByModel: Map<Long, List<Int>>? = source.noteTypes.takeIf { it.isNotEmpty() }?.associate { sel ->
             val model = models.firstOrNull { it.id == sel.id } ?: models.firstOrNull { it.name == sel.name }
             val idx = model?.let { m -> sel.fields.map { m.fields.indexOf(it) }.filter { it >= 0 } }.orEmpty()
-            (model?.id ?: sel.id) to idx.ifEmpty { listOf(0) }
+            require(model != null && idx.isNotEmpty() && idx.size == sel.fields.size) { "Selected AnkiDroid fields unavailable" }
+            model.id to idx
         }
 
         fun queryWords(searchQuery: String): List<String> {
             val words = LinkedHashSet<String>()
-            context.contentResolver.query(
-                notesUri,
-                arrayOf("mid", "flds", "sfld"),
-                searchQuery,
-                null,
-                null,
-            )?.use { cursor ->
+            val result = gateway.query(notesUri, arrayOf("mid", "flds", "sfld"), searchQuery)
+                ?: error("AnkiDroid notes unavailable")
+            result.use { cursor ->
                 val midIdx = cursor.getColumnIndex("mid")
                 val fldsIdx = cursor.getColumnIndex("flds")
                 val sfldIdx = cursor.getColumnIndex("sfld")
+                require(if (fieldsByModel == null) sfldIdx >= 0 || fldsIdx >= 0 else midIdx >= 0 && fldsIdx >= 0) {
+                    "Unsupported AnkiDroid notes provider"
+                }
                 while (cursor.moveToNext()) {
                     if (fieldsByModel == null) {
                         val raw = if (sfldIdx >= 0) cursor.getString(sfldIdx).orEmpty()
@@ -527,7 +665,8 @@ internal class AnkiDroidStore(
                     val wanted = fieldsByModel[cursor.getLong(midIdx)] ?: continue
                     val fields = cursor.getString(fldsIdx).orEmpty().split(FIELD_SEPARATOR)
                     for (i in wanted) {
-                        fields.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.let(words::add)
+                        requireNotNull(fields.getOrNull(i)) { "Selected AnkiDroid field unavailable" }
+                            .trim().takeIf { it.isNotEmpty() }?.let(words::add)
                     }
                 }
             }
@@ -551,15 +690,12 @@ internal class AnkiDroidStore(
         }
         val learning = queryWords("${prefix}is:learn")
         val newWords = queryWords("${prefix}is:new")
-        val snapshot = AnkiCardSnapshot(
+        return AnkiStatusWords(
             newWords = newWords,
             learningWords = learning,
             youngWords = young,
             matureWords = mature,
         )
-        saveCachedSnapshot(snapshot)
-        saveConfig(config.copy(lastSyncedAtMs = System.currentTimeMillis()))
-        return snapshot
     }
 
     fun hasDuplicate(word: String, config: AnkiDroidConfig, language: BookLanguage): Boolean {
@@ -617,10 +753,14 @@ internal class AnkiDroidStore(
      * Copy [file] (must live under `cacheDir/anki-audio/`) into AnkiDroid's collection.media via
      * ContentProvider (`addMediaFromUri` protocol) and return `[sound:<filename>]` on success.
      */
+    /** Where AnkiDroid reads [file]; throws for a folder that isn't in `res/xml/update_paths.xml`. */
+    internal fun mediaFileUri(file: File): Uri =
+        FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+
     fun addMediaFile(file: File, preferredBaseName: String): String? {
         if (!file.isFile || file.length() <= 0L || connectionState() != AnkiConnectionState.Ready) return null
         return runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+            val uri = mediaFileUri(file)
             context.grantUriPermission("com.ichi2.anki", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val stem = preferredBaseName.substringBeforeLast('.').ifBlank { preferredBaseName }
             val safeName = stem.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "yedu_audio" }
@@ -631,7 +771,7 @@ internal class AnkiDroidStore(
             val inserted = context.contentResolver.insert(mediaUri, values)
             val storedName = inserted?.lastPathSegment?.takeIf { it.isNotBlank() } ?: return@runCatching null
             "[sound:$storedName]"
-        }.getOrNull()
+        }.onFailure { android.util.Log.w("AnkiDroidStore", "Couldn't give AnkiDroid ${file.name}", it) }.getOrNull()
     }
 
     fun addNoteFields(
@@ -680,7 +820,7 @@ internal class AnkiDroidStore(
                     }
                 }
             }
-            AnkiAddResult.Added
+            AnkiAddResult.Added(noteUri.lastPathSegment?.toLongOrNull() ?: 0)
         }.getOrElse { err ->
             AnkiAddResult.Failed(err.message ?: "Failed to add card to AnkiDroid.")
         }

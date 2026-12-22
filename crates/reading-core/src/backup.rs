@@ -7,7 +7,10 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-pub const VERSION: u32 = 1;
+/// 2 added the Progress history. Backups of version 1 still open.
+pub const VERSION: u32 = 2;
+/// Progress as the pages of sync. Not in a backup of version 1.
+pub const PROGRESS: &str = "progress.jsonl";
 const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 
@@ -65,7 +68,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 fn valid_scope(path: &str, scope: &Scope) -> bool {
     match scope {
-        Scope::Profile => path == "profile.json",
+        Scope::Profile => path == "profile.json" || path == PROGRESS,
         Scope::Books => path.starts_with("books/"),
         Scope::FontsAndBackgrounds => {
             path.starts_with("fonts/") || path.starts_with("vn-backgrounds/")
@@ -191,7 +194,13 @@ pub fn export(
         let mut progress = Progress { done: 0, total };
         notify(progress);
         for input in inputs {
-            zip.start_file(&input.path, options).map_err(err)?;
+            // Text of our own shrinks to a tenth. The other files are compressed already.
+            let method = match input.scope {
+                Scope::Profile => CompressionMethod::Deflated,
+                _ => CompressionMethod::Stored,
+            };
+            zip.start_file(&input.path, options.compression_method(method))
+                .map_err(err)?;
             let (bytes, sha256) = hash_copy(
                 BufReader::new(File::open(&input.source).map_err(err)?),
                 &mut zip,
@@ -231,8 +240,8 @@ fn read_manifest(zip: &mut ZipArchive<BufReader<File>>) -> Result<Manifest, Stri
         return Err("Backup manifest is too large".into());
     }
     let manifest: Manifest = serde_json::from_reader(entry.take(MANIFEST_LIMIT)).map_err(err)?;
-    if manifest.format_version != VERSION {
-        return Err("Unsupported backup format version".into());
+    if !(1..=VERSION).contains(&manifest.format_version) {
+        return Err("Unsupported backup format version. Update 夜读.".into());
     }
     let mut names = BTreeSet::new();
     let mut total = 0u64;

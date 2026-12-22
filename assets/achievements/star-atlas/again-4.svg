@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Star Atlas · Old friends IV</title>
+<defs>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+<linearGradient id="p" x2="0" y2="1"><stop offset="0" stop-color="#ffbb9b"/><stop offset="0.5" stop-color="#f5a97f"/><stop offset="1" stop-color="#ed878b"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<path fill="url(#p)" d="M82 187L120 136L135 154ZM104 197L141 171L142 187ZM68 177L79 125L94 135Z"/>
+<path fill="url(#v)" d="M139 271L179 241L169 274L139 288ZM141 300L170 287L161 308L141 317Z"/>
+<path fill="none" d="M49 60L171 130V222M171 332V390L149 402M95 433L79 442" stroke="#575b91" stroke-width="5"/>
+<path fill="url(#p)" d="M152 225L186 164L208 171ZM179 228L216 196L212 219Z"/>
+<path fill="url(#v)" d="M181 284l9 16 -9 16 -9 -16Z"/>
+<path fill="url(#v)" d="M181 270L232 223L221 259L181 286ZM197 283L237 268L221 299L198 313ZM179 331L217 311L204 345L179 360Z"/>
+<path fill="url(#p)" d="M112 429L192 383L185 406Z"/>
+<path fill="url(#p)" d="M68 45L84 39L133 79ZM34 33L50 21L58 42Z"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<path fill="url(#p)" d="M82 187L120 136L135 154ZM104 197L141 171L142 187ZM68 177L79 125L94 135Z"/>
+<path fill="url(#v)" d="M139 271L179 241L169 274L139 288ZM141 300L170 287L161 308L141 317Z"/>
+<path fill="none" d="M49 60L171 130V222M171 332V390L149 402M95 433L79 442" stroke="#575b91" stroke-width="5"/>
+<path fill="url(#p)" d="M152 225L186 164L208 171ZM179 228L216 196L212 219Z"/>
+<path fill="url(#v)" d="M181 284l9 16 -9 16 -9 -16Z"/>
+<path fill="url(#v)" d="M181 270L232 223L221 259L181 286ZM197 283L237 268L221 299L198 313ZM179 331L217 311L204 345L179 360Z"/>
+<path fill="url(#p)" d="M112 429L192 383L185 406Z"/>
+<path fill="url(#p)" d="M68 45L84 39L133 79ZM34 33L50 21L58 42Z"/>
+</g>
+<path fill="url(#v)" d="M0 408l14 25 -14 25 -14 -25Z"/>
+<path fill="url(#p)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#p)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+</g>
+<path fill="url(#v)" d="M82 405H100L76 425L65 425Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M82 405H100L76 425L65 425Z"/>
+</g>
+<path fill="url(#v)" d="M16 467L33 442L50 440Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M16 467L33 442L50 440Z"/>
+</g>
+<path fill="url(#p)" d="M0 455l8 15 -8 15 -8 -15Z"/>
+<g transform="translate(0 62) scale(0.72)">
+<path fill="url(#v)" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<path fill="url(#p)" d="M48 57l6 9 -6 9 -6 -9Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#p)" d="M48 57l6 9 -6 9 -6 -9Z"/>
+</g>
+<g transform="translate(0 105) scale(0.83)">
+<g transform="translate(-47 0)">
+<path fill="url(#p)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+<g transform="translate(18 0)">
+<path fill="url(#p)" d="M-46 0H-1V4C-12 5-13 8-10 16L10 67L28 17C31 8 30 5 19 4V0H50V4C43 5 40 8 37 16L9 89H-2L-32 16C-35 8-38 5-46 4Z"/>
+</g>
+</g>
+<g transform="translate(0 22) scale(0.935)">
+<path fill="url(#v)" d="M84 296Q106 313 139 320L116 327L119 351Q87 337 84 296ZM79 307Q66 331 91 339Z"/>
+<g transform="translate(0 301)">
+<g transform="rotate(46)">
+<path fill="url(#p)" d="M-9 131V-27H9V131H-38V117H-24V107H-36V93H-9Z" fill-rule="evenodd"/>
+<path fill="url(#p)" d="M0-123Q22-146 36-119Q63-110 43-82Q52-51 27-48Q12-30 0-23Q-12-30-27-48Q-52-51-43-82Q-63-110-36-119Q-22-146 0-123ZM0-102Q-29-139-26-103Q-55-93-25-78Q-34-49 0-60Q34-49 25-78Q55-93 26-103Q29-139 0-102Z" fill-rule="evenodd"/>
+<g transform="translate(0 -83) scale(0.46)">
+<path fill="url(#p)" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+</g>
+</g>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M84 296Q106 313 139 320L116 327L119 351Q87 337 84 296ZM79 307Q66 331 91 339Z"/>
+<g transform="translate(0 301)">
+<g transform="rotate(46)">
+<path fill="url(#p)" d="M-9 131V-27H9V131H-38V117H-24V107H-36V93H-9Z" fill-rule="evenodd"/>
+<path fill="url(#p)" d="M0-123Q22-146 36-119Q63-110 43-82Q52-51 27-48Q12-30 0-23Q-12-30-27-48Q-52-51-43-82Q-63-110-36-119Q-22-146 0-123ZM0-102Q-29-139-26-103Q-55-93-25-78Q-34-49 0-60Q34-49 25-78Q55-93 26-103Q29-139 0-102Z" fill-rule="evenodd"/>
+<g transform="translate(0 -83) scale(0.46)">
+<path fill="url(#p)" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+</g>
+</g>
+</g>
+<path fill="none" d="M-25 312L6 282M-9 323L22 293" stroke="#24273a" stroke-width="4"/>
+<path fill="#c6a0f6" d="M0 216l8 14 -8 14 -8 -14Z"/>
+<path fill="#c6a0f6" d="M0 352l8 14 -8 14 -8 -14Z"/>
+</g>
+</g>
+</svg>

@@ -166,6 +166,11 @@ jobs:
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
 
+      # Nobody runs the app on a Mac before a release: this is the only check
+      # that the JJWXC sign-in window opens there.
+      - name: JJWXC page helper
+        run: cargo test --release --locked --test jjwxc_helper -- --ignored
+
       - name: Build
         run: cargo build --release --locked --bins
 

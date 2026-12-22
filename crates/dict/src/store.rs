@@ -309,6 +309,22 @@ impl Store {
         String::from_utf8(b).map_err(|e| e.to_string())
     }
 
+    /// Every frequency as "value<TAB>word" lines, for a list of its own.
+    pub fn ranks(&self) -> String {
+        let f = &self.freq;
+        let mut out = String::with_capacity(f.len() / 2);
+        for i in 0..self.freq_idx.len() / 16 {
+            let mut p = u64_at(&self.freq_idx, i * 16 + 8).unwrap_or(u64::MAX) as usize;
+            if let (Some(word), Some(_)) = (get_str(f, &mut p), get_str(f, &mut p))
+                && let Some(value) = u32_at(f, p)
+                && !word.contains(['\t', '\n'])
+            {
+                out += &format!("{}\t{word}\n", value as i32)
+            }
+        }
+        out
+    }
+
     /// The frequencies of `expr` (`key` its hash).
     pub fn freq(&self, expr: &str, key: u64) -> Vec<Freq> {
         if self

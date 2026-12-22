@@ -18,6 +18,8 @@ mod components;
 mod diagnostics;
 #[path = "desktop/dict_popup.rs"]
 mod dict_popup;
+#[path = "desktop/emblems.rs"]
+mod emblems;
 #[path = "desktop/fonts.rs"]
 mod fonts;
 use hanstat_dict::gloss;
@@ -33,12 +35,16 @@ mod media_controls;
 mod motion;
 #[path = "desktop/quote_export.rs"]
 mod quote_export;
+#[path = "desktop/reader_history.rs"]
+mod reader_history;
 #[path = "desktop/reader_state.rs"]
 mod reader_state;
 #[path = "desktop/saved_words.rs"]
 mod saved_words;
 #[path = "desktop/script_view.rs"]
 mod script_view;
+#[path = "desktop/search_panel.rs"]
+mod search_panel;
 #[path = "desktop/stats_engine.rs"]
 mod stats_engine;
 #[path = "desktop/store.rs"]
@@ -84,10 +90,12 @@ fn main() -> std::process::ExitCode {
     let mut initial_route = Route::Home;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        if a == "--tab"
-            && let Some("library" | "history" | "path" | "stats") = args.next().as_deref()
-        {
-            initial_route = Route::Library;
+        if a == "--tab" {
+            match args.next().as_deref() {
+                Some("progress") => initial_route = Route::Progress,
+                Some("library" | "history" | "path" | "stats") => initial_route = Route::Library,
+                _ => {}
+            }
         }
     }
 

@@ -1,9 +1,9 @@
 //! The JJWXC page helper (`hanstat --jjwxc-web <profile>`) driven over its
 //! JSON-lines protocol, offline and without signing in: scripts, alerts,
-//! cookies and the JJWXC-only rule for top-level pages.
+//! cookies, the JJWXC-only rule for top-level pages and showing the window.
 //!
-//! Ignored by default: it needs a WebView and a display. On Linux CI it runs
-//! under Xvfb:
+//! Ignored by default: it needs a WebView and a display. CI runs it on macOS
+//! and, under Xvfb, on Linux:
 //! `xvfb-run -a cargo test --locked --test jjwxc_helper -- --ignored`.
 
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -144,6 +144,15 @@ fn helper_protocol_round_trip() {
     assert_eq!(h.eval(4, "confirm('确定？')"), json!(true));
     let _ = h.wait(2, |_| None::<()>);
     assert_eq!(h.alerts, ["确定？"]);
+
+    // The window comes up when asked, and the page still answers in it and
+    // after it's hidden again.
+    h.send(json!({ "op": "show", "title": "测试" }));
+    let visible = h.wait(10, |v| (v["ev"] == "shown").then(|| v["visible"].clone()));
+    assert_eq!(visible, Some(json!(true)));
+    assert_eq!(h.eval(5, "2 + 2"), json!(4));
+    h.send(json!({ "op": "hide" }));
+    assert_eq!(h.eval(6, "3 + 3"), json!(6));
 
     // Quit: the helper leaves by itself.
     h.send(json!({ "op": "quit" }));

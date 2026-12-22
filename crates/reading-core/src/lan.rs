@@ -2638,6 +2638,16 @@ pub struct ManualOrderMark {
     pub at: u64,
 }
 
+/// When the order of a language was last set, and from which recently learned
+/// words. Zero days: by hand, or cleared.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ReinforceMark {
+    pub days: u32,
+    pub floor: u8,
+    pub at: u64,
+}
+
 /// Synced Reading Path plan settings, exclusions, and manual book ordering.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
@@ -2665,6 +2675,9 @@ pub struct ReadingPlanSync {
     pub excluded_by_lang: BTreeMap<String, BTreeMap<String, BookBoolMark>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub manual_order: BTreeMap<String, ManualOrderMark>,
+    /// By language tag.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reinforce: BTreeMap<String, ReinforceMark>,
 }
 
 impl ReadingPlanSync {
@@ -2674,10 +2687,76 @@ impl ReadingPlanSync {
             || !self.excluded.is_empty()
             || !self.excluded_by_lang.is_empty()
             || !self.manual_order.is_empty()
+            || !self.reinforce.is_empty()
+    }
+
+    /// The order this device uses for `lang`, set at `mark.at`. Books of the
+    /// language that it leaves out lose their place. Later marks stay.
+    pub fn set_order(
+        &mut self,
+        lang: &str,
+        order: &[String],
+        mark: ReinforceMark,
+        lang_of: impl Fn(&str) -> Option<String>,
+    ) {
+        let at = mark.at;
+        for (id, m) in &mut self.manual_order {
+            if m.at < at && !order.contains(id) && lang_of(id).as_deref() == Some(lang) {
+                *m = ManualOrderMark { rank: None, at }
+            }
+        }
+        for (i, id) in order.iter().filter(|id| is_book_id(id)).enumerate() {
+            let m = self.manual_order.entry(id.clone()).or_default();
+            if m.at < at {
+                *m = ManualOrderMark {
+                    rank: Some(i as u32),
+                    at,
+                }
+            }
+        }
+        let r = self.reinforce.entry(lang.to_owned()).or_default();
+        if r.at < at {
+            *r = mark
+        }
+    }
+
+    /// The newest order of `lang`, or `None` if no device ever set one.
+    pub fn order(
+        &self,
+        lang: &str,
+        lang_of: impl Fn(&str) -> Option<String>,
+    ) -> Option<(Vec<String>, ReinforceMark)> {
+        let mine = self
+            .manual_order
+            .iter()
+            .filter(|(id, _)| lang_of(id).as_deref() == Some(lang))
+            .collect::<Vec<_>>();
+        let at = mine.iter().map(|(_, m)| m.at).max()?;
+        let mut v = mine
+            .iter()
+            .filter_map(|(id, m)| Some((m.rank?, *id)))
+            .collect::<Vec<_>>();
+        v.sort_unstable();
+        let mark = self.reinforce.get(lang).copied().filter(|m| m.at >= at);
+        Some((
+            v.into_iter().map(|(_, id)| id.clone()).collect(),
+            mark.unwrap_or(ReinforceMark {
+                at,
+                ..Default::default()
+            }),
+        ))
     }
 
     pub fn merge(&mut self, incoming: &Self) -> bool {
         let mut changed = false;
+        for (lang, &mark) in &incoming.reinforce {
+            if crate::lang::Lang::from_code(lang).is_some()
+                && mark.at > self.reinforce.get(lang).map_or(0, |m| m.at)
+            {
+                self.reinforce.insert(lang.clone(), mark);
+                changed = true
+            }
+        }
         let should_take = incoming.settings_updated_at > self.settings_updated_at
             || (self.settings_updated_at == 0 && !incoming.mode.is_empty() && self.mode.is_empty());
         if should_take
@@ -3161,11 +3240,27 @@ pub struct AnkiCardProfileSync {
     pub duplicate_scope: String,
 }
 
+/// One language's decks and note types that count as known words.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct AnkiSourceSync {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub note_types: Vec<AnkiNoteTypeScanSync>,
+}
+
 /// Synced Anki scan config and card export templates (strictly excluding local
 /// AnkiConnect URL and API key).
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct AnkiSyncConfig {
+    /// By language tag. `None` from a device that has one choice for all
+    /// languages (before 2026-12-22) or hasn't divided it yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<BTreeMap<String, AnkiSourceSync>>,
+    /// The decks and note types of all languages together, which is what
+    /// older versions read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scan_decks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3254,6 +3349,10 @@ pub struct ReadingSpeedsSync {
     pub writing_style: String,
     pub style_weight_hundredths: u16,
     pub match_script_variants: bool,
+    /// Every form of a known word is known. Absent from versions without the
+    /// setting: leave it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_word_forms: Option<bool>,
     pub read_mark_percent: u8,
     pub read_mark_min_count: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -3910,6 +4009,8 @@ fn default_true() -> bool {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct PeerSyncPrefs {
+    #[serde(default)]
+    pub progress: u8,
     #[serde(default = "default_true")]
     pub book_files: bool,
     #[serde(default = "default_true")]
@@ -3997,6 +4098,7 @@ pub struct PeerSyncPrefs {
 impl Default for PeerSyncPrefs {
     fn default() -> Self {
         Self {
+            progress: 0,
             book_files: true,
             audio: true,
             places: true,
@@ -4041,6 +4143,17 @@ impl Default for PeerSyncPrefs {
 }
 
 impl PeerSyncPrefs {
+    /// Never route a disabled parent category via Progress.
+    pub fn progress_mask(self) -> u8 {
+        self.progress
+            & (1 | if self.sessions { 2 } else { 0 }
+                | if self.vocabulary && self.saved_words && self.sessions {
+                    4
+                } else {
+                    0
+                }
+                | if self.vocabulary { 8 } else { 0 })
+    }
     pub fn settings_choice(self) -> SettingsChoice {
         SettingsChoice {
             direction: self.direction,
@@ -5288,6 +5401,8 @@ pub struct Manifest {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Proposal {
+    #[serde(default)]
+    pub progress: u8,
     /// Phone's proposed downloads, picked from the desktop's manifest.
     pub download: Vec<Choice>,
     /// Phone's selected books to offer to desktop.
@@ -5310,6 +5425,8 @@ pub struct Proposal {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TransferPlan {
+    #[serde(default, skip_serializing_if = "no_progress")]
+    pub progress: u8,
     pub download: Vec<Choice>,
     pub upload: Vec<Choice>,
     #[serde(default)]
@@ -5345,6 +5462,10 @@ pub struct Receipt {
     #[serde(default)]
     pub assets: u32,
     pub errors: Vec<String>,
+}
+
+fn no_progress(mask: &u8) -> bool {
+    *mask == 0
 }
 
 /// Validate a transfer receipt against the agreed choices, settings, and session count,
@@ -6548,6 +6669,46 @@ mod tests {
             b.synced
                 .is_asset_deleted("dict", "deadbeef01234567.zip", 1000)
         );
+    }
+
+    #[test]
+    fn reading_plan_order_follows_the_last_change() {
+        let [a, b, c, k] = ["a", "b", "c", "d"].map(|s| s.repeat(64));
+        let lang_of = |id: &str| Some(if id == k { "ko" } else { "zh" }.to_owned());
+        let mark = |days, at| ReinforceMark {
+            days,
+            floor: 85,
+            at,
+        };
+        let v = |x: &[&String]| x.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
+        let mut pc = ReadingPlanSync::default();
+        assert!(pc.order("zh", lang_of).is_none());
+        pc.set_order("zh", &v(&[&b, &a]), mark(60, 10), lang_of);
+        pc.set_order("ko", &v(&[&k]), mark(0, 5), lang_of);
+        let mut phone = ReadingPlanSync::default();
+        assert!(phone.merge(&pc));
+        assert_eq!(
+            phone.order("zh", lang_of),
+            Some((v(&[&b, &a]), mark(60, 10)))
+        );
+        // Exporting again without a change stamps nothing.
+        let same = phone.clone();
+        phone.set_order("zh", &v(&[&b, &a]), mark(60, 10), lang_of);
+        assert_eq!(phone, same);
+        // Changed by hand on the phone: it is no longer the chosen strategy.
+        phone.set_order("zh", &v(&[&c, &a, &b]), mark(0, 20), lang_of);
+        assert!(pc.merge(&phone) && !pc.merge(&phone));
+        assert_eq!(
+            pc.order("zh", lang_of),
+            Some((v(&[&c, &a, &b]), mark(0, 20)))
+        );
+        // Back to automatic on the desktop, while another language stays.
+        pc.set_order("zh", &[], mark(0, 30), lang_of);
+        assert!(phone.merge(&pc));
+        assert_eq!(phone.order("zh", lang_of), Some((vec![], mark(0, 30))));
+        assert_eq!(phone.order("ko", lang_of).unwrap().0, v(&[&k]));
+        // A device without the books keeps their places for later.
+        assert!(phone.order("zh", |_| None).is_none());
     }
 
     #[test]

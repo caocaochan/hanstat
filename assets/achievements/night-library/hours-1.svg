@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Night Library · Lamp oil I</title>
+<defs>
+<linearGradient id="p" x2="0" y2="1"><stop offset="0" stop-color="#ffbb9b"/><stop offset="0.5" stop-color="#f5a97f"/><stop offset="1" stop-color="#ed878b"/></linearGradient>
+<linearGradient id="r" x2="0" y2="1"><stop offset="0" stop-color="#f6a0b7"/><stop offset="0.5" stop-color="#ed8796"/><stop offset="1" stop-color="#da648a"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="url(#r)" d="M105 411C114 374 152 372 163 339Q161 371 127 387C163 374 184 390 168 408C181 410 166 432 151 423C161 399 129 390 105 411Z"/>
+<g transform="translate(141 378) scale(0.8)">
+<g transform="rotate(55)">
+<path fill="url(#p)" d="M0 0Q-25-24 0-58Q19-31 0 0Z"/>
+</g>
+</g>
+<path fill="url(#p)" d="M0 426Q41 373 110 384L134 410Q49 392 0 434ZM0 440Q48 397 138 425L150 442Q59 419 9 450H0Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#r)" d="M105 411C114 374 152 372 163 339Q161 371 127 387C163 374 184 390 168 408C181 410 166 432 151 423C161 399 129 390 105 411Z"/>
+<g transform="translate(141 378) scale(0.8)">
+<g transform="rotate(55)">
+<path fill="url(#p)" d="M0 0Q-25-24 0-58Q19-31 0 0Z"/>
+</g>
+</g>
+<path fill="url(#p)" d="M0 426Q41 373 110 384L134 410Q49 392 0 434ZM0 440Q48 397 138 425L150 442Q59 419 9 450H0Z"/>
+</g>
+<path fill="url(#r)" d="M0 432l11 11 -11 11 -11 -11Z"/>
+<g transform="translate(0 73) scale(0.9)">
+<g transform="translate(0 0)">
+<path fill="url(#r)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<g transform="translate(0 24) scale(0.924)">
+<path fill="url(#r)" d="M4 227C57 240 102 135 161 201Q148 196 126 234Q97 290 7 238Z"/>
+<path fill="#24273a" d="M12 227Q109 165 150 197C92 176 50 235 12 227ZM87 219A21 21 0 1 0 112 233Q88 241 87 219Z"/>
+<path fill="url(#r)" d="M13 242C82 300 166 203 130 315Q128 285 103 296C173 347 92 373 69 369Q143 333 86 301Q44 289 34 281Z"/>
+<path fill="#24273a" d="M111 260Q52 293 18 250L15 247Q54 284 111 260Z"/>
+<path fill="url(#r)" d="M1 219Q4 168 65 159Q44 176 37 195L32 182Q12 190 6 223Z"/>
+<path fill="url(#p)" d="M0 324Q53 308 67 326Q46 347 10 351L10 360L34 368H0Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#r)" d="M4 227C57 240 102 135 161 201Q148 196 126 234Q97 290 7 238Z"/>
+<path fill="#24273a" d="M12 227Q109 165 150 197C92 176 50 235 12 227ZM87 219A21 21 0 1 0 112 233Q88 241 87 219Z"/>
+<path fill="url(#r)" d="M13 242C82 300 166 203 130 315Q128 285 103 296C173 347 92 373 69 369Q143 333 86 301Q44 289 34 281Z"/>
+<path fill="#24273a" d="M111 260Q52 293 18 250L15 247Q54 284 111 260Z"/>
+<path fill="url(#r)" d="M1 219Q4 168 65 159Q44 176 37 195L32 182Q12 190 6 223Z"/>
+<path fill="url(#p)" d="M0 324Q53 308 67 326Q46 347 10 351L10 360L34 368H0Z"/>
+</g>
+<ellipse cx="0" cy="234" rx="10" ry="23" fill="url(#r)"/>
+<path fill="url(#p)" d="M0 254Q-36 307-5 314Q-11 303 0 291Q11 303 5 314Q36 307 0 254Z"/>
+<path fill="none" d="M59 330C82 309 99 354 60 350" stroke="#f5a97f" stroke-width="7"/>
+<ellipse cx="0" cy="321" rx="7" ry="7" fill="#f5a97f"/>
+</g>
+</g>
+</svg>

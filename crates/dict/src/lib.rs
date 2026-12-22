@@ -8,6 +8,7 @@
 //! glossaries compressed once each with a trained zstd dictionary, hashed
 //! headword indexes in memory-mapped files.
 
+pub mod anki_sources;
 mod bloom;
 pub mod defaults;
 pub mod format;
@@ -20,6 +21,7 @@ pub mod manage;
 pub mod revision;
 pub mod sc;
 pub mod store;
+pub mod study_list;
 pub use hanstat_reading_core::{hangul, ko, split, xxh64};
 
 /// Helpers for the tests of this crate and of the apps that use it.
@@ -45,5 +47,19 @@ pub mod testing {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Import the dictionary zip into `root`, enabled; its id.
+    pub fn install(root: &Path, zip: &Path) -> String {
+        let id = crate::manage::install(
+            root,
+            zip,
+            None,
+            &crate::import::Progress::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap();
+        id.0
     }
 }

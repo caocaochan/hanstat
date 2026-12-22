@@ -4,7 +4,7 @@
 //! older Android releases are moved into it on the first open
 //! ([`crate::dict_legacy`]).
 
-use hanstat_dict::lookup::{Engine, Group, Lookup};
+use hanstat_dict::lookup::{Engine, Group, JaHint, Lookup};
 use hanstat_dict::{format, import, manage};
 use hanstat_reading_core::lang::Lang;
 use std::collections::HashSet;
@@ -165,6 +165,15 @@ pub struct DictKanjiEntry {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DictLookupGroup {
     pub term: String,
+    /// What the word is marked known, saved and counted as: its dictionary
+    /// form, or the text of a Chinese book (desktop `Group::marked_as`).
+    pub vocab_word: String,
+    /// The form the text has, marked instead where every form counts apart.
+    pub form: String,
+    /// The word as the text writes it.
+    pub written: String,
+    /// The book's word, which no dictionary has.
+    pub unlisted: bool,
     /// Korean and Japanese: the endings taken off to reach `term`, outermost
     /// first (먹었어요: -아/어요, -았/었-). Chinese: how a word written
     /// apart or doubled was found.
@@ -267,6 +276,14 @@ impl Loaded {
     }
 }
 
+/// A frequency dictionary as a list file.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct RankList {
+    pub name: String,
+    pub numbers: String,
+    pub text: String,
+}
+
 #[derive(uniffi::Object)]
 pub struct DictionaryEngine {
     root: PathBuf,
@@ -301,6 +318,15 @@ impl DictionaryEngine {
             let lang = l.book_lang;
             *l = Loaded::load(&self.root, lang, normalized);
         }
+    }
+
+    pub fn rank_list(&self, id: String) -> Result<RankList, DictError> {
+        let (name, numbers, text) = manage::rank_list(&self.root, &id)?;
+        Ok(RankList {
+            name,
+            numbers: numbers.to_owned(),
+            text,
+        })
     }
 
     pub fn set_collapsed(&self, id: String, collapsed: bool) -> Result<Vec<DictInfo>, DictError> {
@@ -501,21 +527,21 @@ impl DictionaryEngine {
         }
         let mut l = self.loaded.lock().unwrap();
         let lang = l.engine.lang_of(text);
-        let mut found = if lang == Lang::Ja {
-            if let Some(hint) = crate::japanese::hint_at_start(text) {
-                l.engine
-                    .lookup_ja_hinted(text, &hint, MAX_LOOKUP_GROUPS, true)
-            } else {
-                l.engine.lookup_limit(text, MAX_LOOKUP_GROUPS, true)
-            }
-        } else {
-            l.engine.lookup_limit(text, MAX_LOOKUP_GROUPS, true)
+        let hint = lang
+            .is_ja()
+            .then(|| crate::japanese::hint_at_start(text))
+            .flatten();
+        let mut found = match &hint {
+            Some(hint) => l
+                .engine
+                .lookup_ja_hinted(text, hint, MAX_LOOKUP_GROUPS, true),
+            None => l.engine.lookup_limit(text, MAX_LOOKUP_GROUPS, true),
         };
         if !ends.is_empty() && lang == Lang::Zh {
             let ends: Vec<usize> = ends.into_iter().map(|e| e as usize).collect();
             found = l.engine.with_split(found, text, &ends);
         }
-        convert(&l, &found)
+        convert(&l, &found, text, lang, hint.as_ref())
     }
 
     /// Context-aware lookup at UTF-16 `utf16_offset` inside full `paragraph`:
@@ -545,39 +571,36 @@ impl DictionaryEngine {
         }
         if lang == Lang::Ja {
             let mut l = self.loaded.lock().unwrap();
-            let found = if let Some(hint) = crate::japanese::hint_at(&paragraph, byte_off) {
-                l.engine
-                    .lookup_ja_hinted(clean, &hint, MAX_LOOKUP_GROUPS, true)
-            } else {
-                l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true)
+            let hint = crate::japanese::hint_at(&paragraph, byte_off);
+            let found = match &hint {
+                Some(hint) => l
+                    .engine
+                    .lookup_ja_hinted(clean, hint, MAX_LOOKUP_GROUPS, true),
+                None => l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true),
             };
-            return convert(&l, &found);
+            return convert(&l, &found, clean, lang, hint.as_ref());
         }
         if lang == Lang::Ko
             && let Some(bw) = matcher
                 .as_ref()
                 .and_then(|m| m.korean_word_around(paragraph.clone(), utf16_offset))
         {
+            // The word from the tap on, to the end of its endings. Tapped
+            // inside, it gets no entry of its own here: the reader looks it
+            // up from its start.
+            let len = paragraph[byte_off..utf16_to_byte(&paragraph, bw.end as usize)]
+                .chars()
+                .count();
             let mut l = self.loaded.lock().unwrap();
-            let found_base = l.engine.lookup_limit(clean, MAX_LOOKUP_GROUPS, true);
-            let mut results = convert(&l, &found_base);
-            if !bw.word.is_empty() && !results.iter().any(|g| g.term == bw.word) {
-                let found_lemma = l.engine.lookup_limit(&bw.word, 2, true);
-                let lemma_groups = convert(&l, &found_lemma);
-                if !lemma_groups.is_empty() {
-                    let span_len = bw.end.saturating_sub(bw.start).max(1);
-                    let mut boosted: Vec<DictLookupGroup> = lemma_groups
-                        .into_iter()
-                        .map(|mut g| {
-                            g.matched_length = span_len;
-                            g
-                        })
-                        .collect();
-                    boosted.extend(results);
-                    results = boosted;
-                }
-            }
-            return results;
+            let (found, _) = l.engine.lookup_korean_lemma(
+                clean,
+                &bw.word,
+                len,
+                bw.start == utf16_offset,
+                MAX_LOOKUP_GROUPS,
+                true,
+            );
+            return convert(&l, &found, clean, lang, None);
         }
         self.lookup_in_book(slice.to_owned(), matcher)
     }
@@ -609,7 +632,7 @@ impl DictionaryEngine {
             MAX_LOOKUP_GROUPS,
             true,
         );
-        convert_with_paragraph(&l, &found, Some(&paragraph))
+        convert_with_paragraph(&l, &found, &found.text, lang, None, Some(&paragraph))
     }
 
     /// Context-aware lookup for words tapped inside a dictionary popup (supports CJK, Korean,
@@ -648,7 +671,17 @@ impl DictionaryEngine {
             MAX_LOOKUP_GROUPS,
             true,
         );
-        let groups = convert_with_paragraph(&l, &found, Some(&text));
+        let slice = if resolved_lang.is_latin() {
+            found.text.as_str()
+        } else {
+            text.get(byte_off..).unwrap_or(&found.text)
+        };
+        let hint = resolved_lang
+            .is_ja()
+            .then(|| crate::japanese::hint_at_start(slice))
+            .flatten();
+        let groups =
+            convert_with_paragraph(&l, &found, slice, resolved_lang, hint.as_ref(), Some(&text));
         DictPopupLookupResult {
             groups,
             resolved_lang: resolved_lang.tag().to_owned(),
@@ -676,6 +709,10 @@ impl DictionaryEngine {
 }
 
 impl DictionaryEngine {
+    pub(crate) fn with_engine<T>(&self, f: impl FnOnce(&Engine) -> T) -> T {
+        f(&self.loaded.lock().unwrap().engine)
+    }
+
     fn reload(&self) {
         let mut l = self.loaded.lock().unwrap();
         let lang = l.book_lang;
@@ -791,19 +828,33 @@ fn byte_to_utf16(text: &str, byte_idx: usize) -> u32 {
     text[..clamped].encode_utf16().count() as u32
 }
 
-fn convert(l: &Loaded, found: &Lookup) -> Vec<DictLookupGroup> {
-    convert_with_paragraph(l, found, None)
+/// `found`, the entries for `text` in `lang`; `hint`: the analysis of the
+/// Japanese word there.
+fn convert(
+    l: &Loaded,
+    found: &Lookup,
+    text: &str,
+    lang: Lang,
+    hint: Option<&JaHint>,
+) -> Vec<DictLookupGroup> {
+    convert_with_paragraph(l, found, text, lang, hint, None)
 }
 
 fn convert_with_paragraph(
     l: &Loaded,
     found: &Lookup,
+    text: &str,
+    lang: Lang,
+    hint: Option<&JaHint>,
     paragraph: Option<&str>,
 ) -> Vec<DictLookupGroup> {
     let mut styled = 0usize;
     let mut out = Vec::with_capacity(found.groups.len());
+    let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
     for g in &found.groups {
-        if g.is_unlisted() {
+        // Only the Korean word at the pointer gets an entry without a
+        // dictionary here; the reader makes the other languages'.
+        if g.is_unlisted() && !lang.is_ko() {
             continue;
         }
         let mut forms: Vec<String> = Vec::new();
@@ -887,7 +938,7 @@ fn convert_with_paragraph(
                 });
             }
         }
-        if senses.is_empty() {
+        if senses.is_empty() && !g.is_unlisted() {
             continue;
         }
         forms.extend(g.forms.iter().cloned());
@@ -949,8 +1000,15 @@ fn convert_with_paragraph(
         } else {
             Vec::new()
         };
+        let marked = g.marked_as(text, lang, hint, |w| {
+            hanstat_analysis::japanese::word_key(ja.as_ref()?, w)
+        });
         out.push(DictLookupGroup {
             term: g.headword.clone(),
+            vocab_word: marked.word,
+            form: marked.form,
+            written: marked.written,
+            unlisted: g.is_unlisted(),
             trace: trace_of(g, &found.text),
             matched_length: g.matched as u32,
             readings: if g.reading.is_empty() {
@@ -1062,6 +1120,7 @@ mod tests {
         // 说 | 了 | 梦话 | 。
         let res = engine.lookup_in_text("说了梦话。".to_string(), vec![1, 2, 4, 5]);
         assert_eq!(res[0].term, "说梦话");
+        assert_eq!(res[0].vocab_word, "说梦话");
         assert_eq!(res[0].matched_length, 4);
         assert_eq!(res[1].term, "说");
         // 高高兴兴 | 地
@@ -1228,6 +1287,11 @@ mod tests {
         assert_eq!(res[0].term, "먹다");
         assert_eq!(res[0].matched_length, 4);
         assert!(!res[0].trace.is_empty());
+        // Marked known as the word, or as the form where each counts apart.
+        assert_eq!(res[0].vocab_word, "먹다");
+        assert_eq!(res[0].form, "먹었어요");
+        assert_eq!(res[0].written, "먹었어요");
+        assert!(!res[0].unlisted);
         let glosses: Vec<&str> = res[0]
             .senses
             .iter()
@@ -1719,7 +1783,7 @@ mod tests {
         ];
         let matcher = crate::vocab::VocabMatcher::new(crate::vocab::VocabSnapshotInput {
             match_script_variants: true,
-            match_korean_forms: true,
+            match_word_forms: true,
             ..Default::default()
         });
         matcher.word_ends("渡口".into());
@@ -1750,7 +1814,7 @@ mod tests {
                 let ts = t.elapsed();
                 split.push((ts - t1).as_secs_f64() * 1e3);
                 let t1 = ts;
-                let out = convert(&l, &found);
+                let out = convert(&l, &found, &q, Lang::Zh, None);
                 let t2 = t.elapsed();
                 drop(l);
                 groups += out.len();

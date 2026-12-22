@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Moon Gates · Old friends I</title>
+<defs>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+<linearGradient id="u" x2="0" y2="1"><stop offset="0" stop-color="#ae93e8"/><stop offset="0.5" stop-color="#8072c9"/><stop offset="1" stop-color="#6457b0"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M-137 315A160 160 0 1 1 137 315" stroke="#8bd5ca" stroke-width="8"/>
+<path fill="none" d="M0 404L15 419L0 434L-15 419Z" stroke="#8bd5ca" stroke-width="7"/>
+<g transform="translate(0 95) scale(0.98)">
+<g transform="translate(0 0)">
+<path fill="url(#v)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<g transform="translate(0 22) scale(0.92)">
+<path fill="none" d="M21 265Q39 303 0 326L-36 358Q-85 379-76 304" stroke="#8bd5ca" stroke-width="5"/>
+<path fill="url(#v)" d="M49 264Q38 223 122 190Q118 226 91 250L140 231Q113 283 80 283L130 324L93 310L130 355Q77 329 64 301Q32 295 9 262L20 263Q28 234 49 264Z"/>
+<path fill="url(#u)" d="M49 264Q62 222 122 190Q117 230 84 250Z"/>
+<path fill="#24273a" d="M48 269Q79 242 133 234Q81 252 48 269Z"/>
+<ellipse cx="28" cy="261" rx="4" ry="4" fill="#24273a"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M21 265Q39 303 0 326L-36 358Q-85 379-76 304" stroke="#8bd5ca" stroke-width="5"/>
+<path fill="url(#v)" d="M49 264Q38 223 122 190Q118 226 91 250L140 231Q113 283 80 283L130 324L93 310L130 355Q77 329 64 301Q32 295 9 262L20 263Q28 234 49 264Z"/>
+<path fill="url(#u)" d="M49 264Q62 222 122 190Q117 230 84 250Z"/>
+<path fill="#24273a" d="M48 269Q79 242 133 234Q81 252 48 269Z"/>
+<ellipse cx="28" cy="261" rx="4" ry="4" fill="#24273a"/>
+</g>
+<path fill="none" d="M0 322L32 353L49 336L32 319L-17 368L0 385L17 368L-32 319L-49 336L-32 353Z" stroke="#8bd5ca" stroke-width="7"/>
+<path fill="#c6a0f6" d="M0 385l8 11 -8 11 -8 -11Z"/>
+</g>
+</g>
+</svg>

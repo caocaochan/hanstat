@@ -1321,6 +1321,27 @@ pub fn play_goal_met_voice(
     (default_text.to_owned(), secs, voice)
 }
 
+/// A cheer for something other than the daily goal, which keeps its own words.
+/// One of the user's own voiced lines for this mascot, or a silent bubble.
+pub fn achievement_cheer(
+    design: MascotDesign,
+    lines: &[CustomMascotLine],
+    text: &str,
+    sound: bool,
+) -> (String, f64, Option<Arc<MascotVoice>>) {
+    let mut mine = lines
+        .iter()
+        .filter(|l| l.voice != "silent" && (l.mascots.is_empty() || l.mascots.contains(&design)));
+    match mine.next().filter(|_| sound) {
+        Some(l) => (
+            format!("{text}\n{}", l.text),
+            l.secs.clamp(4., 10.),
+            Some(play_opus_file_voice(l.clip_path())),
+        ),
+        None => (text.to_owned(), 5., None),
+    }
+}
+
 /// Import an arbitrary audio file (`.opus`, `.ogg`, `.wav`, `.mp3`) as the custom daily-goal sound,
 /// transcoding to 24 kHz Opus (`goal-sound.opus`) so it plays reliably and syncs with Android.
 pub fn import_custom_goal_sound_file(path: &std::path::Path) -> Result<(), String> {
@@ -1737,7 +1758,7 @@ pub fn is_night_now(s: &Settings) -> bool {
         {
             return m;
         }
-        let now = jiff::Zoned::now();
+        let now = hanstat::reading_stats::local_now();
         let m = (now.hour() as u16) * 60 + (now.minute() as u16);
         c.set(Some((now_inst, m)));
         m

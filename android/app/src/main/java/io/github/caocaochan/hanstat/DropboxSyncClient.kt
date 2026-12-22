@@ -395,9 +395,26 @@ internal object DropboxSyncClient {
         accessToken: String,
         folder: String,
         recursive: Boolean = false,
+    ): List<Pair<String, Long>> =
+        listPages(folder, recursive) { endpoint, payload ->
+            postBytesWithRetry(
+                url = endpoint,
+                headers = mapOf(
+                    "Authorization" to "Bearer $accessToken",
+                    "Content-Type" to "application/json",
+                ),
+                body = payload.toString().toByteArray(Charsets.UTF_8),
+            )
+        }
+
+    internal fun listPages(
+        folder: String,
+        recursive: Boolean,
+        post: (String, JSONObject) -> Pair<Int, ByteArray>,
     ): List<Pair<String, Long>> {
         val out = mutableListOf<Pair<String, Long>>()
         var cursor: String? = null
+        var relisted = false
         while (true) {
             val endpoint = if (cursor == null) {
                 "https://api.dropboxapi.com/2/files/list_folder"
@@ -411,39 +428,36 @@ internal object DropboxSyncClient {
             } else {
                 JSONObject().put("cursor", cursor)
             }
-            val (status, body) = postBytesWithRetry(
-                url = endpoint,
-                headers = mapOf(
-                    "Authorization" to "Bearer $accessToken",
-                    "Content-Type" to "application/json",
-                ),
-                body = payload.toString().toByteArray(Charsets.UTF_8),
-            )
+            val (status, body) = post(endpoint, payload)
             val text = String(body, Charsets.UTF_8)
             if (status == 401) {
                 throw DropboxAuthExpiredException("Dropbox authorization expired. Tap Reconnect.")
             }
+            if (status == 409 && cursor != null && !relisted && text.contains("reset")) {
+                relisted = true
+                cursor = null
+                out.clear()
+                continue
+            }
             if (status == 409 && text.contains("not_found")) {
-                return out
+                return emptyList()
             }
             if (status !in 200..299) {
                 throw IOException("Dropbox list failed (HTTP $status).")
             }
             val json = JSONObject(text)
-            val entries = json.optJSONArray("entries")
-            if (entries != null) {
-                for (i in 0 until entries.length()) {
-                    val row = entries.optJSONObject(i) ?: continue
-                    if (row.optString(".tag") == "file") {
-                        val path = row.optString("path_display").trim()
-                        val size = row.optLong("size", 0L)
-                        if (path.isNotEmpty()) out.add(path to size)
-                    }
+            val entries = json.getJSONArray("entries")
+            for (i in 0 until entries.length()) {
+                val row = entries.optJSONObject(i) ?: continue
+                if (row.optString(".tag") == "file") {
+                    val path = row.optString("path_display", row.optString("path_lower")).trim()
+                    val size = row.optLong("size", 0L)
+                    if (path.isNotEmpty()) out.add(path to size)
                 }
             }
-            if (json.optBoolean("has_more", false)) {
+            if (json.getBoolean("has_more")) {
                 val next = json.optString("cursor").trim()
-                if (next.isEmpty()) break
+                if (next.isEmpty() || next == cursor) throw IOException("Invalid Dropbox continuation cursor.")
                 cursor = next
             } else {
                 break

@@ -4,6 +4,7 @@
 
 use crate::anki::Knowledge;
 use crate::profile::{self, Profile};
+use hanstat_reading_core::lan::ReinforceMark;
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::plan as core;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,15 @@ pub struct Settings {
     pub duchinese_out: DuChineseOut,
     /// The reading order set by hand (History ids), one per language.
     pub manual: HashMap<String, Vec<String>>,
+    /// When each language's order was set (by tag), and from which recently
+    /// learned words, for sync and for naming the order in use.
+    pub ordered: HashMap<String, ReinforceMark>,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_millis() as u64)
 }
 
 /// The key of `lang`'s manual order: its English name (`"Chinese"`).
@@ -67,6 +77,7 @@ impl Default for Settings {
             left_out: Vec::new(),
             duchinese_out: DuChineseOut::Articles,
             manual: HashMap::new(),
+            ordered: HashMap::new(),
         }
     }
 }
@@ -121,11 +132,46 @@ impl Settings {
     }
 
     pub fn set_manual_order(&mut self, lang: Lang, ids: Vec<String>) {
-        self.manual.insert(manual_key(lang).to_owned(), ids);
+        self.set_order(
+            lang,
+            ids,
+            ReinforceMark {
+                at: now(),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// An order that repeats the words learned in the last `days`.
+    pub fn set_reinforced(&mut self, lang: Lang, ids: Vec<String>, days: u32, floor: u8) {
+        self.set_order(
+            lang,
+            ids,
+            ReinforceMark {
+                days,
+                floor,
+                at: now(),
+            },
+        )
     }
 
     pub fn clear_manual_order(&mut self, lang: Lang) {
-        self.manual.remove(manual_key(lang));
+        self.set_manual_order(lang, vec![])
+    }
+
+    /// The days and lowest known share behind the order in use, unless it was
+    /// made by hand.
+    pub fn reinforced(&self, lang: Lang) -> Option<ReinforceMark> {
+        self.ordered.get(lang.tag()).copied().filter(|m| m.days > 0)
+    }
+
+    pub fn set_order(&mut self, lang: Lang, ids: Vec<String>, mark: ReinforceMark) {
+        if ids.is_empty() {
+            self.manual.remove(manual_key(lang));
+        } else {
+            self.manual.insert(manual_key(lang).to_owned(), ids);
+        }
+        self.ordered.insert(lang.tag().to_owned(), mark);
     }
 }
 

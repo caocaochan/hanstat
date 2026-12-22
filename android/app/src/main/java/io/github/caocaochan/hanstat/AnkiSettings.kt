@@ -114,10 +114,10 @@ internal fun AnkiSettingsScreen(
                 ) {
                     OperationStatus("Connected to AnkiDroid", failed = false)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Metric(formatCount(anki.snapshot.matureWords.size), "Mature", Modifier.weight(1f), p.green)
-                        Metric(formatCount(anki.snapshot.youngWords.size), "Young", Modifier.weight(1f), p.tealText)
-                        Metric(formatCount(anki.snapshot.learningWords.size), "Learning", Modifier.weight(1f), p.yellow)
-                        Metric(formatCount(anki.snapshot.newWords.size), "New", Modifier.weight(1f), p.accentText)
+                        Metric(formatCount(anki.snapshot.count { it.matureWords }), "Mature", Modifier.weight(1f), p.green)
+                        Metric(formatCount(anki.snapshot.count { it.youngWords }), "Young", Modifier.weight(1f), p.tealText)
+                        Metric(formatCount(anki.snapshot.count { it.learningWords }), "Learning", Modifier.weight(1f), p.yellow)
+                        Metric(formatCount(anki.snapshot.count { it.newWords }), "New", Modifier.weight(1f), p.accentText)
                     }
                     anki.statusMessage?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
                     anki.error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
@@ -142,7 +142,7 @@ internal fun AnkiSettingsScreen(
 
 /**
  * Settings → Anki, once connected: which decks and note types count as vocabulary (desktop
- * `anki::Settings.decks` / `note_types`), and, separately, per-language card
+ * `anki::Settings.sources`) and where new cards go, both per language: card
  * destinations with Yomitan field templates (desktop `src/reader/anki.rs::CardSettings`).
  */
 @Composable
@@ -170,49 +170,10 @@ internal fun AnkiSourcesAndDestination(
     var pickDestModel by rememberSaveable { mutableStateOf(false) }
     var pickerQuery by remember { mutableStateOf("") }
     val config = anki.config
+    val source = config.source(editingLang)
+    val langName = editingBookLang.groupLabel
 
-    SectionHeading("Words to count")
-    Text(
-        "Card statuses for highlights, coverage and the popup come from these notes. A deck includes its subdecks. Sync again after a change.",
-        color = p.muted,
-        style = MaterialTheme.typography.bodySmall,
-    )
-    ActionRow(
-        title = "Decks",
-        detail = config.scanDecks.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name } ?: "All decks",
-        onClick = { pickDecks = true },
-    )
-    ActionRow(
-        title = "Note types",
-        detail = config.scanNoteTypes.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name }
-            ?: "All note types (sort field)",
-        onClick = { pickTypes = true },
-    )
-    config.scanNoteTypes.forEach { sel ->
-        val model = anki.models.firstOrNull { it.id == sel.id } ?: anki.models.firstOrNull { it.name == sel.name }
-        if (model != null) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${model.name}: word fields", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    model.fields.forEach { field ->
-                        val on = field in sel.fields
-                        FilterChip(on, {
-                            offlineLibrary.updateAnkiConfig { c ->
-                                c.copy(scanNoteTypes = c.scanNoteTypes.map { s ->
-                                    if (s.id != sel.id) s
-                                    else {
-                                        val next = if (on) s.fields - field else s.fields + field
-                                        // Keep at least one field, in the note type's own order.
-                                        s.copy(fields = model.fields.filter { it in next }.ifEmpty { s.fields })
-                                    }
-                                })
-                            }
-                        }, { Text(field, maxLines = 1) })
-                    }
-                }
-            }
-        }
-    }
+    SectionHeading("All languages")
     AnalysisCheckRow(
         "Include suspended cards",
         "Count suspended cards alongside active ones when syncing statuses",
@@ -235,12 +196,6 @@ internal fun AnkiSourcesAndDestination(
         }
     }
 
-    SectionHeading("New cards")
-    Text(
-        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Each language has its own deck, note type, and field templates.",
-        color = p.muted,
-        style = MaterialTheme.typography.bodySmall,
-    )
     YeduLanguageDropdown(
         label = "Language",
         selected = editingBookLang,
@@ -248,6 +203,67 @@ internal fun AnkiSourcesAndDestination(
         activeLangCodes = activeLangCodes,
     )
 
+    SectionHeading("Words to count")
+    Text(
+        "Card statuses for highlights, coverage and the popup come from these notes. Each language has its own decks and note types. A deck includes its subdecks. Sync again after a change.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    if (config.sources == null) {
+        Text("Your decks are sorted by language at the next sync.", color = p.muted, style = MaterialTheme.typography.bodySmall)
+    } else {
+        ActionRow(
+            title = "Decks",
+            detail = when {
+                source.decks.isNotEmpty() -> source.decks.joinToString(", ") { it.name }
+                source.noteTypes.isNotEmpty() -> "All decks"
+                else -> "None: no Anki cards count as known $langName words"
+            },
+            onClick = { pickDecks = true },
+        )
+        ActionRow(
+            title = "Note types",
+            detail = when {
+                source.noteTypes.isNotEmpty() -> source.noteTypes.joinToString(", ") { it.name }
+                source.decks.isNotEmpty() -> "All note types (sort field)"
+                else -> "None"
+            },
+            onClick = { pickTypes = true },
+        )
+    }
+    source.noteTypes.forEach { sel ->
+        val model = anki.models.firstOrNull { it.id == sel.id } ?: anki.models.firstOrNull { it.name == sel.name }
+        if (model != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${model.name}: word fields", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    model.fields.forEach { field ->
+                        val on = field in sel.fields
+                        FilterChip(on, {
+                            offlineLibrary.updateAnkiConfig { c ->
+                                c.withSource(editingLang) { src ->
+                                    src.copy(noteTypes = src.noteTypes.map { s ->
+                                        if (s.name != sel.name) s
+                                        else {
+                                            val next = if (on) s.fields - field else s.fields + field
+                                            // Keep at least one field, in the note type's own order.
+                                            s.copy(fields = model.fields.filter { it in next }.ifEmpty { s.fields })
+                                        }
+                                    })
+                                }
+                            }
+                        }, { Text(field, maxLines = 1) })
+                    }
+                }
+            }
+        }
+    }
+    SectionHeading("New cards")
+    Text(
+        "Tap + in the dictionary popup to add a card immediately, or long-press + to customize fields first. Each language has its own deck, note type, and field templates.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
     val profile = config.profile(editingBookLang)
     val copyCandidates = listOf(
         BookLanguage.Simplified to "Chinese",
@@ -548,32 +564,36 @@ internal fun AnkiSourcesAndDestination(
 
     if (pickDecks) {
         ChecklistDialog(
-            title = "Decks to count",
-            emptyMeaning = "None ticked: all decks",
+            title = "$langName decks to count",
+            emptyMeaning = if (source.noteTypes.isEmpty()) "None ticked: no Anki cards count" else "None ticked: all decks",
             options = anki.decks.map { it.id to it.name },
-            initial = config.scanDecks.mapNotNull { sel -> (anki.decks.firstOrNull { it.id == sel.id } ?: anki.decks.firstOrNull { it.name == sel.name })?.id }.toSet(),
+            initial = source.decks.mapNotNull { sel -> (anki.decks.firstOrNull { it.id == sel.id } ?: anki.decks.firstOrNull { it.name == sel.name })?.id }.toSet(),
             onDismiss = { pickDecks = false },
             onConfirm = { ids ->
                 pickDecks = false
-                offlineLibrary.updateAnkiConfig { c -> c.copy(scanDecks = anki.decks.filter { it.id in ids }) }
+                offlineLibrary.updateAnkiConfig { c ->
+                    c.withSource(editingLang) { it.copy(decks = anki.decks.filter { d -> d.id in ids }) }
+                }
             },
         )
     }
     if (pickTypes) {
         ChecklistDialog(
-            title = "Note types to count",
-            emptyMeaning = "None ticked: every note type, by its sort field",
+            title = "$langName note types to count",
+            emptyMeaning = if (source.decks.isEmpty()) "None ticked: no Anki cards count" else "None ticked: every note type, by its sort field",
             options = anki.models.map { it.id to it.name },
-            initial = config.scanNoteTypes.mapNotNull { sel -> (anki.models.firstOrNull { it.id == sel.id } ?: anki.models.firstOrNull { it.name == sel.name })?.id }.toSet(),
+            initial = source.noteTypes.mapNotNull { sel -> (anki.models.firstOrNull { it.id == sel.id } ?: anki.models.firstOrNull { it.name == sel.name })?.id }.toSet(),
             onDismiss = { pickTypes = false },
             onConfirm = { ids ->
                 pickTypes = false
                 offlineLibrary.updateAnkiConfig { c ->
-                    c.copy(scanNoteTypes = anki.models.filter { it.id in ids }.map { m ->
-                        // Keep fields already chosen; a newly ticked type starts with its first field.
-                        val kept = c.scanNoteTypes.firstOrNull { it.id == m.id }?.fields?.filter { it in m.fields }.orEmpty()
-                        AnkiScanNoteType(m.id, m.name, kept.ifEmpty { listOf(m.fields.first()) })
-                    })
+                    c.withSource(editingLang) { src ->
+                        src.copy(noteTypes = anki.models.filter { it.id in ids }.map { m ->
+                            // Keep fields already chosen; a newly ticked type starts with its first field.
+                            val kept = src.noteTypes.firstOrNull { it.name == m.name }?.fields?.filter { it in m.fields }.orEmpty()
+                            AnkiScanNoteType(m.id, m.name, kept.ifEmpty { listOf(m.fields.first()) })
+                        })
+                    }
                 }
             },
         )

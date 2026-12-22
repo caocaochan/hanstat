@@ -1,0 +1,60 @@
+{
+  "language": "zh",
+  "today": 20000,
+  "as_of_ms": 1728057600123,
+  "listening": true,
+  "known": 5002,
+  "finished": [
+    "book",
+    "book"
+  ],
+  "readings": [
+    {
+      "book": "book",
+      "title": "山",
+      "day": 19993,
+      "read_ms": 30000,
+      "listen_ms": 0
+    },
+    {
+      "book": "book",
+      "title": "山",
+      "day": 19999,
+      "read_ms": 180000,
+      "listen_ms": 0
+    },
+    {
+      "book": "book",
+      "title": "山",
+      "day": 20000,
+      "read_ms": 120000,
+      "listen_ms": 60000
+    },
+    {
+      "book": "second",
+      "title": "海",
+      "day": 20000,
+      "read_ms": 40000,
+      "listen_ms": 0
+    }
+  ],
+  "goals": [
+    [
+      19990,
+      0
+    ],
+    [
+      20000,
+      3
+    ]
+  ],
+  "second_language": "ko",
+  "rekey": [
+    "old",
+    "book"
+  ],
+  "replayed_session": "overnight",
+  "expected_today_ms": 220000,
+  "expected_week_ms": 400000,
+  "expected_lifetime_ms": 430000
+}

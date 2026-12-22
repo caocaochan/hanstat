@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>Star Atlas · Old friends I</title>
+<defs>
+<linearGradient id="v" x2="0" y2="1"><stop offset="0" stop-color="#e2baff"/><stop offset="0.5" stop-color="#c6a0f6"/><stop offset="1" stop-color="#ac83e2"/></linearGradient>
+<linearGradient id="p" x2="0" y2="1"><stop offset="0" stop-color="#ffbb9b"/><stop offset="0.5" stop-color="#f5a97f"/><stop offset="1" stop-color="#ed878b"/></linearGradient>
+</defs>
+<g transform="translate(256 0)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+<g transform="scale(-1 1)">
+<path fill="none" d="M31 70L155 141V228M155 330V380L122 398M46 441L26 453" stroke="#575b91" stroke-width="7"/>
+</g>
+<path fill="url(#v)" d="M0 408l14 25 -14 25 -14 -25Z"/>
+<path fill="url(#p)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+<g transform="scale(-1 1)">
+<path fill="url(#p)" d="M18 435L30 413H70L56 424H37L14 448Z"/>
+</g>
+<g transform="translate(0 64) scale(0.55)">
+<path fill="#cad3f5" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+<g transform="translate(0 105) scale(0.83)">
+<g transform="translate(0 0)">
+<path fill="url(#p)" d="M-21 0H21V4C12 5 10 8 10 16V72C10 80 12 83 21 84V88H-21V84C-12 83-10 80-10 72V16C-10 8-12 5-21 4Z"/>
+</g>
+</g>
+<g transform="translate(0 22) scale(0.935)">
+<path fill="url(#v)" d="M84 296Q106 313 139 320L116 327L119 351Q87 337 84 296ZM79 307Q66 331 91 339Z"/>
+<g transform="translate(0 301)">
+<g transform="rotate(46)">
+<path fill="url(#p)" d="M-9 131V-27H9V131H-38V117H-24V107H-36V93H-9Z" fill-rule="evenodd"/>
+<path fill="url(#p)" d="M0-123Q22-146 36-119Q63-110 43-82Q52-51 27-48Q12-30 0-23Q-12-30-27-48Q-52-51-43-82Q-63-110-36-119Q-22-146 0-123ZM0-102Q-29-139-26-103Q-55-93-25-78Q-34-49 0-60Q34-49 25-78Q55-93 26-103Q29-139 0-102Z" fill-rule="evenodd"/>
+<g transform="translate(0 -83) scale(0.46)">
+<path fill="url(#p)" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+</g>
+</g>
+<g transform="scale(-1 1)">
+<path fill="url(#v)" d="M84 296Q106 313 139 320L116 327L119 351Q87 337 84 296ZM79 307Q66 331 91 339Z"/>
+<g transform="translate(0 301)">
+<g transform="rotate(46)">
+<path fill="url(#p)" d="M-9 131V-27H9V131H-38V117H-24V107H-36V93H-9Z" fill-rule="evenodd"/>
+<path fill="url(#p)" d="M0-123Q22-146 36-119Q63-110 43-82Q52-51 27-48Q12-30 0-23Q-12-30-27-48Q-52-51-43-82Q-63-110-36-119Q-22-146 0-123ZM0-102Q-29-139-26-103Q-55-93-25-78Q-34-49 0-60Q34-49 25-78Q55-93 26-103Q29-139 0-102Z" fill-rule="evenodd"/>
+<g transform="translate(0 -83) scale(0.46)">
+<path fill="url(#p)" d="M0-51L6-12L26-26L12-6L48 0L12 6L26 26L6 12L0 51L-6 12L-26 26L-12 6L-48 0L-12-6L-26-26L-6-12Z"/>
+</g>
+</g>
+</g>
+</g>
+<path fill="none" d="M-25 312L6 282M-9 323L22 293" stroke="#24273a" stroke-width="4"/>
+<path fill="#c6a0f6" d="M0 216l8 14 -8 14 -8 -14Z"/>
+<path fill="#c6a0f6" d="M0 352l8 14 -8 14 -8 -14Z"/>
+</g>
+</g>
+</svg>

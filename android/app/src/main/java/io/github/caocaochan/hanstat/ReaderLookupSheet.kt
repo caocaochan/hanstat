@@ -94,6 +94,9 @@ import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang
 import kotlin.math.abs
 
+/** Every form of a known word is known ([VocabularyState.matchWordForms]). */
+internal val LocalMatchWordForms = androidx.compose.runtime.staticCompositionLocalOf { true }
+
 internal const val MAX_NESTED_LOOKUP_DEPTH = 3
 
 /** Each lookup owns its scroll, fold, and resolved language state so Back returns to the tapped definition. */
@@ -187,6 +190,7 @@ internal fun ReaderLookupSheet(
     onToggleName: (String, BookLanguage) -> Unit,
     savedWordsVersion: Int = 0,
     isWordSaved: (String) -> Boolean = { false },
+    onWordHistory: ((BookLanguage, String) -> Unit)? = null,
     onToggleSaveWord: ((DictionaryLookupGroup, BookLanguage) -> Unit)? = null,
     wordInfo: (String, BookLanguage) -> String?,
     wordInfoVersion: Int,
@@ -297,9 +301,9 @@ internal fun ReaderLookupSheet(
         sheetScope.launch {
             try {
                 when (val res = action()) {
-                    AnkiAddResult.Added -> {
+                    is AnkiAddResult.Added -> {
                         ankiDuplicates[key] = true
-                        notifyFeedback("Added \"$term\" to AnkiDroid")
+                        notifyFeedback("Added \"$term\" to AnkiDroid" + res.warning?.let { " ($it)" }.orEmpty())
                     }
                     AnkiAddResult.Duplicate -> {
                         ankiDuplicates[key] = true
@@ -548,10 +552,12 @@ internal fun ReaderLookupSheet(
                             val group = orderedGroups[index]
                         item(key = "term-$index", contentType = "term") {
                             val term = group.term
-                            val status = remember(term, activeLanguage, vocabVersion) { knowledgeStatus(term, activeLanguage) }
-                            val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
-                            val saved = remember(term, savedWordsVersion) { isWordSaved(term) }
-                            val info = remember(term, activeLanguage, wordInfoVersion) { wordInfo(term, activeLanguage) }
+                            val word = group.vocabWord
+                            val knownWord = group.knownWord(LocalMatchWordForms.current)
+                            val status = remember(knownWord, activeLanguage, vocabVersion) { knowledgeStatus(knownWord, activeLanguage) }
+                            val named = remember(group.written, activeLanguage, vocabVersion) { isName(group.written, activeLanguage) }
+                            val saved = remember(word, term, savedWordsVersion) { isWordSaved(word) || isWordSaved(term) }
+                            val info = remember(word, activeLanguage, wordInfoVersion) { wordInfo(word, activeLanguage) }
                             val openAnkiDialog: () -> Unit = {
                                 val typed = typedUnlisted[term]
                                 if (onAnkiGroup != null) {
@@ -562,11 +568,14 @@ internal fun ReaderLookupSheet(
                             }
                             val dupKey = ankiTermKey(term, activeLanguage)
                             val isDup = ankiDuplicates[dupKey] == true
+                            if (onWordHistory != null) androidx.compose.material3.TextButton({ onWordHistory(activeLanguage, word) }) {
+                                androidx.compose.material3.Text("Word history")
+                            }
                             LookupTerm(
                                 group, activeLanguage, status, named, info, popupSettings, frequencyTitles, openNested,
                                 allowLatinLookup = hasLatinDicts,
-                                onMarkKnown = { onMarkKnown(term, activeLanguage, !status.listedOrStudied) },
-                                onToggleName = { onToggleName(term, activeLanguage) },
+                                onMarkKnown = { onMarkKnown(knownWord, activeLanguage, !status.listedOrStudied) },
+                                onToggleName = { onToggleName(group.written, activeLanguage) },
                                 saved = saved,
                                 onToggleSaveWord = onToggleSaveWord?.let { cb ->
                                     {

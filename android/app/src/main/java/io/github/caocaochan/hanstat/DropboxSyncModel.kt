@@ -522,6 +522,7 @@ internal class DropboxSyncModel(
         val cloudFiles = cloudBookPaths.keys.toMutableSet()
 
         val prefs = currentConfig.prefs
+        if (prefs.progressMask() != 0) library.history.syncCloud(access, prefs.progressMask())
         val audioPaths = if (prefs.audio) {
             DropboxSyncClient.listFolderPaths(access, DropboxAudioFolder, recursive = true)
         } else {

@@ -1526,6 +1526,7 @@ fn build_transfer_plan(
         .map(lan::AssetOffer::key)
         .collect();
     let plan = TransferPlan {
+        progress: prefs.progress_mask() & proposal.progress,
         download: proposal.download.clone(),
         upload,
         download_settings,
@@ -1927,6 +1928,20 @@ fn apply_lan_transfer(
         out.need_recompute = true;
     }
 
+    // Dated goals first: the current goal then adds a day only if it differs.
+    if plan.upload_settings.goal_history
+        && let Some(ref gh) = settings.goal_history
+    {
+        match reading_stats::merge_goal_history_sync(gh) {
+            Ok(changed) => {
+                if changed {
+                    out.need_recompute = true;
+                }
+                desktop.settings.goal_history = true;
+            }
+            Err(e) => desktop.errors.push(e),
+        }
+    }
     if plan.upload_settings.tracker
         && let Some(tracker) = settings.tracker
     {
@@ -2012,19 +2027,6 @@ fn apply_lan_transfer(
             Err(e) => desktop.errors.push(e),
         }
     }
-    if plan.upload_settings.goal_history
-        && let Some(ref gh) = settings.goal_history
-    {
-        match reading_stats::merge_goal_history_sync(gh) {
-            Ok(changed) => {
-                if changed {
-                    out.need_recompute = true;
-                }
-                desktop.settings.goal_history = true;
-            }
-            Err(e) => desktop.errors.push(e),
-        }
-    }
     if plan.upload_settings.hidden_recent
         && let Some(ref hr) = settings.hidden_recent
     {
@@ -2103,6 +2105,7 @@ fn apply_lan_transfer(
     if plan.upload_settings.reading_speeds
         && let Some(ref rs_sync) = settings.reading_speeds
     {
+        apply_desktop_word_forms(&mut store.known, rs_sync);
         if apply_desktop_reading_speeds(&mut store.settings, rs_sync) {
             if let Err(e) = store.settings.save() {
                 desktop.errors.push(e);
@@ -3101,6 +3104,7 @@ fn merge_desktop_custom_themes(incoming: &lan::CustomThemesSync) -> Result<bool,
 struct ReadingPlanMarksFile {
     excluded_by_lang: BTreeMap<String, BTreeMap<String, lan::BookBoolMark>>,
     manual_order: BTreeMap<String, lan::ManualOrderMark>,
+    reinforce: BTreeMap<String, lan::ReinforceMark>,
 }
 
 fn reading_plan_marks_path() -> PathBuf {
@@ -3188,6 +3192,22 @@ fn export_desktop_reading_plan(book_langs: &BTreeMap<String, String>) -> lan::Re
     if marks_dirty {
         save_reading_plan_marks(&marks);
     }
+    let mut orders = lan::ReadingPlanSync {
+        manual_order: marks.manual_order,
+        reinforce: marks.reinforce,
+        ..Default::default()
+    };
+    for lang in hanstat_reading_core::lang::Lang::ALL {
+        let order = p.manual_order(lang).cloned().unwrap_or_default();
+        // An order from before changes were dated is older than any other.
+        let first = (!order.is_empty()).then(|| lan::ReinforceMark {
+            at: 1,
+            ..Default::default()
+        });
+        if let Some(mark) = p.ordered.get(lang.tag()).copied().or(first) {
+            orders.set_order(lang.tag(), &order, mark, |id| book_langs.get(id).cloned())
+        }
+    }
     lan::ReadingPlanSync {
         mode: mode.to_owned(),
         objective: objective.to_owned(),
@@ -3203,7 +3223,8 @@ fn export_desktop_reading_plan(book_langs: &BTreeMap<String, String>) -> lan::Re
         settings_updated_at: SettingsSyncTimestamps::load().get("reading_plan"),
         excluded,
         excluded_by_lang: marks.excluded_by_lang,
-        manual_order: marks.manual_order,
+        manual_order: orders.manual_order,
+        reinforce: orders.reinforce,
     }
 }
 
@@ -3215,10 +3236,22 @@ fn merge_desktop_reading_plan(
         return Ok(false);
     }
     let mut local = export_desktop_reading_plan(book_langs);
-    if !local.merge(incoming) {
+    let changed = local.merge(incoming);
+    let (mut p, _) = hanstat::plan::Settings::load();
+    // Also without news: books can have arrived after their places did.
+    let mut moved = false;
+    for lang in hanstat_reading_core::lang::Lang::ALL {
+        if let Some((order, mark)) = local.order(lang.tag(), |id| book_langs.get(id).cloned())
+            && (p.manual_order(lang).map_or(&[][..], Vec::as_slice) != order
+                || p.ordered.get(lang.tag()) != Some(&mark))
+        {
+            p.set_order(lang, order, mark);
+            moved = true
+        }
+    }
+    if !changed && !moved {
         return Ok(false);
     }
-    let (mut p, _) = hanstat::plan::Settings::load();
     if !local.mode.is_empty() {
         p.mode = if local.mode == "study" {
             hanstat::plan::Mode::Study
@@ -3282,6 +3315,7 @@ fn merge_desktop_reading_plan(
     save_reading_plan_marks(&ReadingPlanMarksFile {
         excluded_by_lang: local.excluded_by_lang.clone(),
         manual_order: local.manual_order.clone(),
+        reinforce: local.reinforce.clone(),
     });
     if local.settings_updated_at > 0 {
         let mut ts = SettingsSyncTimestamps::load();
@@ -3409,6 +3443,7 @@ fn export_desktop_reading_speeds(
         },
         style_weight_hundredths: (settings.style_weight * 100.0).round().clamp(0.0, 1000.0) as u16,
         match_script_variants: anki_s.match_across_scripts,
+        match_word_forms: Some(hanstat::known::Settings::load().0.match_word_forms),
         read_mark_percent: plan_s.read_percent.clamp(1, 100),
         read_mark_min_count: plan_s.read_min_count.clamp(1, 999),
         updated_at,
@@ -3447,22 +3482,35 @@ fn export_desktop_anki_config(updated_at: u64) -> Option<lan::AnkiSyncConfig> {
             },
         );
     }
-    let scan_decks: Vec<String> = anki_s.decks.iter().map(|d| d.name.clone()).collect();
-    let scan_note_types: Vec<lan::AnkiNoteTypeScanSync> = anki_s
-        .note_types
-        .iter()
-        .map(|nt| lan::AnkiNoteTypeScanSync {
-            note_type: nt.name.clone(),
-            fields: nt.fields.clone(),
-            lang: String::new(),
-        })
-        .collect();
+    let source = |s: &hanstat::anki::Source| lan::AnkiSourceSync {
+        decks: s.decks.iter().map(|d| d.name.clone()).collect(),
+        note_types: s
+            .note_types
+            .iter()
+            .map(|nt| lan::AnkiNoteTypeScanSync {
+                note_type: nt.name.clone(),
+                fields: nt.fields.clone(),
+                lang: String::new(),
+            })
+            .collect(),
+    };
+    let sources = anki_s.sources.as_ref().map(|m| {
+        m.iter()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(lang, s)| (lang.clone(), source(s)))
+            .collect::<BTreeMap<_, _>>()
+    });
+    let lan::AnkiSourceSync {
+        decks: scan_decks,
+        note_types: scan_note_types,
+    } = source(&anki_s.shared);
     if profiles.is_empty() && scan_decks.is_empty() && scan_note_types.is_empty() && updated_at == 0
     {
         return None;
     }
     // Strictly excludes `cards.url` and `cards.key` (local AnkiConnect credentials stay local).
     Some(lan::AnkiSyncConfig {
+        sources,
         scan_decks,
         scan_note_types,
         include_suspended: anki_s.include_suspended,
@@ -3472,6 +3520,63 @@ fn export_desktop_anki_config(updated_at: u64) -> Option<lan::AnkiSyncConfig> {
         profiles,
         updated_at,
     })
+}
+
+/// Take over the decks and note types that count, language by language.
+fn apply_anki_sources(anki: &mut hanstat::anki::Settings, incoming: &lan::AnkiSyncConfig) -> bool {
+    use hanstat::anki::{DeckRef, NoteTypeSel, Source};
+    // Ids differ between collections; a name finds its deck (`Source::rebind`).
+    let known = anki.shared.clone();
+    let source = |decks: &[String], types: &[lan::AnkiNoteTypeScanSync]| Source {
+        decks: decks
+            .iter()
+            .map(|name| DeckRef {
+                id: known
+                    .decks
+                    .iter()
+                    .find(|d| d.name == *name)
+                    .map_or(0, |d| d.id),
+                name: name.clone(),
+            })
+            .collect(),
+        note_types: types
+            .iter()
+            .map(|nt| NoteTypeSel {
+                id: known
+                    .note_types
+                    .iter()
+                    .find(|n| n.name == nt.note_type)
+                    .map_or(0, |n| n.id),
+                name: nt.note_type.clone(),
+                fields: nt.fields.clone(),
+            })
+            .collect(),
+    };
+    if let Some(inc) = &incoming.sources {
+        let next: BTreeMap<String, Source> = inc
+            .iter()
+            .map(|(lang, s)| (lang.clone(), source(&s.decks, &s.note_types)))
+            .collect();
+        let changed = anki.sources.as_ref() != Some(&next);
+        anki.sources = Some(next);
+        return changed;
+    }
+    // One choice for all languages. It says nothing about which language a deck
+    // is for, so it only counts here while ours isn't divided either.
+    if anki.sources.is_some() {
+        return false;
+    }
+    let mut next = anki.shared.clone();
+    let inc = source(&incoming.scan_decks, &incoming.scan_note_types);
+    if !inc.decks.is_empty() {
+        next.decks = inc.decks;
+    }
+    if !inc.note_types.is_empty() {
+        next.note_types = inc.note_types;
+    }
+    let changed = anki.shared != next;
+    anki.shared = next;
+    changed
 }
 
 fn apply_desktop_anki_config(incoming: &lan::AnkiSyncConfig) -> Result<bool, String> {
@@ -3531,46 +3636,7 @@ fn apply_desktop_anki_config(incoming: &lan::AnkiSyncConfig) -> Result<bool, Str
         anki_s.mature_stability_days = incoming.mature_stability_days;
         anki_changed = true;
     }
-    if !incoming.scan_decks.is_empty() {
-        let cur_names: Vec<&str> = anki_s.decks.iter().map(|d| d.name.as_str()).collect();
-        let inc_names: Vec<&str> = incoming.scan_decks.iter().map(String::as_str).collect();
-        if cur_names != inc_names {
-            let id_by_name: HashMap<String, i64> = anki_s
-                .decks
-                .iter()
-                .map(|d| (d.name.clone(), d.id))
-                .collect();
-            anki_s.decks = incoming
-                .scan_decks
-                .iter()
-                .map(|name| hanstat::anki::DeckRef {
-                    id: id_by_name.get(name).copied().unwrap_or(0),
-                    name: name.clone(),
-                })
-                .collect();
-            anki_changed = true;
-        }
-    }
-    if !incoming.scan_note_types.is_empty() {
-        let id_by_name: HashMap<String, i64> = anki_s
-            .note_types
-            .iter()
-            .map(|n| (n.name.clone(), n.id))
-            .collect();
-        let next_nts: Vec<hanstat::anki::NoteTypeSel> = incoming
-            .scan_note_types
-            .iter()
-            .map(|nt| hanstat::anki::NoteTypeSel {
-                id: id_by_name.get(&nt.note_type).copied().unwrap_or(0),
-                name: nt.note_type.clone(),
-                fields: nt.fields.clone(),
-            })
-            .collect();
-        if anki_s.note_types != next_nts {
-            anki_s.note_types = next_nts;
-            anki_changed = true;
-        }
-    }
+    anki_changed |= apply_anki_sources(&mut anki_s, incoming);
     if anki_changed {
         let _ = anki_s.save();
     }
@@ -3715,6 +3781,22 @@ fn export_desktop_mascot_sound(
         goal_sound_name,
         updated_at,
     }
+}
+
+/// The synced "every form of a known word is known"; whether it changed.
+pub fn apply_desktop_word_forms(
+    known: &mut hanstat::known::Settings,
+    rs_sync: &lan::ReadingSpeedsSync,
+) -> bool {
+    let Some(on) = rs_sync
+        .match_word_forms
+        .filter(|on| *on != known.match_word_forms)
+    else {
+        return false;
+    };
+    known.match_word_forms = on;
+    let _ = known.save();
+    true
 }
 
 pub fn apply_desktop_reading_speeds(
@@ -5206,8 +5288,29 @@ fn dropbox_list_folder_all_meta(
     folder: &str,
     recursive: bool,
 ) -> Result<Vec<(String, String, u64)>, String> {
+    dropbox_list_pages(folder, recursive, |url, body| {
+        let mut resp = dropbox_post_with_retry(|| {
+            agent
+                .post(url)
+                .header("Authorization", auth)
+                .header("Content-Type", "application/json")
+                .send(body.as_str())
+        })
+        .map_err(|e| format!("Dropbox list_folder failed: {e}"))?;
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        Ok((status, text))
+    })
+}
+
+fn dropbox_list_pages(
+    folder: &str,
+    recursive: bool,
+    mut post: impl FnMut(&str, String) -> Result<(u16, String), String>,
+) -> Result<Vec<(String, String, u64)>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut relisted = false;
     loop {
         let (url, body) = match &cursor {
             None => (
@@ -5219,61 +5322,56 @@ fn dropbox_list_folder_all_meta(
                 serde_json::json!({ "cursor": c }).to_string(),
             ),
         };
-        let mut resp = dropbox_post_with_retry(|| {
-            agent
-                .post(url)
-                .header("Authorization", auth)
-                .header("Content-Type", "application/json")
-                .send(body.as_str())
-        })
-        .map_err(|e| format!("Dropbox list_folder failed: {e}"))?;
-        let status = resp.status().as_u16();
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let (status, text) = post(url, body)?;
         if status == 401 {
             return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
         }
+        if status == 409 && cursor.is_some() && !relisted && text.contains("reset") {
+            relisted = true;
+            out.clear();
+            cursor = None;
+            continue;
+        }
         if status == 409 && text.contains("not_found") {
-            return Ok(out);
+            return Ok(Vec::new());
         }
         if !(200..300).contains(&status) {
             return Err(format!("Dropbox list_folder HTTP {status}: {text}"));
         }
-        let json: serde_json::Value =
-            serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-        if let Some(entries) = json.get("entries").and_then(|e| e.as_array()) {
-            for ent in entries {
-                if ent.get(".tag").and_then(|s| s.as_str()) != Some("file") {
-                    continue;
-                }
-                let lower = ent
-                    .get("path_lower")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let display = ent
-                    .get("path_display")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or(&lower)
-                    .to_owned();
-                let size = ent.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                if !lower.is_empty() {
-                    out.push((lower, display, size));
-                }
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let entries = json["entries"]
+            .as_array()
+            .ok_or("Missing Dropbox entries")?;
+        for ent in entries {
+            if ent.get(".tag").and_then(|s| s.as_str()) != Some("file") {
+                continue;
+            }
+            let lower = ent
+                .get("path_lower")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let display = ent
+                .get("path_display")
+                .and_then(|s| s.as_str())
+                .unwrap_or(&lower)
+                .to_owned();
+            let size = ent.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !lower.is_empty() {
+                out.push((lower, display, size));
             }
         }
-        if json
-            .get("has_more")
-            .and_then(|b| b.as_bool())
-            .unwrap_or(false)
-            && let Some(next) = json
-                .get("cursor")
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.is_empty())
+        if !json["has_more"]
+            .as_bool()
+            .ok_or("Missing Dropbox pagination flag")?
         {
-            cursor = Some(next.to_owned());
-        } else {
             break;
         }
+        let next = json["cursor"]
+            .as_str()
+            .filter(|v| !v.is_empty() && Some(*v) != cursor.as_deref())
+            .ok_or("Invalid Dropbox continuation cursor")?;
+        cursor = Some(next.to_owned());
     }
     Ok(out)
 }
@@ -5290,6 +5388,81 @@ fn dropbox_list_folder_all(
             .map(|(l, d, _)| (l, d))
             .collect(),
     )
+}
+
+fn sync_progress_cloud(
+    rpc: &ureq::Agent,
+    content: &ureq::Agent,
+    auth: &str,
+    mask: u8,
+) -> Result<(), String> {
+    hanstat::progress_history::flush();
+    let paths = dropbox_list_folder_all(rpc, auth, "/progress-v1", false)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    sync_progress_pages(
+        mask,
+        paths,
+        |v| hanstat::progress_history::request(v).map_err(|e| e.to_string()),
+        |path| dropbox_download_bytes(content, auth, path, 1048576),
+        |path, bytes| dropbox_upload_bytes(content, auth, path, bytes).map(|_| ()),
+    )
+}
+
+fn sync_progress_pages(
+    mask: u8,
+    paths: Vec<String>,
+    mut request: impl FnMut(serde_json::Value) -> Result<serde_json::Value, String>,
+    mut download: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    mut upload: impl FnMut(&str, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    use serde_json::{Value, json};
+    const DIR: &str = "/progress-v1";
+    let names = paths
+        .iter()
+        .filter_map(|path| path.rsplit('/').next())
+        .collect::<Vec<_>>();
+    let manifest = request(json!({"op":"cloud","mask":mask,"names":names}))?;
+    for name in manifest["download"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let data = download(&format!("{DIR}/{name}"))?;
+        let chunk: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        let hash = chunk["checksum"].as_str().ok_or("Missing checksum")?;
+        if !name.ends_with(&format!("-{hash}.json")) {
+            return Err("Progress file mismatch".into());
+        }
+        let category = name
+            .split('-')
+            .next()
+            .unwrap_or_default()
+            .parse::<u8>()
+            .map_err(|e| e.to_string())?;
+        request(json!({"op":"receive","category":category,"chunk":chunk}))?;
+    }
+    let id = manifest["device"].as_str().ok_or("Missing device")?;
+    for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
+        let mut cursor = manifest["cursor"][category.to_string()]
+            .as_i64()
+            .unwrap_or_default();
+        loop {
+            let page = request(json!({"op":"page","cursor":cursor,"category":category}))?;
+            if page["done"] == true {
+                break;
+            }
+            cursor = page["cursor"].as_i64().ok_or("Missing cursor")?;
+            let hash = page["checksum"].as_str().ok_or("Missing checksum")?;
+            upload(
+                &format!("{DIR}/{category}-{id}-{cursor}-{hash}.json"),
+                page.to_string().as_bytes(),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn dropbox_download_bytes(
@@ -5538,6 +5711,14 @@ pub fn sync_dropbox_now_blocking(
     let device_name = cfg.device_name.clone();
     let my_path = dropbox::device_state_path(&device_id);
     let prefs = input.prefs;
+    if prefs.progress_mask() != 0 {
+        sync_progress_cloud(
+            &rpc_agent,
+            &content_agent,
+            &auth_header,
+            prefs.progress_mask(),
+        )?;
+    }
 
     // 2. List & download all remote device states (+ optional `_extra.json` sidecars), `/books`, and `/audio` (paginated)
     let device_entries = dropbox_list_folder_all(&rpc_agent, &auth_header, DEVICES_FOLDER, false)?;
@@ -6307,6 +6488,14 @@ pub fn sync_dropbox_now_blocking(
             outcome.need_recompute = true;
             settings_applied = true;
         }
+        // Dated goals first: the current goal then adds a day only if it differs.
+        if prefs.goal_history
+            && let Some(ref gh) = rset.goal_history
+            && reading_stats::merge_goal_history_sync(gh).unwrap_or(false)
+        {
+            outcome.need_recompute = true;
+            settings_applied = true;
+        }
         if prefs.tracker
             && let Some(tracker) = rset.tracker
             && ts.should_apply("tracker", rts("tracker"))
@@ -6379,13 +6568,6 @@ pub fn sync_dropbox_now_blocking(
             && crate::saved_words::merge_sync(sw).unwrap_or(false)
         {
             outcome.need_saved_words_reload = true;
-            settings_applied = true;
-        }
-        if prefs.goal_history
-            && let Some(ref gh) = rset.goal_history
-            && reading_stats::merge_goal_history_sync(gh).unwrap_or(false)
-        {
-            outcome.need_recompute = true;
             settings_applied = true;
         }
         if prefs.hidden_recent
@@ -7958,6 +8140,8 @@ pub fn reset_portable_profile_for_replace(
     store: &mut YeduStore,
     keep_book_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
+    // First, since it stops here if the statistics cannot be copied aside.
+    reading_stats::reset_for_replace()?;
     let books_dir = hanstat::books::dir_in(&hanstat::history::History::path());
     let existing_ids: Vec<String> = store.books.iter().map(|b| b.id.clone()).collect();
     for id in existing_ids {
@@ -7973,7 +8157,6 @@ pub fn reset_portable_profile_for_replace(
     store.books_rev = store.books_rev.wrapping_add(1);
 
     crate::saved_words::clear_all()?;
-    let _ = reading_stats::reset_all();
     let saved_items_dir = hanstat::models::app_dir().join("saved-items");
     if saved_items_dir.is_dir() {
         let _ = std::fs::remove_dir_all(&saved_items_dir);
@@ -7996,8 +8179,55 @@ pub fn reset_portable_profile_for_replace(
 }
 
 #[cfg(test)]
+#[path = "progress_sync_tests.rs"]
+mod progress_sync_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anki_sources_sync_by_language() {
+        use hanstat::anki;
+        let deck = |name: &str| anki::DeckRef {
+            id: 7,
+            name: name.into(),
+        };
+        let mut ours = anki::Settings::default();
+        ours.shared.decks = vec![deck("中文")];
+        // An older device: one choice, taken while ours isn't divided.
+        let old = lan::AnkiSyncConfig {
+            scan_decks: vec!["中文".into(), "日本語".into()],
+            ..Default::default()
+        };
+        assert!(apply_anki_sources(&mut ours, &old));
+        assert!(ours.sources.is_none());
+        assert_eq!(ours.shared.decks[0], deck("中文"), "the id is kept");
+        // A current one: language by language.
+        let source = |d: &str| lan::AnkiSourceSync {
+            decks: vec![d.into()],
+            ..Default::default()
+        };
+        let new = lan::AnkiSyncConfig {
+            sources: Some(BTreeMap::from([
+                ("zh".into(), source("中文")),
+                ("ja".into(), source("日本語")),
+            ])),
+            ..old.clone()
+        };
+        assert!(apply_anki_sources(&mut ours, &new));
+        assert!(!apply_anki_sources(&mut ours, &new));
+        let ja = ours.source(hanstat_reading_core::lang::Lang::Ja).unwrap();
+        assert_eq!(ja.decks[0].name, "日本語");
+        // The older device can't undo that.
+        assert!(!apply_anki_sources(&mut ours, &old));
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            serde_json::from_str::<lan::AnkiSyncConfig>(&json).unwrap(),
+            new
+        );
+        assert!(!serde_json::to_string(&old).unwrap().contains("sources"));
+    }
 
     #[test]
     fn custom_columns_sync_propagates_deleted_columns_and_cleared_cells() {

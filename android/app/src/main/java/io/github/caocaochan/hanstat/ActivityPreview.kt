@@ -121,6 +121,7 @@ internal fun ActivityPreview(
     language: BookLanguage = BookLanguage.Simplified,
     onOpenBookById: ((String) -> Boolean)? = null,
     onOpenBookInReaderById: ((String) -> Boolean)? = null,
+    onWholeDay: ((Long) -> Unit)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
     dayStartHour: Int = 4,
     charGoal: Int = 0,
@@ -518,7 +519,9 @@ internal fun ActivityPreview(
             val chars = if (dayRecord == null) 0 else if (goalListening) dayRecord.chars + dayRecord.listenChars else dayRecord.chars
             val (dayGoal, dayCharGoal) = goalForDay(day.toEpochDay())
             val dayHasGoal = dayGoal > 0 || dayCharGoal > 0
-            SectionHeading(day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)))
+            SectionHeading(day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)), if (onWholeDay == null) null else "Whole day") {
+                onWholeDay?.invoke(day.toEpochDay())
+            }
             val summaryText = if (seconds == 0 && chars == 0) {
                 "No reading recorded on this day"
             } else {

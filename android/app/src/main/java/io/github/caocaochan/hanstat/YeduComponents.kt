@@ -94,11 +94,11 @@ internal enum class Glyph(val code: String) {
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
     Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"),
-    Fire("\ue242"), Hourglass("\ue2b2"), Palette("\ue6c8"),
+    Fire("\ue242"), Hourglass("\ue2b2"), Palette("\ue6c8"), Medal("\ue320"),
 }
 
-private val Phosphor = FontFamily(Font(R.font.phosphor))
-private val PhosphorFill = FontFamily(Font(R.font.phosphor_fill))
+internal val Phosphor = FontFamily(Font(R.font.phosphor))
+internal val PhosphorFill = FontFamily(Font(R.font.phosphor_fill))
 
 @Composable
 internal fun Symbol(glyph: Glyph, color: Color, size: Int = 22, filled: Boolean = false) {
@@ -175,7 +175,7 @@ internal fun SectionHeading(title: String, action: String? = null, onAction: () 
     }
 }
 
-private fun decodeSampledCover(path: String, maxDimPx: Int = 420): ImageBitmap? {
+internal fun decodeSampledCover(path: String, maxDimPx: Int = 420): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     val w = bounds.outWidth
@@ -554,7 +554,7 @@ internal fun activeLanguageCodes(
     if (vocab.cefrEsLevels.isNotEmpty()) add("es")
 }
 
-private fun partitionLanguages(
+internal fun partitionLanguages(
     languages: List<BookLanguage>,
     activeLangCodes: Set<String>,
 ): Pair<List<BookLanguage>, List<BookLanguage>> {

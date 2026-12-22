@@ -75,12 +75,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val storage = PrivateLibrary(application)
     private val defaults = ReaderDefaultsStore(application)
     private val stats = ReadingStatsStore(application)
-    private val dictStore = YomitanDictionaryStore(application)
+    val history = ProgressHistory(application, stats)
+    internal val progressPanels by lazy { ProgressPanels(this, application, viewModelScope) }
+    internal val dictStore = YomitanDictionaryStore(application)
     private val vocabStore = VocabularyStore(application)
     private val ankiStore = AnkiDroidStore(application)
     private val libraryMetaStore = LibraryMetadataStore(application)
     private val audioStore = BookAudioStore(application)
     private val cataloguesStore = CataloguesStore(application)
+    internal var vocabularyHistory by mutableStateOf<Pair<BookLanguage, JSONObject>?>(null)
+    private var progressShelf: Pair<List<Any?>, io.github.caocaochan.hanstat.readerbridge.ProgressShelf>? = null
     internal val savedWordsStore = SavedWordsStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     val ltpStore = LtpModelStore(application)
@@ -148,10 +152,70 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun savedWordsCount(bookId: String? = null): Int = savedWordsStore.count(bookId)
 
+    /** Everything a dictionary entry says about a word, as the notebook keeps it. */
+    internal fun notebookFields(group: DictionaryLookupGroup, lang: BookLanguage, book: String, title: String): MutableMap<String, String> {
+        val term = group.term.trim()
+        val word = group.vocabWord.trim()
+        val fields = linkedMapOf("word" to word, "headword" to term, "book_word" to word)
+        fields["reading"] = group.readings.firstOrNull().orEmpty()
+        fields["pronunciation"] = group.pronunciations.joinToString(" · ")
+        fields["deinflection"] = group.trace.joinToString(", ")
+        if (lang.isChinese) {
+            val scripts = io.github.caocaochan.hanstat.readerbridge.ankiResolveScripts(term, group.forms, lang.dictCode)
+            fields["simplified"] = scripts.simplified
+            fields["traditional"] = scripts.traditional
+        }
+        val levels = io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang(term, lang.dictCode)
+        if (levels.isNotEmpty()) fields["levels"] = levels.joinToString(" / ")
+        if (group.forms.isNotEmpty()) fields["forms"] = group.forms.joinToString(" · ")
+        fields["definition"] = group.ankiMeaning()
+        fields["book"] = title
+        fields["status"] = wordStatus(group.knownWord(vocabulary.matchWordForms), lang).name.lowercase()
+        wordInfoLine(word, lang, book)?.takeIf { it.isNotBlank() }?.let { fields["counts_summary"] = it }
+        fun key(kind: String, dictionary: String) =
+            kind + "_" + dictionary.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').lowercase()
+        for (e in group.senses) {
+            val plain = e.glosses.joinToString("\n").trim()
+            val key = key("definition", e.dictionaryTitle)
+            if (plain.isNotBlank() && key.length > 11 && key !in fields) fields[key] = plain
+        }
+        for (f in group.freqs) {
+            val shown = f.display.ifBlank { f.value.toString() }
+            val key = key("frequency", f.dictionaryTitle)
+            if (shown.isNotBlank() && key.length > 10) fields[key] = shown
+        }
+        fields["language"] = lang.dictCode
+        fields["saved_at"] = java.time.Instant.now().toString()
+        return fields
+    }
+
+    /**
+     * Uses the sentence at [place] for [word], saving the word first if it is new. Notes and
+     * everything else about a saved word stay. True if the word is new.
+     */
+    internal suspend fun useExample(word: String, language: BookLanguage, book: ImportedBook, place: JSONObject): Boolean {
+        val passage = withContext(Dispatchers.IO) { Passages().use { it.at(book, place) } }
+        val old = withContext(Dispatchers.IO) { savedWordsStore.list().firstOrNull { it.word == word } }
+        val fields = old?.fields?.toMutableMap()
+            ?: lookupWord(word, language).firstOrNull()?.let { notebookFields(it, language, book.id, book.title) }
+            ?: linkedMapOf("word" to word, "headword" to word, "saved_at" to java.time.Instant.now().toString())
+        fields += mapOf("sentence" to passage.sentence, "paragraph" to passage.paragraph, "book" to book.title,
+            "chapter" to book.chapterTitle(passage.chapter), "chapter_number" to "${passage.chapter + 1}", "language" to language.dictCode)
+        withContext(Dispatchers.IO) {
+            savedWordsStore.saveWord(book.id, word, fields, maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0) + 1))
+        }
+        history.event(if (old == null) "save" else "edit", language.dictCode, word, book.id)
+        savedWordsVersion++
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
+        return old == null
+    }
+
     fun saveWordToNotebook(bookId: String, word: String, fields: Map<String, String>) {
         viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) { savedWordsStore.saveWord(bookId, word, fields) }
             if (saved) {
+                history.event("save", fields["language"] ?: "und", word, bookId)
                 savedWordsVersion++
                 lan.notifyLocalChange()
                 dropbox.notifyLocalChange()
@@ -159,10 +223,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun deleteSavedWord(word: String) {
+    fun deleteSavedWord(word: String, language: String = "und", book: String = "") {
         viewModelScope.launch {
             val removed = withContext(Dispatchers.IO) { savedWordsStore.deleteWord(word) }
             if (removed) {
+                history.event("remove", language, word, book)
                 savedWordsVersion++
                 lan.notifyLocalChange()
                 dropbox.notifyLocalChange()
@@ -394,6 +459,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         audioStore.extractAudioPackZip(bookId, expectedHash, zipFile)
 
     init {
+        history.hour = trackerSettings.dayStartHour
+        history.cutter = { book -> matcherInstance?.let { chineseCutterFor(book, it) } }
+        history.queue { history.status() }
+        history.reconcile()
         if (!BuildConfig.EREADER_BUILD) {
             if (ltpStore.isDownloaded()) {
                 ltpState = LtpModelState.Loading
@@ -422,7 +491,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         dictStore.list()
                     }
                     val vocabDeferred = async { vocabStore.load() }
-                    val ankiDeferred = async { loadAnkiStateInternal() }
+                    val ankiDeferred = async { loadAnkiStateInternal(sortSources = false) }
                     val todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
                     val todayDeferred = async {
                         stats.todaySummary(
@@ -446,7 +515,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val hapax = hapaxDeferred.await()
                     val prefs = prefsDeferred.await()
                     val plan = libraryMetaStore.loadReadingPathPlan(prefs.readMinCount, prefs.readPercent)
-                    val matcher = VocabMatcher(vocab.toSnapshotInput(ankiState.snapshot, skipHapax = hapax))
+                    val cards = if (ankiState.config.enabled) ankiState.snapshot else AnkiCardSnapshot()
+                    val matcher = VocabMatcher(vocab.toSnapshotInput(cards, skipHapax = hapax))
                     val summaries = loadCachedSummariesInternal(books, matcher)
                     val syncedEditions = syncDuChineseEditionsFromBooks(books, editionsDeferred.await())
                     warmLookupsDeferred.await()
@@ -485,6 +555,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             this.vocabulary = loaded.vocab
             this.anki = loaded.anki
+            history.vocabulary(loaded.vocab, loaded.anki)
             this.shelfPrefs = loaded.prefs
             this.skipHapax = loaded.skipHapax
             this.readingPathPlan = loaded.plan
@@ -507,6 +578,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabVersion++
             ready = true
+            // Statuses saved without languages counted every card for each of them.
+            if (loaded.anki.snapshot.outdated && loaded.anki.config.enabled && loaded.anki.connection == AnkiConnectionState.Ready) {
+                syncAnkiStatuses()
+            }
             // Warm lookup tables & library word counts quietly in the background after initial paint.
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
@@ -527,7 +602,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    private fun loadAnkiStateInternal(): AnkiDroidState {
+    /** [sortSources]: divide a choice that all languages shared; reads every deck, so not while the app starts. */
+    private fun loadAnkiStateInternal(sortSources: Boolean = true): AnkiDroidState {
         val conn = ankiStore.connectionState()
         val savedConfig = ankiStore.loadConfig()
         val cachedSnap = ankiStore.loadCachedSnapshot()
@@ -538,7 +614,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val models = runCatching { ankiStore.queryModels() }.getOrDefault(emptyList())
         val resolvedDeck = decks.firstOrNull { it.id == savedConfig.deckId } ?: decks.firstOrNull()
         val resolvedModel = models.firstOrNull { it.id == savedConfig.modelId } ?: models.firstOrNull()
-        val cfg = savedConfig.copy(
+        var cfg = savedConfig.copy(
             deckId = resolvedDeck?.id ?: savedConfig.deckId,
             deckName = resolvedDeck?.name ?: savedConfig.deckName,
             modelId = resolvedModel?.id ?: savedConfig.modelId,
@@ -550,7 +626,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 else (1.coerceAtMost(it.fields.lastIndex))
             } ?: savedConfig.meaningFieldIndex,
         )
+        // A failed read leaves it for the next time; so does an empty collection, until something is chosen.
+        var empty = false
+        if (sortSources && cfg.sources == null) {
+            runCatching { ankiStore.sortSources(cfg, decks, models) }.onSuccess {
+                if (it != null) cfg = cfg.copy(sources = it) else empty = true
+            }
+        }
         if (cfg != savedConfig || !ankiStore.hasScanSources()) ankiStore.saveConfig(cfg)
+        if (empty) cfg = cfg.copy(sources = emptyMap())
         return AnkiDroidState(
             connection = conn,
             decks = decks,
@@ -567,6 +651,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     ): VocabMatcher {
         val effectiveSnap = if (anki.config.enabled) snapshot else AnkiCardSnapshot()
         val next = VocabMatcher(vocab.toSnapshotInput(effectiveSnap, skipHapax = hapax))
+        if (!anki.syncing) history.vocabulary(vocab, anki.copy(snapshot = snapshot))
         synchronized(vocabLock) {
             matcherInstance = next
             analysisCacheKey = null
@@ -630,6 +715,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             viewModelScope.launch { ensureProfilesAnalyzed(currentBooks) }
         }
     }
+
+    private fun bookLanguages() = books.associate { it.id to it.language.dictCode }
 
     fun updateReadingPathPlan(transform: (ReadingPathPlanPrefs) -> ReadingPathPlanPrefs) {
         val prev = readingPathPlan
@@ -1278,11 +1365,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         targetBookId: String,
         plan: ReadingPathPlanPrefs,
     ): String {
-        val matcher = matcherInstance ?: return "word\tcount\n"
+        val matcher = matcherInstance ?: throw IOException("Your vocabulary is still loading. Try again.")
+        val book = books.firstOrNull { it.id == targetBookId } ?: throw IOException("This book is no longer in your Library.")
         val inputs = buildReadingPathInputs(language, plan.excluded(language))
         val nativeOpts = plan.toNativeOptions(language)
+        val session = openBookAnalysis(book, book.language) ?: throw IOException("The book could not be analysed.")
         return withContext(Dispatchers.Default) {
-            readingPathStepStudyTsvV2(inputs, matcher, targetBookId, nativeOpts)
+            libraryCountsIn(language, matcher).use { library ->
+                readingPathStepStudyTsvV2(inputs, matcher, targetBookId, nativeOpts, session, library, dictStore.openEngine())
+            }
         }
     }
 
@@ -1671,6 +1762,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 read = previous.read,
             )
             stats.rekeyBook(previous.id, book.id)
+            history.send(JSONObject().put("op", "alias").put("old", previous.id).put("book", book.id))
+            history.reconcile()
             vocabStore.rekeyReadBook(previous.id, book.id)
             libraryMetaStore.rekeyBook(previous.id, book.id)
             libraryMetaStore.rekeyBookAnalysisOverrides(previous.id, book.id)
@@ -2044,11 +2137,27 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         val matcher = matcherInstance ?: return emptyList()
         val book = bookId?.let { id -> books.firstOrNull { it.id == id } }
+        val shown = readerThen?.takeIf { it.bookId == bookId }?.matcher ?: matcher
         return withContext(Dispatchers.Default) {
             val cutter = if (language.isChinese && book != null) chineseCutterFor(book, matcher) else null
-            cutter?.highlight(matcher, text, modeCode) ?: matcher.highlightChapter(text, language.dictCode, modeCode)
+            cutter?.highlight(shown, text, modeCode) ?: shown.highlightChapter(text, language.dictCode, modeCode)
         }
     }
+
+    /** The words known at an earlier moment, for the highlighting of one book. */
+    internal class ReaderThen(val bookId: String, val day: String, val matcher: VocabMatcher)
+
+    internal var readerThen by mutableStateOf<ReaderThen?>(null)
+
+    /** Names and matching rules stay today's; the words are [words] alone. */
+    internal fun vocabularyOf(language: BookLanguage, words: List<String>) = VocabMatcher(
+        VocabularyState(
+            markedKnownByLang = mapOf(normalizeVocabLang(language.dictCode) to words),
+            namesByLang = vocabulary.namesByLang,
+            matchScriptVariants = vocabulary.matchScriptVariants,
+            matchWordForms = vocabulary.matchWordForms,
+        ).toSnapshotInput(AnkiCardSnapshot()),
+    )
 
     /**
      * The book's word round the character at [offset] of a chapter's [text], cut as its
@@ -2207,6 +2316,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             onFailure = { LtpModelState.Failed(it.localizedMessage ?: "Could not load SudachiDict.") },
         )
         if (result.isSuccess) {
+            // Known words saved as a form get their dictionary form from it.
+            refreshAnkiWords()
             synchronized(vocabLock) {
                 analysisCacheKey = null
                 analysisCacheSession = null
@@ -2330,6 +2441,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /** The unknown words of [session]'s book as a study list TSV, the same file as on the desktop. Call off the main thread. */
+    fun studyListTsv(session: BookAnalysisSession, language: BookLanguage, excludedSpines: List<UInt>): String {
+        val matcher = matcherInstance ?: throw IOException("Your vocabulary is still loading. Try again.")
+        return libraryCountsIn(language, matcher).use { library ->
+            session.studyListTsv(matcher, excludedSpines, library, dictStore.openEngine())
+        }
+    }
+
+    /** How often the Library's books in [language] use each word. */
+    private fun libraryCountsIn(language: BookLanguage, matcher: VocabMatcher): WordCounts =
+        WordCounts.ofProfiles(books.filter { it.language == language }.map { profileFileFor(it, matcher).path })
+
     /** Clears cached in-memory and on-disk analysis for [book] so Book Analysis rebuilds it fresh. */
     suspend fun reanalyzeBook(book: ImportedBook) {
         withContext(Dispatchers.IO) {
@@ -2372,7 +2495,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         analysisProgress = null
     }
 
-    fun setWordKnown(word: String, language: BookLanguage, known: Boolean) {
+    /** What Progress asks for: "known", "unknown", or "clear" to take a mark back. */
+    fun markWord(word: String, language: BookLanguage, to: String) = when (to) {
+        "known" -> setWordKnown(word, language, true)
+        "unknown" -> setWordKnown(word, language, false)
+        else -> restoreMarkedUnknown(word, language)
+    }
+
+    fun setWordKnown(word: String, language: BookLanguage, known: Boolean): kotlinx.coroutines.Job =
         viewModelScope.launch {
             val snap = anki.snapshot
             val updated = withContext(Dispatchers.IO) {
@@ -2386,9 +2516,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         }
-    }
 
-    fun restoreMarkedUnknown(word: String, language: BookLanguage) {
+    fun restoreMarkedUnknown(word: String, language: BookLanguage): kotlinx.coroutines.Job =
         viewModelScope.launch {
             val snap = anki.snapshot
             val updated = withContext(Dispatchers.IO) {
@@ -2399,8 +2528,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated
             vocabVersion++
             refreshShelfSummariesAsync()
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
-    }
 
     fun clearManualMarks(language: BookLanguage) {
         viewModelScope.launch {
@@ -2551,6 +2681,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val next = rawNext.withRecordedGoalChange(todayEpoch, prev)
         if (next == prev) return
         trackerSettings = next
+        history.hour = next.dayStartHour
         trackerStore.save(next)
         val speedsChanged = next.manualChineseCpm != prev.manualChineseCpm ||
             next.manualKoreanCpm != prev.manualKoreanCpm ||
@@ -2678,7 +2809,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun forgetLookup(key: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { stats.forgetLookup(key) }
+            withContext(Dispatchers.IO) {
+                val row = stats.lookupOf(key)
+                stats.forgetLookup(key)
+                if (row != null) history.send(JSONObject().put("op", "erase").put("lang", row.lang).put("word", row.word))
+            }
             wordInfoCache.evictAll()
             lookupsVersion++
             lan.notifyLocalChange()
@@ -2811,11 +2946,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun setMatchingRules(matchScriptVariants: Boolean, matchKoreanForms: Boolean) {
+    fun setMatchingRules(matchScriptVariants: Boolean, matchWordForms: Boolean) {
+        touchSyncSettingTs("reading_speeds")
         viewModelScope.launch {
             val snap = anki.snapshot
             val updated = withContext(Dispatchers.IO) {
-                val state = vocabStore.setMatchingRules(matchScriptVariants, matchKoreanForms)
+                val state = vocabStore.setMatchingRules(matchScriptVariants, matchWordForms)
                 rebuildMatcher(state, snap)
                 state
             }
@@ -2828,6 +2964,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 reselectBooks = false,
                 notifySync = false,
             )
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -2858,6 +2996,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         return@runCatching fresh.copy(error = "AnkiDroid permission is required.")
                     }
                     val activeConfig = fresh.config.copy(
+                        sources = cfg.sources ?: fresh.config.sources,
                         scanDecks = cfg.scanDecks,
                         scanNoteTypes = cfg.scanNoteTypes,
                         includeSuspended = cfg.includeSuspended,
@@ -2878,6 +3017,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         meaningFieldIndex = cfg.meaningFieldIndex,
                         sentenceFieldIndex = cfg.sentenceFieldIndex,
                     )
+                    requireNotNull(activeConfig.sources) { "Couldn't read AnkiDroid's decks. Try again." }
                     ankiStore.saveConfig(activeConfig)
                     val snapshot = ankiStore.syncCardStatuses(activeConfig, fresh.models)
                     rebuildMatcher(currentVocab, snapshot)
@@ -2891,6 +3031,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             result.fold(
                 onSuccess = {
                     anki = it.copy(syncing = false)
+                    history.vocabulary(vocabulary, anki, refreshed = true)
                     vocabVersion++
                     refreshShelfSummariesAsync()
                 },
@@ -2899,6 +3040,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         syncing = false,
                         error = err.localizedMessage ?: "Failed to read AnkiDroid collection.",
                     )
+                    history.vocabulary(vocabulary, anki, refreshed = true)
                 },
             )
         }
@@ -2972,13 +3114,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val result = withContext(Dispatchers.IO) {
             ankiStore.addNoteFields(dest.profile, dest.model, finalFields, forceDuplicate = forceDuplicate)
         }
+        history.event(
+            if (result is AnkiAddResult.Added) "card" else "attempt", language.dictCode,
+            (cardContext?.word ?: headword).trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() },
+            cardContext?.bookId.orEmpty(),
+            extra = JSONObject().apply {
+                cardContext?.group?.takeIf { !it.unlisted }?.senses?.firstOrNull()?.let { put("dict", it.dictionaryTitle) }
+                when (result) {
+                    is AnkiAddResult.Added -> if (result.note > 0) put("note", result.note)
+                    AnkiAddResult.Duplicate -> put("reason", "exists")
+                    is AnkiAddResult.Failed -> put("reason", "failed")
+                }
+            },
+        )
         if (result is AnkiAddResult.Added) {
             if (!audioWarning.isNullOrBlank()) {
                 anki = anki.copy(statusMessage = "Card added ($audioWarning)")
             }
             val clean = headword.trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() }
             if (clean.isNotEmpty()) {
-                val updatedSnap = anki.snapshot.copy(newWords = (anki.snapshot.newWords + clean).distinct())
+                val updatedSnap = anki.snapshot.withNew(normalizeVocabLang(effectiveLanguage.dictCode), clean)
                 withContext(Dispatchers.IO) {
                     ankiStore.saveCachedSnapshot(updatedSnap)
                     rebuildMatcher(vocabulary, updatedSnap)
@@ -2988,7 +3143,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 refreshShelfSummariesAsync()
             }
         }
-        return result
+        return if (result is AnkiAddResult.Added) result.copy(warning = audioWarning) else result
     }
 
     suspend fun quickAddAnkiCard(
@@ -3081,28 +3236,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val voice = cfg.voiceFor(language)
         val rate = cfg.rateFor(language)
         val dir = File(appContext.cacheDir, "anki-audio").apply { mkdirs() }
-        val wordCacheDir = File(appContext.filesDir, "word-audio-cache").apply { mkdirs() }
         var wordTag = ""
         var sentenceTag = ""
         val missing = mutableListOf<String>()
         if (needsWord && ctx.word.isNotBlank()) {
-            val hashHex = "${language.dictCode}_${voice}_${rate}_${ctx.word}".hashCode().toUInt().toString(16)
-            val cachedMp3 = File(wordCacheDir, "w_$hashHex.mp3")
-            val cachedWav = File(wordCacheDir, "w_$hashHex.wav")
-            var clip: File? = when {
-                cachedMp3.isFile && cachedMp3.length() > 64L -> cachedMp3
-                cachedWav.isFile && cachedWav.length() > 64L -> cachedWav
-                else -> null
-            }
+            val cachedMp3 = wordAudioClip(appContext.filesDir, cfg, language, ctx.word, azure = true)
+            val cachedWav = wordAudioClip(appContext.filesDir, cfg, language, ctx.word, azure = false)
+            cachedMp3.parentFile?.mkdirs()
+            var clip: File? = cachedMp3.takeIf { it.isFile && it.length() > 64L }
             if (clip == null && cfg.hasAzure) {
                 runCatching {
                     audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, ctx.word, cachedMp3)
                     if (cachedMp3.isFile && cachedMp3.length() > 64L) clip = cachedMp3
                 }
             }
+            // The device voice stands in while Azure can't be reached.
             if (clip == null) {
-                if (synthesizeSystemTtsToFile(ctx.word, language, cachedWav)) {
+                if (cachedWav.length() > 64L || synthesizeSystemTtsToFile(ctx.word, language, cachedWav)) {
                     clip = cachedWav
+                } else {
+                    cachedWav.delete() // Perhaps cut off in the middle.
                 }
             }
             val ready = clip
@@ -3146,28 +3299,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         val warn = missing.takeIf { it.isNotEmpty() }?.joinToString(", ")
         return applyAnkiAudioTags(profile, model, fields, ctx, wordTag, sentenceTag) to warn
-    }
-
-    suspend fun addAnkiNote(frontWord: String, meaning: String, sentence: String): AnkiAddResult {
-        val state = anki
-        val model = state.models.firstOrNull { it.id == state.config.modelId }
-            ?: state.models.firstOrNull()
-            ?: return AnkiAddResult.Failed("Select an AnkiDroid note type in Settings → Anki first.")
-        val result = withContext(Dispatchers.IO) {
-            ankiStore.addNote(state.config, model, frontWord, meaning, sentence)
-        }
-        if (result is AnkiAddResult.Added) {
-            val clean = frontWord.trim()
-            val updatedSnap = anki.snapshot.copy(newWords = (anki.snapshot.newWords + clean).distinct())
-            withContext(Dispatchers.IO) {
-                ankiStore.saveCachedSnapshot(updatedSnap)
-                rebuildMatcher(vocabulary, updatedSnap)
-            }
-            anki = anki.copy(snapshot = updatedSnap)
-            vocabVersion++
-            refreshShelfSummariesAsync()
-        }
-        return result
     }
 
     fun exportVocabularyState(): VocabularyState = vocabStore.load()
@@ -3841,6 +3972,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val (updated, allTime, secs) = synchronized(statsWriteLock) {
                 if (session.id in discardedSessionIds) return
                 if (isEmpty) stats.deleteSession(session.id) else stats.upsertSessionSplit(session, ts.dayStartHour)
+                history.reconcile(session.bookId)
                 Triple(
                     stats.todaySummary(todayEpoch, ts.goalListening),
                     stats.allTimeTotals(),
@@ -3863,6 +3995,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                             return@synchronized null
                         }
                         if (isEmpty) stats.deleteSession(session.id) else stats.upsertSessionSplit(session, ts.dayStartHour)
+                        history.reconcile(session.bookId)
                         Triple(
                             stats.todaySummary(todayEpoch, ts.goalListening),
                             stats.allTimeTotals(),
@@ -3890,6 +4023,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 synchronized(statsWriteLock) {
                     stats.deleteSession(sessionId)
+                    history.send(JSONObject().put("op", "erase").put("session", sessionId))
+                    history.reconcile()
                     tombstonesStore.recordSessionDeleted(sessionId)
                     Triple(
                         stats.todaySummary(todayEpoch, ts.goalListening),
@@ -3922,6 +4057,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 for (book in targets) {
                     val resetMs = maxOf(nowMs, stats.maxBookSessionEndMs(book.id))
                     stats.resetBookStats(book.id)
+                    history.reconcile(book.id)
                     storage.clearPlace(book, commit = true)
                     tombstonesStore.recordBookReset(book.id, resetMs)
                 }
@@ -3957,6 +4093,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 val resetMs = maxOf(nowMs, stats.maxBookSessionEndMs(bookId))
                 stats.resetBookStats(bookId)
+                history.reconcile(bookId)
                 matchingBook?.let { book -> storage.clearPlace(book, commit = true) }
                 tombstonesStore.recordBookReset(bookId, resetMs)
                 Triple(
@@ -3992,6 +4129,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
                 stats.resetAllStats()
+                history.reconcile()
                 tombstonesStore.recordStatsReset(nowMs)
                 Triple(
                     stats.todaySummary(todayEpoch, ts.goalListening),
@@ -4025,6 +4163,122 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun loadDailyTotalsForLang(langCode: String, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
         withContext(Dispatchers.IO) { stats.dailyTotalsForLang(langCode, startEpoch, endEpoch) }
+
+    /** IO only. The Library analysis is read when a section asks for it and kept until it changes. */
+    private fun shelfFor(code: String): io.github.caocaochan.hanstat.readerbridge.ProgressShelf {
+        val matcher = checkNotNull(matcherInstance) { "The vocabulary is still loading" }
+        val shown = books.filter { it.language.dictCode == code }
+        val columns = customColumns
+        val key = listOf(code, matcher, shown, columns, shelfSummaries)
+        synchronized(this) { progressShelf?.takeIf { old -> old.first.zip(key).all { (a, b) -> a === b || a == b } }?.let { return it.second } }
+        val hour = trackerSettings.dayStartHour
+        val finished = vocabulary.readBooks.associate { b ->
+            b.bookId to (b.finished ?: b.markedAt.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it) })
+        }
+        val styles = loadBookStyleRatings()
+        val made = io.github.caocaochan.hanstat.readerbridge.ProgressShelf(
+            appContext.noBackupFilesDir.absolutePath,
+            shown.map { b ->
+                io.github.caocaochan.hanstat.readerbridge.ShelfBook(
+                    id = b.id, title = b.title, author = b.author, series = b.series, volume = b.seriesIndexTenths,
+                    guess = getBookMetaTs("series", b.id) == 0L,
+                    collections = columns.columns.filter { it.type == CustomColumnType.Text }.mapNotNull { c ->
+                        columns.valueFor(b.id, c.id).takeIf(String::isNotBlank)?.let { c.name + " · " + it }
+                    },
+                    finished = finished[b.id]?.toInt(),
+                    added = b.document.parentFile?.let { dir ->
+                        runCatching {
+                            java.nio.file.Files.readAttributes(dir.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
+                                .creationTime().toMillis()
+                        }.getOrNull()
+                    }?.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it).toInt() },
+                    settings = segmenterTag(), style = styles[b.id]?.toFloat(),
+                    document = b.document.path, profile = profileFileFor(b, matcher).path)
+            }, code, matcher)
+        // An older one may still be answering a request, so it is left to its cleaner.
+        synchronized(this) { progressShelf = key to made }
+        return made
+    }
+
+    /** IO only. Answers from the saved history, and with the analysis when a section needs it. */
+    internal fun progressRequest(input: JSONObject, code: String): JSONObject {
+        val home = appContext.noBackupFilesDir.absolutePath
+        // These commands read the books themselves, so they cannot wait for a second pass.
+        if (input.optJSONObject("command")?.optString("do") in setOf("freeze", "ranks_library"))
+            return JSONObject(shelfFor(code).request(home, input.toString()))
+        val first = JSONObject(history.request(input))
+        if (first.optString("need") != "shelf") return first
+        val again = JSONObject(input.toString()).apply { remove("command") }
+        if (again.optString("op") == "goals") again.put("action", "list")
+        val patch = first.optJSONObject("patch")
+        patch?.keys()?.forEach { again.put(it, patch.get(it)) }
+        val out = JSONObject(shelfFor(code).request(home, again.toString()))
+        if (patch != null) out.put("patch", patch)
+        if (!first.isNull("created")) out.put("created", first.get("created"))
+        return out
+    }
+
+    internal suspend fun progressView(query: JSONObject, language: BookLanguage): JSONObject {
+        val sent = query.has("command")
+        val out = progressRequest(query, language.dictCode)
+        if (sent) withContext(Dispatchers.Main) {
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+        return out
+    }
+
+    /** A word whose saved entry another page asked for. */
+    internal var savedWordAsked by mutableStateOf<String?>(null)
+
+    /** New achievements in one line, until it was shown. */
+    internal var achievement by mutableStateOf<String?>(null)
+
+    /** Follows a session. Nothing here may disturb reading, so a failure waits for the next one. */
+    internal fun checkAchievements(language: BookLanguage) {
+        viewModelScope.launch {
+            val say = try {
+                withContext(Dispatchers.IO) {
+                    history.drain()
+                    progressRequest(JSONObject().put("op", "awards").put("lang", language.dictCode).put("announce", true)
+                        .put("today", localReadingDayEpoch(trackerSettings.dayStartHour))
+                        .put("tracker", trackerSettings.progressTracker()).put("clock", history.clock()), language.dictCode)
+                }.optString("say")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { android.util.Log.w("Achievements", e); "" }
+            if (say.isNotEmpty()) achievement = say
+        }
+    }
+
+    suspend fun progressGoals(code: String, command: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        history.drain()
+        val hour = trackerSettings.dayStartHour
+        val now = System.currentTimeMillis()
+        val today = localReadingDayEpoch(hour, now)
+        val finished = vocabulary.readBooks.filter { it.lang == code }.associate { b ->
+            b.bookId to (b.finished ?: b.markedAt.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it) })
+        }
+        val catalog = JSONArray()
+        val visible = books.filter { it.language.dictCode == code }
+        for (b in visible) {
+            catalog.put(JSONObject().put("id", b.id).put("title", b.title).put("series", b.series)
+                .put("finished", finished[b.id]).put("read", (places[b.id]?.progress ?: 0) / 100.0))
+        }
+        for (id in finished.keys - visible.map { it.id }.toSet()) {
+            catalog.put(JSONObject().put("id", id).put("finished", finished[id]))
+        }
+        val input = JSONObject(command.toString()).put("op", "goals").put("today", today).put("lang", code)
+            .put("clock", history.clock(now)).put("known", matcherInstance?.knownWordCount(code)?.toLong())
+            .put("unavailable", history.problem != null).put("catalog", catalog)
+        val result = progressRequest(input, code)
+        if (result.optBoolean("changed") || input.optString("action", "list") !in listOf("list", "ack", "preview", "simulate")) {
+            withContext(Dispatchers.Main) {
+                lan.notifyLocalChange()
+                dropbox.notifyLocalChange()
+            }
+        }
+        result
+    }
 
     suspend fun loadTodaySummaryForLang(
         langCode: String?,
@@ -4592,6 +4846,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     places = places - removePlaceIds
                 }
                 if (statsChanged) {
+                history.reconcile()
                     todayStats = updatedToday
                     allTimeTotals = updatedAllTime
                     bookSeconds = updatedSecs
@@ -4694,7 +4949,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .put("tombstones", tombstonesStore.load().synced.json()).toString()
     }
 
-    internal suspend fun mergeBackupProfile(directory: File) {
+    internal suspend fun mergeBackupProfile(directory: File, replace: Boolean = false) {
         val profile = withContext(Dispatchers.IO) { JSONObject(File(directory, "profile.json").readText()) }
         withContext(Dispatchers.IO) {
             for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio")) {
@@ -4727,6 +4982,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val book = books.firstOrNull { it.id == offer.id }
             if (book != null && offer.place != null) receivePlace(offer, withContext(Dispatchers.IO) { storage.place(book) })
         }
+        withContext(Dispatchers.IO) { history.readBackup(File(directory, ProgressBackup), replace) }
+        history.reconcile()
+        history.invalidateGoals()
         savedWordsVersion++
         vocabVersion++
         statsVersion++
@@ -4770,6 +5028,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
                 val profileFile = File(temp, "profile.json").apply { writeText(portableCurrent) }
                 add("profile.json", "profile", profileFile)
+                add(ProgressBackup, "profile", File(temp, ProgressBackup).also(history::writeBackup))
                 currentBooks.forEach { if (it.document.isFile) add("books/${it.id}/${it.filename}", "books", it.document) }
                 if ("fonts_and_backgrounds" in scopesPresent) {
                     collect(File(appContext.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")
@@ -4821,13 +5080,31 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
             savedWordsStore.clearAll()
-            stats.resetAllStats()
+            stats.resetForReplace()
+            // The old profile's goals, finished dates and hidden books would mix with the new one's.
+            trackerStore.save(trackerStore.load().copy(goalHistory = emptyList()))
+            for (name in listOf("book_finished_dates", "hidden_recent_marks")) {
+                appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+            homePrefs.edit().remove("hidden_recent").commit()
+            history.reconcile()
             vocabStore.clearAll()
             tombstonesStore.clear()
         }
+        // A backup from before languages had their own decks: take its one choice and divide that.
+        val theirAnki = incomingProfile.optJSONObject("settings")?.optJSONObject("anki_config")
+        if (theirAnki != null && !theirAnki.has("sources")) {
+            val undivided = anki.config.copy(sources = null)
+            withContext(Dispatchers.IO) { ankiStore.saveConfig(undivided) }
+            anki = anki.copy(config = undivided)
+        }
+        withContext(Dispatchers.Main) {
+            trackerSettings = trackerSettings.copy(goalHistory = emptyList())
+            hiddenRecentIds = emptySet()
+        }
 
         // 4. Populate from verified backup.
-        mergeBackupProfile(directory)
+        mergeBackupProfile(directory, replace = true)
         return "backups/$rollbackName"
     }
 
@@ -4920,7 +5197,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else emptyMap()
         val savedWordsJson = if (choice.savedWords) savedWordsStore.exportSyncJson() else null
         val readingPlanJson = if (choice.readingPlan) {
-            libraryMetaStore.exportReadingPlanSyncJson(syncTs["reading_plan"] ?: 0L)
+            libraryMetaStore.exportReadingPlanSyncJson(syncTs["reading_plan"] ?: 0L, bookLanguages())
         } else null
         val analysisOverridesJson = if (choice.analysisOverrides) {
             libraryMetaStore.exportAnalysisOverridesSyncJson()
@@ -5279,7 +5556,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val localPlanTs = syncSettingsTs.getLong("reading_plan", 0L)
             val prevPlan = withContext(Dispatchers.Main) { readingPathPlan }
             val changed = withContext(Dispatchers.IO) {
-                libraryMetaStore.mergeReadingPlanSyncJson(incoming.readingPlanJson, localPlanTs)
+                libraryMetaStore.mergeReadingPlanSyncJson(incoming.readingPlanJson, localPlanTs, bookLanguages())
             }
             if (changed) {
                 val planTs = incoming.readingPlanJson.optLong("settings_updated_at", 0L)
@@ -5489,7 +5766,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val updatedTracker = withContext(Dispatchers.IO) { applyReadingSpeedsSyncJson(incoming.readingSpeedsJson) }
                 if (updatedTracker != null) {
                     val (updatedVocab, updatedShelf) = withContext(Dispatchers.IO) {
-                        vocabStore.load() to libraryMetaStore.loadPreferences()
+                        val vocab = vocabStore.load()
+                        rebuildMatcher(vocab, anki.snapshot)
+                        vocab to libraryMetaStore.loadPreferences()
                     }
                     withContext(Dispatchers.Main) {
                         trackerSettings = updatedTracker
@@ -5628,10 +5907,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val finishedObj = JSONObject()
         val finishedPrefs = appContext.getSharedPreferences("book_finished_dates", Context.MODE_PRIVATE)
         for ((bid, raw) in finishedPrefs.all) {
-            val day = (raw as? Long) ?: (raw as? Int)?.toLong() ?: continue
-            if (bid.length == 64 && day > 0L) {
-                finishedObj.put(bid, JSONObject().put("day", day).put("updated_at", finishedPrefs.getLong("${bid}_at", 1L)))
-            }
+            if (bid.length != 64) continue
+            // Unix seconds. 0 is a date taken away again.
+            val finished = raw as? Long ?: continue
+            finishedObj.put(bid, JSONObject().put("at", finishedPrefs.getLong("${bid}_at", 1L))
+                .apply { if (finished > 0L) put("finished_secs", finished) })
         }
         if (hist.isEmpty() && finishedObj.length() == 0) return null
         val arr = JSONArray()
@@ -5684,10 +5964,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             while (keys.hasNext()) {
                 val bid = keys.next()
                 val mark = finishedObj.optJSONObject(bid) ?: continue
-                val day = mark.optLong("day", 0L)
-                val at = mark.optLong("updated_at", 1L)
-                if (bid.length == 64 && day > 0L) {
-                    ed.putLong(bid, day).putLong("${bid}_at", at)
+                if (bid.length == 64) {
+                    ed.putLong(bid, mark.optLong("finished_secs", 0L)).putLong("${bid}_at", mark.optLong("at", 1L))
                     anyChanged = true
                 }
             }
@@ -5886,20 +6164,27 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     .put("duplicate_scope", prof.duplicateScope.key),
             )
         }
-        val scanDecks = JSONArray(cfg.scanDecks.map { it.name }.filter { it.isNotBlank() })
-        val scanTypes = JSONArray()
-        for (nt in cfg.scanNoteTypes) {
-            if (nt.name.isBlank()) continue
-            scanTypes.put(
-                JSONObject()
-                    .put("note_type", nt.name)
-                    .put("fields", JSONArray(nt.fields)),
-            )
+        fun decksJson(decks: List<AnkiDeckInfo>) = JSONArray(decks.map { it.name }.filter { it.isNotBlank() }.distinct())
+        fun typesJson(types: List<AnkiScanNoteType>) = JSONArray(
+            types.filter { it.name.isNotBlank() }.groupBy { it.name }.map { (name, same) ->
+                JSONObject().put("note_type", name).put("fields", JSONArray(same.flatMap { it.fields }.distinct()))
+            },
+        )
+        val sources = cfg.sources?.let { langs ->
+            JSONObject().apply {
+                langs.filterValues { !it.isEmpty }.forEach { (lang, s) ->
+                    put(lang, JSONObject().put("decks", decksJson(s.decks)).put("note_types", typesJson(s.noteTypes)))
+                }
+            }
         }
+        // Older versions have one choice for all languages: everything any of them counts.
+        val scanDecks = decksJson(cfg.sources?.values?.flatMap { it.decks } ?: cfg.scanDecks)
+        val scanTypes = typesJson(cfg.sources?.values?.flatMap { it.noteTypes } ?: cfg.scanNoteTypes)
         if (profiles.length() == 0 && scanDecks.length() == 0 && scanTypes.length() == 0 && updatedAt == 0L) return null
         return JSONObject()
             .put("scan_decks", scanDecks)
             .put("scan_note_types", scanTypes)
+            .apply { sources?.let { put("sources", it) } }
             .put("include_suspended", cfg.includeSuspended)
             .put("match_across_scripts", vocabStore.load().matchScriptVariants)
             .put("mature_by_stability", cfg.matureByStability)
@@ -5964,41 +6249,42 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
         }
-        val scanDecksArr = incoming.optJSONArray("scan_decks")
-        if (scanDecksArr != null && scanDecksArr.length() > 0) {
-            val names = (0 until scanDecksArr.length()).map { scanDecksArr.optString(it).trim() }.filter { it.isNotEmpty() }
-            val resolved = names.map { n ->
-                decksByName[n] ?: cur.scanDecks.firstOrNull { it.name == n } ?: AnkiDeckInfo(-1L, n)
-            }
-            if (resolved != next.scanDecks) {
-                next = next.copy(scanDecks = resolved)
-                changed = true
+        val known = cur.sources?.values.orEmpty() + AnkiSource(cur.scanDecks, cur.scanNoteTypes)
+        fun decksOf(from: JSONObject, key: String): List<AnkiDeckInfo> {
+            val arr = from.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotEmpty() }.map { n ->
+                decksByName[n] ?: known.firstNotNullOfOrNull { s -> s.decks.firstOrNull { it.name == n } } ?: AnkiDeckInfo(-1L, n)
             }
         }
-        val scanTypesArr = incoming.optJSONArray("scan_note_types")
-        if (scanTypesArr != null && scanTypesArr.length() > 0) {
-            val resolvedTypes = buildList {
-                for (i in 0 until scanTypesArr.length()) {
-                    val o = scanTypesArr.optJSONObject(i) ?: continue
-                    val ntName = o.optString("note_type", "").trim()
-                    if (ntName.isEmpty()) continue
-                    val fArr = o.optJSONArray("fields")
-                    val fList = if (fArr != null) {
-                        (0 until fArr.length()).map { fArr.optString(it).trim() }.filter { it.isNotEmpty() }
-                    } else emptyList()
-                    val matchedModel = modelsByName[ntName]
-                    val existing = cur.scanNoteTypes.firstOrNull { it.name == ntName }
-                    add(
-                        AnkiScanNoteType(
-                            id = matchedModel?.id ?: existing?.id ?: -1L,
-                            name = ntName,
-                            fields = fList.ifEmpty { existing?.fields ?: emptyList() },
-                        ),
-                    )
-                }
+        fun typesOf(from: JSONObject, key: String): List<AnkiScanNoteType> {
+            val arr = from.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("note_type", "").trim().ifEmpty { return@mapNotNull null }
+                val fields = o.optJSONArray("fields")?.let { f -> (0 until f.length()).map { f.optString(it).trim() }.filter { it.isNotEmpty() } }
+                val existing = known.firstNotNullOfOrNull { s -> s.noteTypes.firstOrNull { it.name == name } }
+                AnkiScanNoteType(
+                    id = modelsByName[name]?.id ?: existing?.id ?: -1L,
+                    name = name,
+                    fields = fields?.ifEmpty { null } ?: existing?.fields.orEmpty(),
+                )
             }
-            if (resolvedTypes.isNotEmpty() && resolvedTypes != next.scanNoteTypes) {
-                next = next.copy(scanNoteTypes = resolvedTypes)
+        }
+        val sources = incoming.optJSONObject("sources")
+        if (sources != null) {
+            val resolved = sources.keys().asSequence().mapNotNull { lang ->
+                sources.optJSONObject(lang)?.let { lang to AnkiSource(decksOf(it, "decks"), typesOf(it, "note_types")) }
+            }.toMap()
+            if (resolved != next.sources) {
+                next = next.copy(sources = resolved)
+                changed = true
+            }
+        } else if (cur.sources == null) {
+            // An older device's one choice says nothing about languages: it counts only while ours isn't divided either.
+            val decks = decksOf(incoming, "scan_decks").ifEmpty { next.scanDecks }
+            val types = typesOf(incoming, "scan_note_types").ifEmpty { next.scanNoteTypes }
+            if (decks != next.scanDecks || types != next.scanNoteTypes) {
+                next = next.copy(scanDecks = decks, scanNoteTypes = types)
                 changed = true
             }
         }
@@ -6245,6 +6531,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .put("speeds", speeds)
             .put("style_weight_hundredths", styleWeightH)
             .put("match_script_variants", vocabulary.matchScriptVariants)
+            .put("match_word_forms", vocabulary.matchWordForms)
             .put("read_mark_percent", shelfPrefs.readPercent)
             .put("read_mark_min_count", shelfPrefs.readMinCount)
             .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
@@ -6275,7 +6562,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val v = vocabStore.load()
             val nextMatch = incoming.optBoolean("match_script_variants", v.matchScriptVariants)
             if (nextMatch != v.matchScriptVariants) {
-                vocabStore.setMatchingRules(nextMatch, v.matchKoreanForms)
+                vocabStore.setMatchingRules(nextMatch, v.matchWordForms)
+                changed = true
+            }
+        }
+        // Absent from versions without the setting: leave it as it is.
+        if (incoming.has("match_word_forms")) {
+            val v = vocabStore.load()
+            val forms = incoming.optBoolean("match_word_forms", v.matchWordForms)
+            if (forms != v.matchWordForms) {
+                vocabStore.setMatchingRules(v.matchScriptVariants, forms)
                 changed = true
             }
         }
@@ -6750,6 +7046,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             )
         }
         val count = stats.mergeSessions(records)
+        history.reconcile()
         if (count > 0) {
             val ts = trackerSettings
             val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
@@ -7075,6 +7372,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             analysisCacheSession = null
             analysisCacheKey = null
         }
+        history.close()
         super.onCleared()
     }
 }
@@ -7174,9 +7472,16 @@ internal data class BookStyleRatingInfo(
     val styleOffset: Double,
 )
 
+/** What an error says, without the field name the Rust bridge puts before it. */
+internal val Throwable.told: String?
+    get() = when (this) {
+        is ReaderException.Open -> detail
+        is DictException.Failed -> detail
+        else -> message
+    }
+
 internal fun bookError(error: Exception): String = when (error) {
-    is ReaderException.Open -> error.detail
-    is DictException.Failed -> error.detail
+    is ReaderException.Open, is DictException.Failed -> error.told.orEmpty()
     is SecurityException -> "Android did not grant access to this document. Choose it again."
     else -> error.localizedMessage ?: "The document could not be opened."
 }

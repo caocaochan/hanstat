@@ -25,6 +25,111 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+/// Keep the lock only while taking the same per-language snapshot as Home.
+pub fn progress_snapshot(
+    language: Lang,
+    known: Option<u64>,
+    marks: &[(String, Option<i32>, u64)],
+    cancelled: &AtomicBool,
+) -> Option<hanstat_reading_core::progress::Snapshot> {
+    let now = crate::store::now_unix();
+    let (summary, settings) = rs::with(|st| {
+        let day = rs::day_of(now, &st.settings);
+        (st.summary_for(day, Some(language)), st.settings.clone())
+    });
+    progress_from_summary(summary, &settings, known, marks, now, language, cancelled)
+}
+
+fn progress_from_summary(
+    summary: rs::Summary,
+    settings: &rs::TrackerSettings,
+    known: Option<u64>,
+    marks: &[(String, Option<i32>, u64)],
+    now: u64,
+    language: Lang,
+    cancelled: &AtomicBool,
+) -> Option<hanstat_reading_core::progress::Snapshot> {
+    use hanstat_reading_core::progress::{Reading, Snapshot};
+    let mut snapshot = Snapshot {
+        language,
+        today: summary.today,
+        as_of_ms: now.saturating_mul(1000),
+        listening: summary.goal_listening,
+        known,
+        finished: Default::default(),
+        readings: vec![],
+    };
+    for (id, end, marked) in marks {
+        if (end.is_some() || *marked != 0)
+            && end.unwrap_or_else(|| rs::day_of(*marked, settings)) <= summary.today
+        {
+            snapshot.finished.insert(id.clone());
+        }
+    }
+    for (id, book) in summary.books {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        if book.finished.is_some() {
+            snapshot.finished.insert(id.clone());
+        }
+        for (day, d) in book.days {
+            snapshot.readings.push(Reading {
+                day,
+                book: id.clone(),
+                title: book.title.clone(),
+                read_ms: (d.read_secs * 1000.).round() as u64,
+                listen_ms: (d.listen_secs * 1000.).round() as u64,
+            });
+        }
+    }
+    Some(snapshot)
+}
+
+#[cfg(test)]
+#[test]
+fn progress_matches_home() {
+    use hanstat_reading_core::progress::{ProgressScope, Snapshot};
+    let f: Snapshot = serde_json::from_str(include_str!(
+        "../../crates/reading-core/src/progress/fixture.json"
+    ))
+    .unwrap();
+    let mut stats = rs::ReadingStats::default();
+    stats.settings.goal_listening = f.listening;
+    for r in &f.readings {
+        let b = stats.books.entry(r.book.clone()).or_default();
+        b.title = r.title.clone();
+        b.days.insert(
+            r.day,
+            rs::Day {
+                read_secs: r.read_ms as f64 / 1000.,
+                listen_secs: r.listen_ms as f64 / 1000.,
+                ..Default::default()
+            },
+        );
+    }
+    stats.books.get_mut("book").unwrap().finished = Some(1);
+    let home = stats.summary_for(f.today, Some(f.language));
+    let expected = home.goal_day(&home.totals).read_secs;
+    let data = progress_from_summary(
+        home,
+        &stats.settings,
+        f.known,
+        &[],
+        f.as_of_ms / 1000,
+        f.language,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let actual = data.overview(&ProgressScope::default()).unwrap();
+    assert_eq!(actual.lifetime.ms, (expected * 1000.) as u64);
+    assert_eq!(
+        actual.today,
+        f.overview(&ProgressScope::default()).unwrap().today
+    );
+    assert_eq!(actual.finished, 1);
+}
+
 /// Breakdown of known vocabulary sources for Library → Statistics → Vocabulary.
 #[derive(Clone, Debug, Default)]
 pub struct KnowledgeSummary {
@@ -80,7 +185,8 @@ pub struct PlanStepRow {
     pub reading: f64,
     pub start: f64,
     pub study_count: usize,
-    pub study_words: Vec<String>,
+    /// As the book spells them, with their counts in it.
+    pub study_words: Vec<(String, u32)>,
     pub learned_count: usize,
     pub lookups: u64,
     pub gained: usize,
@@ -417,7 +523,7 @@ pub fn load_combined_knowledge(
     known_settings: &known::Settings,
     lang: Lang,
 ) -> (Arc<Knowledge>, KnowledgeSummary) {
-    let (anki_settings, _) = anki::Settings::load();
+    let (mut anki_settings, _) = anki::Settings::load();
     let fold = lang.is_zh() && anki_settings.match_across_scripts;
 
     let mut knowledge = Knowledge::empty(fold);
@@ -429,6 +535,7 @@ pub fn load_combined_knowledge(
         && col_path.is_file()
         && let Ok(col) = Collection::open(col_path)
     {
+        col.sort_sources(&mut anki_settings);
         let seg_words = user_words_for(lang, known_settings);
         let seg_kind = if lang.is_ko() {
             SegmenterKind::Kiwi
@@ -445,10 +552,15 @@ pub fn load_combined_knowledge(
         if let Ok(ak) = col.knowledge(&anki_settings, &seg) {
             anki_words = ak.words.values().filter(|s| s.is_known()).count();
             knowledge = ak;
-            source_parts.push("Anki".to_owned());
+            if anki_settings.sources.is_none() || anki_settings.source(lang).is_some() {
+                source_parts.push("Anki".to_owned());
+            }
         }
     }
 
+    if !cfg!(test) {
+        hanstat::progress_history::knowledge(known_settings, lang, &knowledge, &anki_settings);
+    }
     if !lang.is_zh() {
         if let Some(k) = known_settings.lang_knowledge(lang, Some(&knowledge)) {
             knowledge = k;
@@ -491,6 +603,152 @@ pub fn load_combined_knowledge(
     };
 
     (Arc::new(knowledge), summary)
+}
+
+/// Everything the Progress sections need from the Library, taken on the UI
+/// thread. The files are read by [`progress_shelf`] on a worker.
+pub struct ShelfInput {
+    pub lang: Lang,
+    pub entries: Vec<Entry>,
+    pub settings: Settings,
+    pub known: known::Settings,
+    pub columns: hanstat::library_columns::Columns,
+    pub knowledge: Option<Arc<Knowledge>>,
+}
+pub fn progress_shelf(input: ShelfInput) -> hanstat_reading_core::progress::history::shelf::Shelf {
+    use hanstat::library_columns::FieldType;
+    use hanstat_reading_core::progress::history::shelf::{Authors, Edition, Shelf};
+    let ShelfInput {
+        lang,
+        entries,
+        settings,
+        known,
+        columns,
+        knowledge,
+    } = input;
+    let knowledge = knowledge.unwrap_or_else(|| load_combined_knowledge(&known, lang).0);
+    let history = History::path();
+    let books = hanstat::books::dir_in(&history);
+    let (styles, _) = style::Store::load();
+    let styles = styles.current_for(lang);
+    let (finished, begun, day) = rs::with(|s| {
+        let begun = s
+            .books
+            .iter()
+            .filter_map(|(id, b)| Some((id.clone(), b.first_read?)))
+            .collect::<HashMap<_, _>>();
+        let days = s
+            .books
+            .iter()
+            .filter_map(|(id, b)| Some((id.clone(), rs::day_of(b.finished?, &s.settings))))
+            .collect::<HashMap<_, _>>();
+        let settings = s.settings.clone();
+        (days, begun, move |t: u64| rs::day_of(t, &settings))
+    });
+    let mut authors = Authors::open(&hanstat::models::app_dir().join("progress-books.json"));
+    let mut shelf = Shelf::default();
+    for entry in entries {
+        let file = books::stored(&books, &entry.id).unwrap_or_else(|| entry.path.clone());
+        let chosen = settings.book_series.get(&entry.id);
+        let mark = known
+            .read_book(&entry.id)
+            .and_then(|m| m.finished.or_else(|| (m.read > 0).then(|| day(m.read))));
+        let mut info = Edition {
+            id: entry.id.clone(),
+            title: entry.title.clone(),
+            series: chosen.and_then(|s| s.series.clone()).unwrap_or_default(),
+            volume: chosen.and_then(|s| s.series_index_tenths).map(|n| n as i32),
+            collections: columns
+                .fields
+                .iter()
+                .filter(|f| f.ty == FieldType::Text)
+                .filter_map(|f| {
+                    let v = columns.values.get(&entry.id)?.get(&f.id)?;
+                    match v {
+                        hanstat::library_columns::Value::Text(s) => {
+                            Some(format!("{} · {s}", f.name))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect(),
+            finished: finished
+                .get(&entry.id)
+                .copied()
+                .into_iter()
+                .chain(mark)
+                .min(),
+            // Opening a book stores a copy, so its own file is not enough.
+            // The cover dates from the import.
+            added: [&file, &entry.path, &hanstat::history::cover_path(&entry.id)]
+                .into_iter()
+                .filter_map(|f| std::fs::metadata(f).and_then(|m| m.created()).ok())
+                .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|t| t.as_secs())
+                .chain(begun.get(&entry.id).copied())
+                .min()
+                .map(&day),
+            settings: entry.stats.segmenter.clone(),
+            style: styles.get(entry.id.as_str()).copied(),
+            ..Default::default()
+        };
+        authors.fill(&mut info, &file, chosen.is_none_or(|s| s.updated_at == 0));
+        let Some(prof) = Profile::load(&profile::path_in(&history, &entry.id)) else {
+            shelf.missing(info);
+            continue;
+        };
+        let pos = Positions::load(
+            &profile::positions_path_in(&history, &entry.id),
+            prof.digest(),
+            prof.words.len(),
+        );
+        shelve(
+            &mut shelf,
+            info,
+            lang,
+            &prof,
+            pos.as_ref(),
+            &knowledge,
+            settings.skip_hapax,
+        );
+    }
+    authors.save();
+    shelf
+}
+/// One analysed book, counted by the rules of [`BookCoverage::compute`].
+fn shelve(
+    shelf: &mut hanstat_reading_core::progress::history::shelf::Shelf,
+    info: hanstat_reading_core::progress::history::shelf::Edition,
+    lang: Lang,
+    prof: &Profile,
+    pos: Option<&Positions>,
+    knowledge: &Knowledge,
+    skip_hapax: bool,
+) {
+    use hanstat_reading_core::progress::history::shelf::Places;
+    let fold = lang.is_zh() && knowledge.fold;
+    let sections = pos
+        .iter()
+        .flat_map(|p| p.sections.iter().map(|s| (s.start, s.words)))
+        .collect::<Vec<_>>();
+    let names = anki::Names::new(prof.names.iter().map(String::as_str), fold);
+    shelf.add(
+        info,
+        lang,
+        fold,
+        skip_hapax,
+        &prof.words,
+        pos.map(|p| Places {
+            sections: &sections,
+            hits: &p.words,
+        }),
+        |w| {
+            (
+                knowledge.word(&anki::fold(w, fold)).is_known(),
+                names.marks(w),
+            )
+        },
+    );
 }
 
 /// Compute real Library Vocabulary Statistics and Reading Path from saved `Profile` files.
@@ -797,11 +1055,7 @@ pub fn compute_library_stats_and_plan(
                         .get(s.book)
                         .cloned()
                         .unwrap_or_else(|| (String::new(), "Unknown".to_owned()));
-                    let study_words: Vec<String> = s
-                        .study
-                        .iter()
-                        .map(|&wid| lib.word(wid).to_owned())
-                        .collect();
+                    let study_words = lib.study_list(s.book, &s.study);
                     PlanStepRow {
                         book_id,
                         title,
@@ -829,13 +1083,34 @@ pub fn compute_library_stats_and_plan(
 /// The words a book's text and the user's choices make names (forced
 /// names): Chinese the user dictionary, other languages their own list.
 pub fn user_words_for(lang: Lang, known_settings: &known::Settings) -> Vec<String> {
-    match lang {
-        Lang::Zh => hanstat::load_user_dict().0,
-        _ => known_settings
-            .lang_words(lang)
-            .map(|w| w.names.clone())
-            .unwrap_or_default(),
-    }
+    hanstat::study_list::user_words(lang, known_settings)
+}
+
+/// The book's unknown words as a study list TSV, and how many there are.
+/// `library`: the Library's books in the same language. Slow: call off the UI
+/// thread.
+pub fn study_list_tsv(
+    a: &FullBookAnalysis,
+    library: &[String],
+    known_settings: &known::Settings,
+) -> (String, usize) {
+    let lang = a.report.lang;
+    let words: Vec<(String, u32)> = a
+        .report
+        .word_freq
+        .iter()
+        .filter(|(w, _)| !a.knowledge.word(w).is_known())
+        .cloned()
+        .collect();
+    let user = user_words_for(lang, known_settings);
+    let text = hanstat::study_list::Sources::load(lang, library).tsv(
+        &a.book,
+        &a.prep,
+        &a.included,
+        &user,
+        &words,
+    );
+    (text, words.len())
 }
 
 /// Name suggestions of a book in a language with a morphological analyzer:
@@ -1241,4 +1516,57 @@ pub fn rebuild_book_report(
     analysis.report = Arc::new(report);
     analysis.suggestions = Arc::new(suggestions);
     entry
+}
+
+#[cfg(test)]
+mod progress_shelf_tests {
+    use super::*;
+    use hanstat_reading_core::progress::history::shelf::{Edition, Shelf};
+    /// The Progress sections and Book Overview must show one number.
+    #[test]
+    fn progress_shelf_equals_book_overview() {
+        let words = [
+            ("閱讀", 50),
+            ("朋友", 30),
+            ("顾飞", 10),
+            ("顾飞说", 5),
+            ("滑板", 5),
+            ("茶", 1),
+            ("你", 1),
+        ]
+        .map(|(w, n): (&str, u32)| (w.to_owned(), n));
+        for fold in [false, true] {
+            for skip in [false, true] {
+                for known in [vec!["阅读", "你"], vec!["閱讀", "顾飞", "茶"], vec![]] {
+                    let mut k = Knowledge::empty(fold);
+                    for w in &known {
+                        k.add(w, anki::Status::Mature)
+                    }
+                    let prof = Profile {
+                        words: words.to_vec(),
+                        names: vec!["顾飞".into()],
+                        format: 0,
+                        id: String::new(),
+                        variant: String::new(),
+                        segmenter: String::new(),
+                        chars: None,
+                    };
+                    let names = prof.names.iter().cloned().collect::<HashSet<_>>();
+                    let c = BookCoverage::compute(&k, &[], &prof.words, &names, skip);
+                    let mut s = Shelf::default();
+                    let info = Edition {
+                        id: "a".into(),
+                        ..Default::default()
+                    };
+                    shelve(&mut s, info, Lang::Zh, &prof, None, &k, skip);
+                    let r = c.running_words;
+                    assert_eq!(
+                        s.coverage("a"),
+                        Some((r.known as u64, r.total as u64)),
+                        "{fold} {skip} {known:?}"
+                    );
+                }
+            }
+        }
+    }
 }

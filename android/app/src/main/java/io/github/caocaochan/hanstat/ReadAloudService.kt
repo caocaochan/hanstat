@@ -63,6 +63,9 @@ internal data class CompletedSpokenSentence(
     val language: BookLanguage,
     val chars: Int,
     val audioSecondsAtSpeed: Double,
+    val chapter: Int = 0,
+    val start: Int = 0,
+    val text: String = "",
 )
 
 internal sealed class SleepTimerPreset {
@@ -381,7 +384,9 @@ internal object ReadAloudEngine {
         if (chars <= 0) return
         val effectiveSecs = (audioMs / 1000.0) / speed.coerceIn(0.5f, 2.5f).toDouble()
         if (effectiveSecs > 0.05) {
-            onSentenceCompleted?.invoke(CompletedSpokenSentence(book.id, book.language, chars, effectiveSecs))
+            val state = _state.value
+            onSentenceCompleted?.invoke(CompletedSpokenSentence(book.id, book.language, chars, effectiveSecs,
+                state.spine, state.utf16Start, text))
         }
     }
 

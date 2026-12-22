@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
 import io.github.caocaochan.hanstat.readerbridge.DuChineseChapterInput
 import io.github.caocaochan.hanstat.readerbridge.NativeAudioClip
 import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
@@ -21,6 +22,7 @@ import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.TextEncoding
 import io.github.caocaochan.hanstat.readerbridge.TextLanguage
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
+import io.github.caocaochan.hanstat.readerbridge.WordCounts
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
 import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
@@ -1731,12 +1733,18 @@ class ReaderNativeTest {
 
             // 3. VocabMatcher highlights + Anki status mapping + script-variant folding.
             val ankiSnap = AnkiCardSnapshot(
-                newWords = listOf("缆桩"),
-                learningWords = listOf("竹篙"),
-                youngWords = listOf("清晨"),
-                matureWords = listOf("说话"),
+                mapOf(
+                    "zh" to AnkiStatusWords(
+                        newWords = listOf("缆桩"),
+                        learningWords = listOf("竹篙"),
+                        youngWords = listOf("清晨"),
+                        matureWords = listOf("说话", "印度"),
+                    ),
+                ),
             )
             val matcher = VocabMatcher(reloaded.toSnapshotInput(ankiSnap))
+            // Chinese cards give no Japanese words.
+            assertEquals("", matcher.exportKnownWords("ja", false))
             assertTrue(matcher.isKnown("燈籠", "zh")) // Traditional folds to 灯笼 from imported list.
             assertEquals(WordKnowledgeStatus.ANKI_NEW, matcher.wordStatus("缆桩", "zh"))
             assertEquals(WordKnowledgeStatus.ANKI_MATURE, matcher.wordStatus("說話", "zh"))
@@ -1770,8 +1778,14 @@ class ReaderNativeTest {
                 val chapter1Only = session.report(matcher, listOf(1u), 200u)
                 assertEquals(1u, chapter1Only.includedSections)
                 assertTrue(chapter1Only.totalCharacters < fullReport.totalCharacters)
-                val tsv = session.studyListTsv(matcher, emptyList())
-                assertTrue(tsv.startsWith("word\tcount\n"))
+                val tsv = WordCounts.ofProfiles(emptyList()).use { library ->
+                    DictionaryEngine.open(File(tempRoot, "study-dictionaries").path).use { dicts ->
+                        session.studyListTsv(matcher, emptyList(), library, dicts)
+                    }
+                }
+                assertTrue(tsv.startsWith("word\tcount\tlevel\tlibrary_count\tfrequency\tparagraph\n"))
+                val rain = tsv.lines().first { it.startsWith("雨水\t") }.split("\t")
+                assertEquals("缆桩被雨水打湿了。", rain[5])
                 // Desktop analysis: the rare out-of-dictionary 缆桩 is split again (缆/桩).
                 assertTrue(tsv.contains("雨水\t"))
                 assertTrue(tsv.contains("\n缆\t"))
@@ -1966,9 +1980,18 @@ class ReaderNativeTest {
             val idxB2 = study.steps.indexOfFirst { it.bookId == "b2" }
             val idxB3 = study.steps.indexOfFirst { it.bookId == "b3" }
             assertTrue("series volume 1 must precede volume 2", idxB2 < idxB3)
-            val tsv = readingPathStepStudyTsv(pathInputs, initialMatcher, "b1", 95f)
-            assertTrue(tsv.startsWith("word\tcount\n"))
-            assertTrue(tsv.contains("灯笼\t"))
+            val b1Session = ReaderBook.open(b1.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
+                BookAnalysisSession.build(it, initialMatcher, "zh")
+            }
+            val tsv = WordCounts.ofProfiles(listOf(p1, p2, p3).map { it.absolutePath }).use { library ->
+                DictionaryEngine.open(File(tempRoot, "study-dictionaries").path).use { dicts ->
+                    readingPathStepStudyTsv(pathInputs, initialMatcher, "b1", 95f, b1Session, library, dicts)
+                }
+            }
+            assertTrue(tsv.startsWith("word\tcount\tlevel\tlibrary_count\tfrequency\tparagraph\n"))
+            val lantern = tsv.lines().first { it.startsWith("灯笼\t") }.split("\t")
+            assertTrue("Library count covers the other books", lantern[3].toInt() >= lantern[1].toInt())
+            assertTrue("the paragraph has the word: ${lantern[5]}", "灯笼" in lantern[5])
 
             // 5. Mark books read -> words learned individually and across books, plus take back & restore.
             val prev1 = previewMarkRead(p1.absolutePath, initialMatcher, 90u, 10u)
@@ -2310,10 +2333,11 @@ class ReaderNativeTest {
         ) + listOf(100, 100, 100, 200, -1).mapIndexed { i, rank ->
             DictionaryFreqBadge(titles[i + 2], "#$rank", rank)
         }
-        val individual = PopupSettings().frequencyBadges(freqs, titles)
+        assertTrue("one combined rank by default, as on desktop", PopupSettings().harmonicFreq)
+        val individual = PopupSettings(harmonicFreq = false).frequencyBadges(freqs, titles)
         assertEquals(6, individual.size)
         assertEquals("List 5: #200" to 5, individual[4])
-        assertEquals("#200" to 5, PopupSettings(showDictNames = false).frequencyBadges(freqs, titles)[4])
+        assertEquals("#200" to 5, PopupSettings(showDictNames = false, harmonicFreq = false).frequencyBadges(freqs, titles)[4])
         val combined = PopupSettings(harmonicFreq = true)
         assertEquals(listOf("Harmonic mean: 111" to null), combined.frequencyBadges(freqs, titles))
         assertTrue(combined.frequencyBadges(freqs.takeLast(1), titles).isEmpty())
@@ -2354,7 +2378,7 @@ class ReaderNativeTest {
         try {
             // 1. PopupSettings: custom tone colours (tones 1-4), neutral unchanged, freq sort, persistence
             val popupStore = PopupSettingsStore(isolated)
-            assertFalse(popupStore.load().harmonicFreq)
+            assertTrue(popupStore.load().harmonicFreq)
             assertTrue(popupStore.load().showDictNames)
             val customColors = listOf(0xFFFF1111.toInt(), 0xFF22CC22.toInt(), 0xFF3366FF.toInt(), 0xFFAA44EE.toInt())
             val savedPopup = PopupSettings(
@@ -2967,7 +2991,7 @@ class ReaderNativeTest {
             assertEquals(1_770_000_100L, parsed.settings.updatedAt["skip_hapax"])
             assertEquals("sess-1", parsed.sessions.single().id)
 
-            // 5. Default prefs sync everything; v1 Dropbox config migrates bookFiles/audio/lastingtales ON.
+            // 5. Default prefs sync everything; an old Dropbox config keeps what was chosen and gets only newer categories ON.
             val defaultPrefs = LanPeerSyncPrefs()
             assertTrue(defaultPrefs.bookFiles)
             assertTrue(defaultPrefs.audio)
@@ -2979,14 +3003,18 @@ class ReaderNativeTest {
             val legacyV1 = File(cacheDir, "dropbox_v1_${UUID.randomUUID()}.json")
             try {
                 legacyV1.writeText(
-                    """{"version":1,"connected":true,"refresh_token":"plain:tok1","prefs":{"book_files":false,"custom_columns":false}}""",
+                    """{"version":1,"connected":true,"refresh_token":"plain:tok1","prefs":{"book_files":false,"custom_columns":false,"saved_words":false}}""",
                     Charsets.UTF_8,
                 )
                 val migrated = DropboxSyncStore(target, legacyV1).load()
-                assertTrue(migrated.prefs.bookFiles)
+                assertFalse(migrated.prefs.bookFiles)
+                assertFalse(migrated.prefs.customColumns)
                 assertTrue(migrated.prefs.audio)
                 assertTrue(migrated.prefs.lastingtales)
-                assertFalse(migrated.prefs.customColumns)
+                assertTrue(migrated.prefs.savedWords)
+                assertTrue(migrated.prefs.ttsPrefs)
+                assertFalse("opt-in categories stay off", migrated.prefs.dictBundles)
+                assertEquals("the migration is saved", migrated.prefs, DropboxSyncStore(target, legacyV1).load().prefs)
             } finally {
                 legacyV1.delete()
             }
@@ -3401,7 +3429,7 @@ class ReaderNativeTest {
             state = vocabStore.restoreMarkedUnknown("雾里", "zh")
             assertFalse("雾里" in state.markedUnknown("zh"))
 
-            val snap = AnkiCardSnapshot(youngWords = listOf("灯笼"))
+            val snap = AnkiCardSnapshot(mapOf("zh" to AnkiStatusWords(youngWords = listOf("灯笼"))))
             val matcher = VocabMatcher(state.toSnapshotInput(snap))
             ReaderBook.open(txt.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
                 val session = BookAnalysisSession.build(reader, matcher, "zh")
@@ -3409,7 +3437,7 @@ class ReaderNativeTest {
                 assertEquals(rep.uniqueWords.toInt(), rep.words.size)
                 assertEquals(rep.uniqueCharacters.toInt(), rep.characters.size)
                 assertEquals(5, rep.coverageMilestones.size)
-                assertEquals(4, rep.wordLengthCounts.size)
+                assertEquals(5, rep.wordLengthCounts.size)
                 assertTrue(rep.ankiBreakdown.youngUnique >= 1u)
 
                 val wcsv = session.wordsCsv(matcher, emptyList())
@@ -3530,11 +3558,13 @@ class ReaderNativeTest {
                 InstalledDictionary("d1", "CC-CEDICT [2026-10-30]", "2026", "MDBG", "", true, 0, 200_000, 0, 12, 18_000_000L),
                 InstalledDictionary("d2", "한국어기초사전 영어", "2026", "NIKL", "ko", true, 1, 60_000, 0, 10, 31_000_000L),
             )
-            assertEquals(4, DefaultDictionaries.size)
-            assertTrue(isDefaultDictionaryInstalled(DefaultDictionaries[0], installed))
-            assertTrue(isDefaultDictionaryInstalled(DefaultDictionaries[1], installed))
-            assertFalse(isDefaultDictionaryInstalled(DefaultDictionaries[2], installed))
-            assertEquals("jitendex", DefaultDictionaries[3].id)
+            val defaults = DefaultDictionaries.associateBy { it.id }
+            assertEquals(DefaultDictionaries.size, defaults.size)
+            assertEquals(
+                setOf("cc-cedict", "krdict-en"),
+                defaults.values.filter { isDefaultDictionaryInstalled(it, installed) }.map { it.id }.toSet(),
+            )
+            for (id in listOf("ko-ipa", "jitendex", "wty-en-en", "wty-de-en", "wty-fr-en", "wty-es-en")) assertTrue(id, id in defaults)
 
             // 2. BookAudioStore Keystore AES-GCM encryption & legacy plaintext migration + per-language settings
             val store = BookAudioStore(baseContext, audioPrefsName)
@@ -3612,6 +3642,7 @@ class ReaderNativeTest {
                 retentionPercent = 85,
                 excludedByLang = mapOf("zh" to setOf("book-x"), "ko" to setOf("book-ko-1"), "en" to setOf("book-en-1")),
                 manualOrderByLang = mapOf("zh" to listOf("b2", "b1"), "ko" to listOf("k1"), "en" to listOf("e1")),
+                orderedByLang = mapOf("zh" to ReadingPathOrder(60, 85, 9)),
             )
             meta.saveReadingPathPlan(savedPlan)
             assertEquals(savedPlan, meta.loadReadingPathPlan())
@@ -3894,16 +3925,16 @@ class ReaderNativeTest {
 
             // 2. Mascot custom Home drag position & inReader persistence
             val initial = MascotPrefs.load(isolated)
-            assertTrue(initial.inReader)
+            assertFalse("only comes out for the goal by default, as on desktop", initial.inReader)
             assertFalse(initial.hasCustomPosition)
             MascotPrefs.savePosition(isolated, -84.5f, -120f)
             isolated.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
-                .edit().putBoolean("mascot_in_reader", false).apply()
+                .edit().putBoolean("mascot_in_reader", true).apply()
             val moved = MascotPrefs.load(isolated)
             assertTrue(moved.hasCustomPosition)
             assertEquals(-84.5f, moved.offsetXDp, 0.01f)
             assertEquals(-120f, moved.offsetYDp, 0.01f)
-            assertFalse(moved.inReader)
+            assertTrue(moved.inReader)
 
             // 3. Continuous speed (0.50-2.00x) & wide Azure rate (-50%..+100%)
             val audioStore = BookAudioStore(isolated)
@@ -5165,7 +5196,7 @@ class ReaderNativeTest {
             )
             // Include a stray U+001F in the meaning to ensure sanitization preserves the 3-field count.
             val firstRes = store.addNoteFields(profile, model, listOf("渡口", "dùkǒu", "ferry\u001fcrossing"))
-            assertEquals(AnkiAddResult.Added, firstRes)
+            assertEquals(AnkiAddResult.Added(9001), firstRes)
             assertEquals(1, insertedNotes.size)
             assertEquals("yedu mining", insertedNotes.single().third)
             assertEquals(42L, cardDecks[0])
@@ -5191,12 +5222,12 @@ class ReaderNativeTest {
 
             // forceDuplicate and allowDuplicates both allow creating a duplicate note.
             val forcedRes = store.addNoteFields(profile, model, listOf("渡口", "dùkǒu", "ferry crossing"), forceDuplicate = true)
-            assertEquals(AnkiAddResult.Added, forcedRes)
+            assertTrue(forcedRes is AnkiAddResult.Added)
             assertEquals(2, insertedNotes.size)
 
             val allowDupProfile = profile.copy(allowDuplicates = true)
             val allowedRes = store.addNoteFields(allowDupProfile, model, listOf("渡口", "dùkǒu", "another sentence"))
-            assertEquals(AnkiAddResult.Added, allowedRes)
+            assertTrue(allowedRes is AnkiAddResult.Added)
             assertEquals(3, insertedNotes.size)
 
             // Config persistence round-trips duplicateScope and allowDuplicates.
@@ -5583,10 +5614,11 @@ class ReaderNativeTest {
     }
 
     @Test
-    fun readingStatsStoreV4ToV5MigrationBackfillsLookupsAndSessions() {
+    fun readingStatsStoreMigrationFromV4BackfillsLookupsAndSessions() {
         val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
         val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
-        val dbName = "v4_to_v5_migration_$suffix.db"
+        val dbName = "v4_migration_$suffix.db"
+        val freshName = "v4_migration_fresh_$suffix.db"
         val day = 20_810L
         try {
             // Create a legacy v4 database: `sessions` has `lang = ''` and `lookups` has no `lang` column.
@@ -5645,19 +5677,27 @@ class ReaderNativeTest {
                 raw.close()
             }
 
-            // Opening ReadingStatsStore triggers onUpgrade(db, 4, 5).
+            // Opening ReadingStatsStore upgrades it to what a new install has.
+            fun columns(db: android.database.sqlite.SQLiteDatabase, table: String) =
+                db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+                    val idx = c.getColumnIndexOrThrow("name")
+                    buildSet { while (c.moveToNext()) add(c.getString(idx)) }
+                }
             val store = ReadingStatsStore(baseContext, dbName)
             try {
                 val db = store.readableDatabase
-                assertEquals(5, db.version)
-
-                // Verify lookups gained `lang` and backfilled zh/ko.
-                val lookupCols = mutableSetOf<String>()
-                db.rawQuery("PRAGMA table_info(lookups)", null).use { c ->
-                    val idx = c.getColumnIndex("name")
-                    while (c.moveToNext()) if (idx >= 0) lookupCols += c.getString(idx)
+                val fresh = ReadingStatsStore(baseContext, freshName)
+                try {
+                    val new = fresh.readableDatabase
+                    assertEquals(new.version, db.version)
+                    for (table in listOf("sessions", "lookups", "lookup_removed")) {
+                        assertTrue(table, columns(new, table).isNotEmpty())
+                        assertEquals(table, columns(new, table), columns(db, table))
+                    }
+                } finally {
+                    fresh.close()
                 }
-                assertTrue("lookups must have lang column after v4->v5", "lang" in lookupCols)
+                assertTrue("lookups must have lang column", "lang" in columns(db, "lookups"))
 
                 // Verify idx_sessions_lang_day index exists.
                 val hasIdx = db.rawQuery(
@@ -5677,6 +5717,7 @@ class ReaderNativeTest {
             }
         } finally {
             baseContext.deleteDatabase(dbName)
+            baseContext.deleteDatabase(freshName)
         }
     }
 

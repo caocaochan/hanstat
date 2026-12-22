@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1219.1"
+version = "2026.1222.0"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -116,9 +116,12 @@ webkit6 = "0.6.1"
 security-framework = "3.7.0"
 # src/desktop/app_icon.rs: the Dock icon (versions already in the tree via wry/winit).
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "bitflags"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSDate", "NSDictionary", "NSHTTPCookie"] }
+# src/jjwxc/web_mac.rs: the page helper's cookies (same versions as wry's).
+block2 = "0.6.2"
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKHTTPCookieStore", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 
 # src/jjwxc: JJWXC downloads. Sign-in and VIP chapters need JJWXC's own
 # scripts, so they run in a WebView in a helper process (`--jjwxc-web`):

@@ -1,0 +1,884 @@
+//! Offline provider fixtures and an explicitly selected, disposable Pixel pairing.
+use super::*;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use hanstat::progress_history as history;
+use serde_json::{Value, json};
+use std::process::Command;
+
+fn listing(paths: &[String], fail_twice: bool) -> Result<Vec<String>, String> {
+    let mut step = 0;
+    let result = dropbox_list_pages("/progress-v1", false, |url, body| {
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        step += 1;
+        if step == 1 || step == 3 {
+            assert!(url.ends_with("/list_folder"));
+            assert_eq!(payload["path"], "/progress-v1");
+        } else {
+            assert!(url.ends_with("/continue"));
+            assert_eq!(
+                payload["cursor"],
+                if step == 2 { "expired" } else { "fresh" }
+            );
+        }
+        let file = |path: &str| json!({".tag":"file","path_lower":path,"size":123});
+        let response = match step {
+            1 => {
+                json!({"entries":[file("/progress-v1/stale.json")],"has_more":true,"cursor":"expired"})
+            }
+            2 | 4 if step == 2 || fail_twice => {
+                return Ok((409, r#"{"error":{".tag":"reset"}}"#.into()));
+            }
+            3 => {
+                json!({"entries":[file("/progress-v1/legacy.json")],"has_more":true,"cursor":"fresh"})
+            }
+            4 => {
+                json!({"entries":paths.iter().map(|p|file(p)).collect::<Vec<_>>(),"has_more":false})
+            }
+            _ => panic!("unbounded relist"),
+        };
+        Ok((200, response.to_string()))
+    });
+    assert_eq!(step, 4);
+    result.map(|rows| rows.into_iter().map(|r| r.0).collect())
+}
+
+#[test]
+fn progress_dropbox_cursor_reset() {
+    let page = "/progress-v1/current.json".to_owned();
+    assert_eq!(
+        listing(std::slice::from_ref(&page), false).unwrap(),
+        ["/progress-v1/legacy.json", page.as_str()]
+    );
+    assert!(listing(&[], true).is_err());
+    assert!(
+        dropbox_list_pages("/progress-v1", false, |_, _| Ok((
+            200,
+            r#"{"entries":[],"has_more":true}"#.into()
+        )))
+        .is_err()
+    );
+}
+
+type Files = BTreeMap<String, String>;
+fn cloud(files: &mut Files, db: &std::path::Path) {
+    let snapshot = files.clone();
+    let paths = listing(&files.keys().cloned().collect::<Vec<_>>(), false).unwrap();
+    let mut store = hanstat_reading_core::progress::history::Store::open(db).unwrap();
+    sync_progress_pages(
+        4,
+        paths,
+        |v| store.apply(v).map_err(|e| e.to_string()),
+        |path| Ok(snapshot[path].as_bytes().to_vec()),
+        |path, bytes| {
+            assert!(
+                files
+                    .insert(path.to_owned(), String::from_utf8(bytes.to_vec()).unwrap())
+                    .is_none()
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+fn adb(args: &[&str]) -> String {
+    let out = Command::new(std::env::var_os("HANSTAT_TEST_ADB").unwrap())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ADB exited {:?}: {} {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+struct Forward(String);
+impl Drop for Forward {
+    fn drop(&mut self) {
+        let _ = Command::new(std::env::var_os("HANSTAT_TEST_ADB").unwrap())
+            .args(["reverse", "--remove", &format!("tcp:{}", self.0)])
+            .output();
+    }
+}
+
+fn seed_review_history() {
+    let file = include_str!("../../crates/reading-core/src/progress/history/reviews-fixture.json");
+    for i in 0..3 {
+        let token =
+            history::request(json!({"op":"reviews","action":"stage","lang":"zh","file":file}))
+                .unwrap()["token"]
+                .clone();
+        let r=history::request(json!({"op":"reviews","action":"commit","lang":"zh","clock":history::stamp(),"token":token})).unwrap();
+        assert_eq!(r["duplicate"] == true, i > 0);
+    }
+}
+
+#[test]
+#[ignore = "Populate a fresh isolated desktop profile for the visual goal check"]
+fn progress_chart_fixture() {
+    let path = std::path::PathBuf::from(std::env::var_os("HANSTAT_CHART_FIXTURE").unwrap());
+    assert_eq!(std::env::var("HANSTAT_NO_SYNC").unwrap(), "1");
+    assert_eq!(history::path(), path);
+    assert!(!path.exists());
+    let today = reading_stats::local_day(reading_stats::now(), 4);
+    let date = hanstat_reading_core::stats::format_ymd;
+    if std::env::var_os("HANSTAT_HISTORY_FIXTURE").is_some() {
+        seed_review_history();
+        return;
+    }
+    // Words known at first, then the same words and the ones learned later.
+    if let Some(file) = std::env::var_os("HANSTAT_SHELF_FIXTURE") {
+        let v: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        for step in v.as_array().unwrap() {
+            let clock =
+                json!({"at":(i64::from(today)+step["day"].as_i64().unwrap())*86400000+43200000});
+            history::request(
+                json!({"op":"scan","source":"manual","lang":"zh","fold":true,"clock":clock,
+                "groups":[{"status":"Listed","words":step["words"]}]}),
+            )
+            .unwrap();
+        }
+        return;
+    }
+    if std::env::var_os("HANSTAT_PLAN_FIXTURE").is_some() {
+        let mut cmd = json!({"op":"goals","lang":"zh","today":today,"clock":history::stamp(),"action":"annual"});
+        let id = history::request(cmd.clone()).unwrap()["created"].clone();
+        cmd["action"] = json!("pin");
+        cmd["id"] = id;
+        history::request(cmd.clone()).unwrap();
+        cmd["action"] = json!("create");
+        cmd["id"] = Value::Null;
+        cmd["draft"] = json!({"metric":"Reading","scope":"language","books":[],"target":420,"start":date(today-14),
+            "options":{"cycle":"Week","week":"7","weights":"1,1,1,1,1,2,2","carry":"60","minimum":"300","stretch":"540"}});
+        history::request(cmd).unwrap();
+        return;
+    }
+    for (metric, target, days) in [("Reading", 600, 15), ("Volume", 1000000, 40)] {
+        history::request(json!({"op":"goals","lang":"zh","today":today,"clock":history::stamp(),
+            "action":"create","draft":{"metric":metric,"scope":"language","books":[],"target":target,
+                "start":date(today-28),"deadline":date(today+days)}})).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "Writes the backup of a scratch desktop profile, to restore on a test phone"]
+fn progress_backup_fixture() {
+    let out = std::path::PathBuf::from(std::env::var_os("HANSTAT_BACKUP_FIXTURE").unwrap());
+    assert_eq!(std::env::var("HANSTAT_NO_SYNC").unwrap(), "1");
+    assert!(history::path().to_string_lossy().contains("scratchpad"));
+    let store = crate::store::YeduStore::load();
+    let reader = LanReaderState {
+        layout: ReaderLayoutMode::SinglePage,
+        theme_id: "mocha".into(),
+        font_size: 20.,
+        line_height: 1.8,
+        prefs: Default::default(),
+    };
+    let profile = super::backup_snapshot(&store, &reader);
+    let books = store
+        .books
+        .iter()
+        .map(|b| (b.id.clone(), b.path.clone()))
+        .collect::<Vec<_>>();
+    let made = crate::backup::export(&out, &profile, &books, [true, false, false, false]).unwrap();
+    let ready = crate::backup::prepare(&out).unwrap();
+    assert_eq!(ready.manifest.files.len(), made.files.len());
+    println!(
+        "{} files, {} bytes, {} books, {} sessions",
+        made.files.len(),
+        made.total_bytes,
+        profile.books.len(),
+        profile.sessions.len()
+    );
+}
+
+/// An upgrade leaves every older store as it was, and a backup moves the whole
+/// profile to another computer, replacing what was there.
+#[test]
+fn progress_upgrade_and_replaced_profile() {
+    let root = tempfile::tempdir().unwrap();
+    // The last step only opens the replaced profile again.
+    for step in ["write", "replace", "reopen"] {
+        let home = root
+            .path()
+            .join(if step == "reopen" { "replace" } else { step });
+        if step != "reopen" {
+            std::fs::create_dir(&home).unwrap();
+        }
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "sync_backend::progress_sync_tests::progress_profile_step",
+                "--nocapture",
+            ])
+            .env("HANSTAT_NO_SYNC", "1")
+            .env("HANSTAT_DATA_DIR", &home)
+            .env("LOCALAPPDATA", &home)
+            .env("APPDATA", &home)
+            .env("HANSTAT_PAIR_TEST", &home)
+            .env("HANSTAT_PROFILE_STEP", step)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{step}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(root.path().join(format!("{step}.json")).exists());
+    }
+    let read = |step: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(root.path().join(format!("{step}.json"))).unwrap())
+            .unwrap()
+    };
+    for step in ["replace", "reopen"] {
+        for (k, v) in read("write").as_object().unwrap() {
+            assert_eq!(*v, read(step)[k], "{step}: {k}")
+        }
+    }
+}
+
+#[test]
+#[ignore = "Child process of progress_upgrade_and_replaced_profile only"]
+fn progress_profile_step() {
+    use hanstat::known::Settings as Known;
+    let home = std::path::PathBuf::from(std::env::var_os("HANSTAT_PAIR_TEST").unwrap());
+    assert_eq!(std::env::var("HANSTAT_NO_SYNC").unwrap(), "1");
+    assert_eq!(hanstat::models::app_dir(), home);
+    let step = std::env::var("HANSTAT_PROFILE_STEP").unwrap();
+    let first = step == "write";
+    let archive = home.parent().unwrap().join("made.yedubak");
+    if step == "reopen" {
+        return progress_profile_state(&home, &step);
+    }
+    assert_eq!(home.read_dir().unwrap().count(), 0);
+    // The second computer has another reader's data, which has to go.
+    let (book, title, word) = if first {
+        ("a", "山", "灯塔")
+    } else {
+        ("b", "海", "帆船")
+    };
+    let file = home.join(format!("{title}.txt"));
+    std::fs::write(&file, format!("第一章\n{title}上有{word}。").repeat(40)).unwrap();
+    let kept = hanstat::books::import(
+        &hanstat::books::dir_in(&hanstat::history::History::path()),
+        &file,
+        None,
+    )
+    .unwrap();
+    let id = kept.id;
+    let (mut shelf, _) = hanstat::history::History::load();
+    shelf
+        .record_uncounted(hanstat::history::Entry {
+            id: id.clone(),
+            title: title.into(),
+            path: kept.path,
+            stats: hanstat::history::Stats::uncounted(hanstat_reading_core::lang::Lang::Zh, "TXT"),
+            analysed: 0,
+            sections: None,
+            inputs: String::new(),
+        })
+        .unwrap();
+    let session = |n: u64| -> lan::SyncSession {
+        serde_json::from_value(json!({"id":format!("{book}-{n}"),"book_id":id,"book_title":title,"day_epoch":20000+n,
+            "started_secs":(20000+n)*86400+43200,"ended_secs":(20000+n)*86400+44400,"read_secs":1200,"read_chars":3000,"listen_secs":60,"listen_chars":90})).unwrap()
+    };
+    reading_stats::merge_sync_sessions(&(0..3).map(session).collect::<Vec<_>>()).unwrap();
+    reading_stats::edit(|s| {
+        s.settings.goal_listening = first;
+        s.set_goal(19990, 10, 0);
+        s.set_goal(20001, if first { 20 } else { 45 }, 0);
+        s.places.insert(
+            id.clone(),
+            serde_json::from_value(
+                json!({"spine":0,"offset":4,"progress":0.25,"saved":1728043200}),
+            )
+            .unwrap(),
+        );
+    });
+    reading_stats::save().unwrap();
+    let known = Known {
+        marked: vec![word.into()],
+        levels: vec![if first { 1 } else { 2 }],
+        ..Default::default()
+    };
+    std::fs::write(Known::path(), serde_json::to_vec(&known).unwrap()).unwrap();
+    crate::saved_words::merge_sync(&serde_json::from_value(json!({"items":[{"word":word,"book_id":id,"fields_json":"{}","updated_at":1728043200000u64}]})).unwrap()).unwrap();
+    let before = progress_older_stores();
+    // The first start with Progress: the history is built from the older stores.
+    history::flush();
+    for part in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(home.join(format!("progress.sqlite{part}")));
+    }
+    assert!(!history::path().exists());
+    history::reconcile(None);
+    history::edited(&Known::load().0);
+    history::flush();
+    assert_eq!(history::error(), None);
+    assert_eq!(
+        progress_older_stores(),
+        before,
+        "the upgrade changed an older store"
+    );
+    history::request(json!({"op":"event","lang":"zh","kind":"lookup","word":word,"book":id,"clock":{"at":20001*86400000i64}})).unwrap();
+    history::request(json!({"op":"goals","lang":"zh","today":20002,"clock":{"at":20002*86400000i64},"action":"create",
+        "draft":{"metric":"Volume","scope":"language","books":[],"target":if first{50000}else{70000},"start":"2024-10-04","deadline":"2024-12-31"}})).unwrap();
+    let mut store = crate::store::YeduStore::load();
+    let reader = LanReaderState {
+        layout: ReaderLayoutMode::SinglePage,
+        theme_id: "mocha".into(),
+        font_size: 20.,
+        line_height: 1.8,
+        prefs: Default::default(),
+    };
+    if first {
+        let profile = super::backup_snapshot(&store, &reader);
+        assert_eq!(profile.books.len(), 1);
+        let books = store
+            .books
+            .iter()
+            .map(|b| (b.id.clone(), b.path.clone()))
+            .collect::<Vec<_>>();
+        crate::backup::export(&archive, &profile, &books, [true, false, false, false]).unwrap();
+    } else {
+        for _ in 0..2 {
+            let prepared = crate::backup::prepare(&archive).unwrap();
+            crate::backup::restore(&mut store, prepared, Some(&home.join("rollback"))).unwrap();
+            history::flush();
+            assert_eq!(history::error(), None);
+        }
+    }
+    progress_profile_state(&home, &step);
+}
+
+/// What the stores before Progress hold.
+fn progress_older_stores() -> Value {
+    let (k, _) = hanstat::known::Settings::load();
+    let today = 20002;
+    reading_stats::with(|s| {
+        let sum = s.summary(today);
+        json!({"goals":s.goals.iter().map(|g|json!([g.from_day,g.minutes,g.chars])).collect::<Vec<_>>(),"listening":s.settings.goal_listening,
+            "places":s.places.iter().map(|(k,p)|json!([k,p.spine,p.source])).collect::<Vec<_>>(),"streaks":[sum.read_streak.0,sum.goal_streak.0],
+            "books":s.books.iter().map(|(k,b)|json!([k,b.sessions.len(),b.days])).collect::<Vec<_>>(),
+            "marked":k.marked,"levels":k.levels,"saved":crate::saved_words::words().unwrap().into_iter().collect::<std::collections::BTreeSet<_>>()})
+    })
+}
+
+fn progress_profile_state(home: &std::path::Path, step: &str) {
+    let mut seen = progress_older_stores();
+    let status = history::request(json!({"op":"status","lang":"zh"})).unwrap();
+    for k in ["ms", "listening", "sessions", "lookups", "changes"] {
+        seen[k] = status[k].clone()
+    }
+    let goals = history::request(
+        json!({"op":"goals","lang":"zh","today":20002,"clock":{"at":20002*86400000i64+1}}),
+    )
+    .unwrap();
+    seen["targets"] = goals["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| json!([g["id"], g["definition"], g["status"]]))
+        .collect();
+    std::fs::write(
+        home.parent().unwrap().join(format!("{step}.json")),
+        seen.to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "Adds read text, lookups and rereads to a scratch desktop profile for the visual check"]
+fn progress_reading_fixture() {
+    let path = std::path::PathBuf::from(std::env::var_os("HANSTAT_CHART_FIXTURE").unwrap());
+    assert_eq!(std::env::var("HANSTAT_NO_SYNC").unwrap(), "1");
+    assert!(path.to_string_lossy().contains("scratchpad"));
+    assert_eq!(history::path(), path);
+    let today = reading_stats::local_day(reading_stats::now(), 4);
+    let at = |day: i32, min: i64| (i64::from(today + day) * 1440 + 480 + min) * 60_000;
+    let ask = |v: Value| history::request(v).unwrap();
+    ask(json!({"op":"settings","detail":true}));
+    // Only words known from a day before the reading, for more coverage.
+    if let Ok(words) = std::env::var("HANSTAT_READING_KNOWN") {
+        ask(
+            json!({"op":"scan","source":"anki:fixture","lang":"zh","fold":true,"clock":{"at":at(-25,0),"offset":0,"hour":4},
+            "groups":[{"status":"Mature","words":words.split(' ').collect::<Vec<_>>()}]}),
+        );
+        return;
+    }
+    // Words mined after the reading above: saved, made into cards, refused, learned.
+    if std::env::var_os("HANSTAT_READING_MINED").is_some() {
+        let event = |kind: &str, day: i32, word: &str, extra: Value| {
+            ask(
+                json!({"op":"event","kind":kind,"lang":"zh","word":word,"clock":{"at":at(day,900),"offset":0,"hour":4},"extra":extra}),
+            );
+        };
+        for (i, w) in ["罗盘", "渔船", "潮汐", "桅杆", "海鸥", "熵"]
+            .into_iter()
+            .enumerate()
+        {
+            if i % 2 == 0 {
+                event("save", -15, w, json!({}))
+            }
+            if i < 5 {
+                event(
+                    "card",
+                    -14 + i as i32,
+                    w,
+                    json!({"note":900+i,"dict":(["CC-CEDICT","现代汉语词典"][i%2])}),
+                )
+            }
+        }
+        event("attempt", -9, "罗盘", json!({"reason":"exists"}));
+        event("card", -8, "灯塔", json!({"note":990}));
+        for (day, status, words) in [
+            (-10, "Young", vec!["罗盘", "渔船", "潮汐"]),
+            (-3, "Mature", vec!["罗盘", "渔船"]),
+        ] {
+            ask(
+                json!({"op":"scan","source":"anki:mined","lang":"zh","fold":true,"clock":{"at":at(day,960),"offset":0,"hour":4},"groups":[{"status":status,"words":words}]}),
+            );
+        }
+        return;
+    }
+    let cutter = hanstat_analysis::reader_words::ChineseCutter::new(
+        hanstat::segment::SegmenterKind::Jieba,
+        &[],
+        &[],
+        None,
+        &[],
+        hanstat_reading_core::script::Variant::Simplified,
+    )
+    .unwrap();
+    let mut store = hanstat_reading_core::progress::history::Store::open(&path).unwrap();
+    let mut books = std::env::var("HANSTAT_READING_FIXTURE")
+        .unwrap()
+        .split(';')
+        .map(|f| {
+            let f = std::path::Path::new(f);
+            let mut b = crate::store::load_open_book_blocking(f, None, None, false)
+                .unwrap()
+                .0;
+            for c in 0..b.chapters.len() {
+                b.ensure_chapter_loaded(c);
+            }
+            b
+        })
+        .collect::<Vec<_>>();
+    books.sort_by_key(|b| {
+        std::cmp::Reverse(b.chapters.iter().map(|c| c.paragraphs.len()).sum::<usize>())
+    });
+    let hard = [
+        "罗盘", "渔船", "潮汐", "桅杆", "海鸥", "熵", "量子", "微分", "传播",
+    ];
+    let mut n = 0;
+    let mut sessions = vec![];
+    // Day, book, first paragraph, characters, minutes, most lookups.
+    let mut plan = vec![(-19, 0, 0, 5000, 25, 9), (-2, 0, 0, 5000, 14, 1)];
+    for i in 0..15 {
+        plan.push((
+            -17 + i,
+            (i as usize + 1) % 3,
+            40 * (i as usize / 3 + 1),
+            4200 + 100 * i as usize,
+            16 - i as i64 / 3,
+            6 - i as usize / 3,
+        ));
+    }
+    for (day, book, skip, chars, mins, most) in plan {
+        n += 1;
+        let b = &books[book];
+        let id = format!("fixture-{}-{n}", &books[0].id[..6]);
+        let start = i64::from(n) * 20;
+        let event = |kind: &str, min: i64, word: &str, extra: Value| {
+            ask(
+                json!({"op":"event","kind":kind,"lang":"zh","book":b.id,"session":id,"word":word,"clock":{"at":at(day,min),"offset":0,"hour":4},"extra":extra}),
+            )
+        };
+        event("watch", start, "", json!({}));
+        let all = b
+            .chapters
+            .iter()
+            .enumerate()
+            .flat_map(|(c, v)| v.paragraphs.iter().enumerate().map(move |(p, t)| (c, p, t)))
+            .filter(|p| !p.2.trim().is_empty())
+            .cycle()
+            .skip(skip)
+            .take(400)
+            .collect::<Vec<_>>();
+        let (mut left, mut looks, mut units) = (chars, 0, 0);
+        for (c, p, t) in all {
+            if left == 0 {
+                break;
+            }
+            let u = super::super::reader_state::count_counted_chars(
+                t,
+                hanstat_reading_core::lang::Lang::Zh,
+            ) as usize;
+            left = left.saturating_sub(u);
+            units += u as u64;
+            for w in hard {
+                if looks < most
+                    && let Some(byte) = t.find(w)
+                {
+                    looks += 1;
+                    let mark = json!({"occurrence":format!("{id}.{looks}"),"chapter":c,"paragraph":p,"start":byte,"end":byte+w.len(),"duration":8000});
+                    event("lookup", start + looks as i64, w, mark.clone());
+                    event("close", start + looks as i64, w, mark);
+                }
+            }
+            store.span(json!({"op":"event","kind":"span","lang":"zh","book":b.id,"session":id,"clock":{"at":at(day,start+mins),"offset":0,"hour":4},
+                "extra":{"chapter":c,"paragraph":p,"start":0,"units":u,"duration":0,"reason":"read"}}), t,
+                |s| hanstat_analysis::encounters::words(s, hanstat_reading_core::lang::Lang::Zh, Some(&cutter), None, |_| None)).unwrap();
+        }
+        println!(
+            "{id}: day {day}, {}, {units} characters, {looks} lookups",
+            b.title
+        );
+        sessions.push(serde_json::from_value::<lan::SyncSession>(json!({"id":id,"book_id":b.id,"book_title":b.title,"day_epoch":today+day,
+            "started_secs":at(day,start)/1000,"ended_secs":at(day,start+mins)/1000,"read_secs":mins*60,"read_chars":units})).unwrap());
+    }
+    reading_stats::merge_sync_sessions(&sessions).unwrap();
+}
+
+#[test]
+#[ignore = "Requires an explicitly selected preview phone with ProgressIntegrationTest installed"]
+fn progress_pixel_pairing() {
+    // Start the test process with an empty profile before any app singleton is initialized.
+    let scratch = tempfile::tempdir().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "sync_backend::progress_sync_tests::progress_isolated_peer",
+            "--nocapture",
+        ])
+        .env("HANSTAT_NO_SYNC", "1")
+        .env("HANSTAT_DATA_DIR", scratch.path())
+        .env("LOCALAPPDATA", scratch.path())
+        .env("APPDATA", scratch.path())
+        .env("HANSTAT_PAIR_TEST", scratch.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(scratch.path().join("passed").exists());
+}
+
+#[test]
+#[ignore = "Child process of progress_pixel_pairing only"]
+fn progress_isolated_peer() {
+    let root = std::path::PathBuf::from(std::env::var_os("HANSTAT_PAIR_TEST").unwrap());
+    assert_eq!(std::env::var("HANSTAT_NO_SYNC").unwrap(), "1");
+    assert_eq!(hanstat::models::app_dir(), root);
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+    let book = "a".repeat(64);
+    let session:lan::SyncSession=serde_json::from_value(json!({"id":"fixture-session","book_id":book,"book_title":"山",
+        "day_epoch":20000,"started_secs":1728043200,"ended_secs":1728043260,"read_secs":60,"read_chars":30})).unwrap();
+    reading_stats::merge_sync_sessions(&[session]).unwrap();
+    history::reconcile(None);
+    history::flush();
+    assert_eq!(history::error(), None);
+    let check = |db: &std::path::Path, count: i32| {
+        let mut store = hanstat_reading_core::progress::history::Store::open(db).unwrap();
+        let s = store.apply(json!({"op":"status","lang":"zh"})).unwrap();
+        assert_eq!(s["sessions"], 1, "{s}");
+        assert_eq!(s["ms"], 60000);
+        assert_eq!(s["lookups"], count);
+        assert_eq!(s["changes"], 1);
+        let rows = store.apply(json!({"op":"inspect","lang":"zh"})).unwrap();
+        let saved = rows["lines"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .map(|r| serde_json::from_str::<Value>(r).unwrap())
+            .filter(|v| v["kind"] == "save")
+            .count();
+        assert_eq!(saved, (count - 1) as usize);
+    };
+    history::request(json!({"op":"event","lang":"zh","kind":"lookup","word":"山","clock":{"at":10000},"extra":{"occurrence":"desktop"}})).unwrap();
+    for groups in [json!([]), json!([{"status":"Listed","words":["山"]}])] {
+        history::request(
+            json!({"op":"scan","lang":"zh","source":"manual","clock":{"at":10001},"groups":groups}),
+        )
+        .unwrap();
+    }
+    let db = history::path();
+    check(&db, 1);
+    let cloud_db = root.join("cloud.sqlite");
+    hanstat_reading_core::progress::history::Store::open(&db)
+        .unwrap()
+        .backup(&cloud_db)
+        .unwrap();
+    let mut files = Files::new();
+    cloud(&mut files, &cloud_db);
+    // A separate goal category travels only in rounds four and five.
+    let goal_input = |offset: i64, known: i64| {
+        json!({"op":"goals","lang":"zh","known":known,"today":20000+offset,
+        "clock":{"at":(20000+offset)*86400000+1}})
+    };
+    let mut reading_id = Value::Null;
+    for (offset, target) in [(1, 5000), (2, 5500), (6, 6000), (8, 100000)] {
+        let mut v = goal_input(0, 4900);
+        v["action"] = json!("create");
+        v["draft"] = json!({"metric":if offset==8{"Volume"}else{"Vocabulary"},"scope":"language","books":[],"target":target,
+            "start":"2024-10-04","deadline":hanstat_reading_core::stats::format_ymd(20000+offset)});
+        let r = history::request(v).unwrap();
+        reading_id = r["rows"].as_array().unwrap().last().unwrap()["id"].clone();
+    }
+    let mut pin = goal_input(0, 4900);
+    pin["id"] = reading_id.clone();
+    pin["action"] = json!("pin");
+    history::request(pin).unwrap();
+    // Achievements travel with the goals. Each side finds the same tier, and it stays one.
+    let mut shelf = hanstat_reading_core::progress::history::shelf::Shelf::default();
+    shelf.missing(hanstat_reading_core::progress::history::shelf::Edition {
+        id: book.clone(),
+        title: "山".into(),
+        finished: Some(20000),
+        ..Default::default()
+    });
+    let awards = |command: Value| {
+        let v = history::view(
+            json!({"op":"lexicon","lang":"zh","tab":"Achievements","today":20011,"clock":{"at":20011*86400000i64},"command":command}),
+            Some(&shelf),
+        );
+        v.unwrap()["rows"].to_string()
+    };
+    assert!(
+        awards(json!({"do":"awards","to":"all","clock":{"at":20011*86400000i64}}))
+            .contains("1 of 29 tiers · 10 points")
+    );
+    // The order you chose for the Reading Path travels as a whole, the newest one wins.
+    {
+        use hanstat_reading_core::lang::Lang;
+        let ids = ["a", "b", "c"].map(|c| c.repeat(64));
+        let langs = ids
+            .iter()
+            .map(|i| (i.clone(), "zh".to_owned()))
+            .collect::<BTreeMap<_, _>>();
+        let mut p = hanstat::plan::Settings::load().0;
+        p.set_reinforced(
+            Lang::Zh,
+            vec![ids[2].clone(), ids[0].clone(), ids[1].clone()],
+            30,
+            90,
+        );
+        p.save().unwrap();
+        let mine = super::export_desktop_reading_plan(&langs);
+        assert_eq!(mine.reinforce["zh"].days, 30);
+        assert_eq!(
+            mine.order("zh", |i| langs.get(i).cloned()).unwrap().0[0],
+            ids[2]
+        );
+        for (step, first) in [(-1, 2), (1, 1)] {
+            let mut other = lan::ReadingPlanSync::default();
+            let mark = lan::ReinforceMark {
+                days: 60,
+                floor: 85,
+                at: mine.reinforce["zh"].at.saturating_add_signed(step),
+            };
+            let order = [ids[1].clone(), ids[0].clone(), ids[2].clone()];
+            other.set_order("zh", &order, mark, |i| langs.get(i).cloned());
+            super::merge_desktop_reading_plan(&other, &langs).unwrap();
+            let p = hanstat::plan::Settings::load().0;
+            assert_eq!(p.manual_order(Lang::Zh).unwrap()[0], ids[first]);
+            assert_eq!(
+                p.reinforced(Lang::Zh).unwrap().days,
+                if first == 1 { 60 } else { 30 }
+            );
+        }
+    }
+    let ident = DesktopIdentity::load_or_create_in(&root).unwrap();
+    let store = YeduStore::load();
+    let mut revisions = Revisions::load();
+    let mut peers = vec![];
+    let mut forwards = vec![];
+    let mut args = json!({"files":files,"peers":[]});
+    // First negotiate an old peer (no progress fields), then retry the enabled selection twice.
+    seed_review_history();
+    for _ in 0..8 {
+        let p = Pairing::start(
+            std::net::Ipv4Addr::LOCALHOST,
+            &ident,
+            0,
+            false,
+            vec![],
+            PortableSettings::default(),
+            reading_stats::export_sync_sessions(),
+            Default::default(),
+            Default::default(),
+            root.join("books"),
+            root.join("audio"),
+            vec![],
+            hanstat::noop_repaint(),
+        )
+        .unwrap();
+        let port = p.port;
+        let endpoint = format!("tcp:{port}");
+        adb(&["reverse", "--no-rebind", &endpoint, &endpoint]);
+        forwards.push(Forward(port.to_string()));
+        let token = p
+            .code
+            .split("token=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        args["peers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"port":port,"pin":ident.fingerprint,"token":token}));
+        peers.push(p);
+    }
+    let payload = B64.encode(args.to_string());
+    let instrument = std::thread::spawn(move || {
+        adb(&[
+            "shell",
+            "am",
+            "instrument",
+            "-w",
+            "-r",
+            "-e",
+            "class",
+            "io.github.caocaochan.hanstat.ProgressIntegrationTest#pairedClients",
+            "-e",
+            "fixture",
+            &payload,
+            "io.github.caocaochan.hanstat.preview.test/androidx.test.runner.AndroidJUnitRunner",
+        ])
+    });
+    for (i, p) in peers.into_iter().enumerate() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+        loop {
+            let event = match p.events.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(event) => event,
+                Err(_) if !instrument.is_finished() && std::time::Instant::now() < deadline => {
+                    continue;
+                }
+                _ => panic!(
+                    "Pixel did not finish round {i}: {}",
+                    instrument.join().unwrap()
+                ),
+            };
+            match event {
+                PairingEvent::Connected => (),
+                PairingEvent::Review { proposal, .. } => {
+                    assert_eq!(proposal.progress, [0, 12, 12, 1, 1, 1, 1, 8][i]);
+                    let prefs = PeerSyncPrefs {
+                        progress: if i == 7 {
+                            8
+                        } else if i >= 3 {
+                            1
+                        } else {
+                            4
+                        },
+                        ..Default::default()
+                    };
+                    let (plan, ..) =
+                        build_transfer_plan(&store, &mut revisions, &proposal, prefs, "fixture");
+                    assert_eq!(plan.progress, [0, 4, 4, 1, 1, 1, 1, 8][i]);
+                    if i == 0 {
+                        assert!(
+                            serde_json::to_value(&plan)
+                                .unwrap()
+                                .get("progress")
+                                .is_none()
+                        );
+                    }
+                    p.review.send(plan).unwrap();
+                }
+                PairingEvent::Applying(applied) => {
+                    assert!(applied.errors.is_empty());
+                    assert!(applied.phone.errors.is_empty());
+                    p.applied.send(Receipt::default()).unwrap();
+                }
+                PairingEvent::Done => break,
+                PairingEvent::Error(e) => panic!("{e}: {}", instrument.join().unwrap()),
+                PairingEvent::Paired(_) => panic!("unexpected persistent pairing"),
+            }
+        }
+        check(&db, if i == 0 { 1 } else { 2 });
+        if i == 3 {
+            history::request(goal_input(1, 5050)).unwrap();
+            history::request(goal_input(2, 5350)).unwrap();
+        }
+        if i == 4 {
+            let state = history::request(goal_input(3, 5300)).unwrap();
+            assert_eq!(state["selected"], reading_id);
+            let rows = state["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 4);
+            let completed = rows.iter().find(|r| r["status"] == "Completed").unwrap();
+            assert_eq!(completed["evaluation"]["timing"], "early");
+            assert_eq!(rows.iter().filter(|r| r["status"] == "Missed").count(), 1);
+        }
+        if i == 4 {
+            let mut cmd = goal_input(3, 5300);
+            cmd["action"] = json!("annual");
+            history::request(cmd.clone()).unwrap();
+            cmd["action"] = json!("create");
+            for (metric, target, options) in [
+                ("ActiveDays", 5, json!({"cycle":"Week"})),
+                (
+                    "Vocabulary",
+                    6500,
+                    json!({"steps":"5400@2024-10-18, 6000@2024-10-24"}),
+                ),
+                (
+                    "Reading",
+                    420,
+                    json!({"cycle":"Week","carry":"60","rest":"2024-10-13"}),
+                ),
+            ] {
+                cmd["draft"] = json!({"metric":metric,"scope":"language","books":[],"target":target,
+                    "start":"2024-10-07","deadline":"2024-11-07","options":options});
+                let created = history::request(cmd.clone()).unwrap()["created"].clone();
+                if metric == "Reading" {
+                    let mut pause = goal_input(8, 5500);
+                    pause["action"] = json!("pause");
+                    pause["id"] = created;
+                    history::request(pause).unwrap();
+                }
+            }
+        }
+        if i == 6 {
+            let v = awards(Value::Null);
+            assert!(v.contains("1 of 29 tiers · 10 points"), "{v}");
+            let v = history::request(goal_input(12, 5500)).unwrap();
+            let rows = v["rows"].as_array().unwrap();
+            let weekly = rows
+                .iter()
+                .find(|r| r["definition"]["target"] == 420)
+                .unwrap();
+            assert_eq!(weekly["status"], "Active");
+            assert_eq!(weekly["labels"]["target"], "480 minutes");
+            let chain = rows
+                .iter()
+                .find(|r| r["definition"]["target"] == 6500)
+                .unwrap();
+            assert_eq!(chain["revisions"], 2);
+            assert_eq!(chain["definition"]["plan"]["steps"][0][1], 5400);
+            assert_eq!(chain["definition"]["plan"]["steps"][1][1], 5900);
+        }
+        eprintln!("Pixel round {}/8 passed", i + 1);
+    }
+    let output = instrument.join().unwrap();
+    assert!(output.contains("OK (1 test)"), "{output}");
+    let encoded = output
+        .lines()
+        .find_map(|s| s.strip_prefix("INSTRUMENTATION_STATUS: progressPages="))
+        .unwrap_or_else(|| panic!("Missing mock cloud response: {output}"));
+    let reply: Files = serde_json::from_slice(&B64.decode(encoded.trim()).unwrap()).unwrap();
+    assert_eq!(reply.len(), 1);
+    files.extend(reply);
+    for _ in 0..2 {
+        cloud(&mut files, &cloud_db);
+        check(&cloud_db, 2);
+    }
+    std::fs::write(root.join("passed"), []).unwrap();
+}

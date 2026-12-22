@@ -802,6 +802,7 @@ internal data class LanPeerSyncPrefs(
     val analysisOverrides: Boolean = true,
     val hiddenRecent: Boolean = true,
     val goalHistory: Boolean = true,
+    val progress: Int = 0,
     val customThemes: Boolean = true,
     val catalogues: Boolean = true,
     val ankiSettings: Boolean = true,
@@ -890,6 +891,7 @@ internal data class LanPeerSyncPrefs(
 
     fun json(): JSONObject = JSONObject()
         .put("book_files", bookFiles)
+        .put("progress", progress)
         .put("audio", audio)
         .put("places", places)
         .put("shelf", shelf)
@@ -954,6 +956,7 @@ internal data class LanPeerSyncPrefs(
                 analysisOverrides = obj.optBoolean("analysis_overrides", true),
                 hiddenRecent = obj.optBoolean("hidden_recent", true),
                 goalHistory = obj.optBoolean("goal_history", true),
+                progress = obj.optInt("progress", 0) and 15,
                 customThemes = obj.optBoolean("custom_themes", true),
                 catalogues = obj.optBoolean("catalogues", true),
                 ankiSettings = obj.optBoolean("anki_settings", true),
@@ -1267,6 +1270,9 @@ internal data class LanChoice(
         }
 }
 
+internal fun LanPeerSyncPrefs.progressMask(): Int = progress and (1 +
+    (if (sessions) 2 else 0) + (if (vocabulary && savedWords && sessions) 4 else 0) + (if (vocabulary) 8 else 0))
+
 internal data class LanProposal(
     val download: List<LanChoice>,
     val upload: List<LanOffer>,
@@ -1277,10 +1283,12 @@ internal data class LanProposal(
     val tombstones: LanSyncTombstones = LanSyncTombstones(),
     val downloadAssets: List<String> = emptyList(),
     val uploadAssets: List<LanAssetOffer> = emptyList(),
+    val progress: Int = 0,
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
         .put("download_settings", downloadSettings.json())
+        .apply { if (progress != 0) put("progress", progress) }
         .put("upload_settings", uploadSettings.json())
         .put("download_sessions", downloadSessions)
         .put("upload_sessions", JSONArray(uploadSessions.map(LanSyncSession::json)))
@@ -1300,6 +1308,7 @@ internal data class LanPlan(
     val uploadSessions: Boolean = false,
     val downloadAssets: List<String> = emptyList(),
     val uploadAssets: List<String> = emptyList(),
+    val progress: Int = 0,
 )
 
 internal data class LanReceipt(
@@ -1631,6 +1640,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         uploadSessions,
         downloadAssets,
         uploadAssets,
+        optInt("progress", 0).also { require((it and proposal.progress) == it) },
     )
 }
 

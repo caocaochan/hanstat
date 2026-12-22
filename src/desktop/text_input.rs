@@ -25,6 +25,12 @@ pub struct TextInput {
     pub value: String,
     pub placeholder: SharedString,
     pub leading: Option<Icon>,
+    /// As high as the buttons of a page.
+    pub tall: bool,
+    /// What a number counts, after it.
+    pub unit: SharedString,
+    /// Shown at the end while the field is at rest.
+    pub trailing: Option<Icon>,
     focus_handle: FocusHandle,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -51,6 +57,9 @@ impl TextInput {
             value: String::new(),
             placeholder: placeholder.into(),
             leading,
+            tall: false,
+            unit: Default::default(),
+            trailing: None,
             focus_handle: cx.focus_handle(),
             selected_range: 0..0,
             selection_reversed: false,
@@ -534,7 +543,7 @@ impl TextInput {
         let text_sz = if compact {
             gpui::rems(12.0 / 16.0)
         } else {
-            gpui::rems(13.0 / 16.0)
+            gpui::rems(if self.tall { 15.0 } else { 13.0 } / 16.0)
         };
         let line_h = if compact { th.sz(18.0) } else { th.sz(20.0) };
         let ent_id = cx.entity_id().as_u64() as usize;
@@ -553,10 +562,16 @@ impl TextInput {
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .w_full()
-            .h(if compact { th.sz(26.0) } else { th.sz(32.0) })
+            .h(if compact {
+                th.sz(26.0)
+            } else if self.tall {
+                th.sz(43.0)
+            } else {
+                th.sz(32.0)
+            })
             .px(if compact { th.sz(6.0) } else { th.sz(10.0) })
             .rounded(if compact { px(6.0) } else { px(8.0) })
-            .bg(th.crust)
+            .bg(if self.tall { th.base } else { th.crust })
             .border_1()
             .border_color(border)
             .flex()
@@ -592,31 +607,46 @@ impl TextInput {
                         compact,
                     }),
             )
-            .when(!compact && !empty, |d| {
+            .when(!self.unit.is_empty(), |d| {
                 d.child(
                     div()
-                        .id(("text-input-clear", ent_id))
-                        .w(th.sz(18.0))
-                        .h(th.sz(18.0))
                         .flex_none()
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|s| s.bg(th.hover_fill))
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear(window, cx);
-                            this.focus_handle.focus(window);
-                            cx.stop_propagation();
-                        }))
-                        .child(icon(Icon::X, 11.0, false, th.muted)),
+                        .text_size(text_sz)
+                        .text_color(th.muted)
+                        .child(self.unit.clone()),
                 )
             })
+            .when_some(self.trailing.filter(|_| !focused), |d, ic| {
+                d.child(icon(ic, 16.0, false, th.subtext1))
+            })
+            .when(
+                !compact && !empty && (focused || self.trailing.is_none()),
+                |d| {
+                    d.child(
+                        div()
+                            .id(("text-input-clear", ent_id))
+                            .w(th.sz(18.0))
+                            .h(th.sz(18.0))
+                            .flex_none()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.bg(th.hover_fill))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear(window, cx);
+                                this.focus_handle.focus(window);
+                                cx.stop_propagation();
+                            }))
+                            .child(icon(Icon::X, 11.0, false, th.muted)),
+                    )
+                },
+            )
     }
 }
 

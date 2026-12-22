@@ -5,6 +5,9 @@ import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.syncMergeAnalysisOverridesJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCustomColumnsJson
 import io.github.caocaochan.hanstat.readerbridge.syncMergeReadingPlanJson
+import io.github.caocaochan.hanstat.readerbridge.SyncedOrder
+import io.github.caocaochan.hanstat.readerbridge.syncOrderOf
+import io.github.caocaochan.hanstat.readerbridge.syncSetOrderJson
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -742,7 +745,7 @@ internal class LibraryMetadataStore(context: Context) {
         return CustomColumnsState(columns, values, updated, deletedColumns)
     }
 
-    fun exportReadingPlanSyncJson(settingsUpdatedAt: Long): JSONObject {
+    fun exportReadingPlanSyncJson(settingsUpdatedAt: Long, bookLangById: Map<String, String>): JSONObject {
         val p = loadReadingPathPlan()
         val nowMs = System.currentTimeMillis().coerceAtLeast(1L)
         val storedExcluded = runCatching { JSONObject(prefs.getString("reading_plan_excluded_marks", "{}") ?: "{}") }
@@ -782,12 +785,15 @@ internal class LibraryMetadataStore(context: Context) {
             }
         }
         prefs.edit { putString("reading_plan_excluded_marks", excludedByLang.toString()) }
-        val manualOrder = JSONObject()
-        p.manualOrderByLang.values.forEach { list ->
-            list.forEachIndexed { idx, bid ->
-                if (bid.length == 64) manualOrder.put(bid, JSONObject().put("rank", idx).put("at", nowMs))
-            }
+        // Places carry the moment the order was set, so an older one never wins.
+        var orders = prefs.getString("reading_plan_order_marks", null) ?: "{}"
+        for (lang in p.manualOrderByLang.keys + p.orderedByLang.keys) {
+            val set = p.orderedByLang[lang] ?: ReadingPathOrder(at = 1)
+            orders = syncSetOrderJson(orders, lang,
+                SyncedOrder(p.manualOrderByLang[lang].orEmpty(), set.days.toUInt(), set.floor.toUByte(), set.at.toULong()), bookLangById)
         }
+        prefs.edit { putString("reading_plan_order_marks", orders) }
+        val orderMarks = JSONObject(orders)
         return JSONObject()
             .put("mode", if (p.studyBeforeBook) "study" else "read")
             .put("objective", if (p.optimizeTotal) "total" else "peak")
@@ -804,20 +810,29 @@ internal class LibraryMetadataStore(context: Context) {
                 if (settingsUpdatedAt > 0L) put("settings_updated_at", settingsUpdatedAt)
                 if (excluded.length() > 0) put("excluded", excluded)
                 if (excludedByLang.length() > 0) put("excluded_by_lang", excludedByLang)
-                if (manualOrder.length() > 0) put("manual_order", manualOrder)
+                for (k in listOf("manual_order", "reinforce")) orderMarks.optJSONObject(k)?.let { put(k, it) }
             }
     }
 
     fun mergeReadingPlanSyncJson(
         incoming: JSONObject,
         localUpdatedAt: Long,
-        bookLangById: Map<String, String> = emptyMap(),
+        bookLangById: Map<String, String>,
     ): Boolean = synchronized(lock) {
-        val localJson = exportReadingPlanSyncJson(localUpdatedAt)
+        val localJson = exportReadingPlanSyncJson(localUpdatedAt, bookLangById)
         val res = syncMergeReadingPlanJson(localJson.toString(), incoming.toString())
-        if (!res.changed) return false
         val merged = JSONObject(res.json)
         val cur = loadReadingPathPlan()
+        // Also without news: books can have arrived after their places did.
+        val orders = JSONObject().apply {
+            for (k in listOf("manual_order", "reinforce")) merged.optJSONObject(k)?.let { put(k, it) }
+        }.toString()
+        prefs.edit { putString("reading_plan_order_marks", orders) }
+        var ordered = cur
+        for (lang in bookLangById.values.toSet()) syncOrderOf(orders, lang, bookLangById)?.let {
+            ordered = ordered.withOrder(lang, it.books, ReadingPathOrder(it.days.toInt(), it.floor.toInt(), it.at.toLong()))
+        }
+        if (!res.changed && ordered == cur) return false
         val mode = merged.optString("mode", "")
         val obj = merged.optString("objective", "")
         val nextExcluded = cur.excludedByLang.mapValues { it.value.toMutableSet() }.toMutableMap()
@@ -855,24 +870,6 @@ internal class LibraryMetadataStore(context: Context) {
                 }
             }
         }
-        val nextManualOrder = cur.manualOrderByLang.mapValues { it.value.toMutableList() }.toMutableMap()
-        val manualObj = merged.optJSONObject("manual_order")
-        if (manualObj != null && manualObj.length() > 0) {
-            val rankedByLang = linkedMapOf<String, MutableList<Pair<Int, String>>>()
-            val mKeys = manualObj.keys()
-            while (mKeys.hasNext()) {
-                val bid = mKeys.next()
-                val mark = manualObj.optJSONObject(bid) ?: continue
-                if (!mark.has("rank") || mark.isNull("rank")) continue
-                val rank = mark.optInt("rank", -1)
-                if (rank < 0) continue
-                val lang = bookLangById[bid] ?: "zh"
-                rankedByLang.getOrPut(lang) { mutableListOf() }.add(rank to bid)
-            }
-            for ((lang, list) in rankedByLang) {
-                nextManualOrder[lang] = list.sortedBy { it.first }.map { it.second }.toMutableList()
-            }
-        }
         val rawLookahead = merged.optInt("lookahead", -1)
         val mergedLookahead = when {
             rawLookahead < 0 -> cur.lookahead
@@ -901,7 +898,8 @@ internal class LibraryMetadataStore(context: Context) {
             keepSeries = merged.optBoolean("keep_series", cur.keepSeries),
             duchineseOut = mergedDuchineseOut,
             excludedByLang = nextExcluded.mapValues { it.value.toSet() },
-            manualOrderByLang = nextManualOrder.mapValues { it.value.toList() },
+            manualOrderByLang = ordered.manualOrderByLang,
+            orderedByLang = ordered.orderedByLang,
         )
         saveReadingPathPlan(next)
         true
@@ -975,6 +973,9 @@ internal class LibraryMetadataStore(context: Context) {
         .put("manual_order_by_lang", JSONObject().apply {
             p.manualOrderByLang.forEach { (k, v) -> if (v.isNotEmpty()) put(k, JSONArray(v)) }
         })
+        .put("ordered", JSONObject().apply {
+            p.orderedByLang.forEach { (k, v) -> put(k, JSONObject().put("days", v.days).put("floor", v.floor).put("at", v.at)) }
+        })
         .put("duchinese_out", p.duchineseOut)
 
     private fun parseReadingPathPlan(
@@ -1008,6 +1009,12 @@ internal class LibraryMetadataStore(context: Context) {
                 if (l.isNotEmpty()) manualOrderByLang[k] = l
             }
         }
+        val orderedByLang = LinkedHashMap<String, ReadingPathOrder>()
+        obj.optJSONObject("ordered")?.let { map ->
+            map.keys().forEach { k ->
+                map.optJSONObject(k)?.let { orderedByLang[k] = ReadingPathOrder(it.optInt("days"), it.optInt("floor"), it.optLong("at")) }
+            }
+        }
         return ReadingPathPlanPrefs(
             studyBeforeBook = obj.optBoolean("study_before_book", false),
             useFixedWords = obj.optBoolean("use_fixed_words", false),
@@ -1021,10 +1028,14 @@ internal class LibraryMetadataStore(context: Context) {
             retentionPercent = obj.optInt("retention_percent", defaultPct).coerceIn(1, 100),
             excludedByLang = excludedByLang,
             manualOrderByLang = manualOrderByLang,
+            orderedByLang = orderedByLang,
             duchineseOut = obj.optString("duchinese_out", "articles"),
         )
     }
 }
+
+/** When an order was set, and from which recently learned words. Zero days: by hand, or cleared. */
+internal data class ReadingPathOrder(val days: Int = 0, val floor: Int = 0, val at: Long = 0)
 
 /** Persistent Reading Path plan settings (`filesDir/library/plan.json`). */
 internal data class ReadingPathPlanPrefs(
@@ -1040,6 +1051,7 @@ internal data class ReadingPathPlanPrefs(
     val retentionPercent: Int = 90,
     val excludedByLang: Map<String, Set<String>> = emptyMap(),
     val manualOrderByLang: Map<String, List<String>> = emptyMap(),
+    val orderedByLang: Map<String, ReadingPathOrder> = emptyMap(),
     val duchineseOut: String = "articles",
 ) {
     fun excluded(language: BookLanguage): Set<String> = excludedByLang[language.dictCode].orEmpty()
@@ -1047,7 +1059,13 @@ internal data class ReadingPathPlanPrefs(
     fun withExcluded(language: BookLanguage, next: Set<String>): ReadingPathPlanPrefs =
         copy(excludedByLang = excludedByLang + (language.dictCode to next))
     fun withManualOrder(language: BookLanguage, next: List<String>): ReadingPathPlanPrefs =
-        copy(manualOrderByLang = manualOrderByLang + (language.dictCode to next))
+        withOrder(language.dictCode, next, ReadingPathOrder(at = System.currentTimeMillis()))
+    /** The order in use repeats recently learned words. */
+    fun reinforced(language: BookLanguage) = orderedByLang[language.dictCode]?.takeIf { it.days > 0 }
+    fun withOrder(lang: String, next: List<String>, set: ReadingPathOrder) = copy(
+        manualOrderByLang = if (next.isEmpty()) manualOrderByLang - lang else manualOrderByLang + (lang to next),
+        orderedByLang = orderedByLang + (lang to set),
+    )
 }
 
 internal fun formatCompactCount(count: Long): String = when {

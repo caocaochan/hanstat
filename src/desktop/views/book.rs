@@ -189,25 +189,7 @@ pub fn render_book(
                     "bexp-tsv",
                     "Study list TSV…",
                     Icon::Export,
-                    |app, cx| {
-                        let Some(fa) = app.full_analysis.as_ref() else {
-                            return;
-                        };
-                        let title = fa.report.title.clone().unwrap_or_else(|| "book".to_owned());
-                        let lang = fa.book.lang;
-                        let rows: Vec<(String, u64, String)> = fa
-                            .report
-                            .word_freq
-                            .iter()
-                            .filter(|(w, _)| !fa.knowledge.word(w).is_known())
-                            .map(|(w, c)| {
-                                let lvl = hanstat_reading_core::vocab::word_level_badges(w, lang)
-                                    .join(" / ");
-                                (w.clone(), *c as u64, lvl)
-                            })
-                            .collect();
-                        app.export_study_list_tsv(&title, &rows, cx);
-                    },
+                    YeduApp::export_book_study_list_tsv,
                 ))
                 .child(item(
                     "bexp-cpy",
@@ -286,6 +268,69 @@ pub fn render_book(
                     this.book_more_open = false;
                     this.open_book_analysis_options(cx);
                 })),
+            )
+            .child({
+                let id = open.id.clone();
+                let lang = open.lang;
+                button(
+                    "book-progress-goal",
+                    "Set a reading goal…",
+                    Some(Icon::Books),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.book_more_open = false;
+                    crate::views::progress::goals::book(app, id.clone(), lang, cx);
+                }))
+            })
+            .child(
+                button(
+                    "book-vocab-history",
+                    "Vocabulary history",
+                    Some(Icon::Books),
+                    ButtonVariant::Ghost,
+                    false,
+                    &th,
+                )
+                .w_full()
+                .justify_start()
+                .h(th.sz(30.))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.book_more_open = false;
+                    if let Some(book) = &app.store.open_book {
+                        crate::views::progress::vocabulary::open(app, book.lang, None, cx);
+                    }
+                })),
+            )
+            .children(
+                [
+                    ("Prepare to read", "Prepare"),
+                    ("Words from this book", "Transfer"),
+                    ("Compare rereads", "Rereads"),
+                ]
+                .map(|(label, tab)| {
+                    let (id, lang) = (open.id.clone(), open.lang);
+                    button(
+                        tab,
+                        label,
+                        Some(Icon::Books),
+                        ButtonVariant::Ghost,
+                        false,
+                        &th,
+                    )
+                    .w_full()
+                    .justify_start()
+                    .h(th.sz(30.))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.book_more_open = false;
+                        crate::views::progress::vocabulary::book(app, lang, tab, &id, cx);
+                    }))
+                }),
             )
             .child(
                 button(

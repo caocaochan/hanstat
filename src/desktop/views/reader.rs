@@ -30,6 +30,7 @@ use crate::reader_state::{
     ContentsTab, FuriganaMode, PageItem, PageSlice, WordHighlightMode, WordMark, compute_para_ruby,
     compute_word_marks, find_search_byte_ranges_for_lang, resolved_paragraph_gap,
 };
+use crate::search_panel::{MatchRects, SearchPanel};
 use crate::store::{
     ChapterBlock, EmphasisSpan, InlineCssSpan, ParaAlign, ParaLink, RubySpan, fmt_duration, fmt_int,
 };
@@ -1076,6 +1077,7 @@ struct VerticalCacheKey {
     lang: Lang,
     knowledge_len: usize,
     user_names_len: usize,
+    match_forms: bool,
     word_mark_rev: u64,
     typo: VerticalTypo,
 }
@@ -1115,6 +1117,7 @@ fn cached_vertical_columns(
     user_names: &std::collections::HashSet<String>,
     highlight_mode: WordHighlightMode,
     lang: Lang,
+    match_forms: bool,
     typo: VerticalTypo,
 ) -> Arc<Vec<Vec<VCellBase>>> {
     let mode_u8 = match highlight_mode {
@@ -1131,6 +1134,7 @@ fn cached_vertical_columns(
         lang,
         knowledge_len: knowledge.map_or(0, |k| k.words.len()),
         user_names_len: user_names.len(),
+        match_forms,
         word_mark_rev: crate::reader_state::word_mark_cache_rev(),
         typo,
     };
@@ -1154,6 +1158,7 @@ fn cached_vertical_columns(
                 user_names,
                 highlight_mode,
                 lang,
+                match_forms,
             )
         } else {
             Arc::new(Vec::new())
@@ -1364,6 +1369,11 @@ fn cached_vertical_columns(
     arc
 }
 
+/// The earlier vocabulary this book is shown with, if any.
+fn then<'a>(app: &'a YeduApp, book: &str) -> Option<&'a crate::reader_state::ReaderThen> {
+    app.reader_then.as_ref().filter(|t| t.book == book)
+}
+
 pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>) -> Div {
     let rth_owned = app.effective_reader_theme();
     let rth = &rth_owned;
@@ -1438,13 +1448,13 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let col_chars = (((vh - 140.0 - pad_y * 2.0) / (app.reader_font_size * 1.12)).floor()
                 as usize)
                 .clamp(12, 48);
-            let knowledge = app
-                .full_analysis
-                .as_ref()
-                .map(|a| a.knowledge.as_ref())
-                .or(app.reader_knowledge[open.lang].as_deref());
+            let knowledge = app.knowledge_of(open.lang).map(|k| &**k);
             let (cell_w, _, row_step, col_gap) =
                 VerticalPageElement::cell_metrics(app.reader_font_size, app.reader_line_height);
+            let (knowledge, highlight_mode) = match then(app, &open.id) {
+                Some(t) => (Some(&*t.knowledge), WordHighlightMode::UnknownOnly),
+                None => (knowledge, app.reader_word_highlights),
+            };
             measure_vertical(
                 &SharedString::from(active_reader_font(
                     &app.reader_prefs,
@@ -1470,9 +1480,10 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 col_chars,
                 cols_per_page,
                 knowledge,
-                &app.user_names,
-                app.reader_word_highlights,
+                &app.reader_names(open.lang),
+                highlight_mode,
                 open.lang,
+                app.store.known.match_word_forms,
                 VerticalTypo::of(app),
             );
             let cols = all_cols.len();
@@ -1667,6 +1678,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         render_reader_bar(
             app,
             &open.title,
+            window.viewport_size().width,
             book_pct as f32,
             is_bookmarked,
             window.is_fullscreen(),
@@ -1715,7 +1727,10 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 )
             }) && let Some((_, state)) = app.reader_scroll_list.as_ref()
             {
-                let target_ix = (block_ix + 1).saturating_sub(1);
+                let target_ix = block_ix + 1;
+                if app.reader_peek_return.is_none() {
+                    app.reader_timer.seek_scroll(ch_idx, block_ix);
+                }
                 state.scroll_to(gpui::ListOffset {
                     item_ix: target_ix,
                     offset_in_item: px(0.0),
@@ -1776,6 +1791,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let _ = window.drop_image(retired);
         }
     }
+    app.reader_search_rects.borrow_mut().clear();
     let stage = render_stage(
         app,
         &open,
@@ -1975,6 +1991,20 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     }
 
     if app.reader_search_open {
+        // After the page, which says where it painted the match.
+        let ent = cx.entity();
+        let drawer = app_th.sz(SEARCH_DRAWER_W);
+        root = root.child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |page, _, _, cx| crate::search_panel::place(&ent, page, drawer, cx),
+            )
+            .absolute()
+            .top(app_th.sz(44.0))
+            .bottom(app_th.sz(32.0))
+            .left_0()
+            .right_0(),
+        );
         root = root.child(render_search_drawer(
             app, &open, rth, &app_th, reduce, window, cx,
         ));
@@ -2082,6 +2112,7 @@ fn reader_popover_right(linux_csd: bool, app_th: &YeduTheme, extra_px: f32) -> P
 fn render_reader_bar(
     app: &YeduApp,
     title: &str,
+    width: Pixels,
     progress_pct: f32,
     is_bookmarked: bool,
     is_fullscreen: bool,
@@ -2092,6 +2123,10 @@ fn render_reader_bar(
     app_th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
+    // Buttons lose their labels where those would run into each other.
+    let room = width / app_th.sz(1.0);
+    let small = room < 760.0 || (room < 1000.0 && app.reader_peek_return.is_some());
+    let tiny = room < 700.0;
     let r_btn = |id: &'static str, label: Option<&str>, ic: Option<Icon>, active: bool| {
         let fg = if active { rth.accent() } else { rth.subtle() };
         let bg = if active {
@@ -2178,7 +2213,7 @@ fn render_reader_bar(
                 .gap(px(10.0))
                 .min_w_0()
                 .child(
-                    r_btn("reader-back", Some("Back"), Some(Icon::CaretLeft), false).on_click(
+                    r_btn("reader-back", (!tiny).then_some("Back"), Some(Icon::CaretLeft), false).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.exit_reader(cx);
                         }),
@@ -2203,13 +2238,41 @@ fn render_reader_bar(
                         .truncate()
                         .child(title.to_owned()),
                 )
-                .when(show_top_pct, |d| {
+                .when(show_top_pct && !tiny, |d| {
                     d.child(
                         div()
                             .flex_shrink_0()
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(rth.muted())
                             .child(format!("{progress_pct:.0}%")),
+                    )
+                })
+                .when_some(app.store.open_book.as_ref().and_then(|b| then(app, &b.id)), |d, t| {
+                    d.child(
+                        div()
+                            .id("reader-then")
+                            .flex_shrink_0()
+                            .px(app_th.sz(9.0))
+                            .py(app_th.sz(3.0))
+                            .rounded_full()
+                            .bg(with_alpha(rth.accent(), 0.18))
+                            .border_1()
+                            .border_color(with_alpha(rth.accent(), 0.40))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .text_color(rth.accent())
+                            .tooltip(tip(
+                                "Highlights the words you didn’t know then. Your vocabulary is unchanged.",
+                                app_th.dark,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_then = None;
+                                crate::reader_state::invalidate_word_mark_cache();
+                                cx.notify();
+                            }))
+                            .child(format!("Unknown on {} · Show current", t.day)),
                     )
                 })
                 .when_some(app.reader_peek_return, |d, _ret| {
@@ -2219,7 +2282,9 @@ fn render_reader_bar(
                     } else {
                         "Back to place".to_owned()
                     };
-                    let has_search_hits = !app.reader_search_hits.is_empty();
+                    // The open search panel has these buttons too.
+                    let has_search_hits =
+                        !app.reader_search_hits.is_empty() && !(small && app.reader_search_open);
                     d.child(
                         div()
                             .flex()
@@ -2248,7 +2313,8 @@ fn render_reader_bar(
                                         this.return_from_reader_peek(cx);
                                     }))
                                     .child(icon(Icon::ArrowUUpLeft, 12.0, false, rth.accent()))
-                                    .child(back_lbl),
+                                    .tooltip(tip("Back to where you were reading", app_th.dark))
+                                    .when(!tiny, |d| d.child(back_lbl)),
                             )
                             .child(
                                 div()
@@ -2274,7 +2340,13 @@ fn render_reader_bar(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.accept_reader_peek_here(cx);
                                     }))
-                                    .child("Read here"),
+                                    .map(|d| {
+                                        if tiny {
+                                            d.child(icon(Icon::Check, 12.0, false, rth.subtle()))
+                                        } else {
+                                            d.child("Read here")
+                                        }
+                                    }),
                             )
                             .when(has_search_hits, |row| {
                                 row.child(
@@ -2347,7 +2419,7 @@ fn render_reader_bar(
                 .child(
                     r_btn(
                         "reader-contents-btn",
-                        Some("Contents"),
+                        (!small).then_some("Contents"),
                         Some(Icon::List),
                         app.reader_contents_open,
                     )
@@ -2368,26 +2440,20 @@ fn render_reader_bar(
                     )
                     .tooltip(tip("Search text inside this book (Ctrl+F)", app_th.dark))
                     .on_click(cx.listener(|this, _, win, cx| {
-                        let next = !this.reader_search_open;
-                        this.close_reader_overlays();
-                        this.reader_search_open = next;
-                        if next {
-                            this.reader_search_input.read(cx).focus(win);
-                        } else {
-                            this.focus_handle.focus(win);
-                        }
-                        cx.notify();
+                        this.toggle_reader_search(win, cx);
                     })),
                 )
                 .child(
                     r_btn(
                         "reader-tts-btn",
-                        Some(if app.tts.is_playing() {
-                            "Reading…"
-                        } else if app.tts.is_paused() {
-                            "Paused"
-                        } else {
-                            "Read aloud"
+                        (!small).then(|| {
+                            if app.tts.is_playing() {
+                                "Reading…"
+                            } else if app.tts.is_paused() {
+                                "Paused"
+                            } else {
+                                "Read aloud"
+                            }
                         }),
                         Some(if app.tts.is_playing() {
                             Icon::Pause
@@ -2432,7 +2498,7 @@ fn render_reader_bar(
                 .child(
                     r_btn(
                         "reader-stats-btn",
-                        Some("Stats"),
+                        (!small).then_some("Stats"),
                         Some(Icon::Hourglass),
                         app.reader_stats_open,
                     )
@@ -3052,12 +3118,13 @@ fn render_stage(
     let active_lookup = app.active_lookup.clone();
     let active_selection = app.reader_selection.clone();
     let highlight_mode = app.reader_word_highlights;
-    let knowledge = app
-        .full_analysis
-        .as_ref()
-        .map(|a| a.knowledge.clone())
-        .or_else(|| app.reader_knowledge[open.lang].clone());
-    let user_names = &app.user_names;
+    let knowledge = app.knowledge_of(open.lang).cloned();
+    let (marked, highlight_mode) = match then(app, &open.id) {
+        Some(t) => (Some(t.knowledge.clone()), WordHighlightMode::UnknownOnly),
+        None => (knowledge.clone(), highlight_mode),
+    };
+    let user_names = &app.reader_names(open.lang);
+    let match_forms = app.store.known.match_word_forms;
     let search_norm_q: Arc<Vec<char>> = if app.reader_search_open {
         Arc::clone(&app.reader_search_norm_query)
     } else {
@@ -3132,13 +3199,14 @@ fn render_stage(
             .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx)
             .map(ReaderSelection::byte_range)
             .filter(|r| r.start < r.end);
-        let word_marks = if let Some(k) = &knowledge {
+        let word_marks = if let Some(k) = &marked {
             compute_word_marks(
                 chapter.original_text(idx, byte_offset, &rendered),
                 k,
                 user_names,
                 highlight_mode,
                 open.lang,
+                match_forms,
             )
         } else {
             Arc::new(Vec::new())
@@ -3269,6 +3337,7 @@ fn render_stage(
             search_active_border: hex(rth.orange),
             search_ranges,
             search_active_range,
+            search_rects: Rc::clone(&app.reader_search_rects),
             selection_bg: with_alpha(rth.accent(), if rth.dark { 0.34 } else { 0.26 }),
             selection_range,
             tts_sent_bg: with_alpha(hex(rth.cyan), if rth.dark { 0.28 } else { 0.24 }),
@@ -3567,13 +3636,15 @@ fn render_stage(
             let entity_c = entity.clone();
             let hover_targets_c = hover_targets.clone();
             let knowledge_c = knowledge.clone();
-            let user_names_c = app.user_names.clone();
+            let marked_c = marked.clone();
+            let user_names_c = user_names.clone();
             let active_lookup_c = active_lookup.clone();
             let active_selection_c = active_selection.clone();
             let search_norm_q_c = Arc::clone(&search_norm_q);
             let search_raw_q_c = search_raw_q.clone();
             let furigana_mode_c = furigana_mode;
             let active_search_hit_c = active_search_hit.clone();
+            let search_rects_c = Rc::clone(&app.reader_search_rects);
             let revealed_spoilers_c = app.reader_revealed_spoilers.clone();
             let tts_sent_c = app.tts.current_sentence();
             let tts_para_c = app.tts.current_para();
@@ -3718,13 +3789,14 @@ fn render_stage(
                                     .filter(|s| s.chapter_idx == ch_idx && s.para_idx == p_idx)
                                     .map(ReaderSelection::byte_range)
                                     .filter(|r| r.start < r.end);
-                                let word_marks = if let Some(k) = &knowledge_c {
+                                let word_marks = if let Some(k) = &marked_c {
                                     compute_word_marks(
                                         chapters_arc[ch_idx].original_text(p_idx, 0, &rendered),
                                         k,
                                         &user_names_c,
                                         highlight_mode,
                                         scroll_lang,
+                                        match_forms,
                                     )
                                 } else {
                                     Arc::new(Vec::new())
@@ -3869,6 +3941,7 @@ fn render_stage(
                                     search_active_border: hex(rth_c.orange),
                                     search_ranges,
                                     search_active_range,
+                                    search_rects: Rc::clone(&search_rects_c),
                                     selection_bg: with_alpha(
                                         rth_c.accent(),
                                         if rth_c.dark { 0.34 } else { 0.26 },
@@ -4107,10 +4180,11 @@ fn render_stage(
                 chapter,
                 col_chars,
                 cols_per_page,
-                knowledge.as_deref(),
+                marked.as_deref(),
                 user_names,
                 highlight_mode,
                 open.lang,
+                match_forms,
                 VerticalTypo::of(app),
             );
             let start_col = (page_idx * cols_per_page).min(all_columns.len());
@@ -4283,6 +4357,7 @@ fn render_stage(
                 search_active_bg: with_alpha(hex(rth.orange), if rth.dark { 0.44 } else { 0.46 }),
                 search_hl,
                 search_active_hl: active_search_hit.clone(),
+                search_rects: Rc::clone(&app.reader_search_rects),
                 word_colors,
                 highlight_underline: app.reader_prefs.highlight_underline,
                 highlight_by_anki: highlight_mode == WordHighlightMode::ByAnkiStatus,
@@ -5689,6 +5764,7 @@ struct VerticalPageElement {
     search_active_bg: Hsla,
     search_hl: std::collections::HashMap<usize, Vec<Range<usize>>>,
     search_active_hl: Option<(usize, Range<usize>)>,
+    search_rects: MatchRects,
     word_colors: [Hsla; 5],
     highlight_underline: bool,
     highlight_by_anki: bool,
@@ -6162,6 +6238,8 @@ impl Element for VerticalPageElement {
                     );
                     for rect in &hl_rects_buf {
                         if rect.origin.y <= bounds.bottom() && rect.bottom() >= bounds.origin.y {
+                            let clip = window.content_mask().bounds;
+                            self.search_rects.borrow_mut().push((*rect, clip));
                             window.paint_quad(
                                 fill(*rect, self.search_active_bg).corner_radii(px(4.0)),
                             );
@@ -6995,6 +7073,7 @@ struct ReaderParagraph {
     search_active_border: Hsla,
     search_ranges: Vec<Range<usize>>,
     search_active_range: Option<Range<usize>>,
+    search_rects: MatchRects,
     selection_bg: Hsla,
     selection_range: Option<Range<usize>>,
     tts_sent_bg: Hsla,
@@ -7723,6 +7802,8 @@ impl Element for ReaderParagraph {
         }
         if let Some(active) = self.search_active_range.as_ref().and_then(clip_range) {
             for rect in typeset.highlight_rects(bounds, &active) {
+                let clip = window.content_mask().bounds;
+                self.search_rects.borrow_mut().push((rect, clip));
                 window.paint_quad(fill(rect, self.search_active_bg).corner_radii(px(4.0)));
                 let ul = Bounds::new(
                     point(rect.origin.x + px(1.0), rect.bottom() - px(2.0)),
@@ -8914,6 +8995,9 @@ fn render_contents_drawer(
         )
 }
 
+/// The width of the search panel at the side of the page.
+const SEARCH_DRAWER_W: f32 = 380.0;
+
 fn render_search_drawer(
     app: &YeduApp,
     open: &crate::store::OpenBook,
@@ -8922,7 +9006,7 @@ fn render_search_drawer(
     reduce: bool,
     window: &Window,
     cx: &mut Context<YeduApp>,
-) -> impl IntoElement {
+) -> AnyElement {
     let input_el = app.reader_search_input.update(cx, |inp, cx| {
         inp.render_with_theme(app_th, window, cx).into_any_element()
     });
@@ -8931,7 +9015,8 @@ fn render_search_drawer(
     let active_hit = app.reader_search_active_hit;
     let has_query = !app.reader_search_norm_query.is_empty();
     let searching = app.reader_search_searching;
-    let drawer_w = f32::from(app_th.sz(380.0));
+    let drawer_w = f32::from(app_th.sz(SEARCH_DRAWER_W));
+    let panel = app.reader_search_panel;
 
     let count_label = if searching {
         "Searching…".to_owned()
@@ -8950,6 +9035,140 @@ fn render_search_drawer(
     } else {
         format!("{} matches", fmt_int(hit_count as u64))
     };
+
+    let nav_hover = with_alpha(rth.muted(), 0.16);
+    let nav_btn = |id: &'static str, ic: Icon, tip_text: &'static str, delta: isize| {
+        div()
+            .id(id)
+            .w(app_th.sz(26.0))
+            .h(app_th.sz(26.0))
+            .rounded(px(6.0))
+            .bg(rth.desk())
+            .border_1()
+            .border_color(rth.border())
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(hit_count > 0, |d| {
+                d.cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(nav_hover))
+                    .tooltip(tip(tip_text, app_th.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.step_reader_search_hit(delta, cx);
+                    }))
+            })
+            .when(hit_count == 0, |d| d.opacity(0.35))
+            .child(icon(ic, 12.5, false, rth.subtle()))
+    };
+
+    let prev_btn = nav_btn(
+        "search-hit-prev",
+        Icon::CaretUp,
+        "Previous match (Shift+Enter)",
+        -1,
+    );
+    let next_btn = nav_btn("search-hit-next", Icon::CaretDown, "Next match (Enter)", 1);
+    let close_btn = div()
+        .id("search-pop-close")
+        .flex_none()
+        .w(app_th.sz(26.0))
+        .h(app_th.sz(26.0))
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |s| s.bg(nav_hover))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.reader_search_open = false;
+            this.focus_handle.focus(window);
+            cx.notify();
+        }))
+        .child(icon(Icon::X, 15.0, false, rth.subtle()));
+    let count_pill = (!count_label.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded_full()
+            .bg(with_alpha(rth.accent(), 0.14))
+            .text_size(gpui::rems(11.0 / 16.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rth.accent())
+            .child(count_label)
+    });
+
+    if panel.is_bar() {
+        // Above the Read aloud controls, which sit at the bottom.
+        let bottom = if app.tts.is_active() { 82.0 } else { 40.0 };
+        return div()
+            .id("reader-search-bar")
+            .absolute()
+            .left_0()
+            .right_0()
+            .map(|d| match panel {
+                SearchPanel::BarTop => d.top(app_th.sz(52.0)),
+                _ => d.bottom(app_th.sz(bottom)),
+            })
+            .px(px(12.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("reader-search-bar-box")
+                    .occlude()
+                    .w_full()
+                    .max_w(app_th.sz(520.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(rth.bar())
+                    .border_1()
+                    .border_color(rth.border())
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::hsla(0.0, 0.0, 0.0, if rth.dark { 0.42 } else { 0.16 }),
+                        offset: gpui::point(px(0.0), px(4.0)),
+                        blur_radius: px(20.0),
+                        spread_radius: px(0.0),
+                    }])
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .child(div().flex_1().min_w_0().child(input_el))
+                    .children(count_pill)
+                    .child(prev_btn)
+                    .child(next_btn)
+                    .child(
+                        div()
+                            .id("search-show-results")
+                            .flex_none()
+                            .w(app_th.sz(26.0))
+                            .h(app_th.sz(26.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(nav_hover))
+                            .tooltip(tip("Show all results", app_th.dark))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_search_panel = SearchPanel::Right;
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::List, 15.0, false, rth.subtle())),
+                    )
+                    .child(close_btn),
+            )
+            .with_animation(
+                ("search-bar-fade", panel as usize),
+                motion::editorial(reduce),
+                |el, t| el.opacity(t),
+            )
+            .into_any_element();
+    }
+    let on_left = panel == SearchPanel::Left;
 
     let cjk_ui_font = (open.lang.is_zh())
         .then(|| app.chinese_ui_font_family())
@@ -9116,46 +9335,27 @@ fn render_search_drawer(
             .into_any_element()
     };
 
-    let nav_hover = with_alpha(rth.muted(), 0.16);
-    let nav_btn = |id: &'static str, ic: Icon, tip_text: &'static str, delta: isize| {
-        div()
-            .id(id)
-            .w(app_th.sz(26.0))
-            .h(app_th.sz(26.0))
-            .rounded(px(6.0))
-            .bg(rth.desk())
-            .border_1()
-            .border_color(rth.border())
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(hit_count > 0, |d| {
-                d.cursor(CursorStyle::PointingHand)
-                    .hover(move |s| s.bg(nav_hover))
-                    .tooltip(tip(tip_text, app_th.dark))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.step_reader_search_hit(delta, cx);
-                    }))
-            })
-            .when(hit_count == 0, |d| d.opacity(0.35))
-            .child(icon(ic, 12.5, false, rth.subtle()))
-    };
-
     div()
         .id("reader-search-drawer")
         .occlude()
         .absolute()
         .top(app_th.sz(44.0))
         .bottom(app_th.sz(32.0))
-        .right_0()
+        .map(|d| if on_left { d.left_0() } else { d.right_0() })
         .w(px(drawer_w))
         .max_w_full()
         .bg(rth.bar())
-        .border_l_1()
+        .map(|d| {
+            if on_left {
+                d.border_r_1()
+            } else {
+                d.border_l_1()
+            }
+        })
         .border_color(rth.border())
         .shadow(vec![gpui::BoxShadow {
             color: gpui::hsla(0.0, 0.0, 0.0, if rth.dark { 0.42 } else { 0.14 }),
-            offset: gpui::point(px(-6.0), px(0.0)),
+            offset: gpui::point(px(if on_left { 6.0 } else { -6.0 }), px(0.0)),
             blur_radius: px(24.0),
             spread_radius: px(0.0),
         }])
@@ -9192,19 +9392,7 @@ fn render_search_drawer(
                                         .text_color(rth.text())
                                         .child("Search"),
                                 )
-                                .when(!count_label.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded_full()
-                                            .bg(with_alpha(rth.accent(), 0.14))
-                                            .text_size(gpui::rems(11.0 / 16.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rth.accent())
-                                            .child(count_label),
-                                    )
-                                }),
+                                .children(count_pill),
                         )
                         .child(
                             div()
@@ -9250,49 +9438,28 @@ fn render_search_drawer(
                                         }))
                                         .child("Pin"),
                                 )
-                                .child(nav_btn(
-                                    "search-hit-prev",
-                                    Icon::CaretUp,
-                                    "Previous match (Shift+Enter)",
-                                    -1,
-                                ))
-                                .child(nav_btn(
-                                    "search-hit-next",
-                                    Icon::CaretDown,
-                                    "Next match (Enter)",
-                                    1,
-                                ))
-                                .child(
-                                    div()
-                                        .id("search-pop-close")
-                                        .w(app_th.sz(26.0))
-                                        .h(app_th.sz(26.0))
-                                        .rounded(px(6.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(move |s| s.bg(nav_hover))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.reader_search_open = false;
-                                            this.focus_handle.focus(window);
-                                            cx.notify();
-                                        }))
-                                        .child(icon(Icon::X, 15.0, false, rth.subtle())),
-                                ),
+                                .child(prev_btn)
+                                .child(next_btn)
+                                .child(close_btn),
                         ),
                 )
                 .child(div().w_full().min_w_0().child(input_el)),
         )
         .child(body)
         .with_animation(
-            ("search-drawer-slide", app.reader_search_open as usize),
+            ("search-drawer-slide", panel as usize),
             motion::editorial(reduce),
             move |el, t| {
                 let dx = if reduce { 0.0 } else { (1.0 - t) * drawer_w };
-                el.opacity(t).mr(px(-dx))
+                let el = el.opacity(t);
+                if on_left {
+                    el.ml(px(-dx))
+                } else {
+                    el.mr(px(-dx))
+                }
             },
         )
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -14594,10 +14761,11 @@ fn render_popup_row(
             let lib_counts = app.lib_word_counts[lang_for_word].as_ref();
             let book_counts = app.book_word_counts.as_ref();
 
-            let known_state = app.word_known_state(&g.book_word, lang_for_word);
+            let known_word = app.known_word_of(g).to_owned();
+            let known_state = app.word_known_state(&known_word, lang_for_word);
             let anki_raw_status = app.word_anki_status(&g.book_word, lang_for_word);
-            let word_for_known = g.book_word.clone();
-            let word_for_unknown = g.book_word.clone();
+            let word_for_known = known_word.clone();
+            let word_for_unknown = known_word;
             // A name is forced as written (a Japanese key may be another word's).
             let word_for_name = g.written.clone();
             let is_name_active = app.is_word_name(&word_for_name, lang_for_word);
@@ -14900,6 +15068,15 @@ fn render_popup_row(
                                 })
                                 .child(icon(Icon::User, 13.0, is_name_active, app_th.yellow_ink)),
                         )
+                        .child({
+                            let word=g.book_word.clone();
+                            let entity=pctx.app_ent.clone();
+                            div().id(("popup-timeline",id_base+gi)).cursor_pointer()
+                                .text_color(app_th.mauve_ink).text_size(app_th.sz(12.))
+                                .child("History").on_click(move|_,_,cx|entity.update(cx,|app,cx|{
+                                    crate::views::progress::vocabulary::open(app,lang_for_word,Some(word.clone()),cx);
+                                }))
+                        })
                         .child({
                             let saved = app.saved_words.contains(&g.book_word);
                             let saving = app.saving_words.contains(&g.book_word);
@@ -17672,6 +17849,7 @@ mod ruby_tests {
             &names,
             WordHighlightMode::Off,
             Lang::Ja,
+            true,
             super::VerticalTypo::default(),
         );
         let text = |c: &[super::VCellBase]| c.iter().map(|c| c.ch).collect::<String>();
@@ -17821,6 +17999,7 @@ mod ruby_tests {
             &names,
             WordHighlightMode::Off,
             Lang::Ja,
+            true,
             super::VerticalTypo::default(),
         );
         let first = &cols[0];
@@ -17877,6 +18056,7 @@ mod ruby_tests {
                         &names,
                         WordHighlightMode::Off,
                         open.lang,
+                        true,
                         super::VerticalTypo::default(),
                     );
                     let text_cols: Vec<_> = cols
@@ -18280,6 +18460,7 @@ mod ruby_tests {
             &HashSet::new(),
             WordHighlightMode::Off,
             hanstat_reading_core::lang::Lang::Zh,
+            true,
             VerticalTypo::default(),
         );
         let chinese_cols: Vec<_> = cols

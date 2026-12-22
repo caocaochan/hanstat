@@ -1785,6 +1785,20 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                         })
                                                     }),
                                             )
+                                            .children([
+                                                ("pp-pr1", "Progress goals", "Dated goals and outcomes", 1u8),
+                                                ("pp-pr2", "Reading history", "Private reading positions. Requires Sessions", 2u8),
+                                                ("pp-pr4", "Word history", "Potentially large. Includes lookups, saved words and encounters. Requires Sessions, Vocabulary and Saved words", 4u8),
+                                                ("pp-pr8", "Anki history", "Private Anki word status changes. Requires Vocabulary", 8u8),
+                                            ].into_iter().map(|(id,label,hint,bit)|{
+                                                let peer_id = peer.id.clone();
+                                                pref_chip(id,label,hint,prefs.progress & bit != 0)
+                                                    .on_click(cx.listener(move |this,_,_,cx|{
+                                                        let mut next = prefs;
+                                                        next.progress ^= bit;
+                                                        this.update_lan_peer_prefs(peer_id.clone(),next,cx);
+                                                    }))
+                                            }))
                                             .child(
                                                 pref_chip("pp-tr", "Goals & Speeds", "Sync daily goals, history, speeds & tracker", prefs.tracker && prefs.goal_history && prefs.reading_speeds)
                                                     .on_click({
@@ -2567,6 +2581,20 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                                             this.update_dropbox_prefs(np, cx);
                                                         })),
                                                 )
+                                                .children([
+                                                    ("dbx-p-pr1", "Progress goals", "Dated goals and outcomes", 1u8),
+                                                    ("dbx-p-pr2", "Reading history", "Private reading positions. Requires Sessions", 2u8),
+                                                    ("dbx-p-pr4", "Word history", "Potentially large. Includes lookups, saved words and encounters. Requires Sessions, Vocabulary and Saved words", 4u8),
+                                                    ("dbx-p-pr8", "Anki history", "Private Anki word status changes. Requires Vocabulary", 8u8),
+                                                ].into_iter().map(|(id,label,hint,bit)|{
+
+                                                    dbx_chip(id,label,hint,dprefs.progress & bit != 0)
+                                                        .on_click(cx.listener(move |this,_,_,cx|{
+                                                            let mut next = dprefs;
+                                                            next.progress ^= bit;
+                                                            this.update_dropbox_prefs(next,cx);
+                                                        }))
+                                                }))
                                                 .child(
                                                     dbx_chip("dbx-p-tr", "Goals & Speeds", "Sync daily goals, history, speeds & tracker", dprefs.tracker && dprefs.goal_history && dprefs.reading_speeds)
                                                         .on_click(cx.listener(move |this, _, _, cx| {

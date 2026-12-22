@@ -1,5 +1,6 @@
 use crate::ReaderBook;
 use hanstat_analysis::reader_words;
+use hanstat_analysis::segment::SegmenterKind;
 use hanstat_reading_core::chars::{is_han, is_hangul_syllable};
 use hanstat_reading_core::knowledge::{self, Knowledge, Names, Status};
 use hanstat_reading_core::lang::{Lang, PerLang};
@@ -7,6 +8,7 @@ use hanstat_reading_core::pinyin;
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
 use hanstat_reading_core::vocab::{self, Curriculum};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -109,6 +111,11 @@ pub struct LangVocabInput {
     pub names: Vec<String>,
     pub learned_reading: Vec<String>,
     pub taken_back: Vec<String>,
+    /// The word fields of the notes chosen for this language, as Anki has them.
+    pub anki_new: Vec<String>,
+    pub anki_learning: Vec<String>,
+    pub anki_young: Vec<String>,
+    pub anki_mature: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, uniffi::Record)]
@@ -119,11 +126,9 @@ pub struct VocabSnapshotInput {
     pub tocfl_levels: Vec<u8>,
     pub per_lang: Vec<LangVocabInput>,
     pub match_script_variants: bool,
-    pub match_korean_forms: bool,
-    pub anki_new: Vec<String>,
-    pub anki_learning: Vec<String>,
-    pub anki_young: Vec<String>,
-    pub anki_mature: Vec<String>,
+    /// Every form of a known word is known (뽀뽀했다 with 뽀뽀하다, `went`
+    /// with `go`); off, each form is a word of its own in the reader.
+    pub match_word_forms: bool,
     /// Leave out words that occur only once from coverage calculations (matches desktop `skip_hapax`).
     pub skip_hapax: bool,
 }
@@ -580,7 +585,7 @@ pub struct VocabMatcher {
     learned: PerLang<FxHashSet<String>>,
     taken_back: PerLang<FxHashSet<String>>,
     match_script_variants: bool,
-    match_korean_forms: bool,
+    match_word_forms: bool,
     /// Per-language word tables (desktop `anki::Knowledge`): Anki statuses and
     /// listed words (levels, lists, marks, books read) less those marked not known.
     tables: PerLang<Knowledge>,
@@ -601,6 +606,56 @@ pub struct VocabMatcher {
     >,
     seg_digest: String,
     pub(crate) skip_hapax: bool,
+}
+
+/// The dictionary forms of those `words` that are written as another form of
+/// one word (desktop `known::dictionary_forms`). None without the language's
+/// analysis model; each word is analysed once.
+fn dictionary_forms<'a>(lang: Lang, words: impl Iterator<Item = &'a str>) -> Vec<String> {
+    type Forms = FxHashMap<String, Option<String>>;
+    static CACHE: [std::sync::Mutex<Option<Forms>>; 2] = [const { std::sync::Mutex::new(None) }; 2];
+    let mut cache = CACHE[usize::from(lang.is_ja())]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_default();
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    let mut new: Vec<String> = words
+        .iter()
+        .filter(|w| !cache.contains_key(**w))
+        .map(|w| (*w).to_owned())
+        .collect();
+    new.sort_unstable();
+    new.dedup();
+    if lang.is_ko() {
+        // Words of the curriculum are written in their dictionary form.
+        new.retain(|w| {
+            let known = vocab::word_level(Curriculum::Korean, w).is_some();
+            if known {
+                cache.insert(w.clone(), None);
+            }
+            !known
+        });
+        if !new.is_empty()
+            && let Some(morphology) = crate::korean::morphology()
+            && let Ok(tokens) = crate::korean::analyzer(morphology, &[])(&new)
+        {
+            for (w, t) in new.into_iter().zip(tokens) {
+                let form = hanstat_analysis::korean::dictionary_form(&w, &t);
+                cache.insert(w, form);
+            }
+        }
+    } else if !new.is_empty()
+        && let Some(an) = crate::japanese::analyzer()
+    {
+        for w in new {
+            let form = hanstat_analysis::japanese::dictionary_form(&an, &w);
+            cache.insert(w, form);
+        }
+    }
+    words
+        .into_iter()
+        .filter_map(|w| cache.get(w)?.clone())
+        .collect()
 }
 
 fn compute_segmentation_digest(seg_user: &PerLang<Vec<String>>, seg_known_zh: &[String]) -> String {
@@ -673,6 +728,11 @@ impl VocabMatcher {
             dst.learned_reading
                 .extend(bucket.learned_reading.iter().cloned());
             dst.taken_back.extend(bucket.taken_back.iter().cloned());
+            dst.anki_new.extend(bucket.anki_new.iter().cloned());
+            dst.anki_learning
+                .extend(bucket.anki_learning.iter().cloned());
+            dst.anki_young.extend(bucket.anki_young.iter().cloned());
+            dst.anki_mature.extend(bucket.anki_mature.iter().cloned());
         }
 
         let unknown: PerLang<FxHashSet<String>> =
@@ -684,7 +744,7 @@ impl VocabMatcher {
 
         // Anki first, then listed words on top (desktop `known::Settings::apply`):
         // a word marked not known stays known only through Anki.
-        let anki = anki_words(&input, &per_lang_in);
+        let anki = anki_words(&per_lang_in);
         let mut tables = PerLang::from_fn(|l| Knowledge::new(l.is_zh() && fold));
         for lang in Lang::ALL {
             for (w, st) in &anki[lang] {
@@ -784,6 +844,20 @@ impl VocabMatcher {
             }
         }
 
+        // Marks and lists hold the word as it was saved, which can be a form
+        // of it (뽀뽀했다). Its dictionary form is known too.
+        if input.match_word_forms {
+            for lang in [Lang::Ko, Lang::Ja] {
+                let bucket = &per_lang_in[lang];
+                let saved = bucket.marked_known.iter().chain(&bucket.list_words);
+                listed[lang].extend(
+                    dictionary_forms(lang, saved.map(|w| w.trim()))
+                        .into_iter()
+                        .filter(|w| !unknown[lang].contains(w)),
+                );
+            }
+        }
+
         for lang in Lang::ALL {
             tables[lang].add_listed(listed[lang].iter().map(String::as_str));
         }
@@ -808,7 +882,7 @@ impl VocabMatcher {
             learned,
             taken_back,
             match_script_variants: fold,
-            match_korean_forms: input.match_korean_forms,
+            match_word_forms: input.match_word_forms,
             tables,
             names,
             entries,
@@ -957,12 +1031,14 @@ impl VocabMatcher {
         let analyze = crate::korean::analyzer(morphology, &names);
         let tokens = analyze(&[para.to_owned()]).ok()?.into_iter().next()?;
         let u16_of = |b: usize| para[..b].encode_utf16().count() as u32 + base_u;
-        tokens.into_iter().find_map(|t| {
-            let (start, end) = (u16_of(t.bytes.start), u16_of(t.bytes.end));
-            (offset >= start && offset < end)
+        tokens.iter().enumerate().find_map(|(i, t)| {
+            let start = u16_of(t.bytes.start);
+            let word = (offset >= start && offset < u16_of(t.bytes.end))
                 .then(|| t.lemma())
-                .flatten()
-                .map(|word| crate::cut::BookWord { start, end, word })
+                .flatten()?;
+            // With its endings, as it is highlighted.
+            let end = u16_of(hanstat_analysis::korean::inflected_end(&tokens, i));
+            Some(crate::cut::BookWord { start, end, word })
         })
     }
 
@@ -1060,13 +1136,9 @@ impl VocabMatcher {
 
     /// [`Self::status_of`] for a word taken from running text: a Korean
     /// word Kiwi did not cut (no model loaded) is matched with its
-    /// particles cut off too ("Match Korean forms").
+    /// particles cut off too.
     pub(crate) fn status_in_text(&self, word: &str, lang: Lang) -> WordKnowledgeStatus {
-        if lang.is_ko()
-            && self.match_korean_forms
-            && !word.is_empty()
-            && crate::korean::morphology().is_none()
-        {
+        if lang.is_ko() && !word.is_empty() && crate::korean::morphology().is_none() {
             return self.tables[Lang::Ko].word_form(word).into();
         }
         self.status_of(word, lang)
@@ -1157,10 +1229,12 @@ impl VocabMatcher {
         let mut marks = Vec::new();
         for (base, para_tokens) in starts.into_iter().zip(tokens) {
             reader_words::highlight_korean_morphemes(
+                text,
                 base,
                 &para_tokens,
                 &self.tables[Lang::Ko],
                 &self.names[Lang::Ko],
+                self.match_word_forms,
                 |st| highlight_code(mode, st.into()).is_some(),
                 &mut marks,
             );
@@ -1174,12 +1248,10 @@ impl VocabMatcher {
     }
 
     fn highlight_korean(&self, text: &str, mode: u8, out: &mut Vec<HighlightSpan>) {
-        let match_forms = self.match_korean_forms && crate::korean::morphology().is_none();
         let marks = reader_words::highlight_korean_fallback(
             text,
             &self.tables[Lang::Ko],
             &self.names[Lang::Ko],
-            match_forms,
             false,
             |st| highlight_code(mode, st.into()).is_some(),
         );
@@ -1210,6 +1282,7 @@ impl VocabMatcher {
             &units,
             &self.tables[Lang::Ja],
             &self.names[Lang::Ja],
+            self.match_word_forms,
             |st| highlight_code(mode, st.into()).is_some(),
         );
         out.extend(
@@ -1231,6 +1304,7 @@ impl VocabMatcher {
             text,
             &self.tables[lang],
             &self.names[lang],
+            self.match_word_forms,
             |st| highlight_code(mode, st.into()).is_some(),
         );
         out.extend(
@@ -1268,6 +1342,54 @@ pub(crate) fn highlight_code(mode: u8, status: WordKnowledgeStatus) -> Option<u8
     }
 }
 
+/// A note of a deck, for [`sort_anki_sources`].
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AnkiSampleNote {
+    pub deck: String,
+    pub note_type: String,
+    /// The fields counted as words.
+    pub word: String,
+    /// All fields.
+    pub fields: String,
+}
+
+/// The decks and note types of one language, by name.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiLangSource {
+    pub lang: String,
+    pub decks: Vec<String>,
+    pub note_types: Vec<String>,
+}
+
+/// Divide one choice of decks and note types for all languages among them
+/// (`hanstat_dict::anki_sources`, as the desktop does).
+#[uniffi::export]
+pub fn sort_anki_sources(
+    notes: Vec<AnkiSampleNote>,
+    chosen_decks: Vec<String>,
+    any_note_type: bool,
+) -> Vec<AnkiLangSource> {
+    use hanstat_dict::anki_sources::{Note, sort};
+    let notes: Vec<Note> = notes
+        .into_iter()
+        .map(|n| Note {
+            deck: n.deck,
+            note_type: n.note_type,
+            word: n.word,
+            fields: n.fields,
+        })
+        .collect();
+    sort(&notes, &chosen_decks, any_note_type)
+        .iter()
+        .filter(|(_, s)| !s.decks.is_empty())
+        .map(|(l, s)| AnkiLangSource {
+            lang: l.tag().to_owned(),
+            decks: s.decks.clone(),
+            note_types: s.note_types.clone(),
+        })
+        .collect()
+}
+
 /// Anki's words by status per language, from the notes' raw field texts.
 pub(crate) type AnkiWords = PerLang<Vec<(String, Status)>>;
 
@@ -1275,62 +1397,23 @@ pub(crate) type AnkiWords = PerLang<Vec<(String, Status)>>;
 /// rebuilt on every mark, the Anki notes change only on a sync.
 static ANKI_WORDS: std::sync::Mutex<Option<(u64, Arc<AnkiWords>)>> = std::sync::Mutex::new(None);
 
-/// Narrow untagged Latin-script Anki fields to the most plausible European
-/// language(s) when unmistakable orthographic or article markers are present
-/// (so e.g. `der Hund` or `español` does not pollute English/French tables).
-fn infer_european_anki_langs(text: &str) -> &'static [Lang] {
-    const ALL_EU: &[Lang] = &[Lang::En, Lang::De, Lang::Fr, Lang::Es];
-    const DE_ONLY: &[Lang] = &[Lang::De];
-    const FR_ONLY: &[Lang] = &[Lang::Fr];
-    const ES_ONLY: &[Lang] = &[Lang::Es];
-
-    let trimmed = text.trim();
-    if trimmed.contains(['ß', 'ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü']) {
-        return DE_ONLY;
-    }
-    if trimmed.contains(['ñ', 'Ñ', '¿', '¡']) {
-        return ES_ONLY;
-    }
-    if trimmed.contains(['ç', 'Ç', 'œ', 'Œ', 'ê', 'è', 'î', 'ô', 'û', 'à', 'ù']) {
-        return FR_ONLY;
-    }
-    let lower = trimmed.to_lowercase();
-    let first = lower.split_whitespace().next().unwrap_or("");
-    if matches!(
-        first,
-        "der" | "die" | "das" | "ein" | "eine" | "einen" | "einem"
-    ) && lower.contains(' ')
-    {
-        return DE_ONLY;
-    }
-    if (matches!(first, "le" | "les" | "des" | "une" | "du" | "au" | "aux") && lower.contains(' '))
-        || lower.starts_with("l'")
-        || lower.starts_with("l’")
-    {
-        return FR_ONLY;
-    }
-    if matches!(first, "el" | "los" | "las" | "una" | "unos" | "unas") && lower.contains(' ') {
-        return ES_ONLY;
-    }
-    ALL_EU
-}
-
 /// The words AnkiDroid's notes hold, by the desktop's rules
 /// (`anki::Collection::knowledge`): each field cleaned of HTML, cloze,
 /// sounds and readings ([`knowledge::clean_field`]); Chinese runs taken as
 /// words and segmented with the user's names; Korean cut by Kiwi (or Hangul
 /// runs); Japanese extracted via Sudachi `field_keys` (or counted-char runs);
-/// English/German/French normalized via `normalize_european_list_entry`.
-pub(crate) fn anki_words(
-    input: &VocabSnapshotInput,
-    per_lang: &PerLang<LangVocabInput>,
-) -> Arc<AnkiWords> {
-    let lists = [
-        (&input.anki_new, Status::New),
-        (&input.anki_learning, Status::Learning),
-        (&input.anki_young, Status::Young),
-        (&input.anki_mature, Status::Mature),
-    ];
+/// English/German/French/Spanish via `european::anki_field_keys`. A note gives
+/// words only to the language it was chosen for.
+pub(crate) fn anki_words(per_lang: &PerLang<LangVocabInput>) -> Arc<AnkiWords> {
+    let lists = |lang: Lang| {
+        let b = &per_lang[lang];
+        [
+            (&b.anki_new, Status::New),
+            (&b.anki_learning, Status::Learning),
+            (&b.anki_young, Status::Young),
+            (&b.anki_mature, Status::Mature),
+        ]
+    };
     let kind = crate::analysis::current_kind();
     let kiwi = crate::korean::morphology();
     let sudachi = crate::japanese::analyzer_with_names(&per_lang[Lang::Ja].names)
@@ -1341,11 +1424,11 @@ pub(crate) fn anki_words(
             buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
             buf.extend_from_slice(s.as_bytes());
         };
-        for (list, _) in &lists {
-            put("|");
-            list.iter().for_each(|w| put(w));
-        }
         for lang in Lang::ALL {
+            for (list, _) in lists(lang) {
+                put("|");
+                list.iter().for_each(|w| put(w));
+            }
             put("|");
             per_lang[lang].names.iter().for_each(|w| put(w));
         }
@@ -1366,34 +1449,33 @@ pub(crate) fn anki_words(
     let mut zh_cut: Vec<(String, Status)> = Vec::new();
     let mut ko_cut: Vec<(String, Status)> = Vec::new();
     let mut ja_fields: Vec<(String, Status)> = Vec::new();
-    for (list, status) in lists {
-        for raw in list {
-            let text = knowledge::clean_field(raw, &mut norm);
-            let has_ko = text.chars().any(is_hangul_syllable);
-            let has_ja = text
-                .chars()
-                .any(hanstat_analysis::japanese::is_counted_char);
-            if has_ko {
-                ko_cut.push((text.clone(), status));
-            }
-            if let Some(parts) = knowledge::chinese_field(&text) {
-                out[Lang::Zh].extend(parts.words.iter().map(|w| (w.to_string(), status)));
-                zh_cut.extend(parts.segment.iter().map(|w| (w.to_string(), status)));
-            }
-            if has_ja && !has_ko {
-                ja_fields.push((text.clone(), status));
-            }
-            if !has_ko
-                && !has_ja
-                && text
-                    .chars()
-                    .any(|c| c.is_ascii_alphabetic() || c.is_alphabetic())
-            {
-                let targets: &[Lang] = infer_european_anki_langs(&text);
-                for &eu in targets {
-                    let (keys, _) = hanstat_analysis::european::anki_field_keys(eu, &text);
-                    for k in keys {
-                        out[eu].push((k, status));
+    for lang in Lang::ALL {
+        for (list, status) in lists(lang) {
+            for raw in list {
+                let text = knowledge::clean_field(raw, &mut norm);
+                match lang {
+                    Lang::Zh => {
+                        if let Some(parts) = knowledge::chinese_field(&text) {
+                            out[lang].extend(parts.words.iter().map(|w| (w.to_string(), status)));
+                            zh_cut.extend(parts.segment.iter().map(|w| (w.to_string(), status)));
+                        }
+                    }
+                    Lang::Ko => {
+                        if text.chars().any(is_hangul_syllable) {
+                            ko_cut.push((text, status));
+                        }
+                    }
+                    Lang::Ja => {
+                        if text
+                            .chars()
+                            .any(hanstat_analysis::japanese::is_counted_char)
+                        {
+                            ja_fields.push((text, status));
+                        }
+                    }
+                    Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+                        let (keys, _) = hanstat_analysis::european::anki_field_keys(lang, &text);
+                        out[lang].extend(keys.into_iter().map(|k| (k, status)));
                     }
                 }
             }
@@ -1515,9 +1597,93 @@ pub struct BookAnalysisSession {
     parsed: Option<hanstat_reading_core::extract::Book>,
     auto_names: Vec<String>,
     notes: Vec<String>,
+    /// The segmenter a Chinese book was cut with.
+    segmenter: SegmenterKind,
 }
 
 impl BookAnalysisSession {
+    /// The study list `words` of the whole book, as the reading path takes it.
+    pub(crate) fn path_study_tsv(
+        &self,
+        matcher: &VocabMatcher,
+        words: &[(String, u32)],
+        library: &crate::library::WordCounts,
+        dictionaries: &crate::dict::DictionaryEngine,
+    ) -> String {
+        let sections: Vec<&SectionAnalysis> = self.sections.iter().collect();
+        self.study_tsv(matcher, &sections, words, library, dictionaries)
+    }
+
+    fn study_tsv(
+        &self,
+        matcher: &VocabMatcher,
+        sections: &[&SectionAnalysis],
+        words: &[(String, u32)],
+        library: &crate::library::WordCounts,
+        dictionaries: &crate::dict::DictionaryEngine,
+    ) -> String {
+        let paragraphs = self.first_paragraphs(matcher, sections, words);
+        dictionaries.with_engine(|dicts| {
+            hanstat_dict::study_list::tsv(self.lang, words, &library.0, dicts, &paragraphs)
+        })
+    }
+
+    /// The paragraph each of `words` first appears in, in `sections`.
+    fn first_paragraphs(
+        &self,
+        matcher: &VocabMatcher,
+        sections: &[&SectionAnalysis],
+        words: &[(String, u32)],
+    ) -> HashMap<String, &str> {
+        use hanstat_analysis::study_list::{Words, first_paragraphs};
+        let Some(book) = &self.parsed else {
+            return HashMap::new();
+        };
+        let user = matcher.user_names(self.lang);
+        let (cutter, analyzer);
+        let korean = crate::korean::morphology()
+            .map(|m| crate::korean::analyzer(m, &hanstat_analysis::analyze::normalize_words(user)));
+        let korean = |paragraphs: &[String]| korean.as_ref()?(paragraphs).ok();
+        let cut = match self.lang {
+            Lang::Zh => {
+                let mut counts: FxHashMap<String, u32> = FxHashMap::default();
+                for (w, &n) in self.sections.iter().flat_map(|s| &s.words) {
+                    *counts.entry(w.clone()).or_default() += n;
+                }
+                let counts: Vec<(String, u32)> = counts.into_iter().collect();
+                let (tr, si) = hanstat_analysis::analyze::detect_variant(book);
+                cutter = reader_words::ChineseCutter::new(
+                    self.segmenter,
+                    user,
+                    &matcher.seg_known_zh,
+                    Some(&counts),
+                    &self.auto_names,
+                    hanstat_reading_core::script::classify(tr, si),
+                );
+                match &cutter {
+                    Ok(cutter) => Words::Chinese(cutter),
+                    Err(_) => Words::AsWritten,
+                }
+            }
+            Lang::Ko => Words::Korean(&korean),
+            Lang::Ja => {
+                analyzer =
+                    crate::japanese::analyzer_with_names(user).or_else(crate::japanese::analyzer);
+                Words::Japanese(analyzer.as_deref())
+            }
+            lang => Words::European(
+                lang,
+                hanstat_analysis::european::forced_names(lang, user, &self.auto_names),
+            ),
+        };
+        let sections: Vec<_> = sections
+            .iter()
+            .filter_map(|s| Some((s.extract_index?, &s.words)))
+            .collect();
+        let words: Vec<&str> = words.iter().map(|(w, _)| w.as_str()).collect();
+        first_paragraphs(book, &sections, &words, &cut)
+    }
+
     /// The names this analysis found itself: the forced ones and, for
     /// Korean/Japanese, proper nouns.
     fn book_names(&self) -> impl Iterator<Item = &str> {
@@ -1564,6 +1730,7 @@ impl BookAnalysisSession {
             parsed: full.parsed,
             auto_names: full.auto_names,
             notes: full.notes,
+            segmenter: crate::analysis::resolve_segmenter_kind(segmenter_override.as_deref()),
         })
     }
 
@@ -1948,15 +2115,25 @@ impl BookAnalysisSession {
         }
     }
 
-    /// Export a UTF-8 TSV study list of unknown words from the included sections,
-    /// ranked by frequency (same format as desktop's study-before-reading export).
-    pub fn study_list_tsv(&self, matcher: Arc<VocabMatcher>, excluded_spines: Vec<u32>) -> String {
+    /// The unknown words of the included sections, most frequent first, as the
+    /// desktop's study list TSV ([`hanstat_dict::study_list::tsv`]): `library`
+    /// has the counts of the Library's books in this language. Cuts the book
+    /// again to find each word's first paragraph: call off the main thread.
+    pub fn study_list_tsv(
+        &self,
+        matcher: Arc<VocabMatcher>,
+        excluded_spines: Vec<u32>,
+        library: Arc<crate::library::WordCounts>,
+        dictionaries: Arc<crate::dict::DictionaryEngine>,
+    ) -> String {
         let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
+        let included: Vec<&SectionAnalysis> = self
+            .sections
+            .iter()
+            .filter(|s| !excluded.contains(&s.spine))
+            .collect();
         let mut words: FxHashMap<String, u32> = FxHashMap::default();
-        for sec in &self.sections {
-            if excluded.contains(&sec.spine) {
-                continue;
-            }
+        for sec in &included {
             for (w, &n) in &sec.words {
                 *words.entry(w.clone()).or_default() += n;
             }
@@ -1967,7 +2144,7 @@ impl BookAnalysisSession {
             .filter(|(w, _)| !matcher.status_of(w, self.lang).is_known() && !names.marks(w))
             .collect();
         unknown.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        vocab::format_study_list_tsv(&unknown)
+        self.study_tsv(&matcher, &included, &unknown, &library, &dictionaries)
     }
 
     /// Export all words in included sections as UTF-8 CSV (with BOM, desktop parity).
@@ -2322,6 +2499,8 @@ mod tests {
                     lang: "zh".into(),
                     marked_known: vec!["渡口".to_owned()],
                     names: vec!["白柳".to_owned()],
+                    anki_new: vec!["石阶".to_owned()],
+                    anki_young: vec!["灯笼".to_owned()],
                     ..Default::default()
                 },
                 LangVocabInput {
@@ -2331,9 +2510,7 @@ mod tests {
                 },
             ],
             match_script_variants: true,
-            match_korean_forms: true,
-            anki_new: vec!["石阶".to_owned()],
-            anki_young: vec!["灯笼".to_owned()],
+            match_word_forms: true,
             ..Default::default()
         }
     }
@@ -2341,11 +2518,16 @@ mod tests {
     #[test]
     fn anki_fields_follow_the_desktop_rules() {
         let mut input = empty_input();
-        input.anki_young = vec![
+        input.per_lang[0].anki_young = vec![
             "{{c1::電腦::computer}}<br>手机[shǒujī]".to_owned(),
             "我们去吃饭吧。".to_owned(),
         ];
-        input.anki_mature = vec!["학교에서 공부".to_owned(), "der Hund".to_owned()];
+        input.per_lang[1].anki_mature = vec!["학교에서 공부".to_owned(), "祭祀".to_owned()];
+        input.per_lang.push(LangVocabInput {
+            lang: "de".into(),
+            anki_mature: vec!["der Hund".to_owned(), "你好".to_owned()],
+            ..Default::default()
+        });
         let matcher = VocabMatcher::new(input);
         // Cleaned, each Han run a word; folded across scripts.
         assert_eq!(
@@ -2378,6 +2560,48 @@ mod tests {
         );
         // Characters of known words are known.
         assert!(matcher.char_known('腦', Lang::Zh));
+        // A note counts only in the language it was chosen for: no Japanese
+        // from the Chinese cards, no English from the German ones.
+        for (word, lang) in [
+            ("電脳", Lang::Ja),
+            ("電腦", Lang::Ja),
+            ("手机", Lang::Ja),
+            ("祭祀", Lang::Zh),
+            ("祭祀", Lang::Ja),
+            ("hund", Lang::En),
+            ("der hund", Lang::En),
+        ] {
+            let status = matcher.status_of(word, lang);
+            assert_eq!(status, WordKnowledgeStatus::Unknown, "{word} {lang:?}");
+        }
+        for lang in ["ja", "en", "fr", "es"] {
+            assert_eq!(matcher.export_known_words(lang.into(), false), "");
+        }
+        assert_eq!(matcher.export_known_words("de".into(), false), "Hund");
+    }
+
+    #[test]
+    fn one_choice_is_divided_by_language() {
+        let note = |deck: &str, word: &str, rest: &str| AnkiSampleNote {
+            deck: deck.into(),
+            note_type: "Basic".into(),
+            word: word.into(),
+            fields: format!("{word}\u{1f}{rest}"),
+        };
+        let notes = vec![
+            note("中文", "印度", "Yìndù"),
+            note("中文", "可惜", "kěxī"),
+            note("日本語", "食べる", "to eat"),
+        ];
+        let source = |lang: &str, deck: &str| AnkiLangSource {
+            lang: lang.into(),
+            decks: vec![deck.into()],
+            note_types: vec![],
+        };
+        assert_eq!(
+            sort_anki_sources(notes, vec![], true),
+            [source("zh", "中文"), source("ja", "日本語")]
+        );
     }
 
     #[test]
@@ -2422,13 +2646,84 @@ mod tests {
     }
 
     #[test]
+    fn forms_of_known_words_follow_the_setting() {
+        let text = "They went home, then go again.";
+        let marked = |match_word_forms: bool| {
+            let matcher = VocabMatcher::new(VocabSnapshotInput {
+                per_lang: vec![LangVocabInput {
+                    lang: "en".into(),
+                    marked_known: vec!["go".to_owned()],
+                    ..Default::default()
+                }],
+                match_word_forms,
+                ..empty_input()
+            });
+            matcher
+                .highlight_chapter(text.to_owned(), "en".into(), 1)
+                .iter()
+                .map(|s| text[s.start as usize..s.end as usize].to_owned())
+                .collect::<Vec<_>>()
+        };
+        let has = |v: &[String], w: &str| v.iter().any(|x| x == w);
+        let (on, off) = (marked(true), marked(false));
+        assert!(!has(&on, "went") && !has(&on, "go"), "{on:?}");
+        assert!(has(&off, "went") && !has(&off, "go"), "{off:?}");
+    }
+
+    #[test]
     fn vocab_matcher_highlights_korean_and_strips_particles() {
         let matcher = VocabMatcher::new(empty_input());
-        // 가게 is in Korean level 1; 가게에서 should match when match_korean_forms = true.
+        // 가게 is in Korean level 1; 가게에서 should match without Kiwi.
         assert!(matcher.is_known("가게에서".to_owned(), "ko".into()));
         assert!(!matcher.is_known("등대에서".to_owned(), "ko".into()));
         let spans = matcher.highlight_chapter("가게에서 등대를 보았다.".to_owned(), "ko".into(), 1);
         assert!(!spans.is_empty());
+    }
+
+    #[test]
+    fn the_study_list_has_library_counts_and_first_paragraphs() {
+        let dir = std::env::temp_dir().join(format!("yedu-study-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("book.txt");
+        std::fs::write(
+            &path,
+            "第一章 雾\n\n今天没有雨水。\n\n第二章 雨\n\n雨水来了。\n\n他坐在石阶上。\n",
+        )
+        .unwrap();
+        let book = ReaderBook::open(
+            path.to_string_lossy().into_owned(),
+            crate::TextEncoding::Utf8,
+            crate::TextLanguage::Chinese,
+        )
+        .unwrap();
+        let mut input = empty_input();
+        input.per_lang[0].marked_known = vec!["今天".to_owned()];
+        let matcher = VocabMatcher::new(input);
+        let session = BookAnalysisSession::build(book, matcher.clone(), Some("zh".into()));
+        let mut counts = hanstat_reading_core::word_counts::WordCounts::default();
+        counts.add(&[("雨水".to_owned(), 30), ("石阶".to_owned(), 1)]);
+        let library = Arc::new(crate::library::WordCounts(counts));
+        let dicts = dir.join("dictionaries").to_string_lossy().into_owned();
+        let dicts = Arc::new(crate::dict::DictionaryEngine::open(dicts).unwrap());
+        let list = |excluded: Vec<u32>| {
+            session.study_list_tsv(matcher.clone(), excluded, library.clone(), dicts.clone())
+        };
+        let row = |text: &str, word: &str| -> Option<Vec<String>> {
+            text.lines()
+                .map(|l| l.split('\t').map(str::to_owned).collect::<Vec<_>>())
+                .find(|r| r[0] == word)
+        };
+        let all = list(Vec::new());
+        assert!(all.starts_with("word\tcount\tlevel\tlibrary_count\tfrequency\tparagraph\n"));
+        let rain = row(&all, "雨水").unwrap_or_else(|| panic!("{all}"));
+        assert_eq!((rain[1].as_str(), rain[3].as_str()), ("2", "30"));
+        assert_eq!(rain[5], "今天没有雨水。");
+        assert_eq!(row(&all, "石阶").unwrap()[5], "他坐在石阶上。");
+        assert_eq!(row(&all, "今天"), None, "a known word");
+        // Without the first chapter, its first paragraph is the second's.
+        let first = session.report(matcher.clone(), Vec::new(), 1).sections[0].spine;
+        assert_eq!(row(&list(vec![first]), "雨水").unwrap()[5], "雨水来了。");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2513,11 +2808,11 @@ mod tests {
             per_lang: vec![LangVocabInput {
                 lang: "zh".into(),
                 marked_known: vec!["渡口".into()],
+                anki_young: vec!["灯笼".into()],
                 ..Default::default()
             }],
             match_script_variants: true,
-            match_korean_forms: true,
-            anki_young: vec!["灯笼".into()],
+            match_word_forms: true,
             ..Default::default()
         });
         let book = ReaderBook::open(
@@ -2569,6 +2864,7 @@ mod tests {
                     marked_unknown: vec!["爸爸".into()],
                     learned_reading: vec!["長生".into(), "秘密".into()],
                     taken_back: vec!["秘密".into()],
+                    anki_mature: vec!["電腦".into()],
                     ..Default::default()
                 },
                 LangVocabInput {
@@ -2579,7 +2875,6 @@ mod tests {
                 },
             ],
             match_script_variants: true,
-            anki_mature: vec!["電腦".into()],
             ..Default::default()
         });
 

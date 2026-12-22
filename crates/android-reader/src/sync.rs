@@ -457,6 +457,50 @@ pub fn sync_merge_reading_plan_json(
     Ok(SyncMergeJson { json, changed })
 }
 
+/// The Reading Path order of one language. `days` is 0 for an order made by hand.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SyncedOrder {
+    pub books: Vec<String>,
+    pub days: u32,
+    pub floor: u8,
+    pub at: u64,
+}
+
+/// `marks_json` with this device's order. `book_langs` names each book's language.
+#[uniffi::export]
+pub fn sync_set_order_json(
+    marks_json: String,
+    lang: String,
+    order: SyncedOrder,
+    book_langs: std::collections::HashMap<String, String>,
+) -> Result<String, ReaderError> {
+    let mut marks: ReadingPlanSync = serde_json::from_str(&marks_json).map_err(json_err)?;
+    let mark = hanstat_reading_core::lan::ReinforceMark {
+        days: order.days,
+        floor: order.floor,
+        at: order.at,
+    };
+    marks.set_order(&lang, &order.books, mark, |id| book_langs.get(id).cloned());
+    serde_json::to_string(&marks).map_err(json_err)
+}
+
+#[uniffi::export]
+pub fn sync_order_of(
+    marks_json: String,
+    lang: String,
+    book_langs: std::collections::HashMap<String, String>,
+) -> Result<Option<SyncedOrder>, ReaderError> {
+    let marks: ReadingPlanSync = serde_json::from_str(&marks_json).map_err(json_err)?;
+    Ok(marks
+        .order(&lang, |id| book_langs.get(id).cloned())
+        .map(|(books, m)| SyncedOrder {
+            books,
+            days: m.days,
+            floor: m.floor,
+            at: m.at,
+        }))
+}
+
 #[uniffi::export]
 pub fn sync_merge_analysis_overrides_json(
     local_json: String,
