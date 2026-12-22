@@ -311,7 +311,8 @@ fn progress_profile_step() {
     crate::saved_words::merge_sync(&serde_json::from_value(json!({"items":[{"word":word,"book_id":id,"fields_json":"{}","updated_at":1728043200000u64}]})).unwrap()).unwrap();
     let before = progress_older_stores();
     // The first start with Progress: the history is built from the older stores.
-    history::flush();
+    // Saved stats reach the history from their own thread: wait for both.
+    reading_stats::flush();
     for part in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(home.join(format!("progress.sqlite{part}")));
     }
