@@ -1,0 +1,79 @@
+name: Retry CI without a runner
+
+# GitHub drops a job that gets no runner within 15 minutes ("The job was not
+# acquired by Runner of type hosted even after multiple attempts"), which
+# happens to macOS when its runners are short. That stops a release although
+# nothing is wrong, so those jobs are run again here until they get one. A job
+# that ran and failed, or a run somebody cancelled, is left alone.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency:
+  group: retry-ci
+
+jobs:
+  retry:
+    name: Retry
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    # A hosted job may take 6 hours.
+    timeout-minutes: 350
+    steps:
+      # One job waits for every attempt: what a workflow's own token starts
+      # may not trigger this workflow again.
+      - name: Run the jobs without a runner again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          state() { gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '"\(.run_attempt) \(.status)"'; }
+          while true; do
+            if [ "$(state)" != "$ATTEMPT completed" ]; then
+              echo "Attempt $ATTEMPT is not the latest any more: not retrying."
+              exit 0
+            fi
+            # An older commit must not publish a version that a newer one completes.
+            newest=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id')
+            if [ "$newest" != "$RUN" ]; then
+              echo "Run $newest is newer: not retrying."
+              exit 0
+            fi
+            jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+            if [ -z "$jobs" ]; then
+              echo "Attempt $ATTEMPT has no job to retry."
+              exit 0
+            fi
+            for job in $jobs; do
+              notes=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+              if [[ "$notes" != *"was not acquired by Runner"* ]]; then
+                echo "Job $job failed or was cancelled: not retrying."
+                exit 0
+              fi
+            done
+            echo "$(date -u +%T) No runner on attempt $ATTEMPT: trying again."
+            if ! gh run rerun "$RUN" --failed && [ "$(state)" = "$ATTEMPT completed" ]; then
+              echo "Could not start another attempt."
+              exit 1
+            fi
+            last=$ATTEMPT
+            while true; do
+              sleep 60
+              read -r now status < <(state || echo "$last unknown")
+              if [ "$now" -gt "$last" ] && [ "$status" = completed ]; then break; fi
+            done
+            ATTEMPT=$now
+          done
