@@ -351,7 +351,7 @@ internal class LanSyncModel(
                         bookStyleRatings = downloadSettings.bookStyleRatings || effectivePrefs.bookStyleRatings,
                         userDictOverrides = downloadSettings.userDictOverrides || effectivePrefs.userDictOverrides,
                         appAppearance = downloadSettings.appAppearance || (effectivePrefs.appAppearance && !BuildConfig.EREADER_BUILD),
-                    )
+                    ).and(review.settings.offered()) // The desktop leaves out what it has no data for and refuses a request for it.
                     val fullUploadSettings = uploadSettings.copy(
                         readingPlan = uploadSettings.readingPlan || effectivePrefs.readingPlan,
                         analysisOverrides = uploadSettings.analysisOverrides || effectivePrefs.analysisOverrides,

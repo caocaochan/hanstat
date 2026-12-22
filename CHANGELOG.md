@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2026.12.22.01] - 2026-12-22
+
+### Fixed
+
+- **Pairing over LAN stopped with “The peer requested settings outside the offer.”** The phone also asked for settings the desktop had nothing saved for, such as an empty saved-words list or reading plan, and the desktop closed the connection. The phone now asks only for what is there, and the desktop ignores such requests, so updating either one is enough.
+
 ## [2026.12.22.00] - 2026-12-22
 
 ### Added

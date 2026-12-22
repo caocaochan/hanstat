@@ -71,6 +71,15 @@ class SyncHardeningTest {
     }
 
     @Test
+    fun settingsRequestIsCutDownToTheOffer() {
+        val offer = LanPortableSettings(skipHapax = true, goalHistoryJson = JSONObject())
+        val wanted = LanPeerSyncPrefs().settingsChoice()
+        assertFalse(wanted.within(offer.offered()))
+        assertEquals(LanSettingsChoice(skipHapax = true, goalHistory = true), wanted.and(offer.offered()))
+        assertEquals(LanSettingsChoice(), wanted.and(LanPortableSettings().offered()))
+    }
+
+    @Test
     fun savedWordsStoreSyncMergeDeleteTombstoneAndCsv() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val nameA = "test_saved_a_${System.nanoTime()}.db"

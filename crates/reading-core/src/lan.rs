@@ -3780,6 +3780,42 @@ pub struct PortableSettings {
 }
 
 impl PortableSettings {
+    /// The categories this offer holds data for: all a peer may ask of it.
+    pub fn offered(&self) -> SettingsChoice {
+        SettingsChoice {
+            direction: self.direction.is_some(),
+            typography: self.typography.is_some(),
+            theme: self.theme.is_some(),
+            dict_order: self.dictionaries.is_some(),
+            dict_enabled: self.dictionaries.is_some(),
+            vocabulary: self.vocabulary.is_some(),
+            tracker: self.tracker.is_some(),
+            custom_columns: self.custom_columns.is_some(),
+            skip_hapax: self.skip_hapax.is_some(),
+            lastingtales: self.lastingtales.is_some(),
+            studied_languages: self.studied_languages.is_some(),
+            reading_plan: self.reading_plan.is_some(),
+            analysis_overrides: self.analysis_overrides.is_some(),
+            hidden_recent: self.hidden_recent.is_some(),
+            goal_history: self.goal_history.is_some(),
+            custom_themes: self.custom_themes.is_some(),
+            catalogues: self.catalogues.is_some(),
+            anki_settings: self.anki_config.is_some(),
+            popup_settings: self.popup_settings.is_some(),
+            reader_prefs: self.reader_prefs.is_some(),
+            reading_speeds: self.reading_speeds.is_some(),
+            saved_words: self.saved_words.is_some(),
+            mascot_sound: self.mascot_sound.is_some(),
+            column_layout: self.column_layout.is_some(),
+            shortcuts: self.shortcuts.is_some(),
+            dict_manifest: self.dict_manifest.is_some(),
+            tts_prefs: self.tts_prefs.is_some(),
+            book_style_ratings: self.book_style_ratings.is_some(),
+            user_dict_overrides: self.user_dict_overrides.is_some(),
+            app_appearance: self.app_appearance.is_some(),
+        }
+    }
+
     pub fn any(&self) -> bool {
         self.direction.is_some()
             || self.typography.is_some()
@@ -3900,6 +3936,42 @@ pub struct SettingsChoice {
 }
 
 impl SettingsChoice {
+    /// The categories chosen on both sides.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            direction: self.direction && other.direction,
+            typography: self.typography && other.typography,
+            theme: self.theme && other.theme,
+            dict_order: self.dict_order && other.dict_order,
+            dict_enabled: self.dict_enabled && other.dict_enabled,
+            vocabulary: self.vocabulary && other.vocabulary,
+            tracker: self.tracker && other.tracker,
+            custom_columns: self.custom_columns && other.custom_columns,
+            skip_hapax: self.skip_hapax && other.skip_hapax,
+            lastingtales: self.lastingtales && other.lastingtales,
+            studied_languages: self.studied_languages && other.studied_languages,
+            reading_plan: self.reading_plan && other.reading_plan,
+            analysis_overrides: self.analysis_overrides && other.analysis_overrides,
+            hidden_recent: self.hidden_recent && other.hidden_recent,
+            goal_history: self.goal_history && other.goal_history,
+            custom_themes: self.custom_themes && other.custom_themes,
+            catalogues: self.catalogues && other.catalogues,
+            anki_settings: self.anki_settings && other.anki_settings,
+            popup_settings: self.popup_settings && other.popup_settings,
+            reader_prefs: self.reader_prefs && other.reader_prefs,
+            reading_speeds: self.reading_speeds && other.reading_speeds,
+            saved_words: self.saved_words && other.saved_words,
+            mascot_sound: self.mascot_sound && other.mascot_sound,
+            column_layout: self.column_layout && other.column_layout,
+            shortcuts: self.shortcuts && other.shortcuts,
+            dict_manifest: self.dict_manifest && other.dict_manifest,
+            tts_prefs: self.tts_prefs && other.tts_prefs,
+            book_style_ratings: self.book_style_ratings && other.book_style_ratings,
+            user_dict_overrides: self.user_dict_overrides && other.user_dict_overrides,
+            app_appearance: self.app_appearance && other.app_appearance,
+        }
+    }
+
     pub fn any(self) -> bool {
         self.direction
             || self.typography
@@ -4767,32 +4839,7 @@ pub fn select_settings(
     offered: &PortableSettings,
     pick: SettingsChoice,
 ) -> Result<(), &'static str> {
-    if (pick.direction && offered.direction.is_none())
-        || (pick.typography && offered.typography.is_none())
-        || (pick.theme && offered.theme.is_none())
-        || ((pick.dict_order || pick.dict_enabled) && offered.dictionaries.is_none())
-        || (pick.vocabulary && offered.vocabulary.is_none())
-        || (pick.tracker && offered.tracker.is_none())
-        || (pick.custom_columns && offered.custom_columns.is_none())
-        || (pick.skip_hapax && offered.skip_hapax.is_none())
-        || (pick.lastingtales && offered.lastingtales.is_none())
-        || (pick.studied_languages && offered.studied_languages.is_none())
-        || (pick.reading_plan && offered.reading_plan.is_none())
-        || (pick.analysis_overrides && offered.analysis_overrides.is_none())
-        || (pick.hidden_recent && offered.hidden_recent.is_none())
-        || (pick.goal_history && offered.goal_history.is_none())
-        || (pick.custom_themes && offered.custom_themes.is_none())
-        || (pick.catalogues && offered.catalogues.is_none())
-        || (pick.anki_settings && offered.anki_config.is_none())
-        || (pick.popup_settings && offered.popup_settings.is_none())
-        || (pick.reader_prefs && offered.reader_prefs.is_none())
-        || (pick.reading_speeds && offered.reading_speeds.is_none())
-        || (pick.saved_words && offered.saved_words.is_none())
-        || (pick.mascot_sound && offered.mascot_sound.is_none())
-        || (pick.column_layout && offered.column_layout.is_none())
-        || (pick.shortcuts && offered.shortcuts.is_none())
-        || (pick.dict_manifest && offered.dict_manifest.is_none())
-    {
+    if !pick.within(offered.offered()) {
         return Err("The peer requested settings outside the offer.");
     }
     Ok(())
@@ -5922,6 +5969,37 @@ mod tests {
             persistent_auth_message("sync", "peer1", "desk1", 1234, "abcd"),
             "yedu-lan-v1|sync|peer1|desk1|1234|abcd"
         );
+    }
+
+    #[test]
+    fn default_choice_is_cut_down_to_what_was_offered() {
+        let offered = PortableSettings {
+            skip_hapax: Some(true),
+            dictionaries: Some(DictionaryConfig {
+                ordered_titles: vec!["CC-CEDICT".into()],
+                enabled_titles: Vec::new(),
+            }),
+            ..Default::default()
+        };
+        let wanted = PeerSyncPrefs::default().settings_choice();
+        assert!(select_settings(&offered, wanted).is_err());
+        let cut = wanted.and(offered.offered());
+        assert_eq!(
+            cut,
+            SettingsChoice {
+                skip_hapax: true,
+                dict_order: true,
+                dict_enabled: true,
+                ..Default::default()
+            }
+        );
+        assert!(select_settings(&offered, cut).is_ok());
+        // Every category is checked, the newest ones too.
+        let newest = SettingsChoice {
+            tts_prefs: true,
+            ..Default::default()
+        };
+        assert!(select_settings(&offered, newest).is_err());
     }
 
     #[test]

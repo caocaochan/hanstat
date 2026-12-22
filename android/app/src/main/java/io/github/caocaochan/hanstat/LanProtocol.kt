@@ -1039,6 +1039,40 @@ internal data class LanPortableSettings(
             ttsPrefsJson != null || bookStyleRatingsJson != null || userDictOverridesJson != null ||
             appAppearanceJson != null
 
+    /** The categories this offer holds data for: all a peer may ask of it. */
+    fun offered() = LanSettingsChoice(
+            direction = direction != null,
+            typography = typography != null,
+            theme = theme != null,
+            dictOrder = dictionaries != null,
+            dictEnabled = dictionaries != null,
+            vocabulary = vocabulary != null,
+            tracker = tracker != null,
+            customColumns = customColumns != null,
+            skipHapax = skipHapax != null,
+            lastingtales = lastingtales != null,
+            studiedLanguages = studiedLanguages != null,
+            readingPlan = readingPlanJson != null,
+            analysisOverrides = analysisOverridesJson != null,
+            hiddenRecent = hiddenRecentJson != null,
+            goalHistory = goalHistoryJson != null,
+            customThemes = customThemesJson != null,
+            catalogues = cataloguesJson != null,
+            ankiSettings = ankiConfigJson != null,
+            popupSettings = popupSettingsJson != null,
+            readerPrefs = readerPrefsJson != null,
+            readingSpeeds = readingSpeedsJson != null,
+            savedWords = savedWordsJson != null,
+            mascotSound = mascotSoundJson != null,
+            columnLayout = columnLayoutJson != null,
+            shortcuts = shortcutsJson != null,
+            dictManifest = dictManifestJson != null,
+            ttsPrefs = ttsPrefsJson != null,
+            bookStyleRatings = bookStyleRatingsJson != null,
+            userDictOverrides = userDictOverridesJson != null,
+            appAppearance = appAppearanceJson != null,
+    )
+
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
         .put("typography", typography?.json() ?: JSONObject.NULL)
@@ -1135,6 +1169,40 @@ internal data class LanSettingsChoice(
             (if (mascotSound) 1 else 0) + (if (columnLayout) 1 else 0) + (if (shortcuts) 1 else 0) +
             (if (dictManifest) 1 else 0) + (if (ttsPrefs) 1 else 0) + (if (bookStyleRatings) 1 else 0) +
             (if (userDictOverrides) 1 else 0) + (if (appAppearance) 1 else 0)
+
+    /** The categories chosen on both sides. */
+    fun and(other: LanSettingsChoice) = LanSettingsChoice(
+        direction = direction && other.direction,
+        typography = typography && other.typography,
+        theme = theme && other.theme,
+        dictOrder = dictOrder && other.dictOrder,
+        dictEnabled = dictEnabled && other.dictEnabled,
+        vocabulary = vocabulary && other.vocabulary,
+        tracker = tracker && other.tracker,
+        customColumns = customColumns && other.customColumns,
+        skipHapax = skipHapax && other.skipHapax,
+        lastingtales = lastingtales && other.lastingtales,
+        studiedLanguages = studiedLanguages && other.studiedLanguages,
+        readingPlan = readingPlan && other.readingPlan,
+        analysisOverrides = analysisOverrides && other.analysisOverrides,
+        hiddenRecent = hiddenRecent && other.hiddenRecent,
+        goalHistory = goalHistory && other.goalHistory,
+        customThemes = customThemes && other.customThemes,
+        catalogues = catalogues && other.catalogues,
+        ankiSettings = ankiSettings && other.ankiSettings,
+        popupSettings = popupSettings && other.popupSettings,
+        readerPrefs = readerPrefs && other.readerPrefs,
+        readingSpeeds = readingSpeeds && other.readingSpeeds,
+        savedWords = savedWords && other.savedWords,
+        mascotSound = mascotSound && other.mascotSound,
+        columnLayout = columnLayout && other.columnLayout,
+        shortcuts = shortcuts && other.shortcuts,
+        dictManifest = dictManifest && other.dictManifest,
+        ttsPrefs = ttsPrefs && other.ttsPrefs,
+        bookStyleRatings = bookStyleRatings && other.bookStyleRatings,
+        userDictOverrides = userDictOverrides && other.userDictOverrides,
+        appAppearance = appAppearance && other.appAppearance,
+    )
 
     fun within(allowed: LanSettingsChoice) =
         (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
@@ -1579,41 +1647,9 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
     }
     val downloadSettings = optJSONObject("download_settings")?.readSettingsChoice() ?: LanSettingsChoice()
     val uploadSettings = optJSONObject("upload_settings")?.readSettingsChoice() ?: LanSettingsChoice()
-    val allowedUploadSettings = LanSettingsChoice(
-        direction = proposal.uploadSettings.direction != null,
-        typography = proposal.uploadSettings.typography != null,
-        theme = proposal.uploadSettings.theme != null,
-        dictOrder = proposal.uploadSettings.dictionaries != null,
-        dictEnabled = proposal.uploadSettings.dictionaries != null,
-        vocabulary = proposal.uploadSettings.vocabulary != null,
-        tracker = proposal.uploadSettings.tracker != null,
-        customColumns = proposal.uploadSettings.customColumns != null,
-        skipHapax = proposal.uploadSettings.skipHapax != null,
-        lastingtales = proposal.uploadSettings.lastingtales != null,
-        studiedLanguages = proposal.uploadSettings.studiedLanguages != null,
-        readingPlan = proposal.uploadSettings.readingPlanJson != null,
-        analysisOverrides = proposal.uploadSettings.analysisOverridesJson != null,
-        hiddenRecent = proposal.uploadSettings.hiddenRecentJson != null,
-        goalHistory = proposal.uploadSettings.goalHistoryJson != null,
-        customThemes = proposal.uploadSettings.customThemesJson != null,
-        catalogues = proposal.uploadSettings.cataloguesJson != null,
-        ankiSettings = proposal.uploadSettings.ankiConfigJson != null,
-        popupSettings = proposal.uploadSettings.popupSettingsJson != null,
-        readerPrefs = proposal.uploadSettings.readerPrefsJson != null,
-        readingSpeeds = proposal.uploadSettings.readingSpeedsJson != null,
-        savedWords = proposal.uploadSettings.savedWordsJson != null,
-        mascotSound = proposal.uploadSettings.mascotSoundJson != null,
-        columnLayout = proposal.uploadSettings.columnLayoutJson != null,
-        shortcuts = proposal.uploadSettings.shortcutsJson != null,
-        dictManifest = proposal.uploadSettings.dictManifestJson != null,
-        ttsPrefs = proposal.uploadSettings.ttsPrefsJson != null,
-        bookStyleRatings = proposal.uploadSettings.bookStyleRatingsJson != null,
-        userDictOverrides = proposal.uploadSettings.userDictOverridesJson != null,
-        appAppearance = proposal.uploadSettings.appAppearanceJson != null,
-    )
     val downloadSessions = optBoolean("download_sessions")
     val uploadSessions = optBoolean("upload_sessions")
-    if (!downloadSettings.within(proposal.downloadSettings) || !uploadSettings.within(allowedUploadSettings) ||
+    if (!downloadSettings.within(proposal.downloadSettings) || !uploadSettings.within(proposal.uploadSettings.offered()) ||
         (downloadSessions && !proposal.downloadSessions) ||
         (uploadSessions && proposal.uploadSessions.isEmpty())) {
         throw IOException("Desktop confirmed settings or sessions outside the requests.")

@@ -475,14 +475,15 @@ pub fn exchange(
             assets: asset_offers.clone(),
         },
     )?;
-    let proposal: Proposal = read_frame(stream)?;
+    let mut proposal: Proposal = read_frame(stream)?;
     lan::validate_offers(&proposal.upload).map_err(io::Error::other)?;
     lan::select(&offers, &proposal.download).map_err(io::Error::other)?;
     lan::validate_assets(&proposal.upload_assets).map_err(io::Error::other)?;
     lan::select_assets(&asset_offers, &proposal.download_assets).map_err(io::Error::other)?;
     lan::validate_settings(&proposal.upload_settings).map_err(io::Error::other)?;
-    lan::select_settings(&offered_settings, proposal.download_settings)
-        .map_err(io::Error::other)?;
+    // Phones up to 2026.12.22.00 ask for every category they sync when pairing,
+    // offered or not. There is nothing to send for the others, so drop them.
+    proposal.download_settings = proposal.download_settings.and(offered_settings.offered());
     lan::validate_sessions(&proposal.upload_sessions).map_err(io::Error::other)?;
     lan::validate_tombstones(&proposal.tombstones).map_err(io::Error::other)?;
     if proposal.download_sessions && offered_sessions.is_empty() {
@@ -1695,7 +1696,10 @@ mod tests {
                     theme: false,
                     dict_order: true,
                     dict_enabled: false,
-                    vocabulary: false,
+                    // Not offered: dropped from the plan, not an error.
+                    vocabulary: true,
+                    hidden_recent: true,
+                    tts_prefs: true,
                     ..Default::default()
                 },
                 upload_settings: PortableSettings {
@@ -1742,6 +1746,7 @@ mod tests {
             assert_eq!(plan.upload.len(), 1);
             assert!(plan.download_settings.direction && plan.download_settings.typography);
             assert!(plan.download_settings.dict_order && !plan.download_settings.dict_enabled);
+            assert_eq!(plan.download_settings.count(), 3);
             assert!(plan.upload_settings.theme);
             assert!(plan.download_sessions && plan.upload_sessions);
 

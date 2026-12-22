@@ -1304,46 +1304,7 @@ fn build_transfer_plan(
     let local_ts = SettingsSyncTimestamps::load();
     let inc_ts = &proposal.upload_settings.updated_at;
     let allowed_settings = prefs.settings_choice();
-    let download_settings = SettingsChoice {
-        direction: proposal.download_settings.direction && allowed_settings.direction,
-        typography: proposal.download_settings.typography && allowed_settings.typography,
-        theme: proposal.download_settings.theme && allowed_settings.theme,
-        dict_order: proposal.download_settings.dict_order && allowed_settings.dict_order,
-        dict_enabled: proposal.download_settings.dict_enabled && allowed_settings.dict_enabled,
-        vocabulary: proposal.download_settings.vocabulary && allowed_settings.vocabulary,
-        tracker: proposal.download_settings.tracker && allowed_settings.tracker,
-        custom_columns: proposal.download_settings.custom_columns
-            && allowed_settings.custom_columns,
-        skip_hapax: proposal.download_settings.skip_hapax && allowed_settings.skip_hapax,
-        lastingtales: proposal.download_settings.lastingtales && allowed_settings.lastingtales,
-        studied_languages: proposal.download_settings.studied_languages
-            && allowed_settings.studied_languages,
-        reading_plan: proposal.download_settings.reading_plan && allowed_settings.reading_plan,
-        analysis_overrides: proposal.download_settings.analysis_overrides
-            && allowed_settings.analysis_overrides,
-        hidden_recent: proposal.download_settings.hidden_recent && allowed_settings.hidden_recent,
-        goal_history: proposal.download_settings.goal_history && allowed_settings.goal_history,
-        custom_themes: proposal.download_settings.custom_themes && allowed_settings.custom_themes,
-        catalogues: proposal.download_settings.catalogues && allowed_settings.catalogues,
-        anki_settings: proposal.download_settings.anki_settings && allowed_settings.anki_settings,
-        popup_settings: proposal.download_settings.popup_settings
-            && allowed_settings.popup_settings,
-        reader_prefs: proposal.download_settings.reader_prefs && allowed_settings.reader_prefs,
-        reading_speeds: proposal.download_settings.reading_speeds
-            && allowed_settings.reading_speeds,
-        saved_words: proposal.download_settings.saved_words && allowed_settings.saved_words,
-        mascot_sound: proposal.download_settings.mascot_sound && allowed_settings.mascot_sound,
-        column_layout: proposal.download_settings.column_layout && allowed_settings.column_layout,
-        shortcuts: proposal.download_settings.shortcuts && allowed_settings.shortcuts,
-        dict_manifest: proposal.download_settings.dict_manifest && allowed_settings.dict_manifest,
-        tts_prefs: proposal.download_settings.tts_prefs && allowed_settings.tts_prefs,
-        book_style_ratings: proposal.download_settings.book_style_ratings
-            && allowed_settings.book_style_ratings,
-        user_dict_overrides: proposal.download_settings.user_dict_overrides
-            && allowed_settings.user_dict_overrides,
-        app_appearance: proposal.download_settings.app_appearance
-            && allowed_settings.app_appearance,
-    };
+    let download_settings = proposal.download_settings.and(allowed_settings);
     let take_scalar = |key: &str, allowed: bool, present: bool, downloaded: bool| -> bool {
         if !allowed || !present || downloaded {
             return false;
