@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -558,6 +559,16 @@ internal class AnkiDroidStore(
     }
 
     /**
+     * The notes a search finds. AnkiDroid answers null, not an empty cursor, when it finds none; a provider
+     * that is gone answers null to everything, and must not pass for an empty collection.
+     */
+    private fun searchNotes(columns: Array<String>, search: String): Cursor =
+        gateway.query(notesUri, columns, search) ?: run {
+            checkNotNull(gateway.query(decksUri, arrayOf("deck_id"), null)) { "AnkiDroid notes unavailable" }.close()
+            MatrixCursor(columns, 0)
+        }
+
+    /**
      * Sync word statuses from AnkiDroid using Anki's native search predicates on
      * `FlashCardsContract.Note.CONTENT_URI` (`is:new`, `is:learn`,
      * `is:review prop:ivl<21`, `is:review prop:ivl>=21`), keeping parity with
@@ -600,8 +611,7 @@ internal class AnkiDroidStore(
         val notes = mutableListOf<AnkiSampleNote>()
         for (deck in inScope) {
             val own = "deck:${ankiQuote(deck.name)} -deck:${ankiQuote(deck.name + "::*")}"
-            val result = gateway.query(notesUri, arrayOf("mid", "flds"), own) ?: error("AnkiDroid notes unavailable")
-            result.use { cursor ->
+            searchNotes(arrayOf("mid", "flds"), own).use { cursor ->
                 val midIdx = cursor.getColumnIndex("mid")
                 val fldsIdx = cursor.getColumnIndex("flds")
                 require(midIdx >= 0 && fldsIdx >= 0) { "Unsupported AnkiDroid notes provider" }
@@ -643,9 +653,7 @@ internal class AnkiDroidStore(
 
         fun queryWords(searchQuery: String): List<String> {
             val words = LinkedHashSet<String>()
-            val result = gateway.query(notesUri, arrayOf("mid", "flds", "sfld"), searchQuery)
-                ?: error("AnkiDroid notes unavailable")
-            result.use { cursor ->
+            searchNotes(arrayOf("mid", "flds", "sfld"), searchQuery).use { cursor ->
                 val midIdx = cursor.getColumnIndex("mid")
                 val fldsIdx = cursor.getColumnIndex("flds")
                 val sfldIdx = cursor.getColumnIndex("sfld")

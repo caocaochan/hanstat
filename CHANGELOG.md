@@ -7,6 +7,7 @@
 ### Fixed
 
 - **Pairing over LAN stopped with “The peer requested settings outside the offer.”** The phone also asked for settings the desktop had nothing saved for, such as an empty saved-words list or reading plan, and the desktop closed the connection. The phone now asks only for what is there, and the desktop ignores such requests, so updating either one is enough.
+- **“AnkiDroid notes unavailable” when syncing card statuses.** Since 2026.12.22.00 the sync stopped if you had no cards of one status, such as none in Learning, and your decks were not sorted by language if one of them had no notes of its own. Both work again.
 
 ## [2026.12.22.00] - 2026-12-22
 

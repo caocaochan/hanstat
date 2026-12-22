@@ -25,11 +25,12 @@ class VocabularyHistoryTest {
         val adapter = AnkiDroidStore(ctx, object : AnkiContentGateway {
             override fun query(uri: Uri, projection: Array<String>?, selection: String?): MatrixCursor? {
                 if (unavailable) return null
+                if (uri.lastPathSegment == "decks") return MatrixCursor(checkNotNull(projection))
                 check(uri.lastPathSegment == "notes" && selection != null)
                 check("Books" in selection && "-is:suspended" in selection)
-                return MatrixCursor(checkNotNull(projection)).apply {
-                    if ("prop:ivl>=21" in selection) addRow(arrayOf<Any>(1L,"skip\u001f閱讀","skip"))
-                }
+                // As AnkiDroid does: null when the search finds nothing.
+                if ("prop:ivl>=21" !in selection) return null
+                return MatrixCursor(checkNotNull(projection)).apply { addRow(arrayOf<Any>(1L,"skip\u001f閱讀","skip")) }
             }
             override fun insert(uri: Uri, values: ContentValues): Uri = error("read only")
             override fun update(uri: Uri, values: ContentValues): Int = error("read only")
@@ -38,7 +39,7 @@ class VocabularyHistoryTest {
         val config = AnkiDroidConfig(sources = mapOf("zh" to source, "ja" to AnkiSource()))
         val models = listOf(AnkiModelInfo(1,"Basic",listOf("Skip","Word")))
         val snapshot = adapter.providerSnapshot(config,models)
-        assertEquals(listOf("閱讀"),snapshot["zh"].matureWords)
+        assertEquals(AnkiStatusWords(matureWords = listOf("閱讀")),snapshot["zh"])
         assertEquals(setOf("zh"),snapshot.byLang.keys)
         assertTrue(runCatching { adapter.providerSnapshot(config,emptyList()) }.isFailure)
         unavailable = true
@@ -110,21 +111,22 @@ class VocabularyHistoryTest {
         )
         try {
             val store = AnkiDroidStore(isolated, object : AnkiContentGateway {
-                override fun query(uri: Uri, projection: Array<String>?, selection: String?) =
+                override fun query(uri: Uri, projection: Array<String>?, selection: String?): MatrixCursor? =
                     MatrixCursor(arrayOf("mid", "flds", "sfld")).apply {
                         val status = "is:" in selection.orEmpty()
                         if (!status || "prop:ivl>=21" in selection.orEmpty()) {
                             notes.filterKeys { "deck:\"$it\"" in selection.orEmpty() }.values.flatten()
                                 .forEach { addRow(arrayOf<Any>(1L, it, it.substringBefore('\u001f'))) }
                         }
-                    }
+                    }.takeIf { it.count > 0 || uri.lastPathSegment != "notes" } // AnkiDroid: null for no notes
                 override fun insert(uri: Uri, values: ContentValues): Uri = error("read only")
                 override fun update(uri: Uri, values: ContentValues): Int = error("read only")
             })
-            val decks = listOf(AnkiDeckInfo(1, "中文"), AnkiDeckInfo(2, "日本語"))
+            // The last deck has no notes of its own.
+            val decks = listOf(AnkiDeckInfo(1, "中文"), AnkiDeckInfo(2, "日本語"), AnkiDeckInfo(3, "Empty"))
             val models = listOf(AnkiModelInfo(1, "Basic", listOf("Word", "Note")))
             val sources = checkNotNull(store.sortSources(AnkiDroidConfig(), decks, models))
-            assertEquals(mapOf("zh" to AnkiSource(decks.take(1)), "ja" to AnkiSource(decks.drop(1))), sources)
+            assertEquals(mapOf("zh" to AnkiSource(decks.take(1)), "ja" to AnkiSource(decks.slice(1..1))), sources)
             store.saveConfig(AnkiDroidConfig(sources = sources))
             assertEquals(sources, store.loadConfig().sources)
 
