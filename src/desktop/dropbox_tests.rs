@@ -4,7 +4,7 @@ use super::*;
 use hanstat::dict::dropbox_client::{Answer, Host, Request};
 use hanstat::history::{Entry, History, Stats};
 use hanstat_dict::testing::FakeDropbox;
-use hanstat_reading_core::sync_assets::dict_mark_names;
+use hanstat_sync::sync_assets::dict_mark_names;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;

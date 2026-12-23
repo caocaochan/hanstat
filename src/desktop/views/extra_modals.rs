@@ -3176,7 +3176,7 @@ pub fn render_catalogues_modal(
                             ),
                     ),
             );
-            use hanstat_reading_core::catalogues::slow_chinese as sc;
+            use hanstat_media::catalogues::slow_chinese as sc;
             let query = app.slow_search.read(cx).value.trim().to_lowercase();
             let search = app.slow_search.update(cx, |inp, cx| {
                 inp.render_with_theme(th, window, cx).into_any_element()
@@ -3503,7 +3503,7 @@ pub fn render_catalogues_modal(
                                 th,
                             )
                             .on_click(cx.listener(|_, _, _, cx| {
-                                cx.open_url(hanstat_reading_core::catalogues::duru::PUBLISHER)
+                                cx.open_url(hanstat_media::catalogues::duru::PUBLISHER)
                             })),
                         ),
                 );

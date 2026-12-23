@@ -27,19 +27,19 @@ use hanstat::dict::dropbox_client::Client;
 use hanstat::dict::sync_files::AskSpace;
 use hanstat::library_columns::{Columns, Field, FieldType, HistCol, Value as ColValue};
 use hanstat::reading_stats::{self, LeftAt};
-use hanstat_reading_core::dropbox::{
+use hanstat_sync::dropbox::{
     self, APP_KEY, AUDIO_FOLDER, BOOKS_FOLDER, CloudAudioPack, CloudBookState, CloudVoiceState,
     DESKTOP_REDIRECT_PORT, DESKTOP_REDIRECT_URI, DEVICES_FOLDER, DeviceCloudState,
     MAX_CLOUD_AUDIO_PACK_BYTES, MAX_CLOUD_VOICE_BYTES, MAX_CLOUD_VOICES, STATE_VERSION,
     VOICES_FOLDER,
 };
-use hanstat_reading_core::lan::{
+use hanstat_sync::lan::{
     self, AudioFileOffer, BookFormat, BookOptions, Choice, CustomColumnDefSync, CustomColumnsSync,
     DictionaryConfig, DirectionSettings, LastingTalesSync, Offer, PeerSyncPrefs, PlaceChange,
     PortableSettings, Proposal, Receipt, SettingsChoice, ShelfMeta, ThemeSettings, TransferPlan,
     TypographySettings,
 };
-use hanstat_reading_core::lan_wire::{self, SharedPrefs};
+use hanstat_sync::lan_wire::{self, SharedPrefs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -4935,7 +4935,7 @@ fn fetch_book(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let to = dir.join(format!("{stem}.{}", format.extension()));
     cloud::download(client, &transfer_dir(), file, &to, span)?;
-    let (digest, _) = hanstat_reading_core::models::sha256_file(&to).map_err(|e| e.to_string())?;
+    let (digest, _) = hanstat_media::models::sha256_file(&to).map_err(|e| e.to_string())?;
     if digest != id {
         return Err("The copy in Dropbox is damaged.".to_owned());
     }
@@ -6131,9 +6131,8 @@ fn sync_dropbox_with(
             };
             before += bytes;
             let remote_book = dropbox::cloud_book_path(bid, fmt);
-            let same = || {
-                hanstat_reading_core::models::sha256_file(path).is_ok_and(|(hash, _)| hash == *bid)
-            };
+            let same =
+                || hanstat_media::models::sha256_file(path).is_ok_and(|(hash, _)| hash == *bid);
             let sent = if bytes > fmt.max_bytes() {
                 Err("The file is too large.".to_owned())
             } else if !same() {
@@ -7225,7 +7224,7 @@ pub fn first_lan_ipv4_addr() -> Option<Ipv4Addr> {
 pub fn backup_snapshot(
     store: &YeduStore,
     reader: &LanReaderState,
-) -> Result<hanstat_reading_core::backup::Profile, String> {
+) -> Result<hanstat_sync::backup::Profile, String> {
     let prefs = PeerSyncPrefs {
         column_layout: true,
         shortcuts: true,
@@ -7234,7 +7233,7 @@ pub fn backup_snapshot(
         ..Default::default()
     };
     let input = build_lan_snapshot(LanSnapshotInput::of(store, reader), prefs, lan_wire::WIRE)?;
-    Ok(hanstat_reading_core::backup::Profile {
+    Ok(hanstat_sync::backup::Profile {
         settings: input.settings,
         books: input.offers.into_iter().map(|b| b.offer).collect(),
         sessions: input.sessions,
@@ -7245,7 +7244,7 @@ pub fn backup_snapshot(
 /// Backup imports deliberately go through the same conflict/tombstone merge as LAN sync.
 pub fn merge_backup(
     store: &mut YeduStore,
-    profile: hanstat_reading_core::backup::Profile,
+    profile: hanstat_sync::backup::Profile,
     files: Vec<hanstat::books::Imported>,
 ) -> Result<LanPollOutcome, String> {
     let prefs = PeerSyncPrefs {

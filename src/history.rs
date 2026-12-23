@@ -559,7 +559,7 @@ pub fn date_time(t: u64) -> String {
 
 /// UTC calendar date of a Unix time (Hinnant's days-to-civil).
 pub fn date(t: u64) -> String {
-    hanstat_reading_core::stats::format_ymd((t / 86_400) as i32)
+    hanstat_stats::stats::format_ymd((t / 86_400) as i32)
 }
 
 #[cfg(test)]

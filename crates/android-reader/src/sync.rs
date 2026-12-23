@@ -1,13 +1,13 @@
 use crate::ReaderError;
-use hanstat_reading_core::dropbox::{self, CloudAudioPack, DeviceCloudState};
-use hanstat_reading_core::lan::{
+use hanstat_sync::dropbox::{self, CloudAudioPack, DeviceCloudState};
+use hanstat_sync::lan::{
     self, AnalysisOverridesSync, BookFormat, BookStyleRatingsSync, CatalogueRegistrySync, Choice,
     CustomColumnsSync, CustomThemesSync, GoalHistorySync, HiddenRecentSync, LastingTalesSync,
     LocalSyncTombstones, LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, Receipt,
     SavedItem, SavedWordsSync, SettingsChoice, SyncTombstones, UserDictOverridesSync,
     VocabularyConfig,
 };
-use hanstat_reading_core::pake::{self, ClientHandshake};
+use hanstat_sync::pake::{self, ClientHandshake};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -326,7 +326,7 @@ pub fn sync_merge_tombstones_json(
 /// The names a file's marks go under: a dictionary is named by its title.
 fn asset_names(kind: &str, name: String) -> Vec<String> {
     match kind {
-        "dict" => hanstat_reading_core::sync_assets::dict_mark_names(&name),
+        "dict" => hanstat_sync::sync_assets::dict_mark_names(&name),
         _ => vec![name],
     }
 }
@@ -500,7 +500,7 @@ pub fn sync_set_order_json(
     book_langs: std::collections::HashMap<String, String>,
 ) -> Result<String, ReaderError> {
     let mut marks: ReadingPlanSync = serde_json::from_str(&marks_json).map_err(json_err)?;
-    let mark = hanstat_reading_core::lan::ReinforceMark {
+    let mark = hanstat_sync::lan::ReinforceMark {
         days: order.days,
         floor: order.floor,
         at: order.at,

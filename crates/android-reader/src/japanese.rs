@@ -48,9 +48,9 @@ static SUDACHI: Mutex<Option<LoadedSudachi>> = Mutex::new(None);
 
 #[uniffi::export]
 pub fn sudachi_model_spec() -> SudachiModelSpec {
-    let f = &hanstat_reading_core::models::SUDACHI.files[0];
+    let f = &hanstat_media::models::SUDACHI.files[0];
     let (member_path, dic_name, dic_size) = match f.unpack {
-        hanstat_reading_core::models::Unpack::Zip(ms) => (ms[0].path, ms[0].name, ms[0].size),
+        hanstat_media::models::Unpack::Zip(ms) => (ms[0].path, ms[0].name, ms[0].size),
         _ => ("", "system_core.dic", 0),
     };
     SudachiModelSpec {
@@ -68,14 +68,14 @@ pub fn sudachi_model_spec() -> SudachiModelSpec {
 /// `system_core.dic` + license files via shared `reading_core::models`).
 #[uniffi::export]
 pub fn install_sudachi_model(archive: String, dir: String) -> Result<(), ReaderError> {
-    let hanstat_reading_core::models::Unpack::Zip(members) =
-        hanstat_reading_core::models::SUDACHI.files[0].unpack
+    let hanstat_media::models::Unpack::Zip(members) =
+        hanstat_media::models::SUDACHI.files[0].unpack
     else {
         return Err(ReaderError::Open {
             detail: "Sudachi spec is not a zip archive".into(),
         });
     };
-    hanstat_reading_core::models::unpack_zip_members(Path::new(&archive), Path::new(&dir), members)
+    hanstat_media::models::unpack_zip_members(Path::new(&archive), Path::new(&dir), members)
         .map_err(|detail| ReaderError::Open { detail })?;
     let _ = std::fs::remove_file(&archive);
     Ok(())

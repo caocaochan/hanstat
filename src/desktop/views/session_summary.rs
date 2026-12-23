@@ -14,7 +14,7 @@ use gpui::{
 };
 use hanstat::reading_stats as rs;
 use hanstat_reading_core::lang::{CountUnit, Lang};
-use hanstat_reading_core::stats::{
+use hanstat_stats::stats::{
     MergedBookSession, session_effective_chars, session_effective_secs, session_speed_cpm,
 };
 
@@ -829,7 +829,7 @@ pub fn render_book_sessions_card(
         );
     }
 
-    let mut agg_totals = hanstat_reading_core::stats::SessionTotals::default();
+    let mut agg_totals = hanstat_stats::stats::SessionTotals::default();
     for s in &merged {
         agg_totals.add(&s.totals);
     }

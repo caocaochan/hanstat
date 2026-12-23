@@ -1,6 +1,6 @@
 //! File operations run on the platform's IO executor.
 use crate::ReaderError;
-use hanstat_reading_core::backup;
+use hanstat_sync::backup;
 use std::path::Path;
 fn fail(detail: String) -> ReaderError {
     ReaderError::Open { detail }

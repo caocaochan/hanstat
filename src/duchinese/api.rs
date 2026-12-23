@@ -60,7 +60,7 @@ impl Session {
     /// From what a browser's developer tools show: `a=b; c=d`, or one
     /// value alone, taken as the session cookie.
     pub fn from_pasted(s: &str) -> Option<Session> {
-        let cookies = hanstat_reading_core::catalogues::duchinese::parse_pasted_cookies(s);
+        let cookies = hanstat_media::catalogues::duchinese::parse_pasted_cookies(s);
         (!cookies.is_empty()).then_some(Session {
             cookies,
             email: String::new(),
@@ -511,7 +511,7 @@ impl Client {
 }
 
 fn parse_published(body: &[u8]) -> Result<(u64, Vec<Course>), String> {
-    hanstat_reading_core::catalogues::duchinese::parse_published_catalogue(body)
+    hanstat_media::catalogues::duchinese::parse_published_catalogue(body)
 }
 
 /// Up to [`BACKGROUND_SPREAD`], different each time.
@@ -553,7 +553,7 @@ fn article_lesson(page: &[u8], expected_id: &str) -> Result<Lesson, Error> {
             "DuChinese's reader page is missing article {expected_id}"
         ))
     })?;
-    hanstat_reading_core::catalogues::duchinese::parse_article_lesson_html(html, expected_id)
+    hanstat_media::catalogues::duchinese::parse_article_lesson_html(html, expected_id)
         .map_err(Error::Other)
 }
 

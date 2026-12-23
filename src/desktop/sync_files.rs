@@ -5,7 +5,7 @@
 use crate::sync_backend::load_dropbox_config;
 use hanstat::android_lan_core::tombstones::{LocalSyncTombstones, now_unix_ms};
 use hanstat::dict::sync_files::{Folders, has_kind};
-use hanstat_reading_core::sync_assets;
+use hanstat_sync::sync_assets;
 
 pub use hanstat::dict::sync_files::GOAL_SOUND;
 

@@ -1,9 +1,9 @@
 //! Persistent cross-device sync tombstones, local-only ignore list, and book import timestamps.
 //!
 //! Stored at `%LOCALAPPDATA%\hanstat\sync-tombstones.json` (via [`crate::saver`]).
-//! The tombstone state and LWW merge rules live in [`hanstat_reading_core::lan::LocalSyncTombstones`].
+//! The tombstone state and LWW merge rules live in [`hanstat_sync::lan::LocalSyncTombstones`].
 
-use hanstat_reading_core::lan::LocalSyncTombstones as CoreLocalSyncTombstones;
+use hanstat_sync::lan::LocalSyncTombstones as CoreLocalSyncTombstones;
 use serde::{Deserialize, Serialize};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
@@ -183,7 +183,7 @@ mod tests {
         // Invalid ids are never recorded.
         desktop.record_read_unmarked("not-a-hash", 1);
         assert!(!desktop.synced.unmarked_read.contains_key("not-a-hash"));
-        assert!(hanstat_reading_core::lan::validate_tombstones(&desktop.synced).is_ok());
+        assert!(hanstat_sync::lan::validate_tombstones(&desktop.synced).is_ok());
     }
 
     #[test]

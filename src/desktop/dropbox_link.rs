@@ -6,7 +6,7 @@ use crate::sync_status::Live;
 use hanstat::android_lan_core::transport::{Progress, Step, Turn};
 use hanstat::dict::dropbox_client::{Answer, Client, End, Host, Request};
 use hanstat::secret::Slot;
-use hanstat_reading_core::lan::PeerSyncPrefs;
+use hanstat_sync::lan::PeerSyncPrefs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

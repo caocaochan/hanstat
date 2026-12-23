@@ -1,8 +1,8 @@
 use crate::ReaderError;
 use crate::sync::SyncMergeJson;
-use hanstat_reading_core::lan::{SyncSession, SyncTombstones};
 use hanstat_reading_core::lang::Lang;
-use hanstat_reading_core::stats;
+use hanstat_stats::stats;
+use hanstat_sync::lan::{SyncSession, SyncTombstones};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]

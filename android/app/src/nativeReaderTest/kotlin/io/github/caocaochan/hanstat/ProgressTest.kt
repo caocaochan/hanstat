@@ -154,7 +154,7 @@ class ProgressTest {
     }
 
     @Test fun progressMatchesSharedFixture() {
-        // Same rows as crates/reading-core/src/progress/fixture.json, expressed in store seconds.
+        // Same rows as crates/progress/src/fixture.json, expressed in store seconds.
         val days = listOf(
             DailyReading(19993, books = listOf(BookDayReading("book", "山", 30, 0))),
             DailyReading(19999, books = listOf(BookDayReading("book", "山", 180, 0))),

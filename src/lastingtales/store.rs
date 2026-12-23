@@ -171,17 +171,17 @@ impl Store {
         post_mode: Option<String>,
         fetch_journeys_on_start: Option<bool>,
         settings_updated_at: u64,
-    ) -> hanstat_reading_core::lan::LastingTalesSync {
+    ) -> hanstat_sync::lan::LastingTalesSync {
         let mut links = BTreeMap::new();
         for (book_id, link) in &self.links {
-            if !hanstat_reading_core::lan::is_book_id(book_id)
-                || links.len() >= hanstat_reading_core::lan::MAX_LASTINGTALES_LINKS
+            if !hanstat_sync::lan::is_book_id(book_id)
+                || links.len() >= hanstat_sync::lan::MAX_LASTINGTALES_LINKS
             {
                 continue;
             }
             links.insert(
                 book_id.clone(),
-                hanstat_reading_core::lan::LastingTalesLinkSync {
+                hanstat_sync::lan::LastingTalesLinkSync {
                     media_id: link.media_id.clone(),
                     journey_id: link.journey_id.clone(),
                     title: link.title.chars().take(250).collect(),
@@ -199,13 +199,13 @@ impl Store {
         }
         let mut removed = BTreeMap::new();
         for (book_id, &ts) in &self.removed {
-            if hanstat_reading_core::lan::is_book_id(book_id)
-                && removed.len() < hanstat_reading_core::lan::MAX_LASTINGTALES_LINKS
+            if hanstat_sync::lan::is_book_id(book_id)
+                && removed.len() < hanstat_sync::lan::MAX_LASTINGTALES_LINKS
             {
                 removed.insert(book_id.clone(), ts);
             }
         }
-        hanstat_reading_core::lan::LastingTalesSync {
+        hanstat_sync::lan::LastingTalesSync {
             links,
             removed,
             post_mode,
@@ -216,10 +216,10 @@ impl Store {
 
     /// Idempotently merge incoming LastingTales links & tombstones using LWW timestamps
     /// (preserving the higher `last_posted_progress` on identical journeys).
-    pub fn merge_sync(&mut self, incoming: &hanstat_reading_core::lan::LastingTalesSync) -> bool {
+    pub fn merge_sync(&mut self, incoming: &hanstat_sync::lan::LastingTalesSync) -> bool {
         let mut current = self.export_sync(None, None, 0);
         // Only merge links & removed here (post_mode / fetch_journeys_on_start live in Settings).
-        let incoming_links_only = hanstat_reading_core::lan::LastingTalesSync {
+        let incoming_links_only = hanstat_sync::lan::LastingTalesSync {
             links: incoming.links.clone(),
             removed: incoming.removed.clone(),
             ..Default::default()

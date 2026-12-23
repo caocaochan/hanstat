@@ -103,7 +103,7 @@ pub fn speaker(id: &str) -> &'static Speaker {
     SPEAKERS.iter().find(|s| s.id == id).unwrap_or(&SPEAKERS[0])
 }
 
-pub use hanstat_reading_core::audio::LocalSettings;
+pub use hanstat_media::audio::LocalSettings;
 
 /// Whether a [`LocalSettings`] uses the Base (designed voice) or CustomVoice model.
 pub trait LocalSettingsModeExt {

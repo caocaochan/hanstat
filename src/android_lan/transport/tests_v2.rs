@@ -4,9 +4,9 @@
 use super::tests::PinVerifier;
 use super::*;
 use crate::dict::format::{META, Meta, VERSION};
-use hanstat_reading_core::lan::{AssetOffer, BookFormat, Choice};
-use hanstat_reading_core::lan_wire::Parts;
 use hanstat_reading_core::position::BookPosition;
+use hanstat_sync::lan::{AssetOffer, BookFormat, Choice};
+use hanstat_sync::lan_wire::Parts;
 use rustls::pki_types::ServerName;
 use sha2::{Digest, Sha256};
 use std::thread::JoinHandle;
@@ -299,7 +299,7 @@ fn dictionary(dir: &Path) -> AssetOffer {
     std::fs::write(dir.join("gloss.bin"), data).unwrap();
     AssetOffer {
         kind: "dict_bundle".into(),
-        name: hanstat_reading_core::sync_assets::dict_slug("大辞典"),
+        name: hanstat_sync::sync_assets::dict_slug("大辞典"),
         bytes: Source::open(dir).unwrap().bytes(),
         added_at: 1,
         modified_at: 1,

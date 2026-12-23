@@ -12,6 +12,7 @@ base64 = "0.22.1"
 encoding_rs = "0.8.44"
 hanstat-analysis = { path = "../analysis" }
 hanstat-reading-core = { path = "../reading-core" }
+hanstat-sync = { path = "../sync" }
 jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 memmap2 = "0.9"
 rayon = "1.11"

@@ -2,16 +2,16 @@
 //! made voices and dictionaries. What this device has, what deletion marks do
 //! to it, where received files go, and the whole Dropbox side. Used by both
 //! apps, which bring their folders ([`Folders`]) and their Dropbox client
-//! ([`Cloud`]). The rules are in [`hanstat_reading_core::sync_assets`] and
+//! ([`Cloud`]). The rules are in [`hanstat_sync::sync_assets`] and
 //! [`crate::bundle`].
 
 use crate::bundle::{self, Bundle, Decision, Offered, Placed};
 use crate::cloud::{self, Span};
 pub use crate::cloud::{Cloud, CloudFile};
 use crate::{format, manage};
-use hanstat_reading_core::dropbox;
-use hanstat_reading_core::lan::{self, AssetOffer, LocalSyncTombstones, PeerSyncPrefs};
-use hanstat_reading_core::sync_assets::{self, HashCache, mtime_ms};
+use hanstat_sync::dropbox;
+use hanstat_sync::lan::{self, AssetOffer, LocalSyncTombstones, PeerSyncPrefs};
+use hanstat_sync::sync_assets::{self, HashCache, mtime_ms};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

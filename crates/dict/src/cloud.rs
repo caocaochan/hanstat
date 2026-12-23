@@ -3,7 +3,7 @@
 //! goes on at the last full part, also in a later sync. Dropbox takes at most
 //! 150 MB in one request; its upload sessions last 7 days.
 
-use hanstat_reading_core::sync_assets::content_hash;
+use hanstat_sync::sync_assets::content_hash;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;

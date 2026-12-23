@@ -13519,7 +13519,7 @@ fn render_tts_popover(
         )
         // Sleep Timer (Off / 15 / 30 / 45 / 60 min / End of chapter / custom 1-180)
         .child({
-            use hanstat_reading_core::audio::SleepTimerPreset;
+            use hanstat_media::audio::SleepTimerPreset;
             let st = app.tts.sleep_timer_state();
             let badge = app.tts.sleep_timer_badge();
             let presets = [

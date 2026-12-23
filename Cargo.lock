@@ -3579,8 +3579,12 @@ dependencies = [
  "hanstat-analysis",
  "hanstat-comics",
  "hanstat-dict",
+ "hanstat-media",
  "hanstat-ocr",
+ "hanstat-progress",
  "hanstat-reading-core",
+ "hanstat-stats",
+ "hanstat-sync",
  "if-addrs",
  "image",
  "jieba-rs",
@@ -3667,8 +3671,12 @@ dependencies = [
  "hanstat-analysis",
  "hanstat-comics",
  "hanstat-dict",
+ "hanstat-media",
  "hanstat-ocr",
+ "hanstat-progress",
  "hanstat-reading-core",
+ "hanstat-stats",
+ "hanstat-sync",
  "jieba-rs",
  "jni-sys 0.4.1",
  "memchr",
@@ -3720,6 +3728,7 @@ dependencies = [
  "encoding_rs",
  "hanstat-analysis",
  "hanstat-reading-core",
+ "hanstat-sync",
  "jiff",
  "libc",
  "memmap2",
@@ -3736,6 +3745,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "hanstat-media"
+version = "0.1.0"
+dependencies = [
+ "ego-tree",
+ "encoding_rs",
+ "flate2",
+ "hanstat-reading-core",
+ "hanstat-sync",
+ "md-5 0.11.0",
+ "percent-encoding",
+ "regex",
+ "roxmltree 0.21.2",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tar",
+ "zip",
+]
+
+[[package]]
 name = "hanstat-ocr"
 version = "0.1.0"
 dependencies = [
@@ -3748,6 +3778,20 @@ dependencies = [
  "ppocr",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "hanstat-progress"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hanstat-reading-core",
+ "hanstat-stats",
+ "hanstat-sync",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -3786,6 +3830,33 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
  "unicode-segmentation",
+ "zip",
+]
+
+[[package]]
+name = "hanstat-stats"
+version = "0.1.0"
+dependencies = [
+ "hanstat-reading-core",
+ "hanstat-sync",
+ "rayon",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hanstat-sync"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hanstat-reading-core",
+ "num-bigint",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "subtle",
  "zip",
 ]
 

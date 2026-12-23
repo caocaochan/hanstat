@@ -10,7 +10,7 @@ use std::io::Cursor;
 /// The clips' sample rate (the model's).
 pub const RATE: u32 = 24_000;
 /// What the clips are, in the cache key: other settings make other files.
-pub const FORMAT: &str = hanstat_reading_core::audio::OPUS_FORMAT;
+pub const FORMAT: &str = hanstat_media::audio::OPUS_FORMAT;
 /// 20 ms frames.
 const FRAME: usize = RATE as usize / 50;
 /// Opus counts granule positions at 48 kHz whatever the input rate.

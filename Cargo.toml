@@ -10,7 +10,7 @@ keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
 
 [workspace]
-members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/ocr", "crates/reader-bindgen", "crates/reading-core"]
+members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/media", "crates/ocr", "crates/progress", "crates/reader-bindgen", "crates/reading-core", "crates/stats", "crates/sync"]
 # Vendored crates are dependencies, not members (their own tests are not run).
 exclude = ["third_party"]
 default-members = ["."]
@@ -45,7 +45,11 @@ hanstat-analysis = { path = "crates/analysis" }
 hanstat-comics = { path = "crates/comics" }
 hanstat-dict = { path = "crates/dict" }
 hanstat-ocr = { path = "crates/ocr" }
+hanstat-media = { path = "crates/media" }
+hanstat-progress = { path = "crates/progress" }
 hanstat-reading-core = { path = "crates/reading-core" }
+hanstat-stats = { path = "crates/stats" }
+hanstat-sync = { path = "crates/sync" }
 if-addrs = { version = "0.15.0", features = ["link-local"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jieba-rs = "0.11.0"

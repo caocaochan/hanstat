@@ -166,7 +166,7 @@ impl ReaderSessionTimer {
 mod tests {
     use super::*;
     use hanstat::progress_history as history;
-    use hanstat_reading_core::progress::history::Store;
+    use hanstat_progress::history::Store;
     use serde_json::{Value, json};
     use std::time::Instant;
 

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-pub use hanstat_reading_core::columns::{Field, FieldType, Filter, Key, Val, Value};
+pub use hanstat_stats::columns::{Field, FieldType, Filter, Key, Val, Value};
 
 const FILE: &str = "library-columns.json";
 
@@ -440,12 +440,12 @@ impl Columns {
         let id = self.next_id;
         self.next_id += 1;
         let trimmed = name.trim().to_owned();
-        let key = hanstat_reading_core::lan::canonical_column_key(ty.wire_kind(), &trimmed);
+        let key = hanstat_sync::lan::canonical_column_key(ty.wire_kind(), &trimmed);
         let prev_del = self.deleted_fields.remove(&key).unwrap_or(0);
         let created_at = now_millis().max(prev_del.saturating_add(1));
         let mut raw = [0u8; 8];
         let _ = getrandom::fill(&mut raw);
-        let uid = format!("col-{}", hanstat_reading_core::pake::hex_encode(&raw));
+        let uid = format!("col-{}", hanstat_sync::pake::hex_encode(&raw));
         self.fields.push(Field {
             id,
             name: trimmed,
@@ -476,7 +476,7 @@ impl Columns {
         if f.uid.is_empty() {
             let mut raw = [0u8; 8];
             let _ = getrandom::fill(&mut raw);
-            f.uid = format!("col-{}", hanstat_reading_core::pake::hex_encode(&raw));
+            f.uid = format!("col-{}", hanstat_sync::pake::hex_encode(&raw));
         }
         f.name = trimmed.to_owned();
         f.renamed_at = now;
@@ -489,7 +489,7 @@ impl Columns {
 
     /// Whether `name` is free for a user column (case ignored).
     pub fn name_free(&self, name: &str, except: Option<u32>) -> bool {
-        hanstat_reading_core::columns::is_field_name_free(
+        hanstat_stats::columns::is_field_name_free(
             name,
             self.fields
                 .iter()

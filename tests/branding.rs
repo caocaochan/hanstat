@@ -42,7 +42,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("src/reader/tts/key.rs", "hanstat: Azure Speech key"),
     // The vendor written into Opus files.
     ("src/reader/tts/opus.rs", "hanstat (libopus {})"),
-    ("crates/reading-core/src/audio.rs", "hanstat"),
+    ("crates/media/src/audio.rs", "hanstat"),
 ];
 
 /// The string literals of Rust source (escapes left as written), without

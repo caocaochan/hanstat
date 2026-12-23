@@ -2,7 +2,7 @@
 //! to ask, when to ask again and what an answer means is decided here.
 
 use crate::cloud::{Cloud, CloudFile, Uploaded};
-use hanstat_reading_core::dropbox::{APP_KEY, OAUTH_TOKEN_URL, api_arg_header};
+use hanstat_sync::dropbox::{APP_KEY, OAUTH_TOKEN_URL, api_arg_header};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

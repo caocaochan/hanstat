@@ -14,10 +14,10 @@ use gpui::{
     prelude::*, px, size,
 };
 use hanstat::android_lan_core::peers::PairedPeer;
-use hanstat_reading_core::lan::PeerSyncPrefs;
-use hanstat_reading_core::lan_wire::WIRE;
-use hanstat_reading_core::sync_choices::{CHOICES, State, missing, on_parts, set_part};
-use hanstat_reading_core::sync_report;
+use hanstat_sync::lan::PeerSyncPrefs;
+use hanstat_sync::lan_wire::WIRE;
+use hanstat_sync::sync_choices::{CHOICES, State, missing, on_parts, set_part};
+use hanstat_sync::sync_report;
 use qrcodegen::{QrCode, QrCodeEcc};
 
 /// Choices that this build doesn't have.
@@ -585,9 +585,9 @@ fn pair_card(
             .as_secs();
         format!("The code works for another {}:{:02}.", left / 60, left % 60)
     };
-    let words = hanstat_reading_core::lan::display_danmei_code(&srv.word_code);
+    let words = hanstat_sync::lan::display_danmei_code(&srv.word_code);
     let copy = srv.word_code.replace('-', " ");
-    let address = if srv.pairing_port == hanstat_reading_core::lan::DEFAULT_PAIRING_PORT {
+    let address = if srv.pairing_port == hanstat_sync::lan::DEFAULT_PAIRING_PORT {
         srv.ip.to_string()
     } else {
         format!("{}:{}", srv.ip, srv.pairing_port)

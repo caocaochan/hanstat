@@ -4,16 +4,16 @@
 //! and verified by SHA-256, then cached in `models` in [`cache_dir`]
 //! (`%LOCALAPPDATA%\hanstat\models`; override: `HANSTAT_MODEL_DIR`).
 
-use hanstat_reading_core::models as core_models;
+use hanstat_media::models as core_models;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-pub use hanstat_reading_core::models::{
+pub use hanstat_media::models::{
     FONT_DOWNLOADS, FontDownloadSpec, KIWI_WEIGHTS, Member, ModelFile, Unpack,
 };
 
-/// Desktop wrapper over [`hanstat_reading_core::models::Model`] with local cache
+/// Desktop wrapper over [`hanstat_media::models::Model`] with local cache
 /// & download methods (`dir`, `is_cached`, `ensure`, `delete`).
 #[derive(Clone, Copy, Debug)]
 pub struct Model(pub core_models::Model);

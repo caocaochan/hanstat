@@ -6,7 +6,7 @@ use crate::dict::{DictError, DictionaryEngine};
 use crate::dropbox::Dropbox;
 use hanstat_dict::bundle;
 use hanstat_dict::sync_files::{self, Folders};
-use hanstat_reading_core::lan::{AssetOffer, LocalSyncTombstones, PeerSyncPrefs, SyncTombstones};
+use hanstat_sync::lan::{AssetOffer, LocalSyncTombstones, PeerSyncPrefs, SyncTombstones};
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,7 +78,7 @@ pub fn sync_has_kind(prefs: String, kind: String) -> bool {
 #[uniffi::export]
 pub fn sync_summary(phone: String, desktop: String) -> Result<String, DictError> {
     let (phone, desktop) = (parse(&phone)?, parse(&desktop)?);
-    Ok(hanstat_reading_core::lan::sync_summary(&phone, &desktop))
+    Ok(hanstat_sync::lan::sync_summary(&phone, &desktop))
 }
 
 /// The keys of the offers in `theirs` that the device with `ours` should get.

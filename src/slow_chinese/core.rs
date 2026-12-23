@@ -1,9 +1,9 @@
 //! Pure-Rust Slow Chinese HTTP fetcher and filesystem importer over
-//! [`hanstat_reading_core::catalogues::slow_chinese`].
+//! [`hanstat_media::catalogues::slow_chinese`].
 
 pub mod epub;
 
-pub use hanstat_reading_core::catalogues::slow_chinese::*;
+pub use hanstat_media::catalogues::slow_chinese::*;
 
 use scraper::Html;
 use std::io::{Read, Write};

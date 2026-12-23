@@ -3,12 +3,12 @@ use super::pake;
 use super::peers::{self, DesktopIdentity};
 use crate::dict::sync_files::{Folders, LocalAsset};
 use crate::dict::transfer::{self, Sink, Source};
-use hanstat_reading_core::lan::{
+use hanstat_sync::lan::{
     self, BookOptions, Hello, Manifest, Offer, PairingGrant, PakeConfirm, PakeServerHello,
     PakeVerify, Passage, Place, PortableSettings, Proposal, Receipt, SavedItem, SettingsChoice,
     ShelfMeta, SyncSession, SyncTombstones, TransferPlan,
 };
-use hanstat_reading_core::lan_wire::{self as wire, Limits, SharedPrefs};
+use hanstat_sync::lan_wire::{self as wire, Limits, SharedPrefs};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap};
@@ -1768,7 +1768,7 @@ fn exchange_progress(
 
 #[test]
 fn progress_lan_retries_with_real_frames_and_independent_stores() {
-    use hanstat_reading_core::progress::history::Store;
+    use hanstat_progress::history::Store;
     use serde_json::{Value, json};
     #[derive(Default)]
     struct Wire {
@@ -1874,10 +1874,10 @@ pub(super) mod tests_v2;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hanstat_reading_core::lan::{
+    use hanstat_reading_core::position::BookPosition;
+    use hanstat_sync::lan::{
         BookFormat, Choice, DictionaryConfig, DirectionSettings, ThemeSettings, TypographySettings,
     };
-    use hanstat_reading_core::position::BookPosition;
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use rustls::{DigitallySignedStruct, SignatureScheme};

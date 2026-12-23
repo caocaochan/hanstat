@@ -278,16 +278,16 @@ pub fn rekey_book(old_id: &str, new_id: &str) -> Result<usize, String> {
 }
 
 /// Export all saved words and deletion tombstones for cross-device sync.
-pub fn export_sync() -> Result<hanstat_reading_core::lan::SavedWordsSync, String> {
+pub fn export_sync() -> Result<hanstat_sync::lan::SavedWordsSync, String> {
     let p = path();
     if !p.is_file() {
-        return Ok(hanstat_reading_core::lan::SavedWordsSync::default());
+        return Ok(hanstat_sync::lan::SavedWordsSync::default());
     }
     let db = open(&p).map_err(|e| e.to_string())?;
     export_sync_from(&db)
 }
 
-fn export_sync_from(db: &Connection) -> Result<hanstat_reading_core::lan::SavedWordsSync, String> {
+fn export_sync_from(db: &Connection) -> Result<hanstat_sync::lan::SavedWordsSync, String> {
     let mut items = Vec::new();
     {
         let mut stmt = db
@@ -295,7 +295,7 @@ fn export_sync_from(db: &Connection) -> Result<hanstat_reading_core::lan::SavedW
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
-                Ok(hanstat_reading_core::lan::SavedWordSync {
+                Ok(hanstat_sync::lan::SavedWordSync {
                     word: r.get(0)?,
                     book_id: r.get(1)?,
                     fields_json: r.get(2)?,
@@ -324,11 +324,11 @@ fn export_sync_from(db: &Connection) -> Result<hanstat_reading_core::lan::SavedW
             }
         }
     }
-    Ok(hanstat_reading_core::lan::SavedWordsSync { items, deleted })
+    Ok(hanstat_sync::lan::SavedWordsSync { items, deleted })
 }
 
 /// Merge incoming saved words and deletion tombstones into `saved-words.sqlite3`.
-pub fn merge_sync(incoming: &hanstat_reading_core::lan::SavedWordsSync) -> Result<bool, String> {
+pub fn merge_sync(incoming: &hanstat_sync::lan::SavedWordsSync) -> Result<bool, String> {
     if !incoming.any() {
         return Ok(false);
     }
@@ -342,7 +342,7 @@ pub fn merge_sync(incoming: &hanstat_reading_core::lan::SavedWordsSync) -> Resul
 
 fn merge_sync_into(
     db: &mut Connection,
-    incoming: &hanstat_reading_core::lan::SavedWordsSync,
+    incoming: &hanstat_sync::lan::SavedWordsSync,
 ) -> Result<bool, String> {
     let mut local = export_sync_from(db)?;
     if !local.merge(incoming) {

@@ -1,6 +1,6 @@
 //! Background adapter. The tracker is never written through this module.
 use crate::reading_stats as rs;
-use hanstat_reading_core::progress::history::{Result, Store};
+use hanstat_progress::history::{Result, Store};
 use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock, mpsc};
 
@@ -82,10 +82,7 @@ pub fn request(v: Value) -> Result<Value> {
     view(v, None)
 }
 /// A request that can use the Library's saved analysis.
-pub fn view(
-    v: Value,
-    shelf: Option<&hanstat_reading_core::progress::history::shelf::Shelf>,
-) -> Result<Value> {
+pub fn view(v: Value, shelf: Option<&hanstat_progress::history::shelf::Shelf>) -> Result<Value> {
     let p = path();
     std::fs::create_dir_all(p.parent().unwrap())?;
     let mut store = Store::open(&p)?;
@@ -186,7 +183,7 @@ pub fn knowledge(
     a: &crate::anki::Knowledge,
     settings: &crate::anki::Settings,
 ) {
-    use hanstat_reading_core::progress::history::{anki_groups, digest, vocabulary};
+    use hanstat_progress::history::{anki_groups, digest, vocabulary};
     let clock = stamp();
     let mut requests = local_sources(k, l, a.fold, clock.clone());
     if settings.enabled {
@@ -234,7 +231,7 @@ fn local_sources(
     fold: bool,
     clock: Value,
 ) -> Vec<Value> {
-    use hanstat_reading_core::progress::history::vocabulary;
+    use hanstat_progress::history::vocabulary;
     let lw = k.lang_words_or_empty(l);
     let (marked, unknown, across, back, lists) = if l.is_zh() {
         (&k.marked, &k.unknown, &k.across, &k.taken_back, &k.lists)

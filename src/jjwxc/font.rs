@@ -1,11 +1,11 @@
 //! JJWXC's VIP obfuscation font decoder on desktop: delegates TTF `glyf`
 //! hashing, bundled `glyf_map.json` lookup, GB2312 level-1 set, and `"JJFP"`
-//! cache I/O to [`hanstat_reading_core::catalogues::jjwxc`], keeping desktop's
+//! cache I/O to [`hanstat_media::catalogues::jjwxc`], keeping desktop's
 //! `ureq` download and `ab_glyph` system-font rasterizer here.
 
 use ab_glyph::{Font, FontRef, PxScale};
-use hanstat_reading_core::catalogues::jjwxc as core;
-pub use hanstat_reading_core::catalogues::jjwxc::{
+use hanstat_media::catalogues::jjwxc as core;
+pub use hanstat_media::catalogues::jjwxc::{
     EXACT_GLYF_MAP as EXACT, Fingerprint, GRID, GRID_LEN, RENDER, decode_text, dot, gb2312_level1,
     glyf_hashes, read_ref_cache, write_ref_cache,
 };

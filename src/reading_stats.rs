@@ -20,11 +20,11 @@ const DB_FILE: &str = "reading-stats.sqlite";
 /// What builds before the database saved; read once if there is no database.
 const OLD_JSON: &str = "reading-stats.json";
 /// Days whose reading counts toward the measured speed.
-pub const SPEED_DAYS: i32 = hanstat_reading_core::stats::SPEED_DAYS;
+pub const SPEED_DAYS: i32 = hanstat_stats::stats::SPEED_DAYS;
 /// Reading time a speed needs before it is shown or used.
-pub const MIN_SPEED_SECS: f64 = hanstat_reading_core::stats::MIN_SPEED_SECS;
+pub const MIN_SPEED_SECS: f64 = hanstat_stats::stats::MIN_SPEED_SECS;
 /// Reading a day needs to count as a day read.
-pub const DAY_READ_SECS: f64 = hanstat_reading_core::stats::DAY_READ_SECS;
+pub const DAY_READ_SECS: f64 = hanstat_stats::stats::DAY_READ_SECS;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -158,7 +158,7 @@ impl Day {
     /// read-aloud audio when `audio`).
     pub fn speed_over(&self, audio: bool, min_secs: f64) -> Option<f64> {
         let (chars, secs) = self.speed_parts(audio);
-        hanstat_reading_core::stats::speed_cpm(chars, secs, min_secs)
+        hanstat_stats::stats::speed_cpm(chars, secs, min_secs)
     }
 }
 
@@ -240,7 +240,7 @@ impl Goal {
     }
 
     pub fn met(&self, d: &Day) -> bool {
-        hanstat_reading_core::stats::Goal {
+        hanstat_stats::stats::Goal {
             from_day: self.from_day,
             minutes: self.minutes,
             chars: self.chars,
@@ -250,7 +250,7 @@ impl Goal {
 
     /// How far `d` is toward the goal, 0..=1 (the lesser part when both are set).
     pub fn progress(&self, d: &Day) -> f32 {
-        hanstat_reading_core::stats::Goal {
+        hanstat_stats::stats::Goal {
             from_day: self.from_day,
             minutes: self.minutes,
             chars: self.chars,
@@ -272,7 +272,7 @@ pub struct StatsSyncMeta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lookup_removed: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub hidden_recent_marks: BTreeMap<String, hanstat_reading_core::lan::BookBoolMark>,
+    pub hidden_recent_marks: BTreeMap<String, hanstat_sync::lan::BookBoolMark>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub goal_updated_at: BTreeMap<i32, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -453,7 +453,7 @@ pub fn sum_range(days: &BTreeMap<i32, Day>, a: i32, b: i32) -> Day {
 }
 
 pub fn speed_of(chars: u64, secs: f64) -> Option<f64> {
-    hanstat_reading_core::stats::speed_cpm(chars, secs, MIN_SPEED_SECS)
+    hanstat_stats::stats::speed_cpm(chars, secs, MIN_SPEED_SECS)
 }
 
 /// Current and longest runs of days that pass `ok`, ending today. Today
@@ -463,7 +463,7 @@ pub fn streaks(
     today: i32,
     ok: impl Fn(i32, &Day) -> bool,
 ) -> (u32, u32) {
-    hanstat_reading_core::stats::streaks_by(days, today, ok)
+    hanstat_stats::stats::streaks_by(days, today, ok)
 }
 
 /// What Library Stats and the stats panel show, made once per [`revision`].
@@ -1092,7 +1092,7 @@ pub fn hide_recent(id: &str) {
     let ts = now_ms().max(1);
     s.stats.sync_meta.hidden_recent_marks.insert(
         id.to_owned(),
-        hanstat_reading_core::lan::BookBoolMark {
+        hanstat_sync::lan::BookBoolMark {
             value: true,
             at: ts,
         },
@@ -1184,13 +1184,13 @@ fn clamp_session_audio_ms(secs: f64) -> u64 {
 pub fn export_sync_sessions_from(
     stats: &mut ReadingStats,
     max: usize,
-) -> (Vec<hanstat_reading_core::lan::SyncSession>, Vec<String>) {
+) -> (Vec<hanstat_sync::lan::SyncSession>, Vec<String>) {
     let day_start = stats.settings.day_start_hour;
     let mut dirty_books = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut out = Vec::new();
     for (book_id, book) in &mut stats.books {
-        if !hanstat_reading_core::lan::is_book_id(book_id) {
+        if !hanstat_sync::lan::is_book_id(book_id) {
             continue;
         }
         let prefix = &book_id[..12];
@@ -1212,7 +1212,7 @@ pub fn export_sync_sessions_from(
             };
             seen_ids.insert(id.clone());
             let day_epoch = local_day(sess.start as f64, day_start);
-            out.push(hanstat_reading_core::lan::SyncSession {
+            out.push(hanstat_sync::lan::SyncSession {
                 id,
                 book_id: book_id.clone(),
                 book_title: book_title.clone(),
@@ -1230,10 +1230,10 @@ pub fn export_sync_sessions_from(
                 audio_chars: sess.totals.audio_chars.min(MAX_SYNC_SESSION_CHARS),
                 start_progress_bps: sess
                     .start_progress
-                    .and_then(hanstat_reading_core::stats::progress_to_bps),
+                    .and_then(hanstat_stats::stats::progress_to_bps),
                 end_progress_bps: sess
                     .end_progress
-                    .and_then(hanstat_reading_core::stats::progress_to_bps),
+                    .and_then(hanstat_stats::stats::progress_to_bps),
             });
         }
         if book_dirty {
@@ -1249,12 +1249,12 @@ pub fn export_sync_sessions_from(
 /// Export desktop reading sessions with stable IDs for cross-device sync.
 /// Legacy desktop sessions without a stored ID (or with duplicate/invalid IDs)
 /// are assigned a deterministic unique ID derived from `(book_id, start, end, seq)`.
-pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
-    export_newest_sessions(hanstat_reading_core::lan::MAX_SYNC_SESSIONS)
+pub fn export_sync_sessions() -> Vec<hanstat_sync::lan::SyncSession> {
+    export_newest_sessions(hanstat_sync::lan::MAX_SYNC_SESSIONS)
 }
 
 /// The newest `max` of them.
-pub fn export_newest_sessions(max: usize) -> Vec<hanstat_reading_core::lan::SyncSession> {
+pub fn export_newest_sessions(max: usize) -> Vec<hanstat_sync::lan::SyncSession> {
     let (out, has_dirty) = {
         let mut s = store();
         let (out, dirty_books) = export_sync_sessions_from(&mut s.stats, max);
@@ -1276,19 +1276,19 @@ pub fn export_newest_sessions(max: usize) -> Vec<hanstat_reading_core::lan::Sync
 /// Returns `(changed_books, applied_sessions)`.
 pub fn merge_sessions_into_counted(
     stats: &mut ReadingStats,
-    incoming: &[hanstat_reading_core::lan::SyncSession],
+    incoming: &[hanstat_sync::lan::SyncSession],
 ) -> (BTreeSet<String>, usize) {
     merge_sessions_into_counted_with_tombstones(
         stats,
         incoming,
-        &hanstat_reading_core::lan::SyncTombstones::default(),
+        &hanstat_sync::lan::SyncTombstones::default(),
     )
 }
 
 pub fn merge_sessions_into_counted_with_tombstones(
     stats: &mut ReadingStats,
-    incoming: &[hanstat_reading_core::lan::SyncSession],
-    tombstones: &hanstat_reading_core::lan::SyncTombstones,
+    incoming: &[hanstat_sync::lan::SyncSession],
+    tombstones: &hanstat_sync::lan::SyncTombstones,
 ) -> (BTreeSet<String>, usize) {
     let day_start = stats.settings.day_start_hour;
     let mut changed_books = BTreeSet::new();
@@ -1308,10 +1308,10 @@ pub fn merge_sessions_into_counted_with_tombstones(
     }
 
     for s in incoming {
-        if !hanstat_reading_core::lan::is_book_id(&s.book_id) || s.id.trim().is_empty() {
+        if !hanstat_sync::lan::is_book_id(&s.book_id) || s.id.trim().is_empty() {
             continue;
         }
-        if !hanstat_reading_core::stats::session_survives_tombstones(s, tombstones) {
+        if !hanstat_stats::stats::session_survives_tombstones(s, tombstones) {
             continue;
         }
         let next_day = Day {
@@ -1393,7 +1393,7 @@ pub fn merge_sessions_into_counted_with_tombstones(
             .iter_mut()
             .find(|sess| sess.id.as_deref() == Some(s.id.as_str()))
         {
-            let mut cur_totals = hanstat_reading_core::stats::SessionTotals {
+            let mut cur_totals = hanstat_stats::stats::SessionTotals {
                 read_secs: existing.totals.read_secs,
                 read_chars: existing.totals.read_chars,
                 listen_secs: existing.totals.listen_secs,
@@ -1401,7 +1401,7 @@ pub fn merge_sessions_into_counted_with_tombstones(
                 audio_secs: existing.totals.audio_secs,
                 audio_chars: existing.totals.audio_chars,
             };
-            let inc_totals = hanstat_reading_core::stats::SessionTotals {
+            let inc_totals = hanstat_stats::stats::SessionTotals {
                 read_secs: next_day.read_secs,
                 read_chars: next_day.read_chars,
                 listen_secs: next_day.listen_secs,
@@ -1409,14 +1409,13 @@ pub fn merge_sessions_into_counted_with_tombstones(
                 audio_secs: next_day.audio_secs,
                 audio_chars: next_day.audio_chars,
             };
-            let delta =
-                hanstat_reading_core::stats::merge_session_totals(&mut cur_totals, &inc_totals);
+            let delta = hanstat_stats::stats::merge_session_totals(&mut cur_totals, &inc_totals);
             let inc_start_prog = s
                 .start_progress_bps
-                .and_then(hanstat_reading_core::stats::bps_to_progress);
+                .and_then(hanstat_stats::stats::bps_to_progress);
             let inc_end_prog = s
                 .end_progress_bps
-                .and_then(hanstat_reading_core::stats::bps_to_progress);
+                .and_then(hanstat_stats::stats::bps_to_progress);
             let mut progress_changed = false;
             if existing.start_progress.is_none() && inc_start_prog.is_some() {
                 existing.start_progress = inc_start_prog;
@@ -1468,10 +1467,10 @@ pub fn merge_sessions_into_counted_with_tombstones(
                 totals: next_day,
                 start_progress: s
                     .start_progress_bps
-                    .and_then(hanstat_reading_core::stats::bps_to_progress),
+                    .and_then(hanstat_stats::stats::bps_to_progress),
                 end_progress: s
                     .end_progress_bps
-                    .and_then(hanstat_reading_core::stats::bps_to_progress),
+                    .and_then(hanstat_stats::stats::bps_to_progress),
             });
             global_index.insert(s.id.clone(), effective_book_id.clone());
             changed_books.insert(effective_book_id.clone());
@@ -1484,27 +1483,22 @@ pub fn merge_sessions_into_counted_with_tombstones(
 /// Idempotently merge incoming sessions into `stats`, returning the set of book IDs modified.
 pub fn merge_sessions_into(
     stats: &mut ReadingStats,
-    incoming: &[hanstat_reading_core::lan::SyncSession],
+    incoming: &[hanstat_sync::lan::SyncSession],
 ) -> BTreeSet<String> {
     merge_sessions_into_counted(stats, incoming).0
 }
 
 /// Idempotently merge incoming cross-device sessions and persist them to SQLite.
 /// Returns the number of sessions newly added or updated.
-pub fn merge_sync_sessions(
-    incoming: &[hanstat_reading_core::lan::SyncSession],
-) -> Result<usize, String> {
-    merge_sync_sessions_with_tombstones(
-        incoming,
-        &hanstat_reading_core::lan::SyncTombstones::default(),
-    )
+pub fn merge_sync_sessions(incoming: &[hanstat_sync::lan::SyncSession]) -> Result<usize, String> {
+    merge_sync_sessions_with_tombstones(incoming, &hanstat_sync::lan::SyncTombstones::default())
 }
 
 /// Idempotently merge incoming cross-device sessions while skipping any session that ended
 /// at or before a book/global reading-stats reset watermark in `tombstones`.
 pub fn merge_sync_sessions_with_tombstones(
-    incoming: &[hanstat_reading_core::lan::SyncSession],
-    tombstones: &hanstat_reading_core::lan::SyncTombstones,
+    incoming: &[hanstat_sync::lan::SyncSession],
+    tombstones: &hanstat_sync::lan::SyncTombstones,
 ) -> Result<usize, String> {
     if let Some(error) = problem() {
         return Err(error);
@@ -1516,9 +1510,9 @@ pub fn merge_sync_sessions_with_tombstones(
         }
         return Ok(0);
     }
-    let filtered: Vec<hanstat_reading_core::lan::SyncSession> = incoming
+    let filtered: Vec<hanstat_sync::lan::SyncSession> = incoming
         .iter()
-        .filter(|s| hanstat_reading_core::stats::session_survives_tombstones(s, tombstones))
+        .filter(|s| hanstat_stats::stats::session_survives_tombstones(s, tombstones))
         .cloned()
         .collect();
     if filtered.is_empty() {
@@ -1546,11 +1540,11 @@ pub fn merge_sync_sessions_with_tombstones(
     Ok(applied)
 }
 
-pub fn export_tracker_sync_settings() -> hanstat_reading_core::lan::TrackerSyncSettings {
+pub fn export_tracker_sync_settings() -> hanstat_sync::lan::TrackerSyncSettings {
     let s = store();
     let day = local_day(now(), s.stats.settings.day_start_hour);
     let goal = s.stats.goal_on(day);
-    hanstat_reading_core::lan::TrackerSyncSettings {
+    hanstat_sync::lan::TrackerSyncSettings {
         daily_goal_minutes: goal.map_or(0, |g| g.minutes),
         daily_goal_chars: goal.map_or(0, |g| g.chars.min(200_000) as u32),
         idle_minutes: s.stats.settings.idle_mins.clamp(1, 60),
@@ -1563,7 +1557,7 @@ pub fn export_tracker_sync_settings() -> hanstat_reading_core::lan::TrackerSyncS
 }
 
 pub fn apply_tracker_sync_settings(
-    incoming: hanstat_reading_core::lan::TrackerSyncSettings,
+    incoming: hanstat_sync::lan::TrackerSyncSettings,
 ) -> Result<(), String> {
     if let Some(error) = problem() {
         return Err(error);
@@ -1628,7 +1622,7 @@ pub fn reset_for_replace() -> Result<(), String> {
             .extend(std::mem::take(&mut s.stats.lookups).into_keys());
         let mut gone = Vec::new();
         s.stats.places.retain(|id, _| {
-            let keep = !hanstat_reading_core::lan::is_book_id(id);
+            let keep = !hanstat_sync::lan::is_book_id(id);
             if !keep {
                 gone.push(id.clone());
             }
@@ -1782,7 +1776,7 @@ pub fn set_left_at_progress(
     if unhid {
         s.stats.sync_meta.hidden_recent_marks.insert(
             id.to_owned(),
-            hanstat_reading_core::lan::BookBoolMark {
+            hanstat_sync::lan::BookBoolMark {
                 value: false,
                 at: now_ms().max(1),
             },
@@ -1914,12 +1908,12 @@ pub fn looked_up(word: &str, book: &str, now: u64, lang: Lang) -> bool {
 /// A lookup's key: a Chinese word folded to Simplified; another
 /// language's word as written, after `\0<tag>:` (`\0ko:`).
 fn lookup_key(word: &str, lang: Lang) -> String {
-    hanstat_reading_core::lan::lookup_key(word, lang)
+    hanstat_sync::lan::lookup_key(word, lang)
 }
 
 /// The language of a lookup's key ([`lookup_key`]).
 fn key_lang(key: &str) -> Lang {
-    hanstat_reading_core::lan::lookup_key_lang(key)
+    hanstat_sync::lan::lookup_key_lang(key)
 }
 
 /// How often `word` was looked up in this language.
@@ -2059,13 +2053,13 @@ pub fn merge_lookup_removed(incoming: &BTreeMap<String, u64>) -> bool {
 }
 
 /// Export dated daily-goal history and per-book finished timestamps for sync.
-pub fn export_goal_history_sync() -> hanstat_reading_core::lan::GoalHistorySync {
+pub fn export_goal_history_sync() -> hanstat_sync::lan::GoalHistorySync {
     let s = store();
     let goals = s
         .stats
         .goals
         .iter()
-        .map(|g| hanstat_reading_core::lan::GoalHistoryEntrySync {
+        .map(|g| hanstat_sync::lan::GoalHistoryEntrySync {
             from_day: g.from_day,
             minutes: g.minutes,
             chars: g.chars,
@@ -2080,7 +2074,7 @@ pub fn export_goal_history_sync() -> hanstat_reading_core::lan::GoalHistorySync 
         .collect();
     let mut book_finished = BTreeMap::new();
     for (bid, book) in &s.stats.books {
-        if !hanstat_reading_core::lan::is_book_id(bid) {
+        if !hanstat_sync::lan::is_book_id(bid) {
             continue;
         }
         if let Some(fin) = book.finished {
@@ -2093,7 +2087,7 @@ pub fn export_goal_history_sync() -> hanstat_reading_core::lan::GoalHistorySync 
                 .unwrap_or_else(|| fin.saturating_mul(1000));
             book_finished.insert(
                 bid.clone(),
-                hanstat_reading_core::lan::BookFinishedMark {
+                hanstat_sync::lan::BookFinishedMark {
                     finished_secs: Some(fin),
                     at,
                 },
@@ -2103,14 +2097,14 @@ pub fn export_goal_history_sync() -> hanstat_reading_core::lan::GoalHistorySync 
         {
             book_finished.insert(
                 bid.clone(),
-                hanstat_reading_core::lan::BookFinishedMark {
+                hanstat_sync::lan::BookFinishedMark {
                     finished_secs: None,
                     at,
                 },
             );
         }
     }
-    hanstat_reading_core::lan::GoalHistorySync {
+    hanstat_sync::lan::GoalHistorySync {
         goals,
         book_finished,
     }
@@ -2118,7 +2112,7 @@ pub fn export_goal_history_sync() -> hanstat_reading_core::lan::GoalHistorySync 
 
 /// Merge incoming dated goal history and book finished timestamps.
 pub fn merge_goal_history_sync(
-    incoming: &hanstat_reading_core::lan::GoalHistorySync,
+    incoming: &hanstat_sync::lan::GoalHistorySync,
 ) -> Result<bool, String> {
     if !incoming.any() {
         return Ok(false);
@@ -2175,23 +2169,23 @@ pub fn merge_goal_history_sync(
 }
 
 /// Export hidden-from-recently-read state for sync.
-pub fn export_hidden_recent_sync() -> hanstat_reading_core::lan::HiddenRecentSync {
+pub fn export_hidden_recent_sync() -> hanstat_sync::lan::HiddenRecentSync {
     let s = store();
     let mut books = s.stats.sync_meta.hidden_recent_marks.clone();
     for bid in &s.stats.hidden_recent {
-        if hanstat_reading_core::lan::is_book_id(bid) {
+        if hanstat_sync::lan::is_book_id(bid) {
             books
                 .entry(bid.clone())
-                .or_insert(hanstat_reading_core::lan::BookBoolMark { value: true, at: 1 });
+                .or_insert(hanstat_sync::lan::BookBoolMark { value: true, at: 1 });
         }
     }
-    books.retain(|bid, _| hanstat_reading_core::lan::is_book_id(bid));
-    hanstat_reading_core::lan::HiddenRecentSync { books }
+    books.retain(|bid, _| hanstat_sync::lan::is_book_id(bid));
+    hanstat_sync::lan::HiddenRecentSync { books }
 }
 
 /// Merge incoming hidden-from-recently-read state.
 pub fn merge_hidden_recent_sync(
-    incoming: &hanstat_reading_core::lan::HiddenRecentSync,
+    incoming: &hanstat_sync::lan::HiddenRecentSync,
 ) -> Result<bool, String> {
     if !incoming.any() {
         return Ok(false);
@@ -3062,11 +3056,11 @@ fn os_offset(_: i64) -> i64 {
 /// (year, month, day) of a day number (days since 1970-01-01), Hinnant's
 /// days-to-civil.
 pub fn civil(z: i64) -> (i64, u32, u32) {
-    hanstat_reading_core::stats::civil_from_days(z)
+    hanstat_stats::stats::civil_from_days(z)
 }
 
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    hanstat_reading_core::stats::days_from_civil(y, m, d)
+    hanstat_stats::stats::days_from_civil(y, m, d)
 }
 
 /// Seconds since local midnight at Unix time `t`.
@@ -3088,7 +3082,7 @@ pub fn local_calendar_day(t: u64) -> i32 {
 
 /// Merge all recorded sessions for `book_id` whose gap is strictly less than 15 minutes
 /// (`SESSION_MERGE_GAP_SECS`), returning newest-first.
-pub fn merged_book_sessions(book_id: &str) -> Vec<hanstat_reading_core::stats::MergedBookSession> {
+pub fn merged_book_sessions(book_id: &str) -> Vec<hanstat_stats::stats::MergedBookSession> {
     with(|st| {
         let Some(book) = st.books.get(book_id) else {
             return Vec::new();
@@ -3098,16 +3092,14 @@ pub fn merged_book_sessions(book_id: &str) -> Vec<hanstat_reading_core::stats::M
 }
 
 /// Merge all sessions in `book` whose gap is strictly less than 15 minutes, newest-first.
-pub fn merged_sessions_of_book(
-    book: &BookStats,
-) -> Vec<hanstat_reading_core::stats::MergedBookSession> {
-    let raw: Vec<hanstat_reading_core::stats::RawBookSession> = book
+pub fn merged_sessions_of_book(book: &BookStats) -> Vec<hanstat_stats::stats::MergedBookSession> {
+    let raw: Vec<hanstat_stats::stats::RawBookSession> = book
         .sessions
         .iter()
-        .map(|s| hanstat_reading_core::stats::RawBookSession {
+        .map(|s| hanstat_stats::stats::RawBookSession {
             start_secs: s.start,
             end_secs: s.end,
-            totals: hanstat_reading_core::stats::SessionTotals {
+            totals: hanstat_stats::stats::SessionTotals {
                 read_secs: s.totals.read_secs,
                 read_chars: s.totals.read_chars,
                 listen_secs: s.totals.listen_secs,
@@ -3120,10 +3112,7 @@ pub fn merged_sessions_of_book(
             end_progress: s.end_progress,
         })
         .collect();
-    hanstat_reading_core::stats::merge_nearby_sessions(
-        &raw,
-        hanstat_reading_core::stats::SESSION_MERGE_GAP_SECS,
-    )
+    hanstat_stats::stats::merge_nearby_sessions(&raw, hanstat_stats::stats::SESSION_MERGE_GAP_SECS)
 }
 
 /// Historical day reading snapshot for `lang` on reading `day`:
@@ -3180,7 +3169,7 @@ fn split_with(a: f64, b: f64, start_hour: u32, off: &dyn Fn(i64) -> i64) -> Vec<
 
 /// "2026-11-23" for a day number.
 pub fn date(day: i32) -> String {
-    hanstat_reading_core::stats::format_ymd(day)
+    hanstat_stats::stats::format_ymd(day)
 }
 
 /// The local calendar date of Unix time `t`: 2026-12-03.
@@ -3721,7 +3710,7 @@ mod tests {
 
     #[test]
     fn progress_reconciles_tracker_without_mutating_sessions_or_goals() {
-        use hanstat_reading_core::progress::history::Store as Progress;
+        use hanstat_progress::history::Store as Progress;
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
         let tracker = dir.path().join("stats.sqlite");
@@ -4114,7 +4103,7 @@ mod tests {
     fn sync_sessions_merge_idempotently() {
         let book_id = "a".repeat(64);
         let mut stats = ReadingStats::default();
-        let incoming = vec![hanstat_reading_core::lan::SyncSession {
+        let incoming = vec![hanstat_sync::lan::SyncSession {
             id: "android-uuid-1".into(),
             book_id: book_id.clone(),
             book_title: "雾渡".into(),
@@ -4165,7 +4154,7 @@ mod tests {
         assert_eq!(changed_again, 0);
 
         // Nearby session (< 15 min) merges in `merged_sessions_of_book` with preserved progress range.
-        let nearby = vec![hanstat_reading_core::lan::SyncSession {
+        let nearby = vec![hanstat_sync::lan::SyncSession {
             id: "android-uuid-2".into(),
             book_id: book_id.clone(),
             book_title: "雾渡".into(),
@@ -4299,13 +4288,13 @@ mod tests {
         );
 
         let (exported, dirty) =
-            export_sync_sessions_from(&mut stats, hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
+            export_sync_sessions_from(&mut stats, hanstat_sync::lan::MAX_SYNC_SESSIONS);
         assert_eq!(exported.len(), 6);
         assert!(dirty.contains(&book_a));
         assert!(dirty.contains(&book_b));
 
         // Every exported session must pass strict wire validation.
-        hanstat_reading_core::lan::validate_sessions(&exported)
+        hanstat_sync::lan::validate_sessions(&exported)
             .expect("exported sessions must always validate");
 
         // Long CJK title must be truncated to <= 512 UTF-8 bytes on char boundaries.
@@ -4327,7 +4316,7 @@ mod tests {
 
         // Re-exporting after repair must be stable with zero dirty books.
         let (exported_again, dirty_again) =
-            export_sync_sessions_from(&mut stats, hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
+            export_sync_sessions_from(&mut stats, hanstat_sync::lan::MAX_SYNC_SESSIONS);
         assert!(dirty_again.is_empty());
         assert_eq!(exported, exported_again);
     }
@@ -4382,7 +4371,7 @@ mod tests {
         reset_book(&book_a);
         reset_book(&book_b);
 
-        let old_a = hanstat_reading_core::lan::SyncSession {
+        let old_a = hanstat_sync::lan::SyncSession {
             id: "sess-old-a".into(),
             book_id: book_a.clone(),
             book_title: "Book A".into(),
@@ -4401,7 +4390,7 @@ mod tests {
             start_progress_bps: None,
             end_progress_bps: None,
         };
-        let new_a = hanstat_reading_core::lan::SyncSession {
+        let new_a = hanstat_sync::lan::SyncSession {
             id: "sess-new-a".into(),
             book_id: book_a.clone(),
             book_title: "Book A".into(),
@@ -4420,7 +4409,7 @@ mod tests {
             start_progress_bps: None,
             end_progress_bps: None,
         };
-        let old_b = hanstat_reading_core::lan::SyncSession {
+        let old_b = hanstat_sync::lan::SyncSession {
             id: "sess-old-b".into(),
             book_id: book_b.clone(),
             book_title: "Book B".into(),
@@ -4441,7 +4430,7 @@ mod tests {
         };
 
         let reset_ts_ms = 1_700_001_000_000u64;
-        let mut tombstones = hanstat_reading_core::lan::SyncTombstones::default();
+        let mut tombstones = hanstat_sync::lan::SyncTombstones::default();
         tombstones.book_resets.insert(book_a.clone(), reset_ts_ms);
 
         // Merging with tombstone must skip `old_a` (ended before reset) and keep `new_a` + `old_b`.

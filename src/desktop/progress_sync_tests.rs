@@ -9,7 +9,7 @@ type Files = BTreeMap<String, String>;
 fn cloud(files: &mut Files, db: &std::path::Path) {
     let snapshot = files.clone();
     let paths = files.keys().cloned().collect();
-    let mut store = hanstat_reading_core::progress::history::Store::open(db).unwrap();
+    let mut store = hanstat_progress::history::Store::open(db).unwrap();
     sync_progress_pages(
         4,
         paths,
@@ -52,7 +52,7 @@ impl Drop for Forward {
 }
 
 fn seed_review_history() {
-    let file = include_str!("../../crates/reading-core/src/progress/history/reviews-fixture.json");
+    let file = include_str!("../../crates/progress/src/history/reviews-fixture.json");
     for i in 0..3 {
         let token =
             history::request(json!({"op":"reviews","action":"stage","lang":"zh","file":file}))
@@ -71,7 +71,7 @@ fn progress_chart_fixture() {
     assert_eq!(history::path(), path);
     assert!(!path.exists());
     let today = reading_stats::local_day(reading_stats::now(), 4);
-    let date = hanstat_reading_core::stats::format_ymd;
+    let date = hanstat_stats::stats::format_ymd;
     if std::env::var_os("HANSTAT_HISTORY_FIXTURE").is_some() {
         seed_review_history();
         return;
@@ -402,7 +402,7 @@ fn progress_reading_fixture() {
         hanstat_reading_core::script::Variant::Simplified,
     )
     .unwrap();
-    let mut store = hanstat_reading_core::progress::history::Store::open(&path).unwrap();
+    let mut store = hanstat_progress::history::Store::open(&path).unwrap();
     let mut books = std::env::var("HANSTAT_READING_FIXTURE")
         .unwrap()
         .split(';')
@@ -531,7 +531,7 @@ fn progress_isolated_peer() {
     history::flush();
     assert_eq!(history::error(), None);
     let check = |db: &std::path::Path, count: i32| {
-        let mut store = hanstat_reading_core::progress::history::Store::open(db).unwrap();
+        let mut store = hanstat_progress::history::Store::open(db).unwrap();
         let s = store.apply(json!({"op":"status","lang":"zh"})).unwrap();
         assert_eq!(s["sessions"], 1, "{s}");
         assert_eq!(s["ms"], 60000);
@@ -557,7 +557,7 @@ fn progress_isolated_peer() {
     let db = history::path();
     check(&db, 1);
     let cloud_db = root.join("cloud.sqlite");
-    hanstat_reading_core::progress::history::Store::open(&db)
+    hanstat_progress::history::Store::open(&db)
         .unwrap()
         .backup(&cloud_db)
         .unwrap();
@@ -573,7 +573,7 @@ fn progress_isolated_peer() {
         let mut v = goal_input(0, 4900);
         v["action"] = json!("create");
         v["draft"] = json!({"metric":if offset==8{"Volume"}else{"Vocabulary"},"scope":"language","books":[],"target":target,
-            "start":"2024-10-04","deadline":hanstat_reading_core::stats::format_ymd(20000+offset)});
+            "start":"2024-10-04","deadline":hanstat_stats::stats::format_ymd(20000+offset)});
         let r = history::request(v).unwrap();
         reading_id = r["rows"].as_array().unwrap().last().unwrap()["id"].clone();
     }
@@ -582,8 +582,8 @@ fn progress_isolated_peer() {
     pin["action"] = json!("pin");
     history::request(pin).unwrap();
     // Achievements travel with the goals. Each side finds the same tier, and it stays one.
-    let mut shelf = hanstat_reading_core::progress::history::shelf::Shelf::default();
-    shelf.missing(hanstat_reading_core::progress::history::shelf::Edition {
+    let mut shelf = hanstat_progress::history::shelf::Shelf::default();
+    shelf.missing(hanstat_progress::history::shelf::Edition {
         id: book.clone(),
         title: "山".into(),
         finished: Some(20000),

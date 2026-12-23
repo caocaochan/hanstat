@@ -1,14 +1,14 @@
-//! Thin UniFFI bindings over `hanstat_reading_core::audio` for Android Media3
+//! Thin UniFFI bindings over `hanstat_media::audio` for Android Media3
 //! playback, `.hbook` import/export, Azure TTS helpers, native SMIL/DuChinese
 //! narration, MP3 clip slicing, and chaptered MP3 audiobook + subtitle export.
 
 use crate::{ReaderBook, ReaderError};
-use hanstat_reading_core::audio as core_audio;
-use hanstat_reading_core::audio::{
+use hanstat_media::audio as core_audio;
+use hanstat_media::audio::{
     Speech, is_clip_filename, load_profiles, resolve_active_profile, save_speech_profile,
     sentence_text, sentences_from_chapter,
 };
-use hanstat_reading_core::catalogues::duchinese::Crd;
+use hanstat_media::catalogues::duchinese::Crd;
 use hanstat_reading_core::tree::{self, SheetCache};
 use hanstat_reading_core::xxh64::xxh64;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -873,9 +873,9 @@ pub fn scan_audiobook_sources_for_book(
 mod tests {
     use super::*;
     use crate::{TextEncoding, TextLanguage};
-    use hanstat_reading_core::audio::{AZURE_FORMAT, scan_mp3_frames};
+    use hanstat_media::audio::{AZURE_FORMAT, scan_mp3_frames};
+    use hanstat_media::models::sha256_file;
     use hanstat_reading_core::lang::Lang;
-    use hanstat_reading_core::models::sha256_file;
     use hanstat_reading_core::tts_split::split_sentences_chars_for_lang;
     use std::fs::File;
     use std::io::Write;

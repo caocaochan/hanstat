@@ -1090,7 +1090,7 @@ impl DictPopupEngine {
         let res = dict_manage::delete(&root, id);
         if res.is_ok() {
             if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
-                let names = hanstat_reading_core::sync_assets::dict_mark_names(&title);
+                let names = hanstat_sync::sync_assets::dict_mark_names(&title);
                 crate::sync_files::note_deleted("dict", &names, everywhere);
             }
             crate::sync_backend::touch_sync_settings(&["dict_manifest"]);

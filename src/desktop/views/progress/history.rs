@@ -2,7 +2,7 @@
 //! take a while and what other devices get. The page itself is the core's.
 use super::*;
 use hanstat::progress_history as db;
-use hanstat_reading_core::progress::history::Result;
+use hanstat_progress::history::Result;
 use serde_json::{Value, json};
 use std::io::Write;
 

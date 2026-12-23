@@ -221,9 +221,9 @@ pub struct KiwiModelSpec {
 
 #[uniffi::export]
 pub fn kiwi_model_spec() -> KiwiModelSpec {
-    let f = &hanstat_reading_core::models::KIWI_WEIGHTS;
+    let f = &hanstat_media::models::KIWI_WEIGHTS;
     let unpacked_size = match f.unpack {
-        hanstat_reading_core::models::Unpack::TarGz(ms) => ms.iter().map(|m| m.size).sum(),
+        hanstat_media::models::Unpack::TarGz(ms) => ms.iter().map(|m| m.size).sum(),
         _ => f.size,
     };
     KiwiModelSpec {
@@ -238,7 +238,7 @@ pub fn kiwi_model_spec() -> KiwiModelSpec {
 /// Whether `dir` holds every model file at its expected size.
 #[uniffi::export]
 pub fn kiwi_model_complete(dir: String) -> bool {
-    hanstat_reading_core::models::KIWI_WEIGHTS.is_present(Path::new(&dir))
+    hanstat_media::models::KIWI_WEIGHTS.is_present(Path::new(&dir))
 }
 
 /// Unpack the downloaded (and checksum-verified) archive's model files
@@ -249,14 +249,13 @@ pub fn install_kiwi_model(archive: String, dir: String) -> Result<(), ReaderErro
 }
 
 fn install(archive: &Path, dir: &Path) -> Result<(), String> {
-    let hanstat_reading_core::models::Unpack::TarGz(members) =
-        hanstat_reading_core::models::KIWI_WEIGHTS.unpack
+    let hanstat_media::models::Unpack::TarGz(members) = hanstat_media::models::KIWI_WEIGHTS.unpack
     else {
         return Err("Kiwi weights spec is not a tar.gz archive".into());
     };
     let part = dir.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
-    hanstat_reading_core::models::unpack_tar_gz_members(archive, &part, members)?;
+    hanstat_media::models::unpack_tar_gz_members(archive, &part, members)?;
     let _ = std::fs::remove_dir_all(dir);
     std::fs::rename(&part, dir).map_err(|e| format!("Cannot move the Kiwi model: {e}"))?;
     let _ = std::fs::remove_file(archive);

@@ -2,7 +2,7 @@
 //! called directly or over HTTP ([`FakeDropbox::serve`]).
 
 use crate::dropbox_client::{Answer, Host, Request};
-use hanstat_reading_core::sync_assets::content_hash;
+use hanstat_sync::sync_assets::content_hash;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};

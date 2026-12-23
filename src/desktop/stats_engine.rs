@@ -18,7 +18,7 @@ use hanstat::segment::{self, SegmenterKind};
 use hanstat::settings::Settings;
 use hanstat::style;
 use hanstat_reading_core::lang::Lang;
-use hanstat_reading_core::libstats;
+use hanstat_stats::libstats;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ pub fn progress_snapshot(
     known: Option<u64>,
     marks: &[(String, Option<i32>, u64)],
     cancelled: &AtomicBool,
-) -> Option<hanstat_reading_core::progress::Snapshot> {
+) -> Option<hanstat_progress::Snapshot> {
     let now = crate::store::now_unix();
     let (summary, settings) = rs::with(|st| {
         let day = rs::day_of(now, &st.settings);
@@ -48,8 +48,8 @@ fn progress_from_summary(
     now: u64,
     language: Lang,
     cancelled: &AtomicBool,
-) -> Option<hanstat_reading_core::progress::Snapshot> {
-    use hanstat_reading_core::progress::{Reading, Snapshot};
+) -> Option<hanstat_progress::Snapshot> {
+    use hanstat_progress::{Reading, Snapshot};
     let mut snapshot = Snapshot {
         language,
         today: summary.today,
@@ -89,11 +89,9 @@ fn progress_from_summary(
 #[cfg(test)]
 #[test]
 fn progress_matches_home() {
-    use hanstat_reading_core::progress::{ProgressScope, Snapshot};
-    let f: Snapshot = serde_json::from_str(include_str!(
-        "../../crates/reading-core/src/progress/fixture.json"
-    ))
-    .unwrap();
+    use hanstat_progress::{ProgressScope, Snapshot};
+    let f: Snapshot =
+        serde_json::from_str(include_str!("../../crates/progress/src/fixture.json")).unwrap();
     let mut stats = rs::ReadingStats::default();
     stats.settings.goal_listening = f.listening;
     for r in &f.readings {
@@ -615,9 +613,9 @@ pub struct ShelfInput {
     pub columns: hanstat::library_columns::Columns,
     pub knowledge: Option<Arc<Knowledge>>,
 }
-pub fn progress_shelf(input: ShelfInput) -> hanstat_reading_core::progress::history::shelf::Shelf {
+pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Shelf {
     use hanstat::library_columns::FieldType;
-    use hanstat_reading_core::progress::history::shelf::{Authors, Edition, Shelf};
+    use hanstat_progress::history::shelf::{Authors, Edition, Shelf};
     let ShelfInput {
         lang,
         entries,
@@ -717,15 +715,15 @@ pub fn progress_shelf(input: ShelfInput) -> hanstat_reading_core::progress::hist
 }
 /// One analysed book, counted by the rules of [`BookCoverage::compute`].
 fn shelve(
-    shelf: &mut hanstat_reading_core::progress::history::shelf::Shelf,
-    info: hanstat_reading_core::progress::history::shelf::Edition,
+    shelf: &mut hanstat_progress::history::shelf::Shelf,
+    info: hanstat_progress::history::shelf::Edition,
     lang: Lang,
     prof: &Profile,
     pos: Option<&Positions>,
     knowledge: &Knowledge,
     skip_hapax: bool,
 ) {
-    use hanstat_reading_core::progress::history::shelf::Places;
+    use hanstat_progress::history::shelf::Places;
     let fold = lang.is_zh() && knowledge.fold;
     let sections = pos
         .iter()
@@ -810,7 +808,7 @@ pub fn compute_library_stats_and_plan(
     };
 
     if !loaded_profiles.is_empty() {
-        // Shared with Android (`hanstat_reading_core::libstats`); what is a
+        // Shared with Android (`hanstat_stats::libstats`); what is a
         // name or known is the desktop's own (profile names, `knowledge`).
         let counted: fn(char) -> bool = match lang {
             Lang::Ko => hanstat::korean::is_syllable,
@@ -1521,7 +1519,7 @@ pub fn rebuild_book_report(
 #[cfg(test)]
 mod progress_shelf_tests {
     use super::*;
-    use hanstat_reading_core::progress::history::shelf::{Edition, Shelf};
+    use hanstat_progress::history::shelf::{Edition, Shelf};
     /// The Progress sections and Book Overview must show one number.
     #[test]
     fn progress_shelf_equals_book_overview() {

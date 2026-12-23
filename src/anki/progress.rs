@@ -1,7 +1,7 @@
 //! A scan is read-only and cancellable between pages. Resume only against the
 //! very same private database, WAL and selection, including segmentation rules.
 use super::*;
-use hanstat_reading_core::progress::history::{Result, digest, reviews::*};
+use hanstat_progress::history::{Result, digest, reviews::*};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -13,7 +13,7 @@ pub struct Scan {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
 }
-use hanstat_reading_core::progress::history::Store;
+use hanstat_progress::history::Store;
 
 fn snapshot_hash(db: &Connection, s: &Settings, seg: &SegConfig, hour: i64) -> Result<String> {
     use sha2::{Digest, Sha256};
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn progress_private_copy_reads_wal_subdeck_and_refreshes() -> Result<()> {
-        use hanstat_reading_core::progress::history::Store;
+        use hanstat_progress::history::Store;
         use serde_json::json;
         let root = tempfile::tempdir()?;
         let source = root.path().join("collection.anki2");

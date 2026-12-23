@@ -22,9 +22,9 @@
 
 use crate::anki::{self, Knowledge};
 use crate::chars;
-use hanstat_reading_core::lan::{VocabWordMark, VocabWordStatus};
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::vocab::{self, Curriculum};
+use hanstat_sync::lan::{VocabWordMark, VocabWordStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ fn now_unix_ms() -> u64 {
 fn new_stable_id(prefix: &str) -> String {
     let mut buf = [0u8; 8];
     let _ = getrandom::fill(&mut buf);
-    format!("{prefix}-{}", hanstat_reading_core::pake::hex_encode(&buf))
+    format!("{prefix}-{}", hanstat_sync::pake::hex_encode(&buf))
 }
 
 fn is_zero_u64(v: &u64) -> bool {

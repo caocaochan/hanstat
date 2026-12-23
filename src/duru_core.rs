@@ -1,7 +1,7 @@
 //! Pure-Rust 두루책방 (Duru) SHA-256 verified edition downloader over
-//! [`hanstat_reading_core::catalogues::duru`].
+//! [`hanstat_media::catalogues::duru`].
 
-pub use hanstat_reading_core::catalogues::duru::*;
+pub use hanstat_media::catalogues::duru::*;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

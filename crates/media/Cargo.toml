@@ -1,0 +1,24 @@
+[package]
+name = "hanstat-media"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Read-aloud audio, book catalogues and downloads for the desktop app and Android"
+
+[dependencies]
+ego-tree = "0.11"
+encoding_rs = "0.8.44"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+hanstat-reading-core = { path = "../reading-core" }
+hanstat-sync = { path = "../sync" }
+md-5 = "0.11"
+percent-encoding = "2.3.2"
+regex = "1.13.1"
+roxmltree = "0.21.2"
+scraper = "0.29.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

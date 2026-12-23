@@ -1,8 +1,8 @@
 //! Long-lived desktop TLS identity and paired Android device trust store (Stage 1C+).
 
 use super::seal;
-use hanstat_reading_core::lan::{self, Hello, PeerSyncPrefs};
-use hanstat_reading_core::lan_wire::{self as wire, SharedPrefs, reason};
+use hanstat_sync::lan::{self, Hello, PeerSyncPrefs};
+use hanstat_sync::lan_wire::{self as wire, SharedPrefs, reason};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq;
 const REPLAY_WINDOW_SECS: u64 = 300;
 const MAX_SEEN_NONCES: usize = 2_048;
 
-pub use hanstat_reading_core::pake::{hex_decode, hex_encode, hmac_sha256_hex};
+pub use hanstat_sync::pake::{hex_decode, hex_encode, hmac_sha256_hex};
 
 pub fn random_hex(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];

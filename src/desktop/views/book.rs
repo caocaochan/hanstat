@@ -1441,7 +1441,7 @@ fn render_full_overview(
                             .text_size(th.sz(11.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let raw = this.lib_cell_input.read(cx).value.clone();
-                                let parsed = hanstat_reading_core::columns::parse_value(fty, &raw);
+                                let parsed = hanstat_stats::columns::parse_value(fty, &raw);
                                 this.store.columns.set_value(&bid_save, fid, parsed);
                                 this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
                                 let _ = this.store.columns.save();
@@ -1520,11 +1520,11 @@ fn render_full_overview(
                     _ => {
                         let shown = val
                             .as_ref()
-                            .map(hanstat_reading_core::columns::format_value)
+                            .map(hanstat_stats::columns::format_value)
                             .unwrap_or_else(|| "Set…".to_owned());
                         let cur_str = val
                             .as_ref()
-                            .map(hanstat_reading_core::columns::format_value)
+                            .map(hanstat_stats::columns::format_value)
                             .unwrap_or_default();
                         button(("ov-cf-ed", fi), shown, None, ButtonVariant::Secondary, false, th)
                             .h(th.sz(24.0))

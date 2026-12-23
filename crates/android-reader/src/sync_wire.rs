@@ -3,9 +3,10 @@
 
 use crate::dict::DictError;
 use hanstat_dict::transfer::{self, Part, Sink, Source};
-use hanstat_reading_core::lan::{AssetOffer, Manifest, PeerSyncPrefs, Proposal, TransferPlan};
-use hanstat_reading_core::lan_wire::{self, Limits, Parts, SharedPrefs};
-use hanstat_reading_core::{sync_choices, sync_report};
+use hanstat_sync::lan::{AssetOffer, Manifest, PeerSyncPrefs, Proposal, TransferPlan};
+use hanstat_sync::lan_wire::{self, Limits, Parts, SharedPrefs};
+use hanstat_sync::sync_choices;
+use hanstat_sync::sync_report;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::Path;

@@ -1,5 +1,5 @@
 //! The Library's vocabulary statistics (Stats › Collection): the shared
-//! `hanstat_reading_core::libstats` (as the desktop's Library › Stats) over
+//! `hanstat_stats::libstats` (as the desktop's Library › Stats) over
 //! the shelf's profiles, with what is a name or known judged by the
 //! [`VocabMatcher`].
 
@@ -7,8 +7,8 @@ use crate::library::load_profile_words;
 use crate::vocab::VocabMatcher;
 use hanstat_reading_core::chars::{is_han, is_hangul_syllable};
 use hanstat_reading_core::lang::Lang;
-use hanstat_reading_core::libstats::{self, Collector};
 use hanstat_reading_core::script::fold_t2s;
+use hanstat_stats::libstats::{self, Collector};
 use std::path::Path;
 use std::sync::Arc;
 

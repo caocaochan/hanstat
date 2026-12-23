@@ -1,7 +1,7 @@
 //! Desktop storage and idempotent merging for per-book saved passages,
 //! bookmarks, and private notes shared with Android over LAN sync.
 
-use hanstat_reading_core::lan::{self, SavedItem};
+use hanstat_sync::lan::{self, SavedItem};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};

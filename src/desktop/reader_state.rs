@@ -6,9 +6,9 @@ use crate::store::{ChapterBlock, ChapterView, OpenBook};
 use hanstat::anki::{Knowledge, Status};
 use hanstat_analysis::reader_words;
 use hanstat_reading_core::knowledge::Names;
-use hanstat_reading_core::lan::SavedItem as LanSavedItem;
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::search::{find, norm_query};
+use hanstat_sync::lan::SavedItem as LanSavedItem;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -239,7 +239,7 @@ impl BookmarksStore {
                 combined.push(Self::to_lan_passage(p));
             }
         }
-        if hanstat_reading_core::lan::is_book_id(book_id) {
+        if hanstat_sync::lan::is_book_id(book_id) {
             let _ = hanstat::android_lan_core::saved::write_book(book_id, &combined);
         } else {
             let path = Self::book_path(book_id);
@@ -764,7 +764,7 @@ pub fn history_span(
     let input = serde_json::json!({"op":"event","kind":"span","clock":history::stamp(),"lang":lang.tag(),"book":book,"session":session,
  "extra":{"chapter":chapter,"paragraph":paragraph,"start":start,"units":count_counted_chars(&text,lang),"duration":(duration*1000.) as u32,"reason":if duration>0.{"audio"}else{"read"}}});
     history::enqueue(move || {
-        let mut db = hanstat_reading_core::progress::history::Store::open(&history::path())?;
+        let mut db = hanstat_progress::history::Store::open(&history::path())?;
         let ja = lang.is_ja().then(hanstat::japanese::shared_any).flatten();
         db.span(input, &text, |t| {
             hanstat_analysis::encounters::words(t, lang, cutter.as_deref(), ja.as_deref(), |t| {
@@ -1423,7 +1423,7 @@ impl ReaderSessionTimer {
         let since_activity = now
             .saturating_duration_since(self.last_activity)
             .as_secs_f64();
-        let (reset_activity, _) = hanstat_reading_core::stats::tick_option_a_secs(
+        let (reset_activity, _) = hanstat_stats::stats::tick_option_a_secs(
             &mut self.active_secs,
             &mut self.listen_secs,
             &mut self.idle_ticked_secs,
@@ -1838,7 +1838,7 @@ pub struct PageSlice {
 /// Count the characters `lang` counts in `s` (Han, Hangul syllables, kana
 /// and kanji), matching `hanstat_reading_core::tree::counted` and Library analysis.
 pub fn count_counted_chars(s: &str, lang: Lang) -> u64 {
-    hanstat_reading_core::stats::count_chars(s, lang)
+    hanstat_stats::stats::count_chars(s, lang)
 }
 
 fn char_width_em(c: char) -> f32 {

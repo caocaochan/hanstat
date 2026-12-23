@@ -1,17 +1,17 @@
-//! Desktop Reading Path wrapper over [`hanstat_reading_core::plan`]: adds
+//! Desktop Reading Path wrapper over [`hanstat_stats::plan`]: adds
 //! desktop `plan.json` [`Settings`] persistence and [`Profile`] /
 //! [`crate::profile::Positions`] adapters.
 
 use crate::anki::Knowledge;
 use crate::profile::{self, Profile};
-use hanstat_reading_core::lan::ReinforceMark;
 use hanstat_reading_core::lang::Lang;
-use hanstat_reading_core::plan as core;
+use hanstat_stats::plan as core;
+use hanstat_sync::lan::ReinforceMark;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
-pub use hanstat_reading_core::plan::{
+pub use hanstat_stats::plan::{
     BookData, BookPositions, BookProfile, DEFAULT_LOOKAHEAD, DuChineseOut, Key, Known, LibBook,
     Mode, OPENING, Objective, Params, Path, PosSection, SEARCH_BUDGET, Step, Study, width_for,
 };
@@ -209,7 +209,7 @@ fn to_book_profile(title: String, p: Profile, pos: Option<profile::Positions>) -
     }
 }
 
-/// Desktop wrapper around [`hanstat_reading_core::plan::Library`].
+/// Desktop wrapper around [`hanstat_stats::plan::Library`].
 #[derive(Clone, Debug)]
 pub struct Library(pub core::Library);
 

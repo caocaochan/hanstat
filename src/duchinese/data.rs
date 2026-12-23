@@ -1,1 +1,1 @@
-pub use hanstat_reading_core::catalogues::duchinese::*;
+pub use hanstat_media::catalogues::duchinese::*;

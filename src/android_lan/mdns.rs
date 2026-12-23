@@ -3,7 +3,7 @@
 //! Advertises ONLY the desktop's opaque `device_id`, protocol version, listening port,
 //! and active private IPv4 addresses—never book titles, tokens, or personal data.
 
-use hanstat_reading_core::lan::{MDNS_PAIR_SERVICE_TYPE, MDNS_SERVICE_TYPE, PROTOCOL_VERSION};
+use hanstat_sync::lan::{MDNS_PAIR_SERVICE_TYPE, MDNS_SERVICE_TYPE, PROTOCOL_VERSION};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

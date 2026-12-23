@@ -438,7 +438,7 @@ impl Output {
 
     /// Play `samples` from sample `pos` on (the rest of a clip heard partly).
     pub fn push_at(&self, id: u64, samples: Vec<f32>, pos: usize) {
-        let voiced = hanstat_reading_core::audio::voiced_range(&samples);
+        let voiced = hanstat_media::audio::voiced_range(&samples);
         let pos = pos.min(samples.len());
         let retired = {
             let mut q = self.queue.lock().unwrap();

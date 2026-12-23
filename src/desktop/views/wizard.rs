@@ -21,10 +21,10 @@ use gpui::{
 };
 use hanstat::known;
 use hanstat::settings::MascotDesign;
-use hanstat_reading_core::lang::Lang;
-use hanstat_reading_core::models::{
+use hanstat_media::models::{
     FONT_DOWNLOADS, FontDownloadSpec, LITERATA, LXGW_WENKAI_SCREEN, NANUM_MYEONGJO, SHIPPORI_MINCHO,
 };
+use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::theme as reader_theme;
 
 /// Which mode the Setup Wizard is running in.

@@ -937,15 +937,15 @@ pub const JJ_SESSION_SLOT: Slot = Slot {
     label: "hanstat: JJWXC session",
 };
 
-const JJWXC_LOGIN_URL: &str = hanstat_reading_core::catalogues::jjwxc::LOGIN_URL;
-const JJWXC_DEFAULT_UA: &str = hanstat_reading_core::catalogues::jjwxc::DESKTOP_UA;
+const JJWXC_LOGIN_URL: &str = hanstat_media::catalogues::jjwxc::LOGIN_URL;
+const JJWXC_DEFAULT_UA: &str = hanstat_media::catalogues::jjwxc::DESKTOP_UA;
 
 /// Serialize access to the `--jjwxc-web` helper so two WebView instances never
 /// contend for the same profile directory.
 static JJ_WEBVIEW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const JJ_LOGIN_PROBE: &str = hanstat_reading_core::catalogues::jjwxc::LOGIN_PROBE_JS;
-const JJ_VIP_PROBE: &str = hanstat_reading_core::catalogues::jjwxc::VIP_PROBE_JS;
+const JJ_LOGIN_PROBE: &str = hanstat_media::catalogues::jjwxc::LOGIN_PROBE_JS;
+const JJ_VIP_PROBE: &str = hanstat_media::catalogues::jjwxc::VIP_PROBE_JS;
 
 fn jjwxc_webview_profile() -> PathBuf {
     hanstat::models::app_dir().join("jjwxc").join("webview")

@@ -32,7 +32,7 @@ const AZURE_SLOT: Slot = Slot {
     label: "hanstat: Azure Speech key",
 };
 
-const FORMAT: &str = hanstat_reading_core::audio::AZURE_FORMAT;
+const FORMAT: &str = hanstat_media::audio::AZURE_FORMAT;
 
 /// Built-in Qwen3-TTS CustomVoice speakers `(id, name, native_lang, description)`.
 pub const LOCAL_SPEAKERS: &[(&str, &str, &str, &str)] = &[
@@ -249,7 +249,7 @@ impl VoiceLangSlot {
 }
 
 /// Curated common Azure Speech regions for quick selection.
-pub const AZURE_REGIONS: &[&str] = hanstat_reading_core::audio::AZURE_REGIONS;
+pub const AZURE_REGIONS: &[&str] = hanstat_media::audio::AZURE_REGIONS;
 
 #[derive(Clone, Debug)]
 pub struct TtsConfig {
@@ -759,8 +759,8 @@ impl TtsConfig {
         &self,
         lang: Lang,
         traditional: bool,
-    ) -> Vec<hanstat_reading_core::audio::Speech> {
-        use hanstat_reading_core::audio::Speech;
+    ) -> Vec<hanstat_media::audio::Speech> {
+        use hanstat_media::audio::Speech;
         let slot = Self::slot_for_book(lang, traditional);
         let slot_cfg = if self.active_slot == slot {
             self.clone()
@@ -963,7 +963,7 @@ pub struct TtsController {
     pub total_sentences: Arc<AtomicUsize>,
     pub current_sentence_text: Arc<Mutex<String>>,
     pub chapter_finished: Arc<AtomicBool>,
-    pub sleep_timer: Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
+    pub sleep_timer: Arc<Mutex<hanstat_media::audio::SleepTimerState>>,
     pub completed_sentences: Arc<Mutex<Vec<CompletedSentence>>>,
     pub speed_bits: Arc<AtomicU32>,
     pub error: Arc<Mutex<Option<String>>>,
@@ -1000,9 +1000,7 @@ impl TtsController {
             total_sentences: Arc::new(AtomicUsize::new(0)),
             current_sentence_text: Arc::new(Mutex::new(String::new())),
             chapter_finished: Arc::new(AtomicBool::new(false)),
-            sleep_timer: Arc::new(Mutex::new(
-                hanstat_reading_core::audio::SleepTimerState::default(),
-            )),
+            sleep_timer: Arc::new(Mutex::new(hanstat_media::audio::SleepTimerState::default())),
             completed_sentences: Arc::new(Mutex::new(Vec::new())),
             speed_bits: Arc::new(AtomicU32::new(speed_bits)),
             error: Arc::new(Mutex::new(None)),
@@ -1077,13 +1075,13 @@ impl TtsController {
         }
     }
 
-    pub fn set_sleep_timer(&self, preset: hanstat_reading_core::audio::SleepTimerPreset) {
+    pub fn set_sleep_timer(&self, preset: hanstat_media::audio::SleepTimerPreset) {
         if let Ok(mut g) = self.sleep_timer.lock() {
-            *g = hanstat_reading_core::audio::SleepTimerState::arm(preset, now_unix_ms());
+            *g = hanstat_media::audio::SleepTimerState::arm(preset, now_unix_ms());
         }
     }
 
-    pub fn sleep_timer_state(&self) -> hanstat_reading_core::audio::SleepTimerState {
+    pub fn sleep_timer_state(&self) -> hanstat_media::audio::SleepTimerState {
         self.sleep_timer.lock().map(|g| *g).unwrap_or_default()
     }
 
@@ -1277,8 +1275,7 @@ impl TtsController {
         let source = cfg.source;
 
         let book_cache_probe = book_audio_cache_dir(&book_id);
-        let book_profile =
-            hanstat_reading_core::audio::resolve_active_profile(&book_cache_probe, None);
+        let book_profile = hanstat_media::audio::resolve_active_profile(&book_cache_probe, None);
 
         // Check for native human narration first:
         // 1. EPUB 3 Media Overlays / SMIL (Slow Chinese, etc.)
@@ -1408,7 +1405,7 @@ impl TtsController {
                         let eoc = sleep_timer.lock().is_ok_and(|g| g.is_end_of_chapter());
                         if eoc {
                             if let Ok(mut g) = sleep_timer.lock() {
-                                *g = hanstat_reading_core::audio::SleepTimerState::default();
+                                *g = hanstat_media::audio::SleepTimerState::default();
                             }
                         } else {
                             chapter_finished.store(true, Ordering::SeqCst);
@@ -1769,7 +1766,7 @@ impl TtsController {
 
 fn try_decode_profile_clip(
     dir: &std::path::Path,
-    speech: &hanstat_reading_core::audio::Speech,
+    speech: &hanstat_media::audio::Speech,
     text: &str,
 ) -> Option<(Vec<f32>, u32)> {
     let ext = speech.ext();
@@ -1886,10 +1883,8 @@ pub fn scan_book_audio_dashboard_blocking(
     let mut sheets = hanstat_reading_core::tree::SheetCache::default();
     for href in &epub.spine {
         let ch = hanstat_reading_core::tree::build(&epub, href, &mut sheets);
-        for range in hanstat_reading_core::audio::sentences_from_chapter(&ch) {
-            sentences.push(hanstat_reading_core::audio::sentence_text(
-                &ch.chars, &range,
-            ));
+        for range in hanstat_media::audio::sentences_from_chapter(&ch) {
+            sentences.push(hanstat_media::audio::sentence_text(&ch.chars, &range));
         }
     }
     let mut cached_files = 0usize;
@@ -1902,7 +1897,7 @@ pub fn scan_book_audio_dashboard_blocking(
                 && meta.len() > 0
             {
                 let name = ent.file_name().to_string_lossy().to_string();
-                if hanstat_reading_core::audio::is_clip_filename(&name) {
+                if hanstat_media::audio::is_clip_filename(&name) {
                     cached_files += 1;
                     total_bytes += meta.len();
                     clip_set.insert(name);
@@ -1921,8 +1916,8 @@ pub fn scan_book_audio_dashboard_blocking(
         }
     }
     let preferred =
-        hanstat_reading_core::audio::resolve_active_profile(&dir, None).map(|s| s.profile_id());
-    let (loaded, _) = hanstat_reading_core::audio::load_profiles(&dir);
+        hanstat_media::audio::resolve_active_profile(&dir, None).map(|s| s.profile_id());
+    let (loaded, _) = hanstat_media::audio::load_profiles(&dir);
     let mut profiles = Vec::new();
     for speech in loaded {
         let pid = speech.profile_id();
@@ -1956,13 +1951,12 @@ pub fn scan_book_audio_dashboard_blocking(
 
 pub fn set_book_preferred_profile(book_id: &str, profile_id: &str) -> Result<(), String> {
     let dir = book_audio_cache_dir(book_id);
-    let (loaded, _) = hanstat_reading_core::audio::load_profiles(&dir);
+    let (loaded, _) = hanstat_media::audio::load_profiles(&dir);
     let speech = loaded
         .into_iter()
         .find(|s| s.profile_id() == profile_id)
         .ok_or_else(|| "Voice profile not found for this book".to_owned())?;
-    hanstat_reading_core::audio::save_speech_profile(&dir, &speech, false, true)
-        .map_err(|e| e.to_string())
+    hanstat_media::audio::save_speech_profile(&dir, &speech, false, true).map_err(|e| e.to_string())
 }
 
 pub fn clear_book_audio_with_tombstone(book_id: &str) -> Result<(), String> {
@@ -2540,14 +2534,14 @@ pub fn book_audio_cache_dir(book_id: &str) -> PathBuf {
     }
 }
 
-/// Canonical Azure clip key matching `hanstat_reading_core::audio::Speech::key`.
+/// Canonical Azure clip key matching `hanstat_media::audio::Speech::key`.
 fn azure_clip_hash(voice: &str, rate_pct: i32, text: &str) -> u64 {
-    hanstat_reading_core::audio::azure_clip_hash(voice, rate_pct, text)
+    hanstat_media::audio::azure_clip_hash(voice, rate_pct, text)
 }
 
-/// Canonical Local Qwen3-TTS clip key matching `hanstat_reading_core::audio::Speech::key`.
+/// Canonical Local Qwen3-TTS clip key matching `hanstat_media::audio::Speech::key`.
 fn local_clip_hash(key_prefix: &str, text: &str) -> u64 {
-    hanstat_reading_core::audio::local_clip_hash(key_prefix, text)
+    hanstat_media::audio::local_clip_hash(key_prefix, text)
 }
 
 fn local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -> PathBuf {
@@ -2560,21 +2554,21 @@ fn legacy_local_clip_path(dir: &std::path::Path, key_prefix: &str, text: &str) -
 }
 
 fn legacy_local_clip_hash(key_prefix: &str, text: &str) -> u64 {
-    hanstat_reading_core::audio::legacy_local_clip_hash(key_prefix, text)
+    hanstat_media::audio::legacy_local_clip_hash(key_prefix, text)
 }
 
 fn legacy_azure_clip_hash(voice: &str, rate_pct: i32, text: &str) -> u64 {
-    hanstat_reading_core::audio::legacy_azure_clip_hash(voice, rate_pct, text)
+    hanstat_media::audio::legacy_azure_clip_hash(voice, rate_pct, text)
 }
 
 fn save_azure_speech_profile(dir: &std::path::Path, voice: &str, rate_pct: i32) {
-    let speech = hanstat_reading_core::audio::Speech::azure(voice, rate_pct);
-    let _ = hanstat_reading_core::audio::save_speech_profile(dir, &speech, true, false);
+    let speech = hanstat_media::audio::Speech::azure(voice, rate_pct);
+    let _ = hanstat_media::audio::save_speech_profile(dir, &speech, true, false);
 }
 
 fn save_local_speech_profile(dir: &std::path::Path, ls: &hanstat::tts_core::local::LocalSettings) {
-    let speech = hanstat_reading_core::audio::Speech::local(ls.clone());
-    let _ = hanstat_reading_core::audio::save_speech_profile(dir, &speech, true, false);
+    let speech = hanstat_media::audio::Speech::local(ls.clone());
+    let _ = hanstat_media::audio::save_speech_profile(dir, &speech, true, false);
 }
 
 /// Collect ALL syncable audio files for a book (`rel_path -> disk PathBuf`), covering:
@@ -2589,12 +2583,12 @@ pub fn collect_book_audio_files(
 ) -> std::collections::BTreeMap<String, PathBuf> {
     use hanstat::duchinese_core::store as du_store;
 
-    if !hanstat_reading_core::lan::is_book_id(book_id) {
+    if !hanstat_sync::lan::is_book_id(book_id) {
         return std::collections::BTreeMap::new();
     }
 
     let book_dir = book_audio_cache_dir(book_id);
-    let mut out = hanstat_reading_core::audio::collect_book_audio_dir_files(&book_dir);
+    let mut out = hanstat_media::audio::collect_book_audio_dir_files(&book_dir);
 
     // Also resolve DuChinese native chapter audio stored in `cache/duchinese/{audio,crd}/`.
     let du_root = du_store::cache_root();
@@ -2662,7 +2656,7 @@ pub fn export_hbook_package(
         .and_then(|s| s.to_str())
         .unwrap_or("book.epub");
     let audio_dir = book_audio_cache_dir(book_id);
-    hanstat_reading_core::audio::export_hbook(
+    hanstat_media::audio::export_hbook(
         book_id,
         filename,
         book_path,
@@ -2728,7 +2722,7 @@ fn open_or_reuse_epub(
 /// sibling `.srt` / `.vtt` subtitle paths.
 pub fn resolve_audiobook_output_paths(
     chosen: &std::path::Path,
-    format: hanstat_reading_core::audio::AudiobookFormat,
+    format: hanstat_media::audio::AudiobookFormat,
     write_srt: bool,
     write_vtt: bool,
 ) -> (PathBuf, Option<PathBuf>, Option<PathBuf>) {
@@ -2758,13 +2752,13 @@ pub fn scan_book_audiobook_sources(
     book_path: &std::path::Path,
     book_id: &str,
     lang: Lang,
-    fallback_profiles: &[hanstat_reading_core::audio::Speech],
+    fallback_profiles: &[hanstat_media::audio::Speech],
     chapter_groups: &[(String, Vec<usize>)],
-) -> Result<hanstat_reading_core::audio::AudiobookScanResult, String> {
+) -> Result<hanstat_media::audio::AudiobookScanResult, String> {
     let epub = open_or_reuse_epub(existing_epub, book_path, lang)?;
     let audio_dir = book_audio_cache_dir(book_id);
     let extra_native = collect_extra_native_for_epub(&epub, book_path, book_id);
-    Ok(hanstat_reading_core::audio::scan_audiobook_sources(
+    Ok(hanstat_media::audio::scan_audiobook_sources(
         &epub,
         &audio_dir,
         fallback_profiles,
@@ -2785,21 +2779,21 @@ pub fn export_book_audiobook(
     lang: Lang,
     traditional: bool,
     preferred_profile_id: Option<&str>,
-    fallback_profiles: &[hanstat_reading_core::audio::Speech],
+    fallback_profiles: &[hanstat_media::audio::Speech],
     chapter_groups: &[(String, Vec<usize>)],
-    format: hanstat_reading_core::audio::AudiobookFormat,
+    format: hanstat_media::audio::AudiobookFormat,
     native_only: bool,
     tts_only: bool,
     dest_chosen: &std::path::Path,
     write_srt: bool,
     write_vtt: bool,
-) -> Result<(hanstat_reading_core::audio::AudiobookExportResult, PathBuf), String> {
+) -> Result<(hanstat_media::audio::AudiobookExportResult, PathBuf), String> {
     let epub = open_or_reuse_epub(existing_epub, book_path, lang)?;
     let audio_dir = book_audio_cache_dir(book_id);
     let extra_native = collect_extra_native_for_epub(&epub, book_path, book_id);
     let (dest_audio, dest_srt, dest_vtt) =
         resolve_audiobook_output_paths(dest_chosen, format, write_srt, write_vtt);
-    let opts = hanstat_reading_core::audio::AudiobookExportOptions {
+    let opts = hanstat_media::audio::AudiobookExportOptions {
         preferred_profile_id,
         fallback_profiles,
         selected_spines: None,
@@ -2808,7 +2802,7 @@ pub fn export_book_audiobook(
         tts_only,
         native_only,
     };
-    let res = hanstat_reading_core::audio::export_audiobook(
+    let res = hanstat_media::audio::export_audiobook(
         &epub,
         title,
         traditional,
@@ -2831,13 +2825,13 @@ fn synthesize_azure_mp3(
     text: &str,
 ) -> Result<Vec<u8>, String> {
     let region = region.trim();
-    if !hanstat_reading_core::audio::valid_azure_region(region) {
+    if !hanstat_media::audio::valid_azure_region(region) {
         return Err(format!(
             "“{region}” isn't an Azure region name (such as eastus or westeurope)"
         ));
     }
     let url = format!("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1");
-    let ssml = hanstat_reading_core::audio::azure_ssml(text, voice, rate_pct);
+    let ssml = hanstat_media::audio::azure_ssml(text, voice, rate_pct);
 
     let mut resp = agent
         .post(&url)
@@ -2855,9 +2849,7 @@ fn synthesize_azure_mp3(
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
         let body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(
-            hanstat_reading_core::audio::classify_azure_status(status, &body, retry).to_string(),
-        );
+        return Err(hanstat_media::audio::classify_azure_status(status, &body, retry).to_string());
     }
     let bytes = resp
         .body_mut()
@@ -3417,13 +3409,13 @@ impl PersistentSentencePlayer {
         samples: &[f32],
         src_rate: u32,
         speed_bits: &Arc<AtomicU32>,
-        sleep_timer: &Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
+        sleep_timer: &Arc<Mutex<hanstat_media::audio::SleepTimerState>>,
         jump_req: &JumpRequest,
     ) -> Result<(), String> {
         if samples.is_empty() {
             return Ok(());
         }
-        let voiced = hanstat_reading_core::audio::voiced_range(samples);
+        let voiced = hanstat_media::audio::voiced_range(samples);
         let mut src_resume_idx = 0usize;
         let mut device_retries = 0u32;
         while !self.stop.load(Ordering::Relaxed)
@@ -3484,7 +3476,7 @@ impl PersistentSentencePlayer {
                     if st.is_expired(now) {
                         self.gain_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
                         self.paused.store(true, Ordering::SeqCst);
-                        *st = hanstat_reading_core::audio::SleepTimerState::default();
+                        *st = hanstat_media::audio::SleepTimerState::default();
                     } else {
                         self.gain_bits
                             .store(st.fade_gain(now).to_bits(), Ordering::Relaxed);
@@ -3498,7 +3490,7 @@ impl PersistentSentencePlayer {
                 let played = self.buf.lock().map_or(0, |g| g.1);
                 set_voice_at(
                     &self.active_sentence,
-                    hanstat_reading_core::audio::voice_fraction(src_at(played), &voiced),
+                    hanstat_media::audio::voice_fraction(src_at(played), &voiced),
                 );
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -3679,7 +3671,7 @@ fn play_native_track_blocking(
     restart_req: &Arc<AtomicBool>,
     jump_req: &JumpRequest,
     speed_bits: &Arc<AtomicU32>,
-    sleep_timer: &Arc<Mutex<hanstat_reading_core::audio::SleepTimerState>>,
+    sleep_timer: &Arc<Mutex<hanstat_media::audio::SleepTimerState>>,
     active_para: &Arc<AtomicUsize>,
     active_sentence: &ActiveSentence,
     sentence_index: &Arc<AtomicUsize>,
@@ -3724,7 +3716,7 @@ fn play_native_track_blocking(
         let cue = &track.cues[ci];
         let end = cue.end_sample.min(track.pcm.len());
         let start = cue.start_sample.min(end);
-        let voiced = hanstat_reading_core::audio::voiced_range(&track.pcm[start..end]);
+        let voiced = hanstat_media::audio::voiced_range(&track.pcm[start..end]);
         (ci, start + voiced.start..start + voiced.end)
     };
     let mut voice = voice_of(cur_cue);
@@ -3812,7 +3804,7 @@ fn play_native_track_blocking(
                 if st.is_expired(now) {
                     sleep_gain_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
                     paused.store(true, Ordering::SeqCst);
-                    *st = hanstat_reading_core::audio::SleepTimerState::default();
+                    *st = hanstat_media::audio::SleepTimerState::default();
                 } else {
                     sleep_gain_bits.store(st.fade_gain(now).to_bits(), Ordering::Relaxed);
                 }
@@ -3903,7 +3895,7 @@ fn play_native_track_blocking(
             }
             set_voice_at(
                 active_sentence,
-                hanstat_reading_core::audio::voice_fraction(cur_src, &voice.1),
+                hanstat_media::audio::voice_fraction(cur_src, &voice.1),
             );
 
             std::thread::sleep(Duration::from_millis(20));
@@ -4034,13 +4026,11 @@ pub fn native_audio_label(
 ) -> Option<&'static str> {
     if has_smil_overlay(native) {
         let epub = native.and_then(|c| c.epub.as_deref());
-        return Some(hanstat_reading_core::audio::native_source_label(epub, true));
+        return Some(hanstat_media::audio::native_source_label(epub, true));
     }
     if find_duchinese_audio_files(book_id, chapter_idx, native).is_some() {
         let epub = native.and_then(|c| c.epub.as_deref());
-        return Some(hanstat_reading_core::audio::native_source_label(
-            epub, false,
-        ));
+        return Some(hanstat_media::audio::native_source_label(epub, false));
     }
     None
 }
@@ -4050,7 +4040,7 @@ fn has_native_audio(book_id: &str, chapter_idx: usize, native: Option<&NativeAud
     native_audio_label(book_id, chapter_idx, native).is_some()
 }
 
-use hanstat_reading_core::audio::quiet_cut_before;
+use hanstat_media::audio::quiet_cut_before;
 
 fn strip_ws(s: &str) -> Vec<char> {
     s.chars().filter(|c| !c.is_whitespace()).collect()
@@ -4066,7 +4056,7 @@ fn resolve_smil_track(
 ) -> Option<NativeTrack> {
     use std::collections::HashMap;
 
-    let pars = hanstat_reading_core::audio::parse_smil_chapter(epub, spine_href)?;
+    let pars = hanstat_media::audio::parse_smil_chapter(epub, spine_href)?;
     let sent_chars: Vec<Vec<char>> = flat_sents.iter().map(|(_, _, s)| strip_ws(s)).collect();
     let mut decoded_files: HashMap<String, (Vec<f32>, u32)> = HashMap::new();
     let mut combined_pcm: Vec<f32> = Vec::new();
@@ -4164,12 +4154,8 @@ fn build_duchinese_cues(
     }
     let refs: Vec<&str> = flat_sents.iter().map(|(_, _, s)| s.as_str()).collect();
     let audio_dur_ms = ((pcm.len() as f64 * 1000.0) / f64::from(rate)).round() as u64;
-    let aligned = hanstat_reading_core::audio::align_duchinese_crd(
-        crd,
-        traditional,
-        &refs,
-        Some(audio_dur_ms),
-    )?;
+    let aligned =
+        hanstat_media::audio::align_duchinese_crd(crd, traditional, &refs, Some(audio_dur_ms))?;
 
     let total_samples = pcm.len();
     let mut starts = Vec::with_capacity(aligned.len());
@@ -4355,19 +4341,19 @@ fn find_native_sentence_sample_range(
 
     // 2. Whitespace-stripped text match (same paragraph first, then whole chapter).
     let match_in = |only_para: Option<usize>| -> Option<(usize, usize)> {
-        let spans: Vec<hanstat_reading_core::audio::TimedSentenceSpan<'_>> = cues
+        let spans: Vec<hanstat_media::audio::TimedSentenceSpan<'_>> = cues
             .iter()
             .filter(|c| only_para.is_none_or(|p| c.para_idx == p) && !c.range.is_empty())
             .filter_map(|c| {
                 let slice = paragraphs.get(c.para_idx)?.get(c.range.clone())?;
-                Some(hanstat_reading_core::audio::TimedSentenceSpan {
+                Some(hanstat_media::audio::TimedSentenceSpan {
                     start: c.start_sample as u64,
                     end: c.end_sample as u64,
                     text: slice,
                 })
             })
             .collect();
-        hanstat_reading_core::audio::match_sentence_in_native_clips(&spans, sentence)
+        hanstat_media::audio::match_sentence_in_native_clips(&spans, sentence)
             .map(|(s, e)| (s as usize, e as usize))
     };
 
@@ -4944,7 +4930,7 @@ mod tests {
 
     #[test]
     fn resolve_audiobook_output_paths_preserves_dots_in_title() {
-        use hanstat_reading_core::audio::AudiobookFormat;
+        use hanstat_media::audio::AudiobookFormat;
         let (a, s, v) = resolve_audiobook_output_paths(
             std::path::Path::new("Dr. Jekyll"),
             AudiobookFormat::Mp3,
@@ -4968,7 +4954,7 @@ mod tests {
 
     #[test]
     fn stitched_local_opus_audiobook_decodes_cleanly_with_libopus() {
-        use hanstat_reading_core::audio::{
+        use hanstat_media::audio::{
             AudiobookExportOptions, AudiobookFormat, LocalSettings, Speech, export_audiobook,
             save_speech_profile, sentence_text, sentences_from_chapter,
         };

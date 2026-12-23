@@ -2,12 +2,12 @@ use crate::vocab::{AnalyzedWordRow, VocabMatcher};
 use crate::{ReaderBook, ReaderError};
 use hanstat_reading_core::known::read_selection as select_read_words;
 use hanstat_reading_core::lang::Lang;
-use hanstat_reading_core::plan::{
+use hanstat_reading_core::series;
+use hanstat_reading_core::word_counts as core_wc;
+use hanstat_stats::plan::{
     self, BookProfile, DEFAULT_LOOKAHEAD, Library as PlanLibrary, Objective, Params as PlanParams,
     Study,
 };
-use hanstat_reading_core::series;
-use hanstat_reading_core::word_counts as core_wc;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -211,7 +211,7 @@ fn positions_sidecar_path(profile_path: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(s)
 }
 
-fn save_positions(profile_path: &Path, pos: &hanstat_reading_core::plan::BookPositions) {
+fn save_positions(profile_path: &Path, pos: &hanstat_stats::plan::BookPositions) {
     let payload = PersistedPositions {
         version: PROFILE_VERSION,
         sections: pos
@@ -231,26 +231,18 @@ fn save_positions(profile_path: &Path, pos: &hanstat_reading_core::plan::BookPos
     let _ = fs::write(&target, compressed);
 }
 
-pub(crate) fn load_positions(
-    profile_path: &Path,
-) -> Option<hanstat_reading_core::plan::BookPositions> {
+pub(crate) fn load_positions(profile_path: &Path) -> Option<hanstat_stats::plan::BookPositions> {
     let raw = fs::read(positions_sidecar_path(profile_path)).ok()?;
     let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
     let p: PersistedPositions = serde_json::from_slice(&decoded).ok()?;
     if p.version != PROFILE_VERSION {
         return None;
     }
-    Some(hanstat_reading_core::plan::BookPositions {
+    Some(hanstat_stats::plan::BookPositions {
         sections: p
             .sections
             .into_iter()
-            .map(
-                |(href, start, words)| hanstat_reading_core::plan::PosSection {
-                    href,
-                    start,
-                    words,
-                },
-            )
+            .map(|(href, start, words)| hanstat_stats::plan::PosSection { href, start, words })
             .collect(),
         words: p.words,
     })
@@ -354,7 +346,7 @@ pub fn build_and_save_book_profile(
 
     for (sec_idx, sec) in sections.into_iter().enumerate() {
         let sec_w = u64::from(sec.total_words);
-        pos_sections.push(hanstat_reading_core::plan::PosSection {
+        pos_sections.push(hanstat_stats::plan::PosSection {
             href: None,
             start: running_start,
             words: sec_w,
@@ -386,7 +378,7 @@ pub fn build_and_save_book_profile(
         .iter()
         .map(|(w, _)| word_sec_hits.remove(w).unwrap_or_default())
         .collect();
-    let book_positions = hanstat_reading_core::plan::BookPositions {
+    let book_positions = hanstat_stats::plan::BookPositions {
         sections: pos_sections,
         words: pos_words,
     };
@@ -854,19 +846,19 @@ pub fn series_detect_from_title(title: String) -> Option<DetectedSeriesInfo> {
 /// Whether `name` collides with a built-in Library column name (case-insensitive).
 #[uniffi::export]
 pub fn custom_column_is_builtin_name(name: String) -> bool {
-    hanstat_reading_core::columns::is_builtin_column_name(&name)
+    hanstat_stats::columns::is_builtin_column_name(&name)
 }
 
 /// Format a custom-column raw cell value using the shared typed formatter (`text`, `number`, `bool`, `rating`, `date`).
 #[uniffi::export]
 pub fn custom_column_format_value(wire_kind: String, raw: String) -> String {
-    hanstat_reading_core::columns::format_raw_value(&wire_kind, &raw)
+    hanstat_stats::columns::format_raw_value(&wire_kind, &raw)
 }
 
 /// Match a custom-column cell text against a query using shared T→S folded + wildcard search.
 #[uniffi::export]
 pub fn custom_column_matches_query(value: String, query: String) -> bool {
-    hanstat_reading_core::columns::text_matches_query(&value, &query)
+    hanstat_stats::columns::text_matches_query(&value, &query)
 }
 
 #[cfg(test)]

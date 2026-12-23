@@ -47,7 +47,7 @@ impl Panel {
             .filter(|c| c.is_object())
     }
     pub fn lead(&self, board: &mut Value) {
-        hanstat_reading_core::progress::history::lead(board, &self.data);
+        hanstat_progress::history::lead(board, &self.data);
     }
     pub fn loading(&self) -> bool {
         self.job && self.data.is_null()
@@ -139,7 +139,7 @@ impl Frame {
         page: Value,
         shelf: &mut Option<vocabulary::SharedShelf>,
         input: crate::stats_engine::ShelfInput,
-    ) -> hanstat_reading_core::progress::history::Result<Value> {
+    ) -> hanstat_progress::history::Result<Value> {
         self.send(json!({"page":page}), shelf, input)
     }
     fn send(
@@ -147,7 +147,7 @@ impl Frame {
         mut cmd: Value,
         shelf: &mut Option<vocabulary::SharedShelf>,
         input: crate::stats_engine::ShelfInput,
-    ) -> hanstat_reading_core::progress::history::Result<Value> {
+    ) -> hanstat_progress::history::Result<Value> {
         db::flush();
         let Self {
             lang,
@@ -252,7 +252,7 @@ pub fn book(app: &mut YeduApp, id: String, lang: Lang, cx: &mut Context<YeduApp>
         .iter()
         .find(|b| b.id == id)
         .map(|b| b.title.clone());
-    let end = hanstat_reading_core::stats::format_ymd(today() + 29);
+    let end = hanstat_stats::stats::format_ymd(today() + 29);
     vocabulary::show(
         app,
         lang,

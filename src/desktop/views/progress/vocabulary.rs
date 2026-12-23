@@ -6,7 +6,7 @@ use hanstat::{
     progress_history as db,
     segment::SegmenterKind,
 };
-use hanstat_reading_core::progress::history::Result;
+use hanstat_progress::history::Result;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -83,7 +83,7 @@ pub(super) fn items<'a>(v: &'a Value, k: &str) -> &'a [Value] {
 }
 /// The Library's analysis, kept until the vocabulary or the Library changes.
 pub type ShelfKey = (Lang, usize, u64, u64);
-pub type SharedShelf = Arc<hanstat_reading_core::progress::history::shelf::Shelf>;
+pub type SharedShelf = Arc<hanstat_progress::history::shelf::Shelf>;
 pub(super) fn tab(p: &ProgressState) -> &str {
     p.vocab.query["tab"].as_str().unwrap_or("Vocabulary")
 }
@@ -1836,7 +1836,7 @@ pub(super) fn panel(
             )
         }
     } else if !h.data.is_null() {
-        let here = hanstat_reading_core::progress::directory::resolve(tab(p), p.lang);
+        let here = hanstat_progress::directory::resolve(tab(p), p.lang);
         let page = super::board::Page::new(app, th);
         left = left.child(
             div()

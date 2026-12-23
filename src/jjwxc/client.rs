@@ -1,10 +1,10 @@
 //! Talking to JJWXC over plain HTTP on desktop: book pages, free chapters,
 //! covers, and sign-in checks. All pure HTML parsing, text cleaning, and
-//! watermark/note splitting live in [`hanstat_reading_core::catalogues::jjwxc`].
+//! watermark/note splitting live in [`hanstat_media::catalogues::jjwxc`].
 
 use super::font::Decoder;
-use hanstat_reading_core::catalogues::jjwxc as core;
-pub use hanstat_reading_core::catalogues::jjwxc::{
+use hanstat_media::catalogues::jjwxc as core;
+pub use hanstat_media::catalogues::jjwxc::{
     COVER_LIMIT, ChapterInfo, DESKTOP_UA, FreeChapterPage, Novel, PAGE_LIMIT, Text, font_name,
     html_lines, is_pua, is_watermark, note_html, parse_free_chapter_html, parse_novel,
     parse_novel_id, plain_text, resolve_redirect_url, split_note, tidy_line, uncensor,

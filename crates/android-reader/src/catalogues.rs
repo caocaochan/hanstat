@@ -1,9 +1,9 @@
 //! UniFFI catalogue adapters for 두루책방 (Duru), Slow Chinese, and DuChinese
-//! delegating to [`hanstat_reading_core::catalogues`].
+//! delegating to [`hanstat_media::catalogues`].
 
 use crate::ReaderError;
 use crate::vocab::VocabMatcher;
-use hanstat_reading_core::catalogues::{
+use hanstat_media::catalogues::{
     duchinese, duchinese_epub, duru, jjwxc, slow_chinese, slow_chinese_epub,
 };
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
@@ -493,7 +493,7 @@ pub fn slow_chinese_archive_url() -> String {
 
 #[uniffi::export]
 pub fn duru_verify_file(path: String, expected_bytes: u64, expected_sha256: String) -> bool {
-    hanstat_reading_core::models::sha256_file(Path::new(&path))
+    hanstat_media::models::sha256_file(Path::new(&path))
         .is_ok_and(|(sha, len)| len == expected_bytes && sha.eq_ignore_ascii_case(&expected_sha256))
 }
 

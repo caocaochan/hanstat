@@ -4,8 +4,8 @@
 
 use super::format::{self, Meta};
 use super::{manage, revision};
-use hanstat_reading_core::lan::{AssetOffer, LocalSyncTombstones, SyncTombstones};
-use hanstat_reading_core::sync_assets::{
+use hanstat_sync::lan::{AssetOffer, LocalSyncTombstones, SyncTombstones};
+use hanstat_sync::sync_assets::{
     self, AssetCopy, dict_family, dict_mark_names, dict_slug, mark_kind, takes_copy,
 };
 use std::fs::File;

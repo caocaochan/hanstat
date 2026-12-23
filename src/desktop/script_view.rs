@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hanconv::{Direction, Style};
-use hanstat_reading_core::lan::ScriptMark;
+use hanstat_sync::lan::ScriptMark;
 use serde::{Deserialize, Serialize};
 
 use crate::store::{ChapterBlock, ChapterView, OpenBook, TocItem};
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn shelf_script_mark_round_trips_and_old_peers_omit_it() {
-        let meta = hanstat_reading_core::lan::ShelfMeta {
+        let meta = hanstat_sync::lan::ShelfMeta {
             read: Some(true),
             script: Some(ScriptMark {
                 shown: true,
@@ -524,11 +524,11 @@ mod tests {
         let json = serde_json::to_string(&meta).unwrap();
         assert!(json.contains(r#""script":{"shown":true,"at":1765700000000}"#));
         assert_eq!(
-            serde_json::from_str::<hanstat_reading_core::lan::ShelfMeta>(&json).unwrap(),
+            serde_json::from_str::<hanstat_sync::lan::ShelfMeta>(&json).unwrap(),
             meta
         );
         // An older peer sends no mark and never sees one it cannot read.
-        let old: hanstat_reading_core::lan::ShelfMeta = serde_json::from_str(
+        let old: hanstat_sync::lan::ShelfMeta = serde_json::from_str(
             r#"{"title":null,"series":null,"series_index_tenths":null,"read":false}"#,
         )
         .unwrap();

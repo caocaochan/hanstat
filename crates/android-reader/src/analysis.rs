@@ -33,7 +33,7 @@ pub struct LtpModelSpec {
 
 #[uniffi::export]
 pub fn ltp_model_spec() -> LtpModelSpec {
-    let f = &hanstat_reading_core::models::LTP.files[0];
+    let f = &hanstat_media::models::LTP.files[0];
     LtpModelSpec {
         file_name: f.name.to_owned(),
         url: f.url.to_owned(),

@@ -25,11 +25,9 @@ use gpui::{
     Bounds, Context, Div, Entity, FontWeight, MouseButton, PathBuilder, Pixels, SharedString,
     Stateful, Window, canvas, deferred, div, fill, point, prelude::*, px, size,
 };
-use hanstat_reading_core::{
-    lang::Lang,
-    progress::{ProgressScope, directory},
-    stats::format_ymd,
-};
+use hanstat_progress::{ProgressScope, directory};
+use hanstat_reading_core::lang::Lang;
+use hanstat_stats::stats::format_ymd;
 use serde_json::json;
 use std::sync::{
     Arc,

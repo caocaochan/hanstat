@@ -361,7 +361,7 @@ pub struct SessionSummaryDialogData {
     pub start_unix: u64,
     pub end_unix: u64,
     pub segment_count: u32,
-    pub totals: hanstat_reading_core::stats::SessionTotals,
+    pub totals: hanstat_stats::stats::SessionTotals,
     pub goal_listening: bool,
     pub speed_audio: bool,
     pub avg_speed_cpm: Option<f64>,
@@ -400,10 +400,10 @@ pub struct AudiobookExportDialog {
     pub lang: Lang,
     pub traditional: bool,
     pub epub: Option<Arc<hanstat_reading_core::epub::Epub>>,
-    pub fallback_profiles: Vec<hanstat_reading_core::audio::Speech>,
+    pub fallback_profiles: Vec<hanstat_media::audio::Speech>,
     pub chapters: Vec<AudiobookChapterChoice>,
     pub scanning: bool,
-    pub scan: Option<hanstat_reading_core::audio::AudiobookScanResult>,
+    pub scan: Option<hanstat_media::audio::AudiobookScanResult>,
     pub selected_voice_idx: usize,
     pub include_srt: bool,
     pub include_vtt: bool,
@@ -412,7 +412,7 @@ pub struct AudiobookExportDialog {
 }
 
 impl AudiobookExportDialog {
-    pub fn selected_voice(&self) -> Option<&hanstat_reading_core::audio::AudiobookVoiceOption> {
+    pub fn selected_voice(&self) -> Option<&hanstat_media::audio::AudiobookVoiceOption> {
         let scan = self.scan.as_ref()?;
         scan.voices
             .get(self.selected_voice_idx)
@@ -6580,7 +6580,7 @@ impl YeduApp {
     pub fn update_lan_peer_prefs(
         &mut self,
         peer_id: String,
-        prefs: hanstat_reading_core::lan::PeerSyncPrefs,
+        prefs: hanstat_sync::lan::PeerSyncPrefs,
         cx: &mut Context<Self>,
     ) {
         if let Some(srv) = &self.lan_server {
@@ -7181,8 +7181,8 @@ impl YeduApp {
 
     pub(crate) fn apply_synced_reader_settings(
         &mut self,
-        ps: &hanstat_reading_core::lan::PortableSettings,
-        choice: hanstat_reading_core::lan::SettingsChoice,
+        ps: &hanstat_sync::lan::PortableSettings,
+        choice: hanstat_sync::lan::SettingsChoice,
         cx: &mut Context<Self>,
     ) {
         let mut prefs_dirty = false;
@@ -7257,10 +7257,10 @@ impl YeduApp {
                     };
                     let mut spec =
                         crate::theme::CustomThemeSpec::from_reader_theme(base, &th.id, &th.id);
-                    if hanstat_reading_core::lan::is_hex_color(&th.paper) {
+                    if hanstat_sync::lan::is_hex_color(&th.paper) {
                         spec.page = th.paper.clone();
                     }
-                    if hanstat_reading_core::lan::is_hex_color(&th.ink) {
+                    if hanstat_sync::lan::is_hex_color(&th.ink) {
                         spec.ink = th.ink.clone();
                         spec.text = th.ink.clone();
                     }
@@ -7317,7 +7317,7 @@ impl YeduApp {
 
     pub fn update_dropbox_prefs(
         &mut self,
-        prefs: hanstat_reading_core::lan::PeerSyncPrefs,
+        prefs: hanstat_sync::lan::PeerSyncPrefs,
         cx: &mut Context<Self>,
     ) {
         self.change_dropbox_config(|cfg| cfg.prefs = prefs, cx);
@@ -7634,7 +7634,7 @@ impl YeduApp {
                     .get(&id)
                     .map_or(0, |s| s.updated_at);
                 let missing = !self.store.settings.book_series.contains_key(&id);
-                if hanstat_reading_core::lan::should_apply_book_setting(
+                if hanstat_sync::lan::should_apply_book_setting(
                     missing,
                     local_ser_ts,
                     meta.series_at,
@@ -7673,10 +7673,8 @@ impl YeduApp {
                         .get(&id)
                         .copied()
                         .unwrap_or(0);
-                    if hanstat_reading_core::lan::should_apply_scalar_setting(
-                        local_title_ts,
-                        meta.title_at,
-                    ) {
+                    if hanstat_sync::lan::should_apply_scalar_setting(local_title_ts, meta.title_at)
+                    {
                         entry.title = title.to_owned();
                         let _ = self.store.history.record(entry.clone(), false);
                         if meta.title_at > 0 {
@@ -8432,12 +8430,10 @@ impl YeduApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    hanstat_reading_core::audio::inspect_hbook(&path).map(|info| {
-                        IncomingBook::Package {
-                            title: package_title(&path, &info.filename),
-                            path,
-                            id: info.book_id,
-                        }
+                    hanstat_media::audio::inspect_hbook(&path).map(|info| IncomingBook::Package {
+                        title: package_title(&path, &info.filename),
+                        path,
+                        id: info.book_id,
                     })
                 })
                 .await;
@@ -8466,7 +8462,7 @@ impl YeduApp {
             let extracted = cx
                 .background_executor()
                 .spawn(async move {
-                    let info = hanstat_reading_core::audio::inspect_hbook(&path)?;
+                    let info = hanstat_media::audio::inspect_hbook(&path)?;
                     if info.book_id != expected_id { return Err("The selected audio package changed.".to_owned()); }
                     let existing_path = if info.includes_book {
                         None
@@ -8478,7 +8474,7 @@ impl YeduApp {
                     };
                     let audio_root = hanstat::models::cache_dir().join("tts");
                     let books_dir = hanstat::models::app_dir().join("books").join(&info.book_id);
-                    let res = hanstat_reading_core::audio::import_hbook(
+                    let res = hanstat_media::audio::import_hbook(
                         &path,
                         &audio_root,
                         &books_dir,
@@ -9678,7 +9674,7 @@ impl YeduApp {
         start_unix: u64,
         end_unix: u64,
         segment_count: u32,
-        totals: hanstat_reading_core::stats::SessionTotals,
+        totals: hanstat_stats::stats::SessionTotals,
         book_total_chars: u64,
         book_progress_start: Option<f32>,
         book_progress_end: f32,
@@ -9693,7 +9689,7 @@ impl YeduApp {
         let today = rs::local_day(crate::store::now_unix() as f64, day_start_hour);
         let avg_speed_cpm = rs::measured_now_of(lang);
         let effective_cpm = self.store.settings.effective_cpm_of(lang, avg_speed_cpm);
-        let session_cpm = hanstat_reading_core::stats::session_speed_cpm(&totals, speed_audio);
+        let session_cpm = hanstat_stats::stats::session_speed_cpm(&totals, speed_audio);
         let speed_for_est = session_cpm.unwrap_or(effective_cpm).max(30.0);
         let clamped_end = book_progress_end.clamp(0.0, 1.0);
         let est_remaining_secs = if book_total_chars > 0 && clamped_end < 0.995 {
@@ -9783,7 +9779,7 @@ impl YeduApp {
 
         let now = crate::store::now_unix();
         let cur = self.reader_timer.current_day_totals();
-        let totals = hanstat_reading_core::stats::SessionTotals {
+        let totals = hanstat_stats::stats::SessionTotals {
             read_secs: cur.read_secs,
             read_chars: cur.read_chars,
             listen_secs: cur.listen_secs,
@@ -9845,7 +9841,7 @@ impl YeduApp {
                 )
             });
             if popup_on
-                && hanstat_reading_core::stats::should_show_session_summary(&totals, goal_listening)
+                && hanstat_stats::stats::should_show_session_summary(&totals, goal_listening)
             {
                 let data = self.build_session_summary_dialog(
                     book_id,
@@ -9969,7 +9965,7 @@ impl YeduApp {
         book_title: String,
         book_lang: hanstat_reading_core::lang::Lang,
         book_total_chars: u64,
-        merged: hanstat_reading_core::stats::MergedBookSession,
+        merged: hanstat_stats::stats::MergedBookSession,
         cx: &mut Context<Self>,
     ) {
         let cur_prog = rs::with(|st| {
@@ -14134,7 +14130,7 @@ impl YeduApp {
             && (1..=180).contains(&mins)
         {
             self.tts
-                .set_sleep_timer(hanstat_reading_core::audio::SleepTimerPreset::Minutes(mins));
+                .set_sleep_timer(hanstat_media::audio::SleepTimerPreset::Minutes(mins));
             self.push_toast(format!("Sleep timer set to {mins} min"), cx);
             cx.notify();
         } else {
@@ -14158,7 +14154,7 @@ impl YeduApp {
         };
         let default_name = format!(
             "{}.hbook",
-            hanstat_reading_core::audio::sanitize_export_stem(&open.title)
+            hanstat_media::audio::sanitize_export_stem(&open.title)
         );
         let open_id = open.id.clone();
         cx.spawn(async move |this, cx| {
@@ -14305,9 +14301,9 @@ impl YeduApp {
                             0
                         } else {
                             let want_fmt = if prefer_local {
-                                hanstat_reading_core::audio::AudiobookFormat::Opus
+                                hanstat_media::audio::AudiobookFormat::Opus
                             } else {
-                                hanstat_reading_core::audio::AudiobookFormat::Mp3
+                                hanstat_media::audio::AudiobookFormat::Mp3
                             };
                             scan.voices
                                 .iter()
@@ -14381,13 +14377,11 @@ impl YeduApp {
 
         let format = voice.format;
         let ext = format.ext();
-        let stem = hanstat_reading_core::audio::sanitize_export_stem(&dialog.title);
+        let stem = hanstat_media::audio::sanitize_export_stem(&dialog.title);
         let default_name = format!("{stem}.{ext}");
         let filter_label = match format {
-            hanstat_reading_core::audio::AudiobookFormat::Mp3 => "MP3 Audiobook (.mp3 + .srt/.vtt)",
-            hanstat_reading_core::audio::AudiobookFormat::Opus => {
-                "Opus Audiobook (.opus + .srt/.vtt)"
-            }
+            hanstat_media::audio::AudiobookFormat::Mp3 => "MP3 Audiobook (.mp3 + .srt/.vtt)",
+            hanstat_media::audio::AudiobookFormat::Opus => "Opus Audiobook (.opus + .srt/.vtt)",
         };
         let native_only = voice.profile_id.is_none();
         let tts_only = voice.profile_id.is_some();
@@ -17337,7 +17331,7 @@ impl YeduApp {
             .and_then(|(_, r, fraction)| {
                 let text = open.chapters.get(chapter)?.paragraphs.get(para_idx)?;
                 let text = text.get(r.clone())?;
-                let read = hanstat_reading_core::audio::spoken_byte(text, fraction);
+                let read = hanstat_media::audio::spoken_byte(text, fraction);
                 Some((r.start, r.start + read))
             })
             .unwrap_or((0, 0));

@@ -1,5 +1,5 @@
-use hanstat_reading_core::lan::Place;
 use hanstat_reading_core::position::BookPosition;
+use hanstat_sync::lan::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -169,7 +169,7 @@ impl Revisions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hanstat_reading_core::lan::{PlaceChange, compare_places};
+    use hanstat_sync::lan::{PlaceChange, compare_places};
 
     #[test]
     fn adopt_base_resolves_position_conflict_in_desktops_favor() {

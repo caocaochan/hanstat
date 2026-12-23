@@ -145,7 +145,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A file name from a title: what Windows and macOS refuse, replaced.
 pub fn file_name(title: &str, id: &str) -> String {
-    hanstat_reading_core::catalogues::jjwxc::file_name(title, id)
+    hanstat_media::catalogues::jjwxc::file_name(title, id)
 }
 
 #[cfg(test)]

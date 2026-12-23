@@ -421,7 +421,7 @@ pub fn apply_synced_config(
     if !apply_order && !apply_enabled {
         return Ok(false);
     }
-    let cfg = hanstat_reading_core::lan::DictionaryConfig {
+    let cfg = hanstat_sync::lan::DictionaryConfig {
         ordered_titles: ordered_titles.to_vec(),
         enabled_titles: enabled_titles.map(|s| s.to_vec()).unwrap_or_default(),
     };

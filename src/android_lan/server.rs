@@ -3,8 +3,8 @@
 use super::mdns;
 use super::peers::{DesktopIdentity, PairedPeer, PeerAuth, PeerStore, now_unix};
 use super::transport::{self, AppliedTransfer, Event, Progress, Session, SessionInput, Tls};
-use hanstat_reading_core::lan::{self, Hello, Manifest, Offer, Proposal, Receipt, TransferPlan};
-use hanstat_reading_core::lan_wire::{self as wire, SharedPrefs, reason};
+use hanstat_sync::lan::{self, Hello, Manifest, Offer, Proposal, Receipt, TransferPlan};
+use hanstat_sync::lan_wire::{self as wire, SharedPrefs, reason};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -363,7 +363,7 @@ mod tests {
     use super::super::peers::hmac_sha256_hex;
     use super::super::transport::tests_v2::{Phone, connect, input};
     use super::*;
-    use hanstat_reading_core::lan::PeerSyncPrefs;
+    use hanstat_sync::lan::PeerSyncPrefs;
 
     struct Desk {
         shared: Arc<Shared>,

@@ -3330,12 +3330,12 @@ pub fn now_unix() -> u64 {
 
 /// Format an integer with thin comma thousands separators (`12,480`).
 pub fn fmt_int(n: u64) -> String {
-    hanstat_reading_core::stats::format_int_commas(n)
+    hanstat_stats::stats::format_int_commas(n)
 }
 
 /// Format reading duration accurately (`0 min` for zero, `<1 min` only when 1..59s).
 pub fn fmt_duration(secs: f64) -> String {
-    hanstat_reading_core::stats::format_duration_hm(secs)
+    hanstat_stats::stats::format_duration_hm(secs)
 }
 
 /// Deterministic pleasant Catppuccin accent for books without cover art.

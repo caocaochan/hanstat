@@ -1,7 +1,7 @@
 //! Desktop backup orchestration. Portable state is produced by the LAN snapshot exporter.
 use crate::app::YeduApp;
 use gpui::Context;
-use hanstat_reading_core::backup::{self, Input, Manifest, Profile, Scope};
+use hanstat_sync::backup::{self, Input, Manifest, Profile, Scope};
 use std::path::{Path, PathBuf};
 
 pub struct Prepared {
@@ -163,7 +163,7 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     )
     .map_err(|e| e.to_string())?;
     for book in &profile.books {
-        if !hanstat_reading_core::lan::is_book_id(&book.id) {
+        if !hanstat_sync::lan::is_book_id(&book.id) {
             return Err("Invalid backup book ID".into());
         }
     }
@@ -751,11 +751,11 @@ mod tests {
 
         let book_id = "0".repeat(64);
         let mut profile = Profile::default();
-        profile.books.push(hanstat_reading_core::lan::Offer {
+        profile.books.push(hanstat_sync::lan::Offer {
             id: book_id.clone(),
             title: "Sample".into(),
             filename: "sample.txt".into(),
-            format: hanstat_reading_core::lan::BookFormat::Txt,
+            format: hanstat_sync::lan::BookFormat::Txt,
             bytes: Some(23),
             place: None,
             options: None,

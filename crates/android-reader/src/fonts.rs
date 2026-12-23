@@ -121,10 +121,10 @@ pub struct FontDownload {
 }
 
 /// The downloadable fonts: 5 Chinese + 6 Japanese + 8 Korean, read directly from
-/// the single canonical catalog in [`hanstat_reading_core::models::FONT_DOWNLOADS`].
+/// the single canonical catalog in [`hanstat_media::models::FONT_DOWNLOADS`].
 #[uniffi::export]
 pub fn font_downloads() -> Vec<FontDownload> {
-    hanstat_reading_core::models::FONT_DOWNLOADS
+    hanstat_media::models::FONT_DOWNLOADS
         .iter()
         .map(|spec| FontDownload {
             id: spec.model.id.into(),

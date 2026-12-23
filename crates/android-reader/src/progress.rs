@@ -1,6 +1,6 @@
 //! One call per refresh, no callback across the bridge for each day.
 use crate::ReaderError;
-use hanstat_reading_core::progress::{ProgressScope, Snapshot};
+use hanstat_progress::{ProgressScope, Snapshot};
 fn error(e: impl ToString) -> ReaderError {
     ReaderError::Open {
         detail: e.to_string(),
@@ -41,7 +41,7 @@ pub fn progress_range(
 #[uniffi::export]
 pub fn progress_history(directory: String, request: String) -> Result<String, ReaderError> {
     let path = std::path::Path::new(&directory).join("progress.sqlite");
-    let mut store = hanstat_reading_core::progress::history::Store::open(&path).map_err(error)?;
+    let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
     let input = serde_json::from_str(&request).map_err(error)?;
     Ok(store.apply(input).map_err(error)?.to_string())
 }
@@ -51,7 +51,7 @@ pub fn progress_history(directory: String, request: String) -> Result<String, Re
 pub fn progress_lead(board: String, goals: String) -> Result<String, ReaderError> {
     let mut board = serde_json::from_str(&board).map_err(error)?;
     let goals = serde_json::from_str(&goals).map_err(error)?;
-    hanstat_reading_core::progress::history::lead(&mut board, &goals);
+    hanstat_progress::history::lead(&mut board, &goals);
     Ok(board.to_string())
 }
 /// The sections of Progress and their pages, for the rail of a wide screen.
@@ -59,7 +59,7 @@ pub fn progress_lead(board: String, goals: String) -> Result<String, ReaderError
 pub fn progress_directory(lang: String) -> Result<String, ReaderError> {
     let lang = hanstat_reading_core::lang::Lang::from_code(&lang)
         .ok_or_else(|| error("Unknown language"))?;
-    Ok(hanstat_reading_core::progress::directory::describe_all(lang).to_string())
+    Ok(hanstat_progress::directory::describe_all(lang).to_string())
 }
 
 #[uniffi::export]
@@ -70,10 +70,8 @@ pub fn progress_vocabulary(
     anki: String,
     books: String,
 ) -> Result<(), ReaderError> {
-    use hanstat_reading_core::{
-        lang::{Lang, PerLang},
-        progress::history::{Store, anki_groups, vocabulary},
-    };
+    use hanstat_progress::history::{Store, anki_groups, vocabulary};
+    use hanstat_reading_core::lang::{Lang, PerLang};
     use serde_json::{Value, json};
     let mut store =
         Store::open(&std::path::Path::new(&directory).join("progress.sqlite")).map_err(error)?;
@@ -135,7 +133,7 @@ pub fn progress_span(
     let v: serde_json::Value = serde_json::from_str(&request).map_err(error)?;
     let lang = hanstat_reading_core::lang::Lang::from_code(v["lang"].as_str().unwrap_or_default())
         .ok_or_else(|| error("Unknown language"))?;
-    let mut s = hanstat_reading_core::progress::history::Store::open(
+    let mut s = hanstat_progress::history::Store::open(
         &std::path::Path::new(&directory).join("progress.sqlite"),
     )
     .map_err(error)?;
@@ -177,7 +175,7 @@ pub struct ShelfBook {
 }
 /// The Library's saved analysis, read once and kept until it changes.
 #[derive(uniffi::Object)]
-pub struct ProgressShelf(hanstat_reading_core::progress::history::shelf::Shelf);
+pub struct ProgressShelf(hanstat_progress::history::shelf::Shelf);
 #[uniffi::export]
 impl ProgressShelf {
     #[uniffi::constructor]
@@ -187,7 +185,7 @@ impl ProgressShelf {
         lang: String,
         matcher: std::sync::Arc<crate::vocab::VocabMatcher>,
     ) -> Result<std::sync::Arc<Self>, ReaderError> {
-        use hanstat_reading_core::progress::history::shelf::{Authors, Edition, Places, Shelf};
+        use hanstat_progress::history::shelf::{Authors, Edition, Places, Shelf};
         use rayon::prelude::*;
         let lang = hanstat_reading_core::lang::Lang::from_code(&lang)
             .ok_or_else(|| error("Unknown language"))?;
@@ -249,8 +247,7 @@ impl ProgressShelf {
     }
     pub fn request(&self, directory: String, request: String) -> Result<String, ReaderError> {
         let path = std::path::Path::new(&directory).join("progress.sqlite");
-        let mut store =
-            hanstat_reading_core::progress::history::Store::open(&path).map_err(error)?;
+        let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
         let input = serde_json::from_str(&request).map_err(error)?;
         Ok(store.view(input, Some(&self.0)).map_err(error)?.to_string())
     }
@@ -267,7 +264,7 @@ mod tests {
     use super::*;
     #[test]
     fn progress_fixture_roundtrip() {
-        let input = include_str!("../../reading-core/src/progress/fixture.json");
+        let input = include_str!("../../progress/src/fixture.json");
         let value: serde_json::Value =
             serde_json::from_str(&progress_overview(input.into(), None, 19994, 20000).unwrap())
                 .unwrap();

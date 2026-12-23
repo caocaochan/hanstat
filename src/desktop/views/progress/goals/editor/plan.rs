@@ -269,7 +269,7 @@ pub(super) fn schedule(
 ) -> Div {
     let metric = text(&e.draft, "metric");
     let single = cycle(e) == "Once";
-    let stock = serde_json::from_value::<hanstat_reading_core::progress::MetricId>(
+    let stock = serde_json::from_value::<hanstat_progress::MetricId>(
         e.draft["metric"].clone(),
     )
     .is_ok_and(|m| m.stock());
