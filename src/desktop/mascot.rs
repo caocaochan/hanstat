@@ -2695,7 +2695,7 @@ impl gpui::Render for MascotOverlayView {
         };
         let (settings, hat, reduce_motion, mascot_th) = {
             let app = parent_entity.read(cx);
-            let in_reader = app.route == crate::app::Route::Reader;
+            let in_reader = app.is_reading();
             let mascot_above_settings = app.active_modal == Some(crate::app::ActiveModal::Settings);
             let settings = &app.store.settings;
             if !settings.mascot

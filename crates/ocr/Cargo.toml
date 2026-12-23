@@ -1,0 +1,35 @@
+[package]
+name = "hanstat-ocr"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Text recognition for comics: PP-OCRv6 through ONNX Runtime, and Chrome Screen AI (docs/comics-plan.md §5)"
+
+[dependencies]
+hanstat-comics = { path = "../comics" }
+hanstat-reading-core = { path = "../reading-core" }
+image = { version = "0.25", default-features = false }
+# The version ppocr pins; here only to point it at the downloaded library.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# PP-OCR's models without PaddlePaddle: boxes, characters and their places
+# (Apache-2.0). Pinned; its accelerators are only useful where they exist.
+[target.'cfg(windows)'.dependencies]
+ppocr = { git = "https://github.com/hamstu/kimochi-ppocr", rev = "2972b089c1e9d00b6354a42b555c6f549df26a1f", default-features = false, features = ["directml"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+ppocr = { git = "https://github.com/hamstu/kimochi-ppocr", rev = "2972b089c1e9d00b6354a42b555c6f549df26a1f", default-features = false, features = ["coreml"] }
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ppocr = { git = "https://github.com/hamstu/kimochi-ppocr", rev = "2972b089c1e9d00b6354a42b555c6f549df26a1f", default-features = false }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+libloading = "0.9.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Below 0.2.190 as in the root Cargo.toml.
+libc = ">=0.2.155, <0.2.190"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

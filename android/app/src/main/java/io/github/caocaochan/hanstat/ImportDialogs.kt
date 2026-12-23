@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
@@ -71,6 +72,7 @@ internal fun BookOptionsDialog(
     existingOptions: ImportOptions?,
     onConfirm: (ImportOptions) -> Unit,
     onCancel: () -> Unit,
+    onComic: (() -> Unit)? = null,
 ) {
     var language by rememberSaveable(filename, existingOptions) { mutableStateOf(existingOptions?.language ?: ImportLanguage.Auto) }
     var encoding by rememberSaveable(filename, existingOptions) { mutableStateOf(existingOptions?.encoding ?: ImportEncoding.Auto) }
@@ -80,6 +82,10 @@ internal fun BookOptionsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(filename, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
+                if (onComic != null) {
+                    Text("This EPUB is made of pictures. As a comic, 夜读 can read the text in them.")
+                    FilledTonalButton(onClick = onComic, modifier = Modifier.fillMaxWidth()) { Text("Open as comic") }
+                }
                 YeduDropdown(
                     label = "Language",
                     options = ImportLanguage.entries.map { it.label },

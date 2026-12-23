@@ -341,6 +341,14 @@ internal fun SettingsPreview(
                     selected = selectedGroup == SettingsGroup.HowAnalysisWorks,
                     onClick = { onDetail(SettingsGroup.HowAnalysisWorks) },
                 )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Comics.title,
+                    detail = SettingsGroup.Comics.detail,
+                    glyph = Glyph.Comic,
+                    selected = selectedGroup == SettingsGroup.Comics,
+                    onClick = { onDetail(SettingsGroup.Comics) },
+                )
             }
         }
 

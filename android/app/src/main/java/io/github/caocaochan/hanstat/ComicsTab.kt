@@ -1,0 +1,195 @@
+package io.github.caocaochan.hanstat
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.ComicEntry
+import io.github.caocaochan.hanstat.readerbridge.ComicList
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** What the user typed in a comic's details. */
+internal data class ComicDetails(
+    val title: String,
+    val series: String,
+    val number: String,
+    val language: String?,
+    val rightToLeft: Boolean,
+) {
+    constructor(comic: ComicEntry) : this(comic.title, comic.series, comic.number, comic.language, comic.rightToLeft)
+}
+
+/** The Comics tab: the shelf as it is shown, and what is done with its comics (docs/comics-plan.md §4.2). */
+internal class ComicsTab(private val context: Context, private val store: ComicStore, private val scope: CoroutineScope) {
+    private val prefs = context.getSharedPreferences("comic_shelf", Context.MODE_PRIVATE)
+
+    /** `null` until it was read once. */
+    var list by mutableStateOf<ComicList?>(null)
+        private set
+    var find by mutableStateOf("")
+        private set
+    var language by mutableStateOf<String?>(null)
+        private set
+    var sort by mutableStateOf(prefs.getString("sort", null) ?: "recent")
+        private set
+    /** The Comics tab, which is experimental and off until the user turns it on. */
+    var enabled by mutableStateOf(prefs.getBoolean("enabled", false))
+        private set
+
+    /** Also offers 夜读 for comics in other apps, or stops offering it. */
+    fun enable(on: Boolean) {
+        enabled = on
+        prefs.edit { putBoolean("enabled", on) }
+        context.packageManager.setComponentEnabledSetting(
+            ComponentName(context.packageName, "${MainActivity::class.java.`package`!!.name}.OpenComic"),
+            if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+    }
+
+    var keepCopies by mutableStateOf(prefs.getBoolean("keep_copies", false))
+        private set
+
+    /** Counts up when covers were made: files that were not there are looked for again. */
+    var covers by mutableIntStateOf(0)
+        private set
+
+    /** What is being done with the comic in the details. */
+    var busy by mutableStateOf<String?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+
+    /** What was done, to say once. */
+    var notice by mutableStateOf<String?>(null)
+
+    /** A picked file, or folder, that is another comic. */
+    var other by mutableStateOf<Uri?>(null)
+
+    /** The comic whose file is gone. */
+    var missing by mutableStateOf<String?>(null)
+
+    private var reading: Job? = null
+    private var making: Job? = null
+
+    /** Comics without a cover that got none: not tried again until the app starts anew. */
+    private val without = mutableSetOf<String>()
+
+    fun reload() {
+        reading?.cancel()
+        reading = scope.launch {
+            runCatching { withContext(Dispatchers.IO) { store.view(find, language, sort) } }
+                .onSuccess {
+                    list = it
+                    if (language !in it.languages) language = null
+                    makeCovers(it.comics)
+                }
+                .onFailure { if (it is Exception) error = bookError(it) }
+        }
+    }
+
+    fun find(text: String) {
+        find = text
+        reload()
+    }
+
+    fun filter(tag: String?) {
+        language = tag
+        reload()
+    }
+
+    fun sortBy(tag: String) {
+        sort = tag
+        prefs.edit { putString("sort", tag) }
+        reload()
+    }
+
+    fun keepCopies(keep: Boolean) {
+        keepCopies = keep
+        prefs.edit { putBoolean("keep_copies", keep) }
+    }
+
+    fun comic(id: String?): ComicEntry? = list?.comics?.firstOrNull { it.id == id }
+
+    /** Covers the cache lost or a backup came without. */
+    private fun makeCovers(comics: List<ComicEntry>) {
+        if (making?.isActive == true) return
+        making = scope.launch(Dispatchers.IO) {
+            for (comic in comics) {
+                if (comic.id in without || File(comic.cover).isFile) continue
+                if (store.makeCover(comic)) withContext(Dispatchers.Main) { covers++ } else without += comic.id
+            }
+        }
+    }
+
+    private fun change(comics: List<ComicEntry>, work: (ComicEntry) -> Unit) {
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { comics.forEach(work) } }
+                .onFailure { notice = bookError(it as? Exception ?: Exception(it)) }
+            reload()
+        }
+    }
+
+    fun finish(comics: List<ComicEntry>, finished: Boolean) = change(comics) {
+        if (finished) store.setFinished(it.id) else store.setUnread(it.id)
+    }
+
+    fun remove(comics: List<ComicEntry>) {
+        change(comics, store::remove)
+        notice = if (comics.size == 1) "Removed the comic" else "Removed ${comics.size} comics"
+    }
+
+    /** Leaves nothing of the last comic's details. */
+    fun openDetails(missing: String? = null) {
+        this.missing = missing
+        other = null
+        error = null
+    }
+
+    fun save(comic: ComicEntry, details: ComicDetails, saved: () -> Unit) = work("Saving…", saved) {
+        store.setDetails(comic.id, details)
+    }
+
+    private fun work(what: String, done: () -> Unit = {}, work: () -> Unit) {
+        if (busy != null) return
+        busy = what
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching(work) }
+            busy = null
+            reload()
+            result.onSuccess { done() }.onFailure { error = bookError(it as? Exception ?: Exception(it)) }
+        }
+    }
+
+    fun keepCopy(comic: ComicEntry) = work("Copying…", { notice = "夜读 keeps its own copy now" }) { store.keepCopy(comic) }
+
+    fun addText(comic: ComicEntry, text: Uri) {
+        var pages = 0
+        work("Adding the text…", { notice = "Text added for $pages ${if (pages == 1) "page" else "pages"}" }) {
+            pages = store.addText(comic, text)
+        }
+    }
+
+    /** `force` when the user wants the file although it is another comic. */
+    fun findAgain(comic: ComicEntry, at: Uri, force: Boolean = false) {
+        var same = false
+        work("Looking at the file…", {
+            other = at.takeUnless { same }
+            if (same) {
+                missing = null
+                covers++
+                notice = "Found. Your place is kept."
+            }
+        }) { same = store.findAgain(comic, at, force) }
+    }
+}

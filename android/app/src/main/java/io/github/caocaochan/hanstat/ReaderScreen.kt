@@ -3234,7 +3234,7 @@ internal fun countChapterCharsInRange(
     return counted
 }
 
-private fun extractSurroundingCloze(
+internal fun extractSurroundingCloze(
     chapter: ReaderChapter,
     offset: Int,
     matchLength: Int,
@@ -3364,7 +3364,7 @@ internal fun lookupPlayback(audio: ReadAloudState?, start: () -> Unit): LookupPl
 }
 
 @Composable
-private fun ReaderLookupOverlay(
+internal fun ReaderLookupOverlay(
     prepared: Boolean,
     state: ReaderLookupState,
     book: LibraryBook,
@@ -3399,8 +3399,8 @@ private fun ReaderLookupOverlay(
     appPalette: YeduPalette,
     currentEntry: () -> ReaderChapter,
     currentChapterIndex: () -> Int,
-    playback: LookupPlayback,
-    onOpenTools: (String, ReaderPosition, Int) -> Unit,
+    playback: LookupPlayback?,
+    onOpenTools: ((String, ReaderPosition, Int) -> Unit)?,
     onOpenAnki: (String, String) -> Unit,
     onOpenAnkiGroup: (DictionaryLookupGroup, String, String) -> Unit,
     onDismiss: () -> Unit,
@@ -3449,7 +3449,7 @@ private fun ReaderLookupOverlay(
         dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title }
     }
     val selectionPosition = state.selectionPosition
-    val tools: (() -> Unit)? = selectionPosition?.let { location ->
+    val tools: (() -> Unit)? = if (onOpenTools == null) null else selectionPosition?.let { location ->
         {
             if (state.highlightRanges.isNotEmpty() && state.selectionEnd > location.offset) {
                 onOpenTools(selectedText, location, state.selectionEnd)

@@ -27,6 +27,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -105,6 +107,7 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
         else "Coverage, matching rules, Chinese (LTP) and Korean (Kiwi)",
     ),
     Anki("Anki", "AnkiDroid status sync, decks and card templates"),
+    Comics("Comics (Experimental)", "Read comics and look up words in the pictures"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Manage models, disk usage and caches"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
@@ -276,6 +279,7 @@ internal fun SettingsDetail(
                 onUpdate = onUpdateReadAloud,
                 onFetchVoices = onFetchAzureVoices,
             )
+            SettingsGroup.Comics -> ComicSettings(offlineLibrary)
             SettingsGroup.Storage -> StorageAndModelsSettings(
                 offlineLibrary = offlineLibrary,
                 ltpState = ltpState,
@@ -1994,7 +1998,7 @@ private fun StorageAndModelsSettings(
             )
             StorageRow(
                 "Downloaded models",
-                "LTP, Kiwi, and Sudachi",
+                "LTP, Kiwi, Sudachi, and PP-OCR",
                 formatStorageBytes(snap.modelsBytes),
             )
             StorageRow(
@@ -2093,6 +2097,61 @@ private fun StorageAndModelsSettings(
             },
             dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun ComicSettings(offlineLibrary: OfflineLibraryModel) {
+    val comics = offlineLibrary.comics
+    val state = offlineLibrary.comicOcrState
+    var removing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { offlineLibrary.refreshComicOcr() }
+    SettingSwitch(
+        "Comics (Experimental)",
+        "Adds a Comics tab for CBZ, CBR and folders of pictures, where you can look up words in the picture. It is new: expect mistakes, and parts that still change.",
+        comics.enabled, comics::enable,
+    )
+    if (comics.enabled) SettingSwitch(
+        "Keep copies of added comics",
+        "Copies every comic you add into 夜读. Off, 夜读 reads the files where they are.",
+        comics.keepCopies, comics::keepCopies,
+    )
+    // Also when the tab is off, so that the space can be freed.
+    if (state != null && (comics.enabled || state == LtpModelState.Ready)) {
+        val bytes = remember(state) { offlineLibrary.comicOcrStore.diskSizeBytes() }
+        StorageModelCard(
+            title = "Text recognition (PP-OCRv6)",
+            description = "Reads the text in comics, Korean included, so you can look up words on the page. Runs on this device and sends nothing.",
+            state = state,
+            diskBytes = bytes,
+            downloadLabel = "Download (${formatStorageBytes(remember(state) { offlineLibrary.comicOcrStore.downloadBytes(korean = true) })})",
+            onDownload = offlineLibrary::downloadComicOcr,
+            onRemove = { removing = true },
+        )
+        if (removing) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removing = false },
+            title = { Text("Remove text recognition?") },
+            text = { Text("Frees ${formatStorageBytes(bytes)}. Pages already read keep their text. New pages need it downloaded again.") },
+            confirmButton = {
+                Button(onClick = { removing = false; offlineLibrary.removeComicOcr() }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val p = LocalYedu.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.text, style = MaterialTheme.typography.titleSmall)
+            Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(on, null)
     }
 }
 

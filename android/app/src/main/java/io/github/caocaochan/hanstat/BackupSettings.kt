@@ -53,6 +53,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             val data = File(temp, "profile.json").apply { writeText(portable) }
                             add("profile.json", "profile", data)
                             add(ProgressBackup, "profile", File(temp, ProgressBackup).also(model.history::writeBackup))
+                            model.comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }
                             if (selected[0]) books.forEach { add("books/${it.id}/${it.filename}", "books", it.document) }
                             if (selected[1]) {
                                 collect(File(context.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")

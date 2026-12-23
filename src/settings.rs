@@ -32,6 +32,31 @@ pub struct BookSeriesOverride {
     pub updated_at: u64,
 }
 
+/// What the comic reader keeps for all comics; the rest is each comic's own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComicsReader {
+    /// `hanstat_comics::pages::Fit` by its tag.
+    pub fit: String,
+    /// A strip's width, in its usual one.
+    pub strip_zoom: f32,
+    /// Mark the words the user does not know.
+    pub words: bool,
+    /// The language of the last comic, for one that does not say.
+    pub lang: Option<String>,
+}
+
+impl Default for ComicsReader {
+    fn default() -> Self {
+        Self {
+            fit: "page".to_owned(),
+            strip_zoom: 1.0,
+            words: true,
+            lang: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -131,6 +156,16 @@ pub struct Settings {
     /// Reader keyboard shortcuts changed from their defaults, by action id
     /// (list of key combos like `["ArrowRight", "Space"]`; empty: none).
     pub reader_shortcuts: BTreeMap<String, Vec<String>>,
+    /// What reads the text in comics.
+    pub comics_ocr: crate::ocr::Choice,
+    /// The Comics tab, which is experimental.
+    pub comics: bool,
+    /// Order of the comics: `hanstat_comics::cards::Sort` by its tag.
+    pub comics_sort: String,
+    /// Copy added comics into the data folder.
+    pub comics_keep_copies: bool,
+    /// How the comic reader was left.
+    pub comics_reader: ComicsReader,
     /// Importing DuChinese stories (the app's `duchinese` module).
     pub duchinese: DuChinese,
     /// LastingTales reading-log integration (compiled only with `--features lastingtales`).
@@ -608,6 +643,11 @@ impl Default for Settings {
             style_weight: crate::style::DEFAULT_WEIGHT,
             skip_hapax: false,
             llm_segmentation: false,
+            comics_ocr: crate::ocr::Choice::Automatic,
+            comics: false,
+            comics_sort: "recent".to_owned(),
+            comics_keep_copies: false,
+            comics_reader: ComicsReader::default(),
             cpm: 300.0,
             cpm_by_hand: false,
             ko_cpm: 300.0,

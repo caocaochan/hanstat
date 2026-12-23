@@ -80,6 +80,15 @@ pub enum Route {
     Library,
     Book,
     Reader,
+    /// The shelf, or the comic that is open.
+    Comics,
+}
+
+/// What the words of the popup are from.
+pub struct PopupSource {
+    pub id: String,
+    pub title: String,
+    pub lang: Lang,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +305,8 @@ pub enum ActiveModal {
     VoiceDesigner,
     ResetBookConfirm,
     DuplicateBook,
+    /// An EPUB made of pictures: as a comic or as a book?
+    ComicEpub,
     ReadingDates,
     EditSeries,
     DeleteBooksConfirm,
@@ -304,6 +315,8 @@ pub enum ActiveModal {
     AnkiCardPreview,
     BookAudioDashboard,
     BookAnalysisOptions,
+    ComicDetails,
+    RemoveComics,
     #[cfg(feature = "lastingtales")]
     LastingTales,
 }
@@ -581,6 +594,7 @@ pub enum SettingsPage {
     Audio,
     Analysis,
     Path,
+    Comics,
     Shortcuts,
     #[cfg(feature = "lastingtales")]
     LastingTales,
@@ -637,14 +651,32 @@ pub enum ZhCurriculum {
     Tocfl,
 }
 
+/// The popup's edges a drag moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PopupEdges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PopupResizeDrag {
     pub start_mouse: gpui::Point<gpui::Pixels>,
+    pub edges: PopupEdges,
+    /// The size to keep, before the drag.
     pub start_size: [f32; 2],
-    pub resize_w: bool,
-    pub resize_h: bool,
-    pub invert_w: bool,
-    pub invert_h: bool,
+    pub start: crate::views::reader::PopupPlacement,
+    /// Where the popup is; a short entry is lower than its place allows.
+    pub shown: gpui::Bounds<gpui::Pixels>,
+}
+
+/// A popup that was resized stays where it is until the next lookup.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedPopup {
+    pub word: (usize, usize, usize),
+    pub viewport: gpui::Size<gpui::Pixels>,
+    pub place: crate::views::reader::PopupPlacement,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -768,6 +800,12 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         group: "NAVIGATION & WORKSPACE",
         label: "Resume Reader",
         default_combo: "Ctrl+4",
+    },
+    ShortcutSpec {
+        id: "comics",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Comics",
+        default_combo: "Ctrl+5",
     },
     ShortcutSpec {
         id: "open",
@@ -955,6 +993,13 @@ pub struct DataDirMoveState {
     pub progress: hanstat::data_dir::MoveProgress,
 }
 
+/// An EPUB whose pages are pictures, waiting for the user's choice.
+pub struct ComicEpub {
+    path: std::path::PathBuf,
+    incoming: IncomingBook,
+    extra: Vec<std::path::PathBuf>,
+}
+
 pub struct DuplicateBook {
     pub title: String,
     old_id: String,
@@ -1003,6 +1048,7 @@ fn conflict_title(title: &str) -> String {
 
 pub struct YeduApp {
     pub duplicate_book: Option<DuplicateBook>,
+    pub comic_epub: Option<ComicEpub>,
     pub focus_handle: FocusHandle,
     pub store: YeduStore,
     pub dark_mode: bool,
@@ -1151,6 +1197,18 @@ pub struct YeduApp {
     pub reader_back_stack: Vec<ReaderPeekReturn>,
     pub reader_saved_search_input: Entity<TextInput>,
     pub reader_note_editor: Option<ReaderNoteEditor>,
+    pub comic: Option<crate::comic_reader::ComicReader>,
+    /// Counts up with every comic opened: only the last one is shown.
+    pub comic_opening: u64,
+    pub comics: crate::comics_tab::ComicsTab,
+    /// Pictures to take off the graphics card.
+    pub comic_retired: Vec<Arc<gpui::RenderImage>>,
+    /// A comic left the window in full screen.
+    pub comic_full_screen: bool,
+    /// Text recognition was asked for before it was downloaded.
+    pub comic_waits: bool,
+    /// "Not now" for that download, until the app is closed.
+    pub comic_later: bool,
     pub reader_note_input: Entity<TextInput>,
     pub reader_delete_confirm: Option<ReaderDeleteConfirm>,
     pub reader_font_script_override: Option<hanstat_reading_core::typeset::ScriptLang>,
@@ -1269,6 +1327,7 @@ pub struct YeduApp {
     pub chart_hovered_cov: Option<(&'static str, usize)>,
     pub chart_hovered_running_book: Option<usize>,
     pub popup_resize_drag: Option<PopupResizeDrag>,
+    pub popup_placed: Option<PlacedPopup>,
     pub reader_fonts: Vec<crate::fonts::ReaderFontFamily>,
     pub reader_fonts_scanned: bool,
     pub reader_font_dropdown: Option<crate::fonts::ReaderFontSlot>,
@@ -1295,7 +1354,7 @@ pub struct YeduApp {
     pub settings_anki_tab: AnkiSettingsTab,
     pub settings_about_tab: AboutTab,
     pub settings_tts_engine_open: bool,
-    pub settings_models_open: [bool; 4],
+    pub settings_models_open: [bool; 5],
     pub settings_dict_theme_open: bool,
     pub settings_dict_lang_open: Option<String>,
     pub settings_tts_lang_open: bool,
@@ -1893,6 +1952,11 @@ impl YeduApp {
         let bottom_bar = reader_prefs.bottom_bar;
         let user_names: HashSet<String> = hanstat::load_user_dict().0.into_iter().collect();
 
+        let initial_route = match initial_route {
+            Route::Comics if !store.settings.comics => Route::Home,
+            route => route,
+        };
+        let comics = crate::comics_tab::ComicsTab::new(&store.settings.comics_sort, cx);
         let parent_for_lib = cx.entity().downgrade();
         let lib_search = cx.new(|cx| {
             TextInput::new("Filter books by title…", Some(Icon::MagnifyingGlass), cx).on_change(
@@ -2178,7 +2242,7 @@ impl YeduApp {
                 let in_settings = app.active_modal == Some(ActiveModal::Settings);
                 let visible = app.store.settings.mascot
                     && (in_settings
-                        || app.route != Route::Reader
+                        || !app.is_reading()
                         || app.store.settings.mascot_in_reader
                         || cheering);
                 if !visible {
@@ -2644,6 +2708,7 @@ impl YeduApp {
             stats_book_menu: None,
             reset_book_confirm: None,
             duplicate_book: None,
+            comic_epub: None,
             reading_dates: None,
             book_series_edit: None,
             pending_book_undo: None,
@@ -2764,6 +2829,13 @@ impl YeduApp {
             reader_back_stack: Vec::new(),
             reader_saved_search_input,
             reader_note_editor: None,
+            comic: None,
+            comic_opening: 0,
+            comics,
+            comic_retired: Vec::new(),
+            comic_full_screen: false,
+            comic_waits: false,
+            comic_later: false,
             reader_note_input,
             reader_delete_confirm: None,
             reader_font_script_override: None,
@@ -2875,6 +2947,7 @@ impl YeduApp {
             chart_hovered_cov: None,
             chart_hovered_running_book: None,
             popup_resize_drag: None,
+            popup_placed: None,
             reader_fonts,
             reader_fonts_scanned: false,
             reader_font_dropdown: None,
@@ -2899,7 +2972,7 @@ impl YeduApp {
             settings_anki_tab: AnkiSettingsTab::Cards,
             settings_about_tab: AboutTab::Updates,
             settings_tts_engine_open: false,
-            settings_models_open: [true, true, true, false],
+            settings_models_open: [true, true, true, false, true],
             settings_dict_theme_open: false,
             settings_dict_lang_open: None,
             settings_tts_lang_open: false,
@@ -8738,9 +8811,79 @@ impl YeduApp {
         cx.notify();
     }
 
-    /// The language of popup lookups: the open book's, else `fallback`.
+    /// The comic on the screen, else the open book.
+    pub fn popup_source(&self) -> Option<PopupSource> {
+        if let Some(c) = self.comic_shown() {
+            return Some(PopupSource {
+                id: c.comic.id.clone(),
+                title: c.comic.title.clone(),
+                lang: c.lang,
+            });
+        }
+        self.store.open_book.as_ref().map(|b| PopupSource {
+            id: b.id.clone(),
+            title: b.title.clone(),
+            lang: b.lang,
+        })
+    }
+
+    /// The paragraph a looked-up word is in: a chapter's own text, or a
+    /// bubble on a page.
+    pub fn popup_source_text(&self, chapter_idx: usize, para_idx: usize) -> Option<String> {
+        if self.comic_shown().is_some() {
+            return self.comic_text(chapter_idx, para_idx);
+        }
+        let chapter = self.store.open_book.as_ref()?.chapters.get(chapter_idx)?;
+        chapter.original_paragraph(para_idx).cloned()
+    }
+
+    /// The language of popup lookups: the comic's or open book's, else `fallback`.
     pub fn popup_lang(&self, fallback: Lang) -> Lang {
+        if let Some(c) = self.comic_shown() {
+            return c.lang;
+        }
         self.store.open_book.as_ref().map_or(fallback, |b| b.lang)
+    }
+
+    /// Follows the pointer with the popup's edge. `false` when none is dragged.
+    pub fn drag_popup_size(
+        &mut self,
+        ev: &MouseMoveEvent,
+        viewport: gpui::Size<gpui::Pixels>,
+        top_clear: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(drag) = self.popup_resize_drag else {
+            return false;
+        };
+        let (Some(MouseButton::Left), Some(word)) = (
+            ev.pressed_button,
+            self.active_lookup
+                .as_ref()
+                .map(|l| (l.chapter_idx, l.para_idx, l.byte_start)),
+        ) else {
+            return self.end_popup_drag(cx);
+        };
+        let by = ev.position - drag.start_mouse;
+        let (place, size) = crate::views::reader::drag_popup(&drag, by, viewport, top_clear);
+        self.dict_engine.config.popup_size = Some(size);
+        self.popup_placed = Some(PlacedPopup {
+            word,
+            viewport,
+            place,
+        });
+        self.notify_dict_popup(cx);
+        true
+    }
+
+    /// Keeps the new size. `false` when nothing was dragged.
+    pub fn end_popup_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.popup_resize_drag.take().is_none() {
+            return false;
+        }
+        self.dict_engine.save_config();
+        self.notify_dict_popup(cx);
+        true
     }
 
     /// The words known in `lang`, for the popup and the reader's highlights
@@ -9690,7 +9833,7 @@ impl YeduApp {
     }
 
     pub fn save_popup_word(&mut self, level: usize, gi: usize, cx: &mut Context<Self>) {
-        let Some(book) = &self.store.open_book else {
+        let Some(source) = self.popup_source() else {
             return;
         };
         let Some(lookup) = (if level == 0 {
@@ -9741,7 +9884,7 @@ impl YeduApp {
         };
         let word = word.clone();
         let group = group.clone();
-        let book_id = book.id.clone();
+        let book_id = source.id;
         self.saving_words.insert(word.clone());
         self.notify_dict_popup(cx);
         cx.spawn(async move |this, cx| {
@@ -9940,7 +10083,10 @@ impl YeduApp {
             data.book_word.clone()
         };
         let key = (lang, key_word.clone());
-        let audio_ctx = self.store.open_book.as_ref().map(|open| {
+        // Nothing is read aloud in a comic.
+        let spoken = self.store.open_book.as_ref();
+        let spoken = spoken.filter(|_| self.comic_shown().is_none());
+        let audio_ctx = spoken.map(|open| {
             let ch_idx = chapter_idx
                 .unwrap_or(open.current_chapter)
                 .min(open.chapters.len().saturating_sub(1));
@@ -10057,7 +10203,10 @@ impl YeduApp {
         if self.popup_anki_adding.contains(&key) {
             return;
         }
-        let audio_ctx = self.store.open_book.as_ref().map(|open| {
+        // Nothing is read aloud in a comic.
+        let spoken = self.store.open_book.as_ref();
+        let spoken = spoken.filter(|_| self.comic_shown().is_none());
+        let audio_ctx = spoken.map(|open| {
             let ch_idx = chapter_idx
                 .unwrap_or(open.current_chapter)
                 .min(open.chapters.len().saturating_sub(1));
@@ -10393,6 +10542,7 @@ impl YeduApp {
         self.finish_history_lookup();
         let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
         self.popup_children.clear();
+        self.popup_placed = None;
         self.popup_open_folds.clear();
         self.popup_show_all_groups = false;
         self.popup_hover_levels = 0;
@@ -10569,10 +10719,7 @@ impl YeduApp {
                     .timer(Duration::from_millis(delay_ms))
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    if app.popup_scan_seq == seq
-                        && app.route == Route::Reader
-                        && !app.popup_hovered()
-                    {
+                    if app.popup_scan_seq == seq && app.is_reading() && !app.popup_hovered() {
                         app.trigger_reader_hover_lookup(
                             chapter_idx,
                             para_idx,
@@ -10685,7 +10832,7 @@ impl YeduApp {
     pub fn schedule_vocab_recompute(&mut self, also_book: bool, cx: &mut Context<Self>) {
         // When marking words inside the Reader, debounce heavy full library+book
         // recomputation so rapid clicks never spawn overlapping background storms.
-        if self.route != Route::Reader {
+        if !self.is_reading() {
             self.trigger_library_recompute(cx);
             if also_book && self.full_analysis.is_some() {
                 self.trigger_book_analysis(cx);
@@ -10716,6 +10863,7 @@ impl YeduApp {
         lang: Lang,
     ) -> Vec<crate::dict_popup::PopupGroupMeta> {
         let book_counts = self.book_word_counts.as_deref();
+        let book_counts = book_counts.filter(|_| self.comic_shown().is_none());
         let lang = self.popup_lang(lang);
         let lib_counts = self.lib_word_counts[lang].as_deref();
         let show_counts = self.dict_engine.config.show_counts;
@@ -10816,23 +10964,24 @@ impl YeduApp {
         {
             return;
         }
-        let book_lang = self
-            .store
-            .open_book
-            .as_ref()
-            .map_or(hanstat_reading_core::lang::Lang::Zh, |b| b.lang);
+        let book_lang = self.popup_lang(Lang::Zh);
         self.dict_engine.note_book_lang(book_lang);
         // Look up the book's own text while the 简/繁 switch shows it converted (same byte offsets).
         let original = self
             .store
             .open_book
             .as_ref()
+            .filter(|_| self.comic_shown().is_none())
             .and_then(|b| b.chapters.get(chapter_idx))
             .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
         let text = original.as_deref().unwrap_or(text);
         // Japanese and Latin: no CJK book word (ranked by Sudachi / Latin context instead).
-        let (word_len, ko_lemma) =
-            crate::reader_state::segmented_word_at(text, byte_idx, book_lang);
+        let (word_len, ko_lemma) = if self.comic_shown().is_some() {
+            let cutter = self.comic_cutter();
+            crate::reader_state::segmented_word_with(text, byte_idx, book_lang, cutter.as_deref())
+        } else {
+            crate::reader_state::segmented_word_at(text, byte_idx, book_lang)
+        };
 
         if !book_lang.is_latin()
             && let Some(hit) =
@@ -10898,7 +11047,7 @@ impl YeduApp {
                     return;
                 };
                 let _ = this.update(cx, |app, cx| {
-                    if app.popup_lookup_seq != seq || app.route != Route::Reader {
+                    if app.popup_lookup_seq != seq || !app.is_reading() {
                         return;
                     }
                     if let Some((ranges, groups_arc)) = abs_hit {
@@ -10972,7 +11121,7 @@ impl YeduApp {
             };
             let _ = this.update(cx, |app, cx| {
                 app.dict_engine.lookup_cache_put(cache_key, rel.clone());
-                if app.popup_lookup_seq != seq || app.route != Route::Reader {
+                if app.popup_lookup_seq != seq || !app.is_reading() {
                     return;
                 }
 
@@ -11035,7 +11184,7 @@ impl YeduApp {
             .map(|g| anki_card_data_for_duplicate_check(g, dwell_lang))
             .collect();
         let dwell_word = lookup.groups.first().map(|g| g.book_word.clone());
-        let dwell_book = self.store.open_book.as_ref().map(|b| b.id.clone());
+        let dwell_book = self.popup_source().map(|b| b.id);
 
         self.reader_timer.note_activity();
         self.tts.set_popup_pause(true);
@@ -11241,7 +11390,7 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| {
                 if app.popup_child_lookup_seq != seq
                     || app.active_lookup.is_none()
-                    || app.route != Route::Reader
+                    || !app.is_reading()
                 {
                     return;
                 }
@@ -12142,6 +12291,9 @@ impl YeduApp {
         self.tts.stop();
         self.save_reading_position();
         self.flush_reading_session();
+        if self.comic.is_some() {
+            self.exit_comic(cx);
+        }
         let reopen_book_id = self.store.open_book.as_ref().map(|b| b.id.clone());
         self.store.open_book = None;
         self.lan_server = None;
@@ -12190,6 +12342,7 @@ impl YeduApp {
                     hanstat::reading_stats::close_connection();
                     hanstat::tts_core::local::shutdown();
                     hanstat::llm::shutdown();
+                    hanstat::ocr::shutdown();
                     hanstat::data_dir::migrate_to(&target, |p| {
                         if let Ok(mut g) = prog_bg.lock() {
                             *g = p.clone();
@@ -12230,6 +12383,7 @@ impl YeduApp {
                         app.init_lan_sync_async(cx);
                         app.load_missing_covers_async(cx);
                         app.trigger_library_recompute(cx);
+                        app.reload_comics(None, cx);
                         if app.route == Route::Reader
                             && let Some(bid) = reopen_book_id
                         {
@@ -12273,9 +12427,19 @@ impl YeduApp {
         model: &'static hanstat::models::Model,
         cx: &mut Context<Self>,
     ) {
-        if self.model_downloading.is_some() {
+        self.download_models_bg(vec![model], cx);
+    }
+
+    /// One after the other; a failure drops the rest.
+    pub fn download_models_bg(
+        &mut self,
+        mut models: Vec<&'static hanstat::models::Model>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model_downloading.is_some() || models.is_empty() {
             return;
         }
+        let model = models.remove(0);
         let title = model.title.to_owned();
         self.model_downloading = Some(title.clone());
         self.push_toast(format!("Downloading {title}…"), cx);
@@ -12317,6 +12481,10 @@ impl YeduApp {
                             }
                             app.trigger_library_recompute(cx);
                         }
+                        if hanstat::models::is_ocr(model) && models.is_empty() {
+                            app.comic_engine_changed();
+                        }
+                        app.download_models_bg(models, cx);
                     }
                     Err(e) => app.push_toast(format!("Download failed: {e}"), cx),
                 }
@@ -12331,6 +12499,9 @@ impl YeduApp {
         model: &'static hanstat::models::Model,
         cx: &mut Context<Self>,
     ) {
+        if hanstat::models::is_ocr(model) {
+            hanstat::ocr::shutdown();
+        }
         match model.delete() {
             Ok(()) => {
                 self.tts.config.local_models_ready = hanstat::models::QWEN_TTS.is_cached()
@@ -12577,10 +12748,10 @@ impl YeduApp {
     }
 
     fn restart_launch_args(&self) -> &'static [&'static str] {
-        if self.route == Route::Library {
-            &["--tab", "library"]
-        } else {
-            &[]
+        match self.route {
+            Route::Library => &["--tab", "library"],
+            Route::Comics => &["--tab", "comics"],
+            _ => &[],
         }
     }
 
@@ -12594,11 +12765,15 @@ impl YeduApp {
     fn finish_restart(&mut self, args: &[&str], cx: &mut Context<Self>) {
         self.tts.stop();
         self.save_reading_position();
+        if let Some(save) = self.comic_place() {
+            save();
+        }
         self.flush_reading_session();
         hanstat::reading_stats::flush();
         hanstat::saver::flush();
         hanstat::tts_core::local::shutdown();
         hanstat::llm::shutdown();
+        hanstat::ocr::shutdown();
         self.lan_server = None;
 
         match hanstat::update::relaunch(args) {
@@ -12872,7 +13047,7 @@ impl YeduApp {
             .is_some_and(|u| Instant::now() < u)
             || self.tts.is_playing()
             || self.active_modal.is_some()
-            || self.route == Route::Reader;
+            || self.is_reading();
         if !settings.mascot || busy {
             self.push_toast(say, cx);
         } else {
@@ -14219,6 +14394,9 @@ impl YeduApp {
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        if route == Route::Comics && !self.store.settings.comics {
+            return;
+        }
         if self.vn_auto.running && route != Route::Reader {
             self.stop_vn_auto();
         }
@@ -14228,6 +14406,11 @@ impl YeduApp {
         self.lib_diff_menu_open = false;
         self.book_export_open = false;
         self.book_more_open = false;
+        match (self.route == Route::Comics, route == Route::Comics) {
+            (true, false) => self.leave_comics(cx),
+            (false, true) => self.enter_comics(cx),
+            _ => {}
+        }
         let leaving_reader = self.route == Route::Reader && route != Route::Reader;
         if route == Route::Reader && self.route != Route::Reader {
             self.reader_return_route = self.route;
@@ -14989,7 +15172,7 @@ impl YeduApp {
     pub fn exit_reader(&mut self, cx: &mut Context<Self>) {
         let target = match self.reader_return_route {
             Route::Book if self.store.open_book.is_none() => Route::Library,
-            Route::Reader => Route::Home,
+            Route::Reader | Route::Comics => Route::Home,
             other => other,
         };
         self.navigate(target, cx);
@@ -15034,6 +15217,9 @@ impl YeduApp {
         self.reset_stats_armed = false;
         self.reset_book_confirm = None;
         self.duplicate_book = None;
+        self.comic_epub = None;
+        self.comics.details = None;
+        self.comics.removing = None;
         self.reading_dates = None;
         self.capturing_shortcut = None;
         self.chinese_ui_font_dropdown_open = false;
@@ -15905,6 +16091,7 @@ impl YeduApp {
             .store
             .open_book
             .as_ref()
+            .filter(|_| self.route != Route::Comics)
             .and_then(|b| self.reader_prefs.book_overrides.get(&b.id))
             .and_then(|ov| ov.theme.as_deref())
         {
@@ -16503,7 +16690,10 @@ impl YeduApp {
     }
 
     pub fn handle_dropped_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        let all: Vec<std::path::PathBuf> = paths.paths().to_vec();
+        self.open_paths(paths.paths().to_vec(), cx);
+    }
+
+    fn open_other_paths(&mut self, all: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         let Some(path) = all.first().cloned() else {
             return;
         };
@@ -16529,7 +16719,11 @@ impl YeduApp {
             "json" => self.import_yomitan_bg(path, true, cx),
             "hbook" => self.import_hbook_path(path, cx),
             _ => self.push_toast(
-                "Drop an .epub, .txt, .hbook, Yomitan .zip or collection .json",
+                if self.store.settings.comics {
+                    "Drop an .epub, .txt, .hbook, comic, Yomitan .zip or collection .json"
+                } else {
+                    "Drop an .epub, .txt, .hbook, Yomitan .zip or collection .json"
+                },
                 cx,
             ),
         }
@@ -16571,24 +16765,122 @@ impl YeduApp {
         extra: Vec<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        let comics = self.store.settings.comics;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(
-                    async move { crate::store::load_open_book_blocking(&path, None, None, true) },
-                )
+                .spawn(async move {
+                    let loaded = crate::store::load_open_book_blocking(&path, None, None, true);
+                    let is_epub = path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("epub"));
+                    let comic = comics
+                        && is_epub
+                        && loaded.is_ok()
+                        && hanstat::comics::is_comic_epub(&path);
+                    loaded.map(|(open, cover)| (open, cover, comic.then_some(path)))
+                })
                 .await;
             let _ = this.update(cx, |app, cx| match loaded {
-                Ok((open, cover)) => {
+                Ok((open, cover, comic)) => {
                     let incoming = IncomingBook::Document(Box::new(open), cover);
-                    if extra.is_empty() {
-                        app.check_duplicate(incoming, cx);
+                    if let Some(path) = comic {
+                        app.comic_epub = Some(ComicEpub {
+                            path,
+                            incoming,
+                            extra,
+                        });
+                        app.push_modal(ActiveModal::ComicEpub);
+                        cx.notify();
                     } else {
-                        app.finish_manual_import(incoming, None, cx);
-                        app.enqueue_import_paths(extra, cx);
+                        app.finish_open_import(incoming, extra, cx);
                     }
                 }
                 Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn finish_open_import(
+        &mut self,
+        incoming: IncomingBook,
+        extra: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if extra.is_empty() {
+            self.check_duplicate(incoming, cx);
+        } else {
+            self.finish_manual_import(incoming, None, cx);
+            self.enqueue_import_paths(extra, cx);
+        }
+    }
+
+    pub fn resolve_comic_epub(&mut self, comic: bool, cx: &mut Context<Self>) {
+        let Some(pending) = self.comic_epub.take() else {
+            return;
+        };
+        self.close_active_modal(None, cx);
+        if comic {
+            self.add_comics(vec![pending.path], cx);
+            let mut extra = pending.extra;
+            if !extra.is_empty() {
+                let first = extra.remove(0);
+                self.open_import(first, extra, cx);
+            }
+        } else {
+            self.finish_open_import(pending.incoming, pending.extra, cx);
+        }
+    }
+
+    /// Dropped or picked files: comics go to Comics, the rest where it always
+    /// went. A ZIP is looked into first, off the UI thread.
+    pub fn open_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let is_ours = |p: &std::path::PathBuf| {
+            p.is_dir()
+                || hanstat::comics::is_archive(&p.to_string_lossy())
+                || p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mokuro"))
+        };
+        let comics_on = self.store.settings.comics;
+        if !comics_on && paths.iter().any(|p| hanstat::comics::is_comic_file(p)) {
+            self.push_toast(
+                "Comics are experimental. Turn them on in Settings > Comics.",
+                cx,
+            );
+            return;
+        }
+        if !comics_on || !paths.iter().any(is_ours) {
+            self.open_other_paths(paths, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let sorted = cx
+                .background_executor()
+                .spawn(async move {
+                    let sorted = paths.into_iter().map(|p| (hanstat::comics::sort(&p), p));
+                    sorted.collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                use hanstat::comics::Sort;
+                let (mut comics, mut others) = (Vec::new(), Vec::new());
+                for (sort, path) in sorted {
+                    match sort {
+                        Sort::Comic => comics.push(path),
+                        Sort::Dictionary | Sort::NotOurs => others.push(path),
+                        Sort::Unknown => {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            let text =
+                                format!("{name} holds neither a comic nor a Yomitan dictionary");
+                            app.push_toast(text, cx);
+                        }
+                    }
+                }
+                if !comics.is_empty() {
+                    app.add_comics(comics, cx);
+                }
+                app.open_other_paths(others, cx);
             });
         })
         .detach();
@@ -16656,23 +16948,28 @@ impl YeduApp {
     pub fn pick_and_open_book(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
         cx.notify();
+        let comics_on = self.store.settings.comics;
         cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new()
+            let comics = hanstat::comics::EXTENSIONS;
+            let all = [&["epub", "txt"][..], &comics[..]].concat();
+            let mut dialog = rfd::AsyncFileDialog::new();
+            if comics_on {
+                dialog = dialog
+                    .add_filter("Books and comics", &all)
+                    .add_filter("Comics", &comics);
+            }
+            let picked = dialog
                 .add_filter("Books (EPUB, TXT)", &["epub", "txt"])
                 .pick_files()
                 .await;
             let Some(handles) = picked else {
                 return;
             };
-            let mut paths: Vec<std::path::PathBuf> = handles
+            let paths: Vec<std::path::PathBuf> = handles
                 .into_iter()
                 .map(|h| h.path().to_path_buf())
                 .collect();
-            if paths.is_empty() {
-                return;
-            }
-            let first = paths.remove(0);
-            let _ = this.update(cx, |app, cx| app.open_import(first, paths, cx));
+            let _ = this.update(cx, |app, cx| app.open_paths(paths, cx));
         })
         .detach();
     }
@@ -17848,6 +18145,10 @@ impl YeduApp {
                 cx.notify();
             } else if self.route == Route::Reader {
                 self.exit_reader(cx);
+            } else if self.route == Route::Comics && self.comic.is_some() {
+                self.comic_escape(window, cx);
+            } else if self.route == Route::Comics {
+                self.comics_escape(window, cx);
             } else if self.route == Route::Progress {
                 // Leaves a field first, then closes what is open.
                 if !self.focus_handle.is_focused(window) {
@@ -17944,6 +18245,10 @@ impl YeduApp {
             }
             return;
         }
+        if !modal_open && self.store.settings.comics && matches_action(self, "comics") {
+            self.navigate(Route::Comics, cx);
+            return;
+        }
         if !modal_open && matches_action(self, "filter") {
             match self.route {
                 Route::Reader => {
@@ -17967,6 +18272,12 @@ impl YeduApp {
                     cx.notify();
                     return;
                 }
+                Route::Comics => {
+                    if self.comic.is_none() && self.comics.series.is_none() {
+                        self.comics.search.read(cx).focus(window);
+                    }
+                    return;
+                }
                 Route::Home | Route::Progress => {
                     self.library_tab = LibraryTab::Books;
                     self.navigate(Route::Library, cx);
@@ -17985,6 +18296,20 @@ impl YeduApp {
         {
             let delta = if ev.keystroke.modifiers.shift { -1 } else { 1 };
             self.step_reader_search_hit(delta, cx);
+            return;
+        }
+
+        if self.comic_shown().is_some() && self.active_modal.is_none() {
+            let action = [
+                "prev-page",
+                "next-page",
+                "focus-mode",
+                "contents",
+                "mark-known",
+            ]
+            .into_iter()
+            .find(|id| matches_action(self, id));
+            self.comic_key(action, key, mods.shift, cmd, window, cx);
             return;
         }
 
@@ -18089,31 +18414,7 @@ impl YeduApp {
                     }
                 }
             } else if matches_action(self, "mark-known") {
-                if let Some(word) = self
-                    .popup_children
-                    .last()
-                    .or(self.active_lookup.as_ref())
-                    .and_then(|l| l.groups.first())
-                    .map(|g| self.known_word_of(g).to_owned())
-                {
-                    let lang = self.store.open_book.as_ref().map_or(Lang::Zh, |b| b.lang);
-                    match self.word_known_state(&word, lang) {
-                        WordKnownState::FromAnki(st) => {
-                            self.push_toast(
-                                format!("“{word}” is already known in Anki ({})", st.label()),
-                                cx,
-                            );
-                        }
-                        WordKnownState::RemovableKnown => {
-                            self.mark_word_unknown(&word, lang, cx);
-                            self.notify_dict_popup(cx);
-                        }
-                        WordKnownState::Unknown => {
-                            self.mark_word_known_for(&word, lang, cx);
-                            self.notify_dict_popup(cx);
-                        }
-                    }
-                }
+                self.toggle_popup_word_known(cx);
             } else if !cmd {
                 if in_vn {
                     match key {
@@ -18191,6 +18492,35 @@ impl YeduApp {
                         }
                         _ => {}
                     }
+                }
+            }
+        }
+    }
+
+    /// Marks the word of the newest popup known, or takes that back.
+    pub fn toggle_popup_word_known(&mut self, cx: &mut Context<Self>) {
+        if let Some(word) = self
+            .popup_children
+            .last()
+            .or(self.active_lookup.as_ref())
+            .and_then(|l| l.groups.first())
+            .map(|g| self.known_word_of(g).to_owned())
+        {
+            let lang = self.popup_lang(Lang::Zh);
+            match self.word_known_state(&word, lang) {
+                WordKnownState::FromAnki(st) => {
+                    self.push_toast(
+                        format!("“{word}” is already known in Anki ({})", st.label()),
+                        cx,
+                    );
+                }
+                WordKnownState::RemovableKnown => {
+                    self.mark_word_unknown(&word, lang, cx);
+                    self.notify_dict_popup(cx);
+                }
+                WordKnownState::Unknown => {
+                    self.mark_word_known_for(&word, lang, cx);
+                    self.notify_dict_popup(cx);
                 }
             }
         }
@@ -18358,11 +18688,15 @@ impl YeduApp {
         crate::store::persist_window_bounds(window);
         self.tts.stop();
         self.save_reading_position();
+        if let Some(save) = self.comic_place() {
+            save();
+        }
         self.flush_reading_session();
         hanstat::reading_stats::flush();
         hanstat::saver::flush();
         hanstat::tts_core::local::shutdown();
         hanstat::llm::shutdown();
+        hanstat::ocr::shutdown();
         window.remove_window();
         if cfg!(target_os = "linux") {
             cx.quit();
@@ -18404,8 +18738,10 @@ impl YeduApp {
             .justify_between();
 
         // Keep the caption controls reachable even at the minimum window width.
-        let short_nav = window.viewport_size().width < th.sz(970.0);
-        let short_actions = window.viewport_size().width < th.sz(1120.0);
+        let comics = self.store.settings.comics;
+        let more = if comics { 90.0 } else { 0.0 };
+        let short_nav = window.viewport_size().width < th.sz(970.0 + more);
+        let short_actions = window.viewport_size().width < th.sz(1120.0 + more);
         let left = div()
             .flex()
             .items_center()
@@ -18490,6 +18826,19 @@ impl YeduApp {
                     }
                 })),
             )
+            .when(comics, |d| d.child(
+                compact_button(
+                    "nav-comics",
+                    if short_nav { "" } else { "Comics" },
+                    Some(Icon::Comic),
+                    None,
+                    self.route == Route::Comics,
+                    false,
+                    &th,
+                )
+                .tooltip(tip("Comics (Experimental) — read CBZ, CBR and folders of pictures with dictionary lookup (Ctrl+5)", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Comics, cx))),
+            ))
             .child(divider_v(18.0, &th))
             .child(
                 compact_button(
@@ -18819,12 +19168,17 @@ impl YeduApp {
             12.0
         };
         let vp_w: f32 = window.viewport_size().width.into();
-        let nav_width = if vp_w < 970.0 * th.ui_scale {
-            230.0
+        let (more, more_short) = if self.store.settings.comics {
+            (94.0, 38.0)
         } else {
-            418.0
+            (0.0, 0.0)
         };
-        let actions_width = if vp_w < 1120.0 * th.ui_scale {
+        let nav_width = if vp_w < (970.0 + more) * th.ui_scale {
+            230.0 + more_short
+        } else {
+            456.0 + more
+        };
+        let actions_width = if vp_w < (1120.0 + more) * th.ui_scale {
             114.0
         } else {
             230.0
@@ -20132,7 +20486,9 @@ impl YeduApp {
             return None;
         }
 
-        let bottom_offset = if in_reader {
+        let bottom_offset = if self.comic_shown().is_some() {
+            56.0
+        } else if in_reader {
             if self.bottom_bar.has_any_text() {
                 44.0
             } else {
@@ -20233,7 +20589,7 @@ impl YeduApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.route != Route::Reader
+        if !self.is_reading()
             || self.active_modal.is_some()
             || self.popup_resize_drag.is_some()
             || self.reader_selecting
@@ -20299,9 +20655,19 @@ impl Render for YeduApp {
             self.report_dialog = None;
         }
         window.set_rem_size(px(16.0 * th.ui_scale));
-        let in_reader = self.route == Route::Reader;
+        if self.comic_shown().is_none()
+            && std::mem::take(&mut self.comic_full_screen)
+            && window.is_fullscreen()
+        {
+            window.toggle_fullscreen();
+        }
+        for image in self.comic_retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+        let in_reader = self.is_reading();
         self.reader_hover_targets.clear_reader();
         let reader_has_text_input = self.active_modal.is_some()
+            || self.comic.as_ref().is_some_and(|c| c.editing.is_some())
             || self.reader_search_open
             || self.reader_aa_open
             || self
@@ -20322,6 +20688,12 @@ impl Render for YeduApp {
             Route::Library => library::render_library(self, window, cx).into_any_element(),
             Route::Book => book::render_book(self, window, cx),
             Route::Reader => reader::render_reader(self, window, cx).into_any_element(),
+            Route::Comics if self.comic.is_some() => {
+                crate::views::comic::render_comic(self, window, cx).into_any_element()
+            }
+            Route::Comics => {
+                crate::views::comics::render_comics(self, window, cx).into_any_element()
+            }
         };
 
         let mut shell = div()

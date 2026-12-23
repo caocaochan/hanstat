@@ -391,27 +391,28 @@ pub fn sentence_at(text: &str, pos: usize, lang: hanstat_reading_core::lang::Lan
 /// Capture the location and reader-specific data on click. Glossary parsing
 /// and SQLite writes run on the background executor.
 pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
-    let book = app.store.open_book.as_ref()?;
+    let book = app.popup_source()?;
     let root = app.active_lookup.as_ref()?;
-    let chapter = book.chapters.get(root.chapter_idx)?;
     // The book's own text (the 简/繁 switch may show it converted).
-    let paragraph = chapter.original_paragraph(root.para_idx)?;
+    let paragraph = app.popup_source_text(root.chapter_idx, root.para_idx)?;
+    let comic = app.comic_shown().is_some();
+    let label = if comic {
+        format!("Page {}", root.chapter_idx + 1)
+    } else {
+        let open = app.store.open_book.as_ref()?;
+        let chapter = open.chapters.get(root.chapter_idx)?;
+        let original = chapter.original.as_ref();
+        original.map_or(&chapter.label, |o| &o.label).clone()
+    };
     let word = &group.book_word;
     let headword = &group.headword;
     let mut fields = Fields::new();
     fields.insert(
         "sentence".into(),
-        sentence_at(paragraph, root.byte_start, book.lang),
+        sentence_at(&paragraph, root.byte_start, book.lang),
     );
     fields.insert("book".into(), book.title.clone());
-    fields.insert(
-        "chapter".into(),
-        chapter
-            .original
-            .as_ref()
-            .map_or(&chapter.label, |o| &o.label)
-            .clone(),
-    );
+    fields.insert("chapter".into(), label);
     fields.insert("chapter_number".into(), (root.chapter_idx + 1).to_string());
     fields.insert("paragraph".into(), (root.para_idx + 1).to_string());
     fields.insert("language".into(), book.lang.tag().into());
@@ -467,7 +468,8 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
         }
         &app.lib_word_counts[book.lang]
     };
-    if let Some((count, _)) = app.book_word_counts.as_ref().and_then(|c| c.get(headword)) {
+    let counts = app.book_word_counts.as_ref().filter(|_| !comic);
+    if let Some((count, _)) = counts.and_then(|c| c.get(headword)) {
         fields.insert("book_count".into(), count.to_string());
     }
     if let Some((count, books)) = library.as_ref().and_then(|c| c.get(headword)) {

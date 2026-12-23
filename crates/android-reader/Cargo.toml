@@ -21,7 +21,9 @@ ego-tree = "0.11"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 hanconv = { path = "../hanconv" }
 hanstat-analysis = { path = "../analysis" }
+hanstat-comics = { path = "../comics" }
 hanstat-dict = { path = "../dict" }
+hanstat-ocr = { path = "../ocr" }
 hanstat-reading-core = { path = "../reading-core" }
 jieba-rs = "0.11.0"
 jni-sys = "0.4.1"

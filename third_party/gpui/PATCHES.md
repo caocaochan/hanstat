@@ -31,6 +31,10 @@
    `CF_DIB`. Upstream offers only the registered `PNG` format, and Windows
    makes no bitmap from that, so programs that ask for one had nothing to
    paste.
+5. `src/platform/{windows/shaders.hlsl,blade/shaders.wgsl,mac/shaders.metal}`:
+   the image sprite's fragment shader keeps its texture position half a texel
+   inside the tile. Upstream lets a stretched image mix in the atlas around
+   it, which drew a faint line where two tiles of a comic page meet.
 
 ## Updating
 

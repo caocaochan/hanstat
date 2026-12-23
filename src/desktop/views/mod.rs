@@ -1,5 +1,7 @@
 pub mod anki_picker;
 pub mod book;
+pub mod comic;
+pub mod comics;
 pub mod extra_modals;
 pub mod home;
 pub mod library;

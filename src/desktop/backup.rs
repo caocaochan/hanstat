@@ -94,6 +94,15 @@ pub fn export(
         scope: Scope::Profile,
         source: progress,
     });
+    if let Some(comics) = hanstat::comics::backup()? {
+        let list = temporary.path().join(backup::COMICS);
+        std::fs::write(&list, comics).map_err(|e| e.to_string())?;
+        inputs.push(Input {
+            path: backup::COMICS.into(),
+            scope: Scope::Profile,
+            source: list,
+        });
+    }
     if scopes[0] {
         for (id, source) in books {
             if source.is_file() {
@@ -180,6 +189,15 @@ fn restore_progress(directory: &Path, replace: bool) -> Result<(), String> {
     history::reconcile(None);
     Ok(())
 }
+/// A backup without comics leaves these alone. Their files are not in it.
+fn restore_comics(directory: &Path, replace: bool) -> Result<(), String> {
+    let file = directory.join(backup::COMICS);
+    if !file.is_file() {
+        return Ok(());
+    }
+    let saved = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    hanstat::comics::restore(&saved, replace)
+}
 /// Everything a restore does below the window. Replacing moves the assets it
 /// takes away to `replace`. The caller makes the rollback backup first.
 pub fn restore(
@@ -228,6 +246,7 @@ pub fn restore(
     }
     let outcome = crate::sync_backend::merge_backup(store, prepared.profile, files)?;
     restore_progress(&prepared.directory, replace.is_some())?;
+    restore_comics(&prepared.directory, replace.is_some())?;
     Ok(outcome)
 }
 pub fn merge_assets(prepared: &Prepared) -> Result<(), String> {
@@ -455,6 +474,7 @@ impl YeduApp {
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
                 self.dict_engine.reload();
                 self.trigger_library_recompute(cx);
+                self.reload_comics(None, cx);
                 self.backup.replace_armed = false;
                 self.backup.message = Some("Merged backup into the current profile.".into());
             }
@@ -523,6 +543,7 @@ impl YeduApp {
                 self.custom_themes = crate::theme::load_custom_themes();
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
                 self.trigger_library_recompute(cx);
+                self.reload_comics(None, cx);
                 self.backup.message = Some(format!(
                     "Replaced local profile. Automatic rollback saved to backups/{rollback_name}."
                 ));

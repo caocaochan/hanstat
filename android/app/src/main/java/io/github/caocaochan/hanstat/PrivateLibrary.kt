@@ -94,7 +94,7 @@ internal fun detectSeriesFromTitle(rawTitle: String): DetectedSeries? {
     return DetectedSeries(hit.series, hit.indexTenths.toInt())
 }
 
-internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat, val bundle: File? = null)
+internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat, val bundle: File? = null, val comic: Boolean = false)
 
 internal fun ContentResolver.bookName(uri: Uri): String? =
     query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

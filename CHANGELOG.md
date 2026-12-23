@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Comics (Experimental)**, off until you turn it on in Settings → Comics. It adds a Comics tab on desktop and Android.
+  - **Your own files.** Add CBZ, CBR, CB7 and CBT files, comic EPUBs and folders of pictures. Volumes of a series are grouped, and Continue reading brings you back to your page. 夜读 reads the files where they are, or keeps a copy if you choose.
+  - **Dictionary lookup in the picture.** 夜读 reads the text on the page on your device, in Chinese, Japanese and Korean, and opens the same dictionary popup as the Reader. Text files from Mokuro are used when a comic has one.
+  - **A reader for comics.** Single pages, double pages or one long strip, in either direction. Click or tap a panel to zoom in on it.
+
+### Fixed
+
+- **Resizing the dictionary popup on desktop.** Dragging an edge did nothing when making the popup smaller and jumped when making it larger. All four edges and the corner now follow the pointer, the popup stays where it is, and the size is kept.
+
 ## [2026.12.22.01] - 2026-12-22
 
 ### Fixed

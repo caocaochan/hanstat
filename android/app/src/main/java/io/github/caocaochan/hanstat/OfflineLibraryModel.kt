@@ -15,6 +15,8 @@ import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.BookWord
 import io.github.caocaochan.hanstat.readerbridge.ChineseCutter
+import io.github.caocaochan.hanstat.readerbridge.ComicEntry
+import io.github.caocaochan.hanstat.readerbridge.isComicName
 import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.DictException
@@ -90,6 +92,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
     val sudachiStore = SudachiModelStore(application)
+    val comicOcrStore by lazy { ComicOcrStore(application) }
+    val comicStore by lazy { ComicStore(application) }
+    val comics by lazy { ComicsTab(application, comicStore, viewModelScope) }
     private val einkStore = EInkSettingsStore(application)
     internal val tombstonesStore = SyncTombstonesStore(application)
     var einkSettings by mutableStateOf(einkStore.load())
@@ -2192,6 +2197,36 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }.getOrNull()?.also { chineseCutter = key to it }
     }
 
+    /** Words in a comic's bubble, cut and marked as in a book without an analysis. */
+    suspend fun highlightComic(text: String, language: BookLanguage, mode: VocabularyHighlightMode): List<HighlightSpan> {
+        val matcher = matcherInstance ?: return emptyList()
+        val modeCode: UByte = if (mode == VocabularyHighlightMode.Anki) 2u else 1u
+        return withContext(Dispatchers.Default) {
+            comicCutter(language, matcher)?.highlight(matcher, text, modeCode)
+                ?: matcher.highlightChapter(text, language.dictCode, modeCode)
+        }
+    }
+
+    /** [bookWordAt] for a comic. */
+    suspend fun comicWordAt(text: String, offset: Int, language: BookLanguage): BookWord? {
+        val matcher = matcherInstance ?: return null
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                if (language == BookLanguage.Korean) matcher.koreanWordAround(text, offset.toUInt())
+                else comicCutter(language, matcher)?.wordAround(text, offset.toUInt())
+            }.getOrNull()
+        }
+    }
+
+    @Volatile private var comicCutter: Triple<VocabMatcher, BookLanguage, ChineseCutter>? = null
+
+    private fun comicCutter(language: BookLanguage, matcher: VocabMatcher): ChineseCutter? {
+        if (!language.isChinese) return null
+        comicCutter?.let { (m, l, c) -> if (m === matcher && l == language) return c }
+        return runCatching { ChineseCutter(matcher, null, language == BookLanguage.Traditional) }.getOrNull()
+            ?.also { comicCutter = Triple(matcher, language, it) }
+    }
+
     private suspend fun loadLtpModel() {
         val result = withContext(Dispatchers.Default) { runCatching { ltpStore.load() } }
         ltpState = result.fold(
@@ -2359,6 +2394,47 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /** What reads the text in comics; `null` until [refreshComicOcr] has looked. */
+    var comicOcrState by mutableStateOf<LtpModelState?>(null)
+        private set
+
+    fun refreshComicOcr() {
+        if (comicOcrState != null) return
+        viewModelScope.launch {
+            val ready = withContext(Dispatchers.IO) { comicOcrStore.isDownloaded(korean = true) }
+            comicOcrState = if (ready) LtpModelState.Ready else LtpModelState.Missing
+        }
+    }
+
+    /** Download the models for comics (45 MB with Korean, checksum-verified). */
+    fun downloadComicOcr() {
+        if (comicOcrState is LtpModelState.Downloading) return
+        comicOcrState = LtpModelState.Downloading(0f)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    comicOcrStore.download(korean = true) { fraction ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            if (comicOcrState is LtpModelState.Downloading) comicOcrState = LtpModelState.Downloading(fraction)
+                        }
+                    }
+                }
+            }
+            comicOcrState = result.fold(
+                onSuccess = { LtpModelState.Ready },
+                onFailure = { LtpModelState.Failed(it.localizedMessage ?: "The download failed.") },
+            )
+        }
+    }
+
+    fun removeComicOcr() {
+        if (comicOcrState is LtpModelState.Downloading) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { comicOcrStore.remove() }
+            comicOcrState = LtpModelState.Missing
+        }
+    }
+
     /** Compute disk usage for each storage category off the main thread. */
     suspend fun computeStorageUsage(): StorageUsageSnapshot = withContext(Dispatchers.IO) {
         fun dirBytes(dir: File): Long = if (dir.isDirectory) {
@@ -2384,6 +2460,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             ltpBytes = ltpBytes,
             kiwiBytes = kiwiBytes,
             sudachiBytes = sudachiBytes,
+            comicOcrBytes = comicOcrStore.diskSizeBytes(),
         )
     }
 
@@ -4374,10 +4451,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun viewDocument(uri: Uri) = runLibraryTask("Opening document…") {
         incoming = null
+        if (withContext(Dispatchers.IO) { isComic(uri) }) {
+            if (comics.enabled) addComics(listOf(uri), read = true) else error = comicsOff
+            return@runLibraryTask
+        }
         pendingImport = withContext(Dispatchers.IO) {
             val name = resolver.bookName(uri)
             if (name?.endsWith(".hbook", true) != true && uri.lastPathSegment?.endsWith(".hbook", true) != true) {
-                resolver.describeBook(uri, name)
+                resolver.describeBook(uri, name).withComic()
             } else {
                 val bundle = File.createTempFile("incoming-", ".hbook", appContext.cacheDir)
                 try {
@@ -4396,12 +4477,52 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun select(uri: Uri) = runLibraryTask("Opening document…") {
-        pendingImport = withContext(Dispatchers.IO) { resolver.describeBook(uri) }
+        pendingImport = withContext(Dispatchers.IO) { resolver.describeBook(uri).withComic() }
     }
 
     /** Multi-file import: single file opens the import options sheet; multiple files import sequentially. */
     fun importMultiple(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val (found, books) = withContext(Dispatchers.IO) { uris.partition(::isComic) }
+            if (found.isEmpty()) importBooks(books)
+            else if (!comics.enabled) {
+                error = comicsOff
+                importBooks(books)
+            }
+            else if (working == null) {
+                pendingBooks = books
+                runLibraryTask("Adding comics…") { addComics(found, read = books.isEmpty()) }
+            }
+        }
+    }
+
+    private val comicsOff get() = "Comics are experimental. Turn them on in Settings > Comics."
+
+    /** From the Comics tab, which goes on showing the shelf. */
+    fun addComicFiles(uris: List<Uri>) {
+        if (uris.isNotEmpty()) runLibraryTask("Adding comics…") { addComics(uris, read = false) }
+    }
+
+    fun addComicFolder(tree: Uri) = runLibraryTask("Looking for comics…") {
+        val (added, failed) = withContext(Dispatchers.IO) {
+            comicStore.addFolder(tree) { n, of -> viewModelScope.launch { if (working != null) working = "Adding comic $n of $of…" } }
+        }
+        if (comics.keepCopies) withContext(Dispatchers.IO) {
+            added.map { it.comic }.filter { !it.copied }.forEachIndexed { n, comic ->
+                viewModelScope.launch { if (working != null) working = "Copying comic ${n + 1} of ${added.size}…" }
+                comicStore.keepCopy(comic)
+            }
+        }
+        comicsAdded(added.map { it.comic }, failed, read = false)
+    }
+
+    private fun isComic(uri: Uri) = resolver.bookName(uri)?.let(::isComicName) == true
+
+    private fun PendingImport.withComic() =
+        if (comics.enabled && format == ImportFormat.EPUB && comicStore.isComicEpub(uri)) copy(comic = true) else this
+
+    private fun importBooks(uris: List<Uri>) {
         if (uris.size == 1) {
             select(uris.first())
             return
@@ -4444,6 +4565,85 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 error = "Imported ${imported.size} of ${uris.size}. Failed: ${failed.take(3).joinToString("; ")}"
             }
         }
+    }
+
+    /** Books picked together with comics; their import starts when the comics are done. */
+    private var pendingBooks: List<Uri> = emptyList()
+
+    /** The next comic that can only be added as a copy. */
+    var comicToCopy by mutableStateOf<ComicToCopy?>(null)
+        private set
+    private val comicsToCopy = ArrayDeque<ComicToCopy>()
+
+    /** What happened to the comics added last, to show once. */
+    var comicNotice by mutableStateOf<String?>(null)
+
+    /** The comic added last, to open once. */
+    var addedComic by mutableStateOf<String?>(null)
+
+    /** Several were added: the shelf is shown once. */
+    var showComics by mutableStateOf(false)
+
+    /** [read] opens a single one. */
+    private suspend fun addComics(uris: List<Uri>, read: Boolean) {
+        val added = mutableListOf<ComicEntry>()
+        val failed = mutableListOf<String>()
+        uris.forEachIndexed { n, uri ->
+            if (uris.size > 1) working = "Adding comic ${n + 1} of ${uris.size}…"
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val comic = comicStore.add(uri)?.comic
+                    if (comic == null) comicsToCopy += comicStore.needsCopy(uri).copy(read = read && uris.size == 1)
+                    else {
+                        if (comics.keepCopies && !comic.copied) comicStore.keepCopy(comic)
+                        added += comic
+                    }
+                }
+            }.onFailure { failed += "${resolver.bookName(uri)}: ${bookError(it as? Exception ?: Exception(it))}" }
+        }
+        comicsAdded(added, failed, read)
+        if (comicToCopy == null) comicToCopy = comicsToCopy.removeFirstOrNull()
+    }
+
+    private fun comicsAdded(added: List<ComicEntry>, failed: List<String>, read: Boolean) {
+        comicNotice = when (added.size) {
+            0 -> null
+            1 -> "Added “${added.single().title}” to Comics."
+            else -> "Added ${added.size} comics."
+        }
+        if (added.size == 1 && read) addedComic = added.single().id
+        else if (added.isNotEmpty()) showComics = true
+        if (failed.isNotEmpty()) {
+            val more = if (failed.size > 5) "\nand ${failed.size - 5} more" else ""
+            error = failed.take(5).joinToString("\n") + more
+        }
+        comics.reload()
+    }
+
+    /** The user's answer to [comicToCopy]. */
+    fun answerComicCopy(copy: Boolean) {
+        val comic = comicToCopy ?: return
+        if (copy && working != null) return
+        comicToCopy = null
+        if (!copy) {
+            comicToCopy = comicsToCopy.removeFirstOrNull()
+            return
+        }
+        runLibraryTask("Copying ${comic.name}…") {
+            try {
+                val added = withContext(Dispatchers.IO) { comicStore.addCopy(comic) }.comic
+                comicsAdded(listOf(added), emptyList(), comic.read)
+            } finally {
+                comicToCopy = comicsToCopy.removeFirstOrNull()
+            }
+        }
+    }
+
+    /** An EPUB made of pictures, added as a comic instead of a book. */
+    fun importAsComic() {
+        val pending = pendingImport ?: return
+        cancelImport()
+        runLibraryTask("Adding comic…") { addComics(listOf(pending.uri), read = true) }
     }
 
     fun cancelImport() {
@@ -4983,6 +5183,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (book != null && offer.place != null) receivePlace(offer, withContext(Dispatchers.IO) { storage.place(book) })
         }
         withContext(Dispatchers.IO) { history.readBackup(File(directory, ProgressBackup), replace) }
+        withContext(Dispatchers.IO) { comicStore.readBackup(directory, replace) }
+        comics.reload()
         history.reconcile()
         history.invalidateGoals()
         savedWordsVersion++
@@ -5029,6 +5231,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val profileFile = File(temp, "profile.json").apply { writeText(portableCurrent) }
                 add("profile.json", "profile", profileFile)
                 add(ProgressBackup, "profile", File(temp, ProgressBackup).also(history::writeBackup))
+                comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }
                 currentBooks.forEach { if (it.document.isFile) add("books/${it.id}/${it.filename}", "books", it.document) }
                 if ("fonts_and_backgrounds" in scopesPresent) {
                     collect(File(appContext.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")
@@ -7336,6 +7539,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 error = bookError(failure)
             } finally {
                 working = null
+                pendingBooks.takeIf { it.isNotEmpty() }?.let {
+                    pendingBooks = emptyList()
+                    importBooks(it)
+                }
             }
         }
     }
@@ -7388,8 +7595,9 @@ internal data class StorageUsageSnapshot(
     val ltpBytes: Long = 0L,
     val kiwiBytes: Long = 0L,
     val sudachiBytes: Long = 0L,
+    val comicOcrBytes: Long = 0L,
 ) {
-    val modelsBytes: Long get() = ltpBytes + kiwiBytes + sudachiBytes
+    val modelsBytes: Long get() = ltpBytes + kiwiBytes + sudachiBytes + comicOcrBytes
     val totalBytes: Long get() = booksBytes + dictsBytes + analysisCacheBytes + audioCacheBytes + fontsBytes + modelsBytes
 }
 

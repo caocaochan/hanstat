@@ -7,7 +7,7 @@
 //! - Slide-in Contents Drawer (`Chapters | Bookmarks | Passages`) & live Reading Stats popover
 
 use crate::app::{
-    AaTab, AboutTab, ActiveModal, PopupAnkiState, PopupResizeDrag, ReaderContextMenu,
+    AaTab, AboutTab, ActiveModal, PopupAnkiState, PopupEdges, PopupResizeDrag, ReaderContextMenu,
     ReaderLayoutMode, ReaderSelection, ReaderTranslation, Route, SettingsPage, WordKnownState,
     YeduApp, format_update_tag,
 };
@@ -53,7 +53,7 @@ use gpui::{
 use hanstat::anki::Status;
 use hanstat::reading_stats as rs;
 use hanstat_reading_core::lang::{CountUnit, Lang};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -115,7 +115,18 @@ enum LookupAnchorKind {
         /// Extra clearance right of the column for vertical ruby / emphasis marks (0 when none).
         ruby_right: f32,
     },
+    /// Text in a comic's picture.
+    Boxes {
+        bubble: Arc<hanstat_comics::bubbles::Bubble>,
+        /// The page's corner in the window, and the size of one of its pixels.
+        corner: gpui::Point<Pixels>,
+        scale: f32,
+        area: Bounds<Pixels>,
+    },
 }
+
+/// The room a popup needs beside or below a bubble.
+const BESIDE_BUBBLE: (f32, f32) = (330.0, 240.0);
 
 /// Layout context used after a dictionary lookup returns its matched byte ranges so the
 /// popup anchors to the full word's bounds (including ruby) and picks the right orientation.
@@ -151,8 +162,26 @@ impl LookupAnchor {
         })
     }
 
+    pub fn boxes(
+        bubble: Arc<hanstat_comics::bubbles::Bubble>,
+        corner: gpui::Point<Pixels>,
+        scale: f32,
+        area: Bounds<Pixels>,
+    ) -> Self {
+        Self(LookupAnchorKind::Boxes {
+            bubble,
+            corner,
+            scale,
+            area,
+        })
+    }
+
     pub fn is_vertical(&self) -> bool {
-        matches!(self.0, LookupAnchorKind::Vertical { .. })
+        match &self.0 {
+            LookupAnchorKind::Vertical { .. } => true,
+            LookupAnchorKind::Horizontal { .. } => false,
+            LookupAnchorKind::Boxes { bubble, .. } => bubble.vertical,
+        }
     }
 
     /// Return `(exclusion_bounds, anchor_origin)` covering all highlighted characters of
@@ -164,6 +193,41 @@ impl LookupAnchor {
         fallback: Bounds<Pixels>,
     ) -> (Bounds<Pixels>, gpui::Point<Pixels>) {
         match &self.0 {
+            LookupAnchorKind::Boxes {
+                bubble,
+                corner,
+                scale,
+                area,
+            } => {
+                let on_screen = |r: &hanstat_comics::text::Rect| {
+                    Bounds::new(
+                        point(corner.x + px(r.x0 * scale), corner.y + px(r.y0 * scale)),
+                        size(px(r.width() * scale), px(r.height() * scale)),
+                    )
+                };
+                let rects: Vec<Bounds<Pixels>> = ranges
+                    .iter()
+                    .flat_map(|r| bubble.rects(r.clone()))
+                    .map(|r| on_screen(&r))
+                    .collect();
+                let Some(first) = rects.first() else {
+                    return (fallback, fallback.origin);
+                };
+                // Beside the whole bubble while there is room, so its text
+                // stays readable.
+                let whole = on_screen(&bubble.rect);
+                let room = if bubble.vertical {
+                    (whole.left() - area.left()).max(area.right() - whole.right())
+                        >= px(BESIDE_BUBBLE.0)
+                } else {
+                    (whole.top() - area.top()).max(area.bottom() - whole.bottom())
+                        >= px(BESIDE_BUBBLE.1)
+                };
+                (
+                    if room { whole } else { union_bounds(&rects) },
+                    first.origin,
+                )
+            }
             LookupAnchorKind::Horizontal {
                 typeset,
                 bounds,
@@ -276,6 +340,9 @@ enum ReaderHoverTarget {
         margin_scale: f32,
         ruby_right: f32,
     },
+    Comic {
+        hitbox: Hitbox,
+    },
 }
 
 #[derive(Clone)]
@@ -315,6 +382,13 @@ pub struct ReaderModifierLookupTargets {
 impl ReaderModifierLookupTargets {
     pub fn clear_reader(&self) {
         self.reader.borrow_mut().clear();
+    }
+
+    /// A comic's pages: what is where is asked when a key is pressed.
+    pub fn register_comic(&self, hitbox: Hitbox) {
+        self.reader
+            .borrow_mut()
+            .push(ReaderHoverTarget::Comic { hitbox });
     }
 
     pub fn clear_popup_gloss(&self) {
@@ -488,11 +562,15 @@ impl ReaderModifierLookupTargets {
             .rev()
             .find(|t| match t {
                 ReaderHoverTarget::Paragraph { hitbox, .. }
-                | ReaderHoverTarget::VerticalPage { hitbox, .. } => hitbox.is_hovered(window),
+                | ReaderHoverTarget::VerticalPage { hitbox, .. }
+                | ReaderHoverTarget::Comic { hitbox } => hitbox.is_hovered(window),
             })
             .cloned();
 
         match reader_hit {
+            Some(ReaderHoverTarget::Comic { .. }) => {
+                app.comic_lookup(mouse_pos, true, cx);
+            }
             Some(ReaderHoverTarget::Paragraph {
                 bounds,
                 chapter_idx,
@@ -1842,42 +1920,11 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 } else {
                     this.finish_gate_drag(cx);
                 }
-                return;
             }
-            // Auto-hide and scan cancelling live in the window-wide listener below.
-            let Some(drag) = this.popup_resize_drag else {
-                return;
-            };
-            if ev.pressed_button != Some(MouseButton::Left) {
-                this.popup_resize_drag = None;
-                this.dict_engine.save_config();
-                this.notify_dict_popup(cx);
-                return;
-            }
-            let dx = f32::from(ev.position.x - drag.start_mouse.x);
-            let dy = f32::from(ev.position.y - drag.start_mouse.y);
-            let new_w = if drag.resize_w {
-                let delta = if drag.invert_w { -dx } else { dx };
-                (drag.start_size[0] + delta).clamp(280.0, 920.0)
-            } else {
-                drag.start_size[0]
-            };
-            let new_h = if drag.resize_h {
-                let delta = if drag.invert_h { -dy } else { dy };
-                (drag.start_size[1] + delta).clamp(160.0, 760.0)
-            } else {
-                drag.start_size[1]
-            };
-            this.dict_engine.config.popup_size = Some([new_w.round(), new_h.round()]);
-            this.notify_dict_popup(cx);
         }))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
-                if this.popup_resize_drag.take().is_some() {
-                    this.dict_engine.save_config();
-                    this.notify_dict_popup(cx);
-                }
                 if this.reader_selecting {
                     this.reader_selecting = false;
                     cx.notify();
@@ -2108,6 +2155,52 @@ fn reader_popover_right(linux_csd: bool, app_th: &YeduTheme, extra_px: f32) -> P
     px(base + (extra_px + 34.0) * app_th.ui_scale)
 }
 
+/// A button in a reader's bar.
+pub fn bar_button(
+    id: &'static str,
+    label: Option<&str>,
+    ic: Option<Icon>,
+    active: bool,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+) -> Stateful<Div> {
+    let fg = if active { rth.accent() } else { rth.subtle() };
+    let bg = if active {
+        with_alpha(rth.accent(), 0.16)
+    } else {
+        with_alpha(rth.bar(), 0.0)
+    };
+    let hover = with_alpha(rth.muted(), 0.16);
+    let mut b = div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(app_th.sz(5.0))
+        .h(app_th.sz(28.0))
+        .px(app_th.sz(8.0))
+        .rounded(px(7.0))
+        .bg(bg)
+        .cursor(CursorStyle::PointingHand)
+        .text_size(gpui::rems(12.5 / 16.0))
+        .whitespace_nowrap()
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(fg)
+        .hover(move |s| s.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    if let Some(i) = ic {
+        b = b.child(icon(i, 15.0, active, fg));
+    }
+    if let Some(l) = label {
+        b = b.child(l.to_owned());
+    }
+    b
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_reader_bar(
     app: &YeduApp,
@@ -2128,41 +2221,7 @@ fn render_reader_bar(
     let small = room < 760.0 || (room < 1000.0 && app.reader_peek_return.is_some());
     let tiny = room < 700.0;
     let r_btn = |id: &'static str, label: Option<&str>, ic: Option<Icon>, active: bool| {
-        let fg = if active { rth.accent() } else { rth.subtle() };
-        let bg = if active {
-            with_alpha(rth.accent(), 0.16)
-        } else {
-            with_alpha(rth.bar(), 0.0)
-        };
-        let hover = with_alpha(rth.muted(), 0.16);
-        let mut b = div()
-            .id(id)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(app_th.sz(5.0))
-            .h(app_th.sz(28.0))
-            .px(app_th.sz(8.0))
-            .rounded(px(7.0))
-            .bg(bg)
-            .cursor(CursorStyle::PointingHand)
-            .text_size(gpui::rems(12.5 / 16.0))
-            .whitespace_nowrap()
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(fg)
-            .hover(move |s| s.bg(hover))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if let Some(i) = ic {
-            b = b.child(icon(i, 15.0, active, fg));
-        }
-        if let Some(l) = label {
-            b = b.child(l.to_owned());
-        }
-        b
+        bar_button(id, label, ic, active, rth, app_th)
     };
 
     let left_inset = if cfg!(target_os = "macos") && !is_fullscreen {
@@ -2176,8 +2235,6 @@ fn render_reader_bar(
     } else {
         14.0
     };
-    let cap_hover = with_alpha(rth.muted(), 0.16);
-    let cap_fg = rth.subtle();
     let show_top_pct = !app.bottom_bar.book_percent && !app.reader_prefs.autohide_bar;
     let more_has_dot = is_bookmarked || {
         #[cfg(feature = "lastingtales")]
@@ -2381,35 +2438,7 @@ fn render_reader_bar(
                     )
                 }),
         )
-        .child(if cfg!(windows) {
-            div()
-                .flex_1()
-                .min_w(px(20.0))
-                .h_full()
-                .pt(if is_maximized { px(0.0) } else { px(5.0) })
-                .child(
-                    div()
-                        .id("reader-titlebar-drag")
-                        .size_full()
-                        .window_control_area(WindowControlArea::Drag),
-                )
-        } else {
-            div().flex_1().min_w(px(20.0)).h_full().child(
-                div()
-                    .id("reader-titlebar-drag")
-                    .size_full()
-                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                        if ev.click_count == 2 {
-                            window.zoom_window();
-                        } else {
-                            window.start_window_move();
-                        }
-                    })
-                    .on_mouse_down(MouseButton::Right, |ev, window, _| {
-                        window.show_window_menu(ev.position);
-                    }),
-            )
-        })
+        .child(title_drag(is_maximized))
         .child(
             div()
                 .flex()
@@ -2622,121 +2651,171 @@ fn render_reader_bar(
                         )
                     })
                 })
-                .when(cfg!(windows), |d| {
-                    d.child(divider_v(16.0, app_th))
-                        .child(
-                            div()
-                                .id("reader-win-min")
-                                .w(app_th.sz(44.0))
-                                .h(app_th.sz(44.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(cap_hover))
-                                .window_control_area(WindowControlArea::Min)
-                                .child(icon(Icon::Minus, 14.0, false, cap_fg)),
-                        )
-                        .child(
-                            div()
-                                .id("reader-win-max")
-                                .w(app_th.sz(44.0))
-                                .h(app_th.sz(44.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(cap_hover))
-                                .window_control_area(WindowControlArea::Max)
-                                .child(icon(
-                                    if is_maximized {
-                                        Icon::Copy
-                                    } else {
-                                        Icon::Square
-                                    },
-                                    13.0,
-                                    false,
-                                    cap_fg,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("reader-win-close")
-                                .w(app_th.sz(46.0))
-                                .h(app_th.sz(44.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|s| s.bg(hex(0xc42b1c)))
-                                .window_control_area(WindowControlArea::Close)
-                                .child(icon(Icon::X, 14.0, false, cap_fg)),
-                        )
-                })
-                .when(linux_csd, |d| {
-                    d.child(divider_v(16.0, app_th))
-                        .when(win_controls.minimize, |d| {
-                            d.child(
-                                div()
-                                    .id("reader-win-min")
-                                    .w(app_th.sz(40.0))
-                                    .h(app_th.sz(44.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(cap_hover))
-                                    .tooltip(tip("Minimize", app_th.dark))
-                                    .on_click(|_, window, _| window.minimize_window())
-                                    .child(icon(Icon::Minus, 14.0, false, cap_fg)),
-                            )
-                        })
-                        .when(win_controls.maximize, |d| {
-                            d.child(
-                                div()
-                                    .id("reader-win-max")
-                                    .w(app_th.sz(40.0))
-                                    .h(app_th.sz(44.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(cap_hover))
-                                    .tooltip(tip(
-                                        if is_maximized { "Restore" } else { "Maximize" },
-                                        app_th.dark,
-                                    ))
-                                    .on_click(|_, window, _| window.zoom_window())
-                                    .child(icon(
-                                        if is_maximized {
-                                            Icon::Copy
-                                        } else {
-                                            Icon::Square
-                                        },
-                                        13.0,
-                                        false,
-                                        cap_fg,
-                                    )),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("reader-win-close")
-                                .w(app_th.sz(44.0))
-                                .h(app_th.sz(44.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|s| s.bg(hex(0xc42b1c)))
-                                .tooltip(tip("Close", app_th.dark))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_window(window, cx);
-                                }))
-                                .child(icon(Icon::X, 14.0, false, cap_fg)),
-                        )
+                .map(|d| {
+                    window_buttons(d, is_maximized, linux_csd, win_controls, rth, app_th, cx)
                 }),
         )
+}
+
+/// The window's own buttons at the end of a bar that stands for its title bar.
+pub fn window_buttons(
+    bar: Div,
+    is_maximized: bool,
+    linux_csd: bool,
+    win_controls: WindowControls,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let cap_hover = with_alpha(rth.muted(), 0.16);
+    let cap_fg = rth.subtle();
+    bar.when(cfg!(windows), |d| {
+        d.child(divider_v(16.0, app_th))
+            .child(
+                div()
+                    .id("reader-win-min")
+                    .w(app_th.sz(44.0))
+                    .h(app_th.sz(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(cap_hover))
+                    .window_control_area(WindowControlArea::Min)
+                    .child(icon(Icon::Minus, 14.0, false, cap_fg)),
+            )
+            .child(
+                div()
+                    .id("reader-win-max")
+                    .w(app_th.sz(44.0))
+                    .h(app_th.sz(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(cap_hover))
+                    .window_control_area(WindowControlArea::Max)
+                    .child(icon(
+                        if is_maximized {
+                            Icon::Copy
+                        } else {
+                            Icon::Square
+                        },
+                        13.0,
+                        false,
+                        cap_fg,
+                    )),
+            )
+            .child(
+                div()
+                    .id("reader-win-close")
+                    .w(app_th.sz(46.0))
+                    .h(app_th.sz(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(hex(0xc42b1c)))
+                    .window_control_area(WindowControlArea::Close)
+                    .child(icon(Icon::X, 14.0, false, cap_fg)),
+            )
+    })
+    .when(linux_csd, |d| {
+        d.child(divider_v(16.0, app_th))
+            .when(win_controls.minimize, |d| {
+                d.child(
+                    div()
+                        .id("reader-win-min")
+                        .w(app_th.sz(40.0))
+                        .h(app_th.sz(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(cap_hover))
+                        .tooltip(tip("Minimize", app_th.dark))
+                        .on_click(|_, window, _| window.minimize_window())
+                        .child(icon(Icon::Minus, 14.0, false, cap_fg)),
+                )
+            })
+            .when(win_controls.maximize, |d| {
+                d.child(
+                    div()
+                        .id("reader-win-max")
+                        .w(app_th.sz(40.0))
+                        .h(app_th.sz(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(cap_hover))
+                        .tooltip(tip(
+                            if is_maximized { "Restore" } else { "Maximize" },
+                            app_th.dark,
+                        ))
+                        .on_click(|_, window, _| window.zoom_window())
+                        .child(icon(
+                            if is_maximized {
+                                Icon::Copy
+                            } else {
+                                Icon::Square
+                            },
+                            13.0,
+                            false,
+                            cap_fg,
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .id("reader-win-close")
+                    .w(app_th.sz(44.0))
+                    .h(app_th.sz(44.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(hex(0xc42b1c)))
+                    .tooltip(tip("Close", app_th.dark))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_window(window, cx);
+                    }))
+                    .child(icon(Icon::X, 14.0, false, cap_fg)),
+            )
+    })
+}
+
+/// The empty part of such a bar, which moves the window.
+pub fn title_drag(is_maximized: bool) -> Div {
+    if cfg!(windows) {
+        div()
+            .flex_1()
+            .min_w(px(20.0))
+            .h_full()
+            .pt(if is_maximized { px(0.0) } else { px(5.0) })
+            .child(
+                div()
+                    .id("reader-titlebar-drag")
+                    .size_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+    } else {
+        div().flex_1().min_w(px(20.0)).h_full().child(
+            div()
+                .id("reader-titlebar-drag")
+                .size_full()
+                .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                    if ev.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                }),
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -14604,8 +14683,7 @@ impl gpui::Render for DictPopupOverlay {
             return div().into_any_element();
         };
         let app = app_ent.read(cx);
-        let (Some(lookup), Some(open)) = (app.active_lookup.as_ref(), app.store.open_book.as_ref())
-        else {
+        let (Some(lookup), Some(source)) = (app.active_lookup.as_ref(), app.popup_source()) else {
             app.reader_hover_targets.clear_popup_gloss();
             self.list_caches = [None, None, None];
             return div().into_any_element();
@@ -14641,8 +14719,39 @@ impl gpui::Render for DictPopupOverlay {
             .left_0()
             .w(px(0.0))
             .h(px(0.0))
+            // The popup keeps the pointer from everything behind it, and a
+            // drag goes on outside of it.
+            .child({
+                let app = app_ent.clone();
+                let top_clear = popup_top_clear(app_th.ui_scale);
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window: &mut Window, _| {
+                        let moving = app.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            let viewport = window.viewport_size();
+                            if phase == gpui::DispatchPhase::Capture
+                                && moving.update(cx, |this, cx| {
+                                    this.drag_popup_size(ev, viewport, top_clear, cx)
+                                })
+                            {
+                                cx.stop_propagation();
+                            }
+                        });
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture
+                                && ev.button == MouseButton::Left
+                            {
+                                app.update(cx, |this, cx| this.end_popup_drag(cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .child(render_lookup_popup(
-                app, &app_ent, 0, lookup, open, root_rows, root_list, vp, &rth, &app_th,
+                app, &app_ent, 0, lookup, &source, root_rows, root_list, vp, &rth, &app_th,
             ));
 
         for (lv, rows, list_state) in child_synced {
@@ -14652,7 +14761,7 @@ impl gpui::Render for DictPopupOverlay {
                     &app_ent,
                     lv,
                     child_lookup,
-                    open,
+                    &source,
                     rows,
                     list_state,
                     vp,
@@ -16021,13 +16130,73 @@ fn render_popup_row(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PopupPlacement {
+pub struct PopupPlacement {
     left: f32,
     top: f32,
     width: f32,
     max_height: f32,
+    /// A short entry is at the bottom of its place, next to the word.
     placed_above: bool,
-    placed_left: bool,
+}
+
+const POPUP_MARGIN: f32 = 12.0;
+const POPUP_WIDTH: (f32, f32) = (280.0, 920.0);
+const POPUP_HEIGHT: (f32, f32) = (160.0, 760.0);
+
+/// Room for the bar above a popup.
+fn popup_top_clear(ui_scale: f32) -> f32 {
+    (50.0 * ui_scale).round()
+}
+
+/// The popup's place and the size to keep once its edges were dragged this
+/// far. The other edges stay where they are.
+pub fn drag_popup(
+    drag: &PopupResizeDrag,
+    by: gpui::Point<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    top_clear: f32,
+) -> (PopupPlacement, [f32; 2]) {
+    let (dx, dy) = (f32::from(by.x), f32::from(by.y));
+    let (mut place, mut size) = (drag.start, drag.start_size);
+    let edges = drag.edges;
+    let limited = |v: f32, (least, most): (f32, f32), room: f32| v.min(most.min(room)).max(least);
+    let (left, right) = (place.left, place.left + place.width);
+    if edges.right {
+        let room = f32::from(viewport.width) - POPUP_MARGIN - left;
+        place.width = limited(place.width + dx, POPUP_WIDTH, room);
+    } else if edges.left {
+        place.width = limited(place.width - dx, POPUP_WIDTH, right - POPUP_MARGIN);
+        place.left = right - place.width;
+    }
+    if edges.left || edges.right {
+        size[0] = place.width.round();
+    }
+    if edges.top || edges.bottom {
+        let (top, bottom) = (f32::from(drag.shown.top()), f32::from(drag.shown.bottom()));
+        let grown = if edges.bottom { dy } else { -dy };
+        let room = if edges.bottom {
+            f32::from(viewport.height) - POPUP_MARGIN - top
+        } else {
+            bottom - top_clear
+        };
+        // All of a short entry is there already, so growing starts at the
+        // height that others have.
+        let from = if grown < 0.0 {
+            bottom - top
+        } else {
+            place.max_height
+        };
+        let least = POPUP_HEIGHT.0.min(from);
+        place.max_height = limited(from + grown, (least, POPUP_HEIGHT.1), room);
+        place.placed_above = edges.top;
+        place.top = if edges.top {
+            bottom - place.max_height
+        } else {
+            top
+        };
+        size[1] = place.max_height.max(POPUP_HEIGHT.0).round();
+    }
+    (place, size)
 }
 
 /// Place the dictionary popup without overlapping `word_bounds`:
@@ -16083,7 +16252,6 @@ fn place_lookup_popup(
             width,
             max_height: max_h,
             placed_above: false,
-            placed_left,
         }
     } else {
         let width = desired_w.clamp(280.0, (vp_w - margin * 2.0).max(280.0));
@@ -16118,7 +16286,6 @@ fn place_lookup_popup(
             width,
             max_height,
             placed_above,
-            placed_left: false,
         }
     }
 }
@@ -16129,7 +16296,7 @@ fn render_lookup_popup(
     app_ent: &gpui::Entity<YeduApp>,
     level: usize,
     lookup: &ActiveLookup,
-    open: &crate::store::OpenBook,
+    source: &crate::app::PopupSource,
     rows: Arc<Vec<PopupRow>>,
     list_state: gpui::ListState,
     viewport: gpui::Size<Pixels>,
@@ -16167,26 +16334,29 @@ fn render_lookup_popup(
     } else {
         (base_h * 0.85).max(200.0)
     };
-    let margin = 12.0_f32;
-    let gap = 8.0_f32;
-    let top_clear = (50.0_f32 * app_th.ui_scale).round();
-    let placement = place_lookup_popup(
-        lookup.word_bounds,
-        lookup.anchor_origin,
-        lookup.vertical,
-        viewport,
-        raw_w,
-        raw_h,
-        top_clear,
-        margin,
-        gap,
-    );
+    let word = (lookup.chapter_idx, lookup.para_idx, lookup.byte_start);
+    let resized = app
+        .popup_placed
+        .filter(|p| level == 0 && p.word == word && p.viewport == viewport)
+        .map(|p| p.place);
+    let placement = resized.unwrap_or_else(|| {
+        place_lookup_popup(
+            lookup.word_bounds,
+            lookup.anchor_origin,
+            lookup.vertical,
+            viewport,
+            raw_w,
+            raw_h,
+            popup_top_clear(app_th.ui_scale),
+            POPUP_MARGIN,
+            8.0,
+        )
+    });
     let popup_w = placement.width;
     let left = placement.left;
     let top = placement.top;
     let actual_max_h = placement.max_height;
     let place_above = placement.placed_above;
-    let place_left = placement.placed_left;
 
     let pop_fs = app
         .dict_engine
@@ -16198,25 +16368,15 @@ fn render_lookup_popup(
     let read_fs = (pop_fs * 1.02).round();
     let body_lh = (pop_fs * 1.38).round();
 
-    let ch = if level == 0 {
-        open.chapters.get(lookup.chapter_idx)
-    } else {
-        app.active_lookup
-            .as_ref()
-            .and_then(|root| open.chapters.get(root.chapter_idx))
-    };
     // The book's own text, like the looked-up word (the 简/繁 switch may show it converted).
-    let para_excerpt = if level == 0 {
-        ch.and_then(|c| c.original_paragraph(lookup.para_idx))
-            .cloned()
-            .unwrap_or_default()
+    let root = if level == 0 {
+        Some(lookup)
     } else {
-        app.active_lookup
-            .as_ref()
-            .and_then(|root| ch.and_then(|c| c.original_paragraph(root.para_idx)))
-            .cloned()
-            .unwrap_or_default()
+        app.active_lookup.as_ref()
     };
+    let para_excerpt = root
+        .and_then(|root| app.popup_source_text(root.chapter_idx, root.para_idx))
+        .unwrap_or_default();
 
     let (source_chapter_idx, source_para_idx, source_byte_start) = if level == 0 {
         (
@@ -16241,7 +16401,7 @@ fn render_lookup_popup(
         app_ent: app_ent.clone(),
         level,
         lang: popup_lang,
-        book_title: open.title.clone(),
+        book_title: source.title.clone(),
         para_excerpt,
         source_chapter_idx,
         source_para_idx,
@@ -16308,7 +16468,6 @@ fn render_lookup_popup(
         child: body_inner,
     };
 
-    let cur_size = [popup_w, actual_max_h];
     let grip_col = with_alpha(rth.muted(), 0.55);
 
     let app_dismiss = app_ent.clone();
@@ -16597,148 +16756,104 @@ fn render_lookup_popup(
         .child(body);
 
     if level == 0 {
-        let app_e = app_ent.clone();
-        let app_w = app_ent.clone();
-        let app_s = app_ent.clone();
-        let app_n = app_ent.clone();
-        let app_se = app_ent.clone();
+        // Where it is on the screen: a short entry is lower than its place.
+        let shown = Rc::new(Cell::new(Bounds::default()));
+        let measured = Rc::clone(&shown);
+        popup_el = popup_el.child(
+            gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| ())
+                .absolute()
+                .inset_0(),
+        );
+        let handle = |id: &'static str, edges: PopupEdges, cursor: CursorStyle| {
+            let (app, shown) = (app_ent.clone(), Rc::clone(&shown));
+            div().id(id).absolute().cursor(cursor).on_mouse_down(
+                MouseButton::Left,
+                move |ev: &MouseDownEvent, _, cx| {
+                    app.update(cx, |this, _| {
+                        this.popup_resize_drag = Some(PopupResizeDrag {
+                            start_mouse: ev.position,
+                            edges,
+                            start_size: [base_w, base_h],
+                            start: placement,
+                            shown: shown.get(),
+                        });
+                    });
+                    cx.stop_propagation();
+                },
+            )
+        };
+        let none = PopupEdges::default();
+        let (sideways, upright) = (CursorStyle::ResizeLeftRight, CursorStyle::ResizeUpDown);
         popup_el = popup_el
-            // Right-edge resize handle
             .child(
-                div()
-                    .id("lookup-resize-e")
-                    .absolute()
-                    .top(px(8.0))
-                    .bottom(px(16.0))
-                    .right(px(0.0))
-                    .w(px(7.0))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                        let pos = ev.position;
-                        app_e.update(cx, |this, _| {
-                            this.popup_resize_drag = Some(PopupResizeDrag {
-                                start_mouse: pos,
-                                start_size: cur_size,
-                                resize_w: true,
-                                resize_h: false,
-                                invert_w: false,
-                                invert_h: false,
-                            });
-                        });
-                        cx.stop_propagation();
-                    }),
-            )
-            // Left-edge resize handle (convenient when popup opens to the left of a vertical column)
-            .when(place_left, |d| {
-                d.child(
-                    div()
-                        .id("lookup-resize-w")
-                        .absolute()
-                        .top(px(8.0))
-                        .bottom(px(8.0))
-                        .left(px(0.0))
-                        .w(px(7.0))
-                        .cursor(CursorStyle::ResizeLeftRight)
-                        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                            let pos = ev.position;
-                            app_w.update(cx, |this, _| {
-                                this.popup_resize_drag = Some(PopupResizeDrag {
-                                    start_mouse: pos,
-                                    start_size: cur_size,
-                                    resize_w: true,
-                                    resize_h: false,
-                                    invert_w: true,
-                                    invert_h: false,
-                                });
-                            });
-                            cx.stop_propagation();
-                        }),
+                handle(
+                    "lookup-resize-w",
+                    PopupEdges { left: true, ..none },
+                    sideways,
                 )
-            })
-            // Bottom-edge resize handle
+                .top(px(8.0))
+                .bottom(px(8.0))
+                .left(px(0.0))
+                .w(px(7.0)),
+            )
             .child(
-                div()
-                    .id("lookup-resize-s")
-                    .absolute()
+                handle(
+                    "lookup-resize-e",
+                    PopupEdges {
+                        right: true,
+                        ..none
+                    },
+                    sideways,
+                )
+                .top(px(8.0))
+                .bottom(px(16.0))
+                .right(px(0.0))
+                .w(px(7.0)),
+            )
+            .child(
+                handle("lookup-resize-n", PopupEdges { top: true, ..none }, upright)
                     .left(px(8.0))
-                    .right(px(16.0))
-                    .bottom(px(0.0))
-                    .h(px(7.0))
-                    .cursor(CursorStyle::ResizeUpDown)
-                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                        let pos = ev.position;
-                        app_s.update(cx, |this, _| {
-                            this.popup_resize_drag = Some(PopupResizeDrag {
-                                start_mouse: pos,
-                                start_size: cur_size,
-                                resize_w: false,
-                                resize_h: true,
-                                invert_w: false,
-                                invert_h: false,
-                            });
-                        });
-                        cx.stop_propagation();
-                    }),
+                    .right(px(8.0))
+                    .top(px(0.0))
+                    .h(px(7.0)),
             )
-            // Top-edge resize handle (convenient when popup opens above the word)
-            .when(place_above, |d| {
-                d.child(
-                    div()
-                        .id("lookup-resize-n")
-                        .absolute()
-                        .left(px(8.0))
-                        .right(px(8.0))
-                        .top(px(0.0))
-                        .h(px(7.0))
-                        .cursor(CursorStyle::ResizeUpDown)
-                        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                            let pos = ev.position;
-                            app_n.update(cx, |this, _| {
-                                this.popup_resize_drag = Some(PopupResizeDrag {
-                                    start_mouse: pos,
-                                    start_size: cur_size,
-                                    resize_w: false,
-                                    resize_h: true,
-                                    invert_w: false,
-                                    invert_h: true,
-                                });
-                            });
-                            cx.stop_propagation();
-                        }),
-                )
-            })
-            // Bottom-right corner resize grip
             .child(
-                div()
-                    .id("lookup-resize-se")
-                    .absolute()
-                    .right(px(2.0))
-                    .bottom(px(2.0))
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .cursor(CursorStyle::ResizeUpLeftDownRight)
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .justify_end()
-                    .gap(px(2.0))
-                    .p(px(3.0))
-                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                        let pos = ev.position;
-                        app_se.update(cx, |this, _| {
-                            this.popup_resize_drag = Some(PopupResizeDrag {
-                                start_mouse: pos,
-                                start_size: cur_size,
-                                resize_w: true,
-                                resize_h: true,
-                                invert_w: false,
-                                invert_h: false,
-                            });
-                        });
-                        cx.stop_propagation();
-                    })
-                    .child(div().w(px(8.0)).h(px(1.5)).rounded_full().bg(grip_col))
-                    .child(div().w(px(5.0)).h(px(1.5)).rounded_full().bg(grip_col)),
+                handle(
+                    "lookup-resize-s",
+                    PopupEdges {
+                        bottom: true,
+                        ..none
+                    },
+                    upright,
+                )
+                .left(px(8.0))
+                .right(px(16.0))
+                .bottom(px(0.0))
+                .h(px(7.0)),
+            )
+            // The corner has a grip that shows it.
+            .child(
+                handle(
+                    "lookup-resize-se",
+                    PopupEdges {
+                        right: true,
+                        bottom: true,
+                        ..none
+                    },
+                    CursorStyle::ResizeUpLeftDownRight,
+                )
+                .right(px(2.0))
+                .bottom(px(2.0))
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex()
+                .flex_col()
+                .items_end()
+                .justify_end()
+                .gap(px(2.0))
+                .p(px(3.0))
+                .child(div().w(px(8.0)).h(px(1.5)).rounded_full().bg(grip_col))
+                .child(div().w(px(5.0)).h(px(1.5)).rounded_full().bg(grip_col)),
             );
     }
 
@@ -18225,7 +18340,6 @@ mod ruby_tests {
             margin,
             gap,
         );
-        assert!(!p.placed_left);
         assert!(p.left >= f32::from(v_left.right()) + gap - 0.01);
         assert!(p.left + p.width <= f32::from(vp.width) - margin + 0.01);
 
@@ -18243,7 +18357,6 @@ mod ruby_tests {
             margin,
             gap,
         );
-        assert!(p.placed_left);
         assert!(p.left + p.width <= f32::from(v_right.origin.x) - gap + 0.01);
         assert!(p.left >= margin - 0.01);
 
@@ -18261,7 +18374,7 @@ mod ruby_tests {
             margin,
             gap,
         );
-        if p.placed_left {
+        if p.left < f32::from(v_mid.origin.x) {
             assert!(p.left + p.width <= f32::from(v_mid.origin.x) - gap + 0.01);
         } else {
             assert!(p.left >= f32::from(v_mid.right()) + gap - 0.01);
@@ -18320,6 +18433,64 @@ mod ruby_tests {
         } else {
             assert!(p.top >= f32::from(h_mid.bottom()) + gap - 0.01);
         }
+    }
+
+    #[test]
+    fn a_popup_edge_follows_the_pointer_and_the_others_stay() {
+        use super::{PopupPlacement, drag_popup};
+        use crate::app::{PopupEdges, PopupResizeDrag};
+        use gpui::{Bounds, point, px, size};
+
+        let viewport = size(px(1200.0), px(800.0));
+        // A short entry above its word: 150 of the 340 it may have.
+        let start = PopupPlacement {
+            left: 300.0,
+            top: 200.0,
+            width: 400.0,
+            max_height: 340.0,
+            placed_above: true,
+        };
+        let shown = Bounds::new(point(px(300.0), px(390.0)), size(px(400.0), px(150.0)));
+        let drag = |edges, x, y| {
+            let drag = PopupResizeDrag {
+                start_mouse: point(px(0.0), px(0.0)),
+                edges,
+                start_size: [400.0, 340.0],
+                start,
+                shown,
+            };
+            drag_popup(&drag, point(px(x), px(y)), viewport, 50.0)
+        };
+        let none = PopupEdges::default();
+
+        let right = PopupEdges {
+            right: true,
+            ..none
+        };
+        let (p, kept) = drag(right, -60.0, 30.0);
+        assert_eq!((p.left, p.width, kept), (300.0, 340.0, [340.0, 340.0]));
+        assert_eq!((p.top, p.max_height), (start.top, start.max_height));
+        // Not out of the window.
+        assert_eq!(drag(right, 900.0, 0.0).0.width, 888.0);
+
+        let left = PopupEdges { left: true, ..none };
+        let (p, _) = drag(left, -50.0, 0.0);
+        assert_eq!((p.left, p.width), (250.0, 450.0));
+
+        // The top goes up from the height entries may have, the bottom stays.
+        let top = PopupEdges { top: true, ..none };
+        let (p, kept) = drag(top, 0.0, -40.0);
+        assert_eq!((p.top + p.max_height, p.max_height), (540.0, 380.0));
+        assert!(p.placed_above && kept == [400.0, 380.0]);
+
+        // The bottom is dragged from where it is seen, and the top stays.
+        let bottom = PopupEdges {
+            bottom: true,
+            ..none
+        };
+        let (p, kept) = drag(bottom, 0.0, 60.0);
+        assert_eq!((p.top, p.max_height, p.placed_above), (390.0, 398.0, false));
+        assert_eq!(kept, [400.0, 398.0]);
     }
 
     #[test]

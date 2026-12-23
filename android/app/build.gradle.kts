@@ -131,7 +131,7 @@ android {
         }
         create("benchmark") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".benchmark"
+            applicationIdSuffix = if (scratch) ".scratch" else ".benchmark"
             versionNameSuffix = "-benchmark"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
@@ -167,7 +167,7 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
         sources.from(
             repoDir.file("Cargo.lock"),
             repoDir.dir("crates/android-reader"), repoDir.dir("crates/reading-core"), repoDir.dir("crates/analysis"),
-            repoDir.dir("crates/dict"), repoDir.dir("crates/hanconv"),
+            repoDir.dir("crates/dict"), repoDir.dir("crates/hanconv"), repoDir.dir("crates/comics"), repoDir.dir("crates/ocr"),
             repoDir.file("data/CEDICT-words.txt"), repoDir.file("data/chengyu.txt"), repoDir.file("data/extra-words.txt"),
             repoDir.file("data/normative-words.txt"), repoDir.file("data/Korean-curriculum-grammar.tsv"),
             repoDir.file("data/TSCharacters.txt"), repoDir.file("data/STCharacters.txt"), repoDir.file("data/STPhrases.txt"),
@@ -231,6 +231,43 @@ val fetchKiwi = tasks.register<FetchPinned>("fetchKiwiAndroid") {
     output.set(rootProject.layout.projectDirectory.file(".tooling/kiwi/kiwi-android-v0.24.1.aar"))
 }
 
+/**
+ * ONNX Runtime for the text in comics, Microsoft's own build. Only its C
+ * library is packed: `crates/ocr` calls it directly, without the Java API.
+ */
+abstract class UnpackOnnxRuntime @Inject constructor(
+    private val archives: ArchiveOperations,
+    private val files: FileSystemOperations,
+) : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val aar: RegularFileProperty
+    @get:Input abstract val abis: Property<String>
+    @get:OutputDirectory abstract val jniOutput: DirectoryProperty
+
+    @TaskAction
+    fun unpack() {
+        files.sync {
+            from(archives.zipTree(aar)) {
+                abis.get().split(',').forEach { include("jni/$it/libonnxruntime.so") }
+                eachFile { path = path.removePrefix("jni/") }
+                includeEmptyDirs = false
+            }
+            into(jniOutput)
+        }
+    }
+}
+
+val fetchOnnxRuntime = tasks.register<FetchPinned>("fetchOnnxRuntimeAndroid") {
+    url.set("https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar")
+    sha256.set("04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2")
+    output.set(rootProject.layout.projectDirectory.file(".tooling/onnxruntime/onnxruntime-android-1.22.0.aar"))
+}
+
+val unpackOnnxRuntime = tasks.register<UnpackOnnxRuntime>("unpackOnnxRuntimeAndroid") {
+    aar.set(fetchOnnxRuntime.flatMap { it.output })
+    abis.set(readerAbis)
+    jniOutput.set(layout.buildDirectory.dir("generated/onnxruntime/jni"))
+}
+
 val nativeReaderTasks = mutableMapOf<String, TaskProvider<BuildNativeReader>>()
 
 androidComponents.onVariants { variant ->
@@ -263,6 +300,8 @@ androidComponents.onVariants { variant ->
         registerNativeReaderTask(buildTypeKey, nativeProfile)
     }
     variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::jniOutput)
+    // Reads the text in comics.
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(unpackOnnxRuntime, UnpackOnnxRuntime::jniOutput)
     variant.sources.kotlin?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::kotlinOutput)
 }
 

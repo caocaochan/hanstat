@@ -562,13 +562,13 @@ fn leading(t: &str) -> Option<(Vec<u32>, &str)> {
 
 /// Units after a number (`二部`, `3卷`, Korean `1권`) or after 第.
 const UNITS: &[&str] = &[
-    "部", "卷", "册", "冊", "集", "季", "篇", "编", "編", "章", "辑", "輯", "本", "回", "弹", "话",
-    "期", "幕", "권", "부", "편", "화", "집",
+    "部", "卷", "巻", "册", "冊", "集", "季", "篇", "编", "編", "章", "辑", "輯", "本", "回", "弹",
+    "弾", "话", "話", "期", "幕", "권", "부", "편", "화", "집",
 ];
 /// Units before a number: `卷二`, `vol. 2`.
 const PREFIXES: &[&str] = &[
-    "卷", "册", "volume", "vol", "v", "book", "bk", "part", "pt", "no", "number", "#", "tome",
-    "band", "season", "episode", "ep", "chapter", "issue", "série", "serie", "libro",
+    "卷", "巻", "册", "volume", "vol", "v", "book", "bk", "part", "pt", "no", "number", "#",
+    "tome", "band", "season", "episode", "ep", "chapter", "issue", "série", "serie", "libro",
 ];
 
 /// The volume a whole marker names.
@@ -636,18 +636,19 @@ fn marker(s: &str, ctx: Ctx) -> Option<Vec<u32>> {
     }
     if ctx == Ctx::Apart {
         match s {
-            "续" | "续集" | "续篇" | "sequel" => {
+            "续" | "续集" | "续篇" | "続" | "続編" | "続篇" | "sequel" => {
                 return Some(vec![20]);
             }
             "序章" | "序幕" | "楔子" | "前传" | "prologue" | "prequel" => {
                 return Some(vec![0]);
             }
             "完结篇" | "终章" | "最终章" | "最终卷" | "最终回" | "尾声" | "finale" | "final"
-            | "epilogue" => {
+            | "epilogue" | "完結編" | "完結篇" | "終章" | "最終章" | "最終巻" | "最終回"
+            | "最終話" => {
                 return Some(vec![FINAL]);
             }
-            "番外" | "番外篇" | "番外集" | "外传" | "特别篇" | "extra" | "extras"
-            | "side story" | "side stories" => return Some(vec![EXTRA]),
+            "番外" | "番外篇" | "番外集" | "外传" | "特别篇" | "extra" | "extras" | "番外編"
+            | "外伝" | "特別編" | "side story" | "side stories" => return Some(vec![EXTRA]),
             _ => {}
         }
     }
@@ -1173,5 +1174,14 @@ mod tests {
             Some(("Dune".into(), 15))
         );
         assert_eq!(detect_from_title("放学等我"), None);
+        // Japanese units, and a title that is itself in brackets.
+        assert_eq!(
+            detect_from_title("【推しの子】第01巻"),
+            Some(("推しの子".into(), 10))
+        );
+        assert_eq!(
+            detect_from_title("[作者] 葬送のフリーレン 12巻"),
+            Some(("葬送のフリーレン".into(), 120))
+        );
     }
 }

@@ -204,7 +204,8 @@ internal fun ReaderLookupSheet(
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
     checkAnkiDuplicate: (suspend (String, BookLanguage) -> Boolean)? = null,
     ankiReady: Boolean = false,
-    playback: LookupPlayback,
+    /** `null` where there is nothing to read aloud. */
+    playback: LookupPlayback?,
     onTools: (() -> Unit)?,
     performance: ReaderPerformance,
     performanceId: Int?,
@@ -523,7 +524,7 @@ internal fun ReaderLookupSheet(
                                 modifier = Modifier.padding(end = 6.dp),
                             )
                         }
-                    } else {
+                    } else if (playback != null) {
                         LookupToolbar(playback, onTools)
                     }
                 }

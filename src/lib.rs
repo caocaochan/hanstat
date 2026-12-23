@@ -28,9 +28,11 @@ pub mod korean;
 #[cfg(feature = "lastingtales")]
 pub mod lastingtales;
 pub use hanstat_analysis::lexicon;
+pub mod comics;
 pub mod library_columns;
 pub mod llm;
 pub mod models;
+pub mod ocr;
 pub mod plan;
 pub mod portal;
 pub mod profile;

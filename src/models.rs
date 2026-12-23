@@ -507,6 +507,149 @@ pub const QWEN_TTS_DESIGN: Model = Model(core_models::Model {
     ],
 });
 
+/// ONNX Runtime and Chrome Screen AI, the libraries comics are read with
+/// ([`crate::ocr`]). ONNX Runtime 1.22 is what `ppocr`'s `ort` was made for.
+/// On Windows it comes from Microsoft's Python package: the same build with
+/// DirectML beside it, a tenth of the NuGet packages' size.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod ocr_bin {
+    use super::{Member, ModelFile, Unpack};
+    pub const RUNTIME: &[ModelFile] = &[ModelFile {
+        name: "onnxruntime_directml-1.22.0-cp313-cp313-win_amd64.whl",
+        url: "https://files.pythonhosted.org/packages/c5/98/373529d796b7ff02f1c1536c6e182460a0d0a1c4979a438434f95d63f8ee/onnxruntime_directml-1.22.0-cp313-cp313-win_amd64.whl",
+        sha256: "35cde5043450cab642ac71a1ec7bded58e5ed5dcc867930a179cc48a501af235",
+        size: 24_435_256,
+        unpack: Unpack::Zip(&[
+            Member {
+                path: "onnxruntime/capi/onnxruntime.dll",
+                name: "onnxruntime.dll",
+                size: 20_295_712,
+            },
+            Member {
+                path: "onnxruntime/capi/DirectML.dll",
+                name: "DirectML.dll",
+                size: 18_527_816,
+            },
+        ]),
+    }];
+    /// Google's package server names packages by their SHA-256.
+    pub const SCREEN_AI: &[ModelFile] = &[ModelFile {
+        name: "screen-ai.zip",
+        url: "https://chrome-infra-packages.appspot.com/dl/chromium/third_party/screen-ai/windows-amd64/+/version:153.07",
+        sha256: "6e486dcce0225033cbf22354e89426c1f3f5a0e0110a324cde0472980892e724",
+        size: 76_721_301,
+        unpack: Unpack::ZipFolder {
+            folder: "resources/",
+            check: &[Member {
+                path: "resources/chrome_screen_ai.dll",
+                name: "chrome_screen_ai.dll",
+                size: 46_621_336,
+            }],
+        },
+    }];
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod ocr_bin {
+    use super::{Member, ModelFile, Unpack};
+    pub const RUNTIME: &[ModelFile] = &[ModelFile {
+        name: "onnxruntime-linux-x64-1.22.0.tgz",
+        url: "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-x64-1.22.0.tgz",
+        sha256: "8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3",
+        size: 7_798_730,
+        unpack: Unpack::TarGz(&[Member {
+            path: "onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so.1.22.0",
+            name: "libonnxruntime.so",
+            size: 21_042_416,
+        }]),
+    }];
+    /// Google's package server names packages by their SHA-256.
+    pub const SCREEN_AI: &[ModelFile] = &[ModelFile {
+        name: "screen-ai.zip",
+        url: "https://chrome-infra-packages.appspot.com/dl/chromium/third_party/screen-ai/linux/+/version:153.07",
+        sha256: "dd835442283554b7af65cfce991525373f8db2769c58ce7d6a61a504668cd253",
+        size: 78_476_584,
+        unpack: Unpack::ZipFolder {
+            folder: "resources/",
+            check: &[Member {
+                path: "resources/libchromescreenai.so",
+                name: "libchromescreenai.so",
+                size: 50_744_792,
+            }],
+        },
+    }];
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod ocr_bin {
+    use super::{Member, ModelFile, Unpack};
+    pub const RUNTIME: &[ModelFile] = &[ModelFile {
+        name: "onnxruntime-osx-arm64-1.22.0.tgz",
+        url: "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-osx-arm64-1.22.0.tgz",
+        sha256: "cab6dcbd77e7ec775390e7b73a8939d45fec3379b017c7cb74f5b204c1a1cc07",
+        size: 25_943_843,
+        unpack: Unpack::TarGz(&[Member {
+            path: "onnxruntime-osx-arm64-1.22.0/lib/libonnxruntime.1.22.0.dylib",
+            name: "libonnxruntime.dylib",
+            size: 33_481_272,
+        }]),
+    }];
+    /// Google's package server names packages by their SHA-256.
+    pub const SCREEN_AI: &[ModelFile] = &[ModelFile {
+        name: "screen-ai.zip",
+        url: "https://chrome-infra-packages.appspot.com/dl/chromium/third_party/screen-ai/mac-arm64/+/version:153.07",
+        sha256: "23739d43889e7772066aab5699b6dce7fce2640135bcb67470f0c8e4c0773f33",
+        size: 78_164_700,
+        unpack: Unpack::ZipFolder {
+            folder: "resources/",
+            check: &[Member {
+                path: "resources/libchromescreenai.so",
+                name: "libchromescreenai.so",
+                size: 56_207_168,
+            }],
+        },
+    }];
+}
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+mod ocr_bin {
+    use super::ModelFile;
+    pub const RUNTIME: &[ModelFile] = &[];
+    pub const SCREEN_AI: &[ModelFile] = &[];
+}
+
+pub const PP_OCR: Model = Model(core_models::PP_OCR);
+pub const PP_OCR_KOREAN: Model = Model(core_models::PP_OCR_KOREAN);
+
+/// No files: not available on this platform.
+pub const ONNX_RUNTIME: Model = Model(core_models::Model {
+    id: "onnxruntime-1.22.0",
+    title: "ONNX Runtime 1.22",
+    description: "Runs PP-OCR on the graphics card or the processor.",
+    licence: "MIT",
+    homepage: "https://github.com/microsoft/onnxruntime",
+    files: ocr_bin::RUNTIME,
+});
+
+/// Closed and without a licence to pass it on, so 夜读 never hosts or bundles
+/// it: the user fetches it from Google. No files: not available here.
+pub const SCREEN_AI: Model = Model(core_models::Model {
+    id: "screen-ai-153.07",
+    title: "Chrome Screen AI",
+    description: "Google's text recognition for comics, downloaded from Google. Runs offline and sends nothing.",
+    licence: "Closed source, © Google",
+    homepage: "https://chromium.googlesource.com/chromium/src/+/main/services/screen_ai/",
+    files: ocr_bin::SCREEN_AI,
+});
+
+/// Whether the comics' helper process has `model`'s files open.
+pub fn is_ocr(model: &Model) -> bool {
+    [&PP_OCR, &PP_OCR_KOREAN, &ONNX_RUNTIME, &SCREEN_AI]
+        .iter()
+        .any(|m| m.id == model.id)
+}
+
 /// Every downloadable model supported on this platform, in display order.
 /// Some entries are runtimes or fonts rather than model weights; they share
 /// the same verified-download cache and are managed in the same place.
@@ -550,6 +693,11 @@ pub fn all() -> Vec<&'static Model> {
         &QWEN_TTS_CODEC,
         &QWEN_TTS_DESIGN,
     ]);
+    models.extend(
+        [&PP_OCR, &PP_OCR_KOREAN, &ONNX_RUNTIME, &SCREEN_AI]
+            .into_iter()
+            .filter(|m| !m.files.is_empty()),
+    );
     models
 }
 
@@ -717,6 +865,11 @@ impl Model {
                 Unpack::Keep => {}
                 Unpack::Zip(ms) => {
                     unpack_zip(&dest, dir, ms)
+                        .map_err(|e| format!("Unpacking {} failed: {e}", f.name))?;
+                    let _ = std::fs::remove_file(&dest);
+                }
+                Unpack::ZipFolder { folder, .. } => {
+                    core_models::unpack_zip_folder(&dest, dir, folder)
                         .map_err(|e| format!("Unpacking {} failed: {e}", f.name))?;
                     let _ = std::fs::remove_file(&dest);
                 }

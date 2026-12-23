@@ -7,10 +7,12 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-/// 2 added the Progress history. Backups of version 1 still open.
-pub const VERSION: u32 = 2;
+/// 2 added the Progress history, 3 the list of comics. Older ones still open.
+pub const VERSION: u32 = 3;
 /// Progress as the pages of sync. Not in a backup of version 1.
 pub const PROGRESS: &str = "progress.jsonl";
+/// The list of comics, without their files. Missing when there are none.
+pub const COMICS: &str = "comics.json";
 const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 
@@ -68,7 +70,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 fn valid_scope(path: &str, scope: &Scope) -> bool {
     match scope {
-        Scope::Profile => path == "profile.json" || path == PROGRESS,
+        Scope::Profile => ["profile.json", PROGRESS, COMICS].contains(&path),
         Scope::Books => path.starts_with("books/"),
         Scope::FontsAndBackgrounds => {
             path.starts_with("fonts/") || path.starts_with("vn-backgrounds/")
@@ -182,7 +184,12 @@ pub fn export(
             .compression_method(CompressionMethod::Stored)
             .large_file(true);
         let mut manifest = Manifest {
-            format_version: VERSION,
+            // So that an older 夜读 still opens a backup without comics.
+            format_version: if inputs.iter().any(|i| i.path == COMICS) {
+                VERSION
+            } else {
+                2
+            },
             created_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(err)?
@@ -409,6 +416,26 @@ mod tests {
         );
         assert!(!root.join("bad-stage").exists());
         assert!(current.join("books/id/book.txt").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn only_a_backup_with_comics_needs_the_newest_version() {
+        let root = workspace();
+        let source = root.join("source");
+        fs::write(&source, b"{}").unwrap();
+        for (path, version) in [("profile.json", 2), (COMICS, 3)] {
+            let archive = root.join(format!("{version}.yedubak"));
+            let input = Input {
+                path: path.into(),
+                scope: Scope::Profile,
+                source: source.clone(),
+            };
+            let made = export(&archive, "test", &[input], |_| {}).unwrap();
+            assert_eq!(made.format_version, version);
+            let staged = root.join(format!("stage{version}"));
+            stage(&archive, &staged, |_| {}).unwrap();
+            assert!(staged.join(path).is_file());
+        }
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

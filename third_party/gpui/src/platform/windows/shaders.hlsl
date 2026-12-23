@@ -1169,7 +1169,13 @@ PolychromeSpriteVertexOutput polychrome_sprite_vertex(uint vertex_id: SV_VertexI
 
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
-    float4 sample = t_sprite.Sample(s_sprite, input.tile_position);
+    // A stretched image must not mix in what lies beside its tile.
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    float2 first_texel = float2(sprite.tile.bounds.origin) + 0.5;
+    float2 last_texel = first_texel + float2(sprite.tile.bounds.size) - 1.0;
+    float2 tile_position = clamp(input.tile_position, first_texel / atlas_size, last_texel / atlas_size);
+    float4 sample = t_sprite.Sample(s_sprite, tile_position);
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
 
     float4 color = sample;

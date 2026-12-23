@@ -43,6 +43,7 @@ const LINUX_CACHE_SUBDIRS: &[&str] = &[
     "duru",
     "cover-thumbs",
     "voice-previews",
+    "comics-cache",
 ];
 
 /// Top-level subdirectories holding purely regenerable caches that don't need
@@ -55,6 +56,7 @@ const SKIP_PER_FILE_SYNC_DIRS: &[&str] = &[
     "cover-thumbs",
     "voice-previews",
     "anki-copy",
+    "comics-cache",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

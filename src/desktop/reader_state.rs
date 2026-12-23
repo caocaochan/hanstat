@@ -709,6 +709,16 @@ pub fn build_chinese_cutter_for_book(
         Some("Traditional") => hanstat::script::Variant::Traditional,
         _ => hanstat::script::Variant::Simplified,
     };
+    build_chinese_cutter(profile.as_ref(), variant, user_names, preferred_kind)
+}
+
+/// [`build_chinese_cutter_for_book`] for text that may have no analysis.
+pub fn build_chinese_cutter(
+    profile: Option<&hanstat::profile::Profile>,
+    variant: hanstat::script::Variant,
+    user_names: &[String],
+    preferred_kind: hanstat::segment::SegmenterKind,
+) -> Option<Arc<reader_words::ChineseCutter>> {
     let use_ltp = !matches!(preferred_kind, hanstat::segment::SegmenterKind::Jieba)
         && hanstat::models::LTP.is_cached()
         && hanstat::segment::load_ltp_file(&hanstat::models::LTP.dir().join("cws_model.bin"))
@@ -718,8 +728,8 @@ pub fn build_chinese_cutter_for_book(
     } else {
         hanstat::segment::SegmenterKind::Jieba
     };
-    let words = profile.as_ref().map(|p| p.words.as_slice());
-    let p_names = profile.as_ref().map_or(&[][..], |p| p.names.as_slice());
+    let words = profile.map(|p| p.words.as_slice());
+    let p_names = profile.map_or(&[][..], |p| p.names.as_slice());
     reader_words::ChineseCutter::new(kind, user_names, &[], words, p_names, variant)
         .ok()
         .map(Arc::new)
@@ -770,7 +780,7 @@ fn active_chinese_cutter() -> Option<Arc<reader_words::ChineseCutter>> {
 
 /// Cached Kiwi analyzer for Korean reader highlights, loaded only when the
 /// model is already cached on disk (never downloads on the UI thread).
-fn reader_kiwi() -> Option<&'static Arc<hanstat::korean::Analyzer>> {
+pub fn reader_kiwi() -> Option<&'static Arc<hanstat::korean::Analyzer>> {
     if !hanstat::models::KIWI.is_some_and(|m| m.is_cached()) {
         return None;
     }
@@ -795,6 +805,17 @@ pub fn segmented_word_at(
     byte_start: usize,
     lang: hanstat_reading_core::lang::Lang,
 ) -> (usize, Option<String>) {
+    let cutter = lang.is_zh().then(active_chinese_cutter).flatten();
+    segmented_word_with(para, byte_start, lang, cutter.as_deref())
+}
+
+/// [`segmented_word_at`] for text outside the open book.
+pub fn segmented_word_with(
+    para: &str,
+    byte_start: usize,
+    lang: hanstat_reading_core::lang::Lang,
+    cutter: Option<&reader_words::ChineseCutter>,
+) -> (usize, Option<String>) {
     if lang.is_ko()
         && let Some(slice) = para.get(byte_start..)
         && slice.starts_with(|c| hanstat::korean::is_syllable(c) || hanstat::chars::is_han(c))
@@ -809,13 +830,14 @@ pub fn segmented_word_at(
     {
         return (word.chars().count(), Some(lemma));
     }
-    (segmented_word_len_at(para, byte_start, lang), None)
+    (segmented_word_len_at(para, byte_start, lang, cutter), None)
 }
 
 fn segmented_word_len_at(
     para: &str,
     byte_start: usize,
     lang: hanstat_reading_core::lang::Lang,
+    cutter: Option<&reader_words::ChineseCutter>,
 ) -> usize {
     if lang.is_ja() || lang.is_latin() {
         return 0;
@@ -840,7 +862,7 @@ fn segmented_word_len_at(
     if !hanstat::chars::is_han(first) {
         return 0;
     }
-    if let Some(cutter) = active_chinese_cutter()
+    if let Some(cutter) = cutter
         && let Some(w) = cutter.word_around(para, byte_start)
         && w.start == byte_start
     {
@@ -1063,6 +1085,36 @@ pub fn compute_word_marks(
         return hit;
     }
 
+    let cutter = lang.is_zh().then(active_chinese_cutter).flatten();
+    let Some(marks) = word_marks(
+        rendered_text,
+        knowledge,
+        user_names,
+        mode,
+        lang,
+        match_forms,
+        cutter.as_deref(),
+    ) else {
+        return std::sync::Arc::clone(EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())));
+    };
+    let arc_out = std::sync::Arc::new(marks);
+    MARK_CACHE.with(|c| {
+        c.borrow_mut().insert(key, std::sync::Arc::clone(&arc_out));
+    });
+    arc_out
+}
+
+/// [`compute_word_marks`] without its cache, for any thread. `None` while
+/// Japanese cannot be cut into words.
+pub fn word_marks(
+    rendered_text: &str,
+    knowledge: &Knowledge,
+    user_names: &HashSet<String>,
+    mode: WordHighlightMode,
+    lang: Lang,
+    match_forms: bool,
+    cutter: Option<&reader_words::ChineseCutter>,
+) -> Option<Vec<WordMark>> {
     let should_show = |status: Status| -> bool {
         match mode {
             WordHighlightMode::Off => false,
@@ -1085,11 +1137,7 @@ pub fn compute_word_marks(
             should_show,
         )
     } else if lang.is_ja() {
-        let Some(tokens) = hanstat::japanese::tokens_cached(rendered_text) else {
-            return std::sync::Arc::clone(
-                EMPTY_MARKS.get_or_init(|| std::sync::Arc::new(Vec::new())),
-            );
-        };
+        let tokens = hanstat::japanese::tokens_cached(rendered_text)?;
         let units = hanstat::japanese::mode_b_units(&tokens);
         reader_words::highlight_japanese_units(&units, knowledge, &names, match_forms, should_show)
     } else if lang.is_ko() {
@@ -1117,25 +1165,21 @@ pub fn compute_word_marks(
                 should_show,
             )
         }
-    } else if let Some(cutter) = active_chinese_cutter() {
+    } else if let Some(cutter) = cutter {
         cutter.highlight(rendered_text, knowledge, &names, should_show)
     } else {
         reader_words::highlight_chinese_jieba(rendered_text, knowledge, &names, should_show)
     };
 
-    let out: Vec<WordMark> = marks
-        .into_iter()
-        .map(|m| WordMark {
-            byte_range: m.start..m.end,
-            status: m.status,
-        })
-        .collect();
-
-    let arc_out = std::sync::Arc::new(out);
-    MARK_CACHE.with(|c| {
-        c.borrow_mut().insert(key, std::sync::Arc::clone(&arc_out));
-    });
-    arc_out
+    Some(
+        marks
+            .into_iter()
+            .map(|m| WordMark {
+                byte_range: m.start..m.end,
+                status: m.status,
+            })
+            .collect(),
+    )
 }
 
 /// The words known at an earlier moment, for one book. Only the highlighting

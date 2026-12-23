@@ -132,7 +132,7 @@ fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     page
 }
 
-fn format_relative_read_age(ts_secs: u64) -> String {
+pub fn format_relative_read_age(ts_secs: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

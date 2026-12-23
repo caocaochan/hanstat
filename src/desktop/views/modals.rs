@@ -67,6 +67,53 @@ pub fn render_modal_overlay(
         }
         ActiveModal::ReadingDates => render_reading_dates(app, &th, window, cx),
         ActiveModal::EditSeries => render_edit_series(app, &th, window, cx),
+        ActiveModal::ComicEpub => {
+            let content = div()
+                .p(px(20.0))
+                .text_color(th.subtext1)
+                .child("Its pages are pictures. As a comic, 夜读 can read the text in them.");
+            let footer = div()
+                .flex()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    button(
+                        "comic-epub-book",
+                        "Add as book",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        &th,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.resolve_comic_epub(false, cx))),
+                )
+                .child(
+                    button(
+                        "comic-epub-comic",
+                        "Open as comic",
+                        None,
+                        ButtonVariant::Primary,
+                        false,
+                        &th,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| app.resolve_comic_epub(true, cx))),
+                );
+            let close = icon_button("comic-epub-close", Icon::X, false, None, &th).on_click(
+                cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)),
+            );
+            modal_frame(
+                460.0,
+                None,
+                "This EPUB is a comic",
+                None,
+                close.into_any_element(),
+                content.into_any_element(),
+                Some(footer.into_any_element()),
+                &th,
+            )
+        }
+        ActiveModal::ComicDetails => crate::views::comics::render_details(app, &th, window, cx)?,
+        ActiveModal::RemoveComics => crate::views::comics::render_removing(app, &th, cx)?,
         ActiveModal::DuplicateBook => {
             let pending = app.duplicate_book.as_ref()?;
             let content = div().p(px(20.0)).text_color(th.subtext1).child(format!(
@@ -738,6 +785,7 @@ const SETTINGS_PAGES: &[(Option<&str>, SettingsPage, &str, Icon)] = &[
     (None, SettingsPage::Audio, "Read aloud", Icon::Play),
     (None, SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
     (None, SettingsPage::Path, "Reading path", Icon::ListChecks),
+    (None, SettingsPage::Comics, "Comics", Icon::Comic),
     (
         Some("INTEGRATIONS"),
         SettingsPage::Anki,
@@ -886,6 +934,7 @@ fn render_settings_modal(
         SettingsPage::Audio => render_settings_audio(app, th, window, cx),
         SettingsPage::Analysis => render_settings_analysis(app, th, cx),
         SettingsPage::Path => render_settings_path(app, th, window, cx),
+        SettingsPage::Comics => render_settings_comics(app, th, cx),
         SettingsPage::Shortcuts => render_settings_shortcuts(app, th, cx),
         #[cfg(feature = "lastingtales")]
         SettingsPage::LastingTales => {
@@ -9123,6 +9172,103 @@ fn render_settings_path(
     )
 }
 
+/// Which engine reads the text in comics, and what each still needs.
+fn render_settings_comics(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    use hanstat::ocr::{Choice, Engine};
+    let on = app.store.settings.comics;
+    let switch = card(th).flex().flex_col().child(setting_row(
+        "Comics (Experimental)",
+        "Adds a Comics tab for CBZ, CBR and folders of pictures, where you can look up words in the picture. It is new: expect mistakes, and parts that still change.",
+        toggle_switch("set-comics", on, th)
+            .on_click(cx.listener(|this, _, _, cx| this.switch_comics(cx))),
+        th,
+    ));
+    let page = div().flex().flex_col().gap(px(16.0)).child(switch);
+    if !on {
+        return page;
+    }
+    let chosen = app.store.settings.comics_ocr;
+    let mut choice = segmented_track(th);
+    for (id, label, value) in [
+        ("set-ocr-auto", "Automatic", Choice::Automatic),
+        ("set-ocr-pp", "PP-OCRv6", Choice::PpOcr),
+        ("set-ocr-screen", "Screen AI", Choice::ScreenAi),
+    ] {
+        choice = choice.child(segmented_item(id, label, chosen == value, th).on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.store.settings.comics_ocr = value;
+                let _ = this.store.settings.save();
+                this.comic_engine_changed();
+                cx.notify();
+            }),
+        ));
+    }
+    let mut rows = card(th).flex().flex_col().child(setting_row(
+        "Text recognition",
+        "Automatic uses Screen AI for Korean and PP-OCRv6 for other languages. If only one is downloaded, it reads everything.",
+        choice,
+        th,
+    ));
+    for (id, engine, title, about) in [
+        (
+            "ocr-get-pp",
+            Engine::PpOcr,
+            "PP-OCRv6",
+            "Open source, fast on a graphics card. Korean is less accurate.",
+        ),
+        (
+            "ocr-get-screen",
+            Engine::ScreenAi,
+            "Chrome Screen AI",
+            "Best for Korean. Closed source, downloaded from Google. Runs offline and sends nothing.",
+        ),
+    ] {
+        let control = if !hanstat::ocr::supported(engine) {
+            pill_badge("Not available here", th.surface2, th.muted, th.dark).into_any_element()
+        } else {
+            // Korean needs everything the other languages do.
+            let missing = hanstat::ocr::missing(engine, Lang::Ko);
+            match missing.first().copied() {
+                None => {
+                    pill_badge("Downloaded", th.green, th.green_ink, th.dark).into_any_element()
+                }
+                Some(_) if app.model_downloading.is_some() => {
+                    pill_badge("Downloading…", th.blue, th.blue_ink, th.dark).into_any_element()
+                }
+                Some(_) => {
+                    let size: u64 = missing.iter().map(|m| m.total_size()).sum();
+                    button(
+                        id,
+                        format!("Download {}", fmt_mb(size)),
+                        Some(Icon::Download),
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.download_models_bg(hanstat::ocr::missing(engine, Lang::Ko), cx);
+                    }))
+                    .into_any_element()
+                }
+            }
+        };
+        rows = rows.child(setting_row(title, about, control, th));
+    }
+    let keep = app.store.settings.comics_keep_copies;
+    let files = card(th).flex().flex_col().child(setting_row(
+        "Keep copies of added comics",
+        "Copies every comic you add into 夜读's data folder. Off, 夜读 reads the files where they are.",
+        toggle_switch("set-comics-keep", keep, th).on_click(cx.listener(|this, _, _, cx| {
+            let keep = &mut this.store.settings.comics_keep_copies;
+            *keep = !*keep;
+            let _ = this.store.settings.save();
+            cx.notify();
+        })),
+        th,
+    ));
+    page.child(rows).child(files)
+}
+
 fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let groups = [
         "NAVIGATION & WORKSPACE",
@@ -9178,7 +9324,7 @@ fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
         for (i, spec) in crate::app::SHORTCUT_SPECS
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.group == heading)
+            .filter(|(_, s)| s.group == heading && (s.id != "comics" || app.store.settings.comics))
         {
             let sid = spec.id;
             let capturing = app.capturing_shortcut.as_deref() == Some(sid);
@@ -9290,14 +9436,16 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
     let cache_dir = hanstat::models::cache_dir();
     let (audio_bytes, audio_files) = audio_cache_bytes();
 
-    // Group the 29 models into 4 clean collapsible categories (Segmentation, Local AI, Local TTS, Fonts).
-    let mut grouped: [Vec<(usize, &'static hanstat::models::Model)>; 4] = Default::default();
+    // Collapsible groups, in the order of `group_titles`.
+    let mut grouped: [Vec<(usize, &'static hanstat::models::Model)>; 5] = Default::default();
     for (i, m) in models.into_iter().enumerate() {
         let g = if hanstat::models::FONT_DOWNLOADS
             .iter()
             .any(|f| f.model.id == m.id)
         {
             3
+        } else if hanstat::models::is_ocr(m) {
+            4
         } else if m.id.contains("tts") || m.title.contains("TTS") {
             2
         } else if matches!(m.id, "ltp" | "kiwi" | "sudachi")
@@ -9316,6 +9464,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         "LOCAL AI MODELS",
         "LOCAL READ ALOUD (TTS)",
         "DOWNLOADABLE READER FONTS",
+        "TEXT RECOGNITION FOR COMICS",
     ];
 
     let mut mc = card(th).p(px(16.0)).flex().flex_col().gap(px(10.0)).child(
@@ -9335,7 +9484,10 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
     );
 
     for (gi, items) in grouped.into_iter().enumerate() {
-        if items.is_empty() {
+        // Without Comics only what can be removed again.
+        let unused =
+            gi == 4 && !app.store.settings.comics && !items.iter().any(|(_, m)| m.is_cached());
+        if items.is_empty() || unused {
             continue;
         }
         let open = app.settings_models_open[gi];

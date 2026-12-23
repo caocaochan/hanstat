@@ -4,6 +4,9 @@ mod audio;
 mod backup;
 pub use backup::{backup_export, backup_inspect, backup_profile_json, backup_stage};
 mod catalogues;
+mod comic_files;
+mod comic_view;
+mod comics;
 mod cut;
 mod dict;
 mod dict_legacy;
@@ -37,6 +40,13 @@ pub use catalogues::{
     DuChineseChapterInput, DuruEditionEntry, SlowChineseEpisodeEntry, SlowChineseTranscript,
     build_duchinese_epub, build_slow_chinese_epub, duru_catalogue_entries,
     parse_slow_chinese_archive, parse_slow_chinese_transcript,
+};
+pub use comic_view::{
+    ComicFrame, ComicGroup, ComicPlace, ComicSheet, ComicSize, ComicStrip, ComicView,
+};
+pub use comics::{
+    ComicBubble, ComicModelFile, ComicReader, ComicRect, ComicSpot, ComicText, comic_language,
+    comic_model_files, comic_ocr_id,
 };
 pub use dict::{
     DefaultDictInfo, DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense,

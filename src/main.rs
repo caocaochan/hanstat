@@ -12,6 +12,10 @@ mod book_report_export;
 mod catalogues_backend;
 #[path = "desktop/charts.rs"]
 mod charts;
+#[path = "desktop/comic_reader.rs"]
+mod comic_reader;
+#[path = "desktop/comics_tab.rs"]
+mod comics_tab;
 #[path = "desktop/components.rs"]
 mod components;
 #[path = "desktop/diagnostics.rs"]
@@ -84,18 +88,28 @@ fn main() -> std::process::ExitCode {
         return hanstat::jjwxc_core::web::run_helper(profile);
     }
 
+    // Comics' text recognition, started by `hanstat::ocr`.
+    if std::env::args().nth(1).as_deref() == Some(hanstat::ocr::WORKER_ARG) {
+        return hanstat::ocr::run_worker(std::env::args_os().skip(2));
+    }
+
     diagnostics::install_panic_log();
     hanstat::saver::defer();
 
     let mut initial_route = Route::Home;
-    let mut args = std::env::args().skip(1);
+    // Opened with 夜读 from a file manager.
+    let mut files = Vec::new();
+    let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         if a == "--tab" {
-            match args.next().as_deref() {
+            match args.next().as_deref().and_then(|a| a.to_str()) {
+                Some("comics") => initial_route = Route::Comics,
                 Some("progress") => initial_route = Route::Progress,
                 Some("library" | "history" | "path" | "stats") => initial_route = Route::Library,
                 _ => {}
             }
+        } else if std::path::Path::new(&a).exists() {
+            files.push(std::path::PathBuf::from(a));
         }
     }
 
@@ -154,6 +168,12 @@ fn main() -> std::process::ExitCode {
                     app.focus_handle.focus(window);
                     app.attach_window_observers(window, saved.maximized, cx);
                     app_icon::apply(window, app.store.settings.app_icon);
+                    if app.route == app::Route::Comics {
+                        app.enter_comics(cx);
+                    }
+                    if !files.is_empty() {
+                        app.open_paths(files, cx);
+                    }
                     app
                 });
                 let app_for_close = app_entity.clone();
@@ -184,6 +204,7 @@ fn main() -> std::process::ExitCode {
                     hanstat::saver::flush();
                     hanstat::tts_core::local::shutdown();
                     hanstat::llm::shutdown();
+                    hanstat::ocr::shutdown();
                     true
                 });
                 let app_for_quit = app_entity.clone();
@@ -204,6 +225,7 @@ fn main() -> std::process::ExitCode {
                     hanstat::saver::flush();
                     hanstat::tts_core::local::shutdown();
                     hanstat::llm::shutdown();
+                    hanstat::ocr::shutdown();
                     async {}
                 })
                 .detach();
@@ -234,5 +256,6 @@ fn main() -> std::process::ExitCode {
     hanstat::reading_stats::flush();
     hanstat::saver::flush();
     hanstat::llm::shutdown();
+    hanstat::ocr::shutdown();
     std::process::ExitCode::SUCCESS
 }

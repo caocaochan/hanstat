@@ -78,9 +78,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.core.content.edit
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -131,6 +133,10 @@ internal class MainActivity : ComponentActivity() {
             if (text.isNotBlank()) offlineLibrary.incoming = IncomingRead.Text(
                 text, intent.getStringExtra(android.content.Intent.EXTRA_SUBJECT),
             )
+        } else if (intent.action == android.content.Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                ?.takeIf { it.scheme == "content" }
+                ?.let { offlineLibrary.incoming = IncomingRead.Document(it) }
         } else if (intent.action == android.content.Intent.ACTION_VIEW && intent.data?.scheme == "content") {
             offlineLibrary.incoming = IncomingRead.Document(requireNotNull(intent.data))
         } else intent.data?.let {
@@ -265,13 +271,13 @@ internal class MainActivity : ComponentActivity() {
 }
 
 private enum class Destination(val title: String, val glyph: Glyph) {
-    Home("Home", Glyph.Home), Library("Library", Glyph.Books),
+    Home("Home", Glyph.Home), Library("Library", Glyph.Books), Comics("Comics", Glyph.Comic),
     Vocabulary("Vocabulary", Glyph.Vocabulary), Stats("Progress", Glyph.Stats), Settings("Settings", Glyph.Settings),
 }
 
 private enum class DetailScreen(val title: String) {
     Book("Book"), Reader("Reader"), Sync("Sync with desktop"), Dropbox("Sync with Dropbox"),
-    LastingTales("LastingTales"),
+    LastingTales("LastingTales"), Comic("Comic"), ComicSeries("Volumes"), ComicDetails("Comic details"),
     Updates("About & updates"), Analysis("Book analysis"), ShelfTools("Library tools"), SettingsDetail("Settings"),
 }
 
@@ -550,6 +556,58 @@ private fun YeduApp(
         offlineLibrary.vocabularyHistory = null
         openReader(book)
     }
+    var comicId by rememberSaveable { mutableStateOf<String?>(null) }
+    val destinations = Destination.entries.filter { it != Destination.Comics || offlineLibrary.comics.enabled }
+    var comicSeries by rememberSaveable { mutableStateOf<String?>(null) }
+    var comicParent by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
+    var comicSearching by rememberSaveable { mutableStateOf(false) }
+    val openComic: (String) -> Unit = {
+        if (detail != DetailScreen.Comic) comicParent = detail.takeIf { it == DetailScreen.ComicSeries }
+        comicId = it
+        detail = DetailScreen.Comic
+    }
+    val comicDetails: (String, Boolean) -> Unit = { id, missing ->
+        if (detail != DetailScreen.Comic) comicParent = detail.takeIf { it == DetailScreen.ComicSeries }
+        fullscreen = false
+        comicId = id
+        offlineLibrary.comics.openDetails(id.takeIf { missing })
+        detail = DetailScreen.ComicDetails
+    }
+    val comicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), offlineLibrary::addComicFiles)
+    val comicFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(offlineLibrary::addComicFolder) }
+    val pickComics: (() -> Unit) -> Unit = { launch ->
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            filePickerError = "No Android file picker is available."
+        }
+    }
+    val comicActions = ComicActions(
+        open = openComic,
+        series = { comicSeries = it; detail = DetailScreen.ComicSeries },
+        details = { comicDetails(it, false) },
+        // Few file apps know a type for .cbz and .cbr.
+        addFiles = { pickComics { comicPicker.launch(arrayOf("*/*")) } },
+        addFolder = { pickComics { comicFolderPicker.launch(null) } },
+    )
+    LaunchedEffect(offlineLibrary.addedComic) {
+        val added = offlineLibrary.addedComic ?: return@LaunchedEffect
+        offlineLibrary.addedComic = null
+        if (detail != DetailScreen.Reader) {
+            // It shows itself.
+            offlineLibrary.comicNotice = null
+            tab = Destination.Comics
+            openComic(added)
+        }
+    }
+    LaunchedEffect(offlineLibrary.showComics) {
+        if (!offlineLibrary.showComics) return@LaunchedEffect
+        offlineLibrary.showComics = false
+        if (detail != DetailScreen.Reader && detail != DetailScreen.Comic) {
+            tab = Destination.Comics
+            detail = null
+        }
+    }
     val openBook: (LibraryBook) -> Unit = {
         bookParent = detail
         bookId = it.id
@@ -577,6 +635,7 @@ private fun YeduApp(
         } else {
             detail = when {
                 detail == DetailScreen.Analysis -> DetailScreen.Book
+                detail == DetailScreen.Comic || detail == DetailScreen.ComicDetails -> comicParent.also { comicParent = null }
                 detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
                 detail == DetailScreen.Book -> bookParent
                 detail == DetailScreen.ShelfTools && shelfFromSettings -> null
@@ -618,7 +677,9 @@ private fun YeduApp(
         if (offlineLibrary.ready && offlineLibrary.working == null) {
             filePickerError = null
             try {
-                picker.launch(ImportFormat.entries.map { it.mime }.toTypedArray())
+                // Few file apps know a type for .cbz and .cbr.
+                val types = if (offlineLibrary.comics.enabled) listOf("*/*") else ImportFormat.entries.map { it.mime }
+                picker.launch(types.toTypedArray())
             } catch (_: ActivityNotFoundException) {
                 filePickerError = "No Android file picker is available."
             }
@@ -663,7 +724,7 @@ private fun YeduApp(
         }
     }
 
-    val immersive = fullscreen && detail == DetailScreen.Reader
+    val immersive = fullscreen && (detail == DetailScreen.Reader || detail == DetailScreen.Comic)
     LaunchedEffect(immersive) { onFullscreen(immersive) }
     val snackbarHostState = remember { SnackbarHostState() }
     val pendingUndo = offlineLibrary.pendingDeleteUndo
@@ -681,6 +742,14 @@ private fun YeduApp(
             } else {
                 offlineLibrary.finalizePendingDeleteNow()
             }
+        }
+    }
+    val comicNotice = offlineLibrary.comicNotice ?: offlineLibrary.comics.notice
+    LaunchedEffect(comicNotice) {
+        if (comicNotice != null) {
+            snackbarHostState.showSnackbar(comicNotice)
+            offlineLibrary.comicNotice = null
+            offlineLibrary.comics.notice = null
         }
     }
     var backProgress by remember { mutableFloatStateOf(0f) }
@@ -713,7 +782,18 @@ private fun YeduApp(
         LocalSeason provides rememberSeason(seasonal),
         LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
     ) {
-    if (detail == DetailScreen.Reader && selectedBook != null) {
+    if (detail == DetailScreen.Comic && comicId != null) {
+        Box(Modifier.fillMaxSize()) {
+            ComicReaderScreen(
+                checkNotNull(comicId), offlineLibrary, readerKeyInput, shortcuts,
+                onFullscreen = { fullscreen = it }, onOpen = openComic, onMissing = { comicDetails(it, true) }, onBack = back,
+            )
+            YeduSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 520.dp),
+            )
+        }
+    } else if (detail == DetailScreen.Reader && selectedBook != null) {
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
             val imported = selectedBook.imported
             screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/$readerVisitNonce") {
@@ -1336,7 +1416,7 @@ private fun YeduApp(
                     modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding(),
                     containerColor = if (BuildConfig.EREADER_BUILD) p.base else p.crust,
                 ) {
-                    Destination.entries.forEach { destination ->
+                    destinations.forEach { destination ->
                         NavigationRailItem(
                             selected = tab == destination,
                             onClick = {
@@ -1439,6 +1519,9 @@ private fun YeduApp(
                                     detail = DetailScreen.ShelfTools
                                 }
                             }
+                            if (effectiveDetail == null && tab == Destination.Comics) {
+                                ComicsBarActions(offlineLibrary.comics, comicSearching, { comicSearching = it }, comicActions)
+                            }
                             if (effectiveDetail == null && tab == Destination.Vocabulary) {
                                 YeduLanguageChip(
                                     selected = vocabLang,
@@ -1465,14 +1548,18 @@ private fun YeduApp(
                 }),
                 bottomBar = {
                     if (showBottomBar) {
+                        // Six names do not fit on a small phone.
+                        val named = destinations.size < 6 || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 400
                         NavigationBar(
                             containerColor = if (BuildConfig.EREADER_BUILD) p.base else p.crust,
                             tonalElevation = 0.dp,
                         ) {
-                            Destination.entries.forEach { destination ->
+                            destinations.forEach { destination ->
                                 NavigationBarItem(
                                     selected = tab == destination,
                                     onClick = { tab = destination },
+                                    alwaysShowLabel = named,
+                                    modifier = Modifier.semantics { contentDescription = destination.title },
                                     icon = { Symbol(destination.glyph, if (tab == destination) p.accentText else p.muted, filled = tab == destination) },
                                     label = { FitText(destination.title, MaterialTheme.typography.labelSmall, Modifier.padding(horizontal = 2.dp)) },
                                     colors = NavigationBarItemDefaults.colors(
@@ -1510,7 +1597,7 @@ private fun YeduApp(
                     }
                 }
                 val contentMaxWidth = if (effectiveDetail == null && tab == Destination.Stats && statsPage == StatsPage.Overview) androidx.compose.ui.unit.Dp.Unspecified
-                    else if (twoPaneLibrary || twoPaneSettings) 1440.dp else 1060.dp
+                    else if (twoPaneLibrary || twoPaneSettings || tab == Destination.Comics && effectiveDetail != DetailScreen.ComicDetails) 1440.dp else 1060.dp
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1646,7 +1733,9 @@ private fun YeduApp(
                             }
                             DetailScreen.SettingsDetail -> renderSettingsDetailPane()
                             DetailScreen.Updates -> UpdatesScreen(updateToInstall)
-                            DetailScreen.Reader -> Unit
+                            DetailScreen.ComicSeries -> ComicSeriesScreen(offlineLibrary.comics, comicSeries.orEmpty(), comicActions) { detail = null }
+                            DetailScreen.ComicDetails -> ComicDetailsScreen(offlineLibrary.comics, comicId.orEmpty(), back)
+                            DetailScreen.Reader, DetailScreen.Comic -> Unit
                             null -> when (tab) {
                                 Destination.Home -> Box(Modifier.fillMaxSize()) {
                                     val showMascot = remember { mascotEnabled(context) }
@@ -1720,6 +1809,9 @@ private fun YeduApp(
                                             }
                                         },
                                     )
+                                }
+                                Destination.Comics -> screenState.SaveableStateProvider("comics") {
+                                    ComicsScreen(offlineLibrary.comics, comicSearching, comicActions)
                                 }
                                 Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
                                     VocabularyScreen(
@@ -1804,7 +1896,22 @@ private fun YeduApp(
         )
     }
     offlineLibrary.pendingImport?.let { file ->
-        BookOptionsDialog(file.filename, file.format, null, offlineLibrary::add, offlineLibrary::cancelImport)
+        BookOptionsDialog(
+            file.filename, file.format, null, offlineLibrary::add, offlineLibrary::cancelImport,
+            onComic = if (file.comic) offlineLibrary::importAsComic else null,
+        )
+    }
+    offlineLibrary.comicToCopy?.let { comic ->
+        if (offlineLibrary.working == null) {
+            val size = if (comic.bytes > 0) " (${android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current, comic.bytes)})" else ""
+            AlertDialog(
+                onDismissRequest = { offlineLibrary.answerComicCopy(false) },
+                title = { Text("Copy this comic?") },
+                text = { Text("夜读 cannot open “${comic.name}” again where it is. It can keep a copy$size instead.") },
+                confirmButton = { TextButton({ offlineLibrary.answerComicCopy(true) }) { Text("Copy") } },
+                dismissButton = { TextButton({ offlineLibrary.answerComicCopy(false) }) { Text("Cancel") } },
+            )
+        }
     }
     offlineLibrary.pendingImportConflict?.let { conflict ->
         AlertDialog(

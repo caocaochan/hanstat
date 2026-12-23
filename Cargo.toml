@@ -10,7 +10,7 @@ keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
 
 [workspace]
-members = ["crates/analysis", "crates/android-reader", "crates/dict", "crates/hanconv", "crates/reading-core"]
+members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/ocr", "crates/reading-core"]
 # Vendored crates are dependencies, not members (their own tests are not run).
 exclude = ["third_party"]
 default-members = ["."]
@@ -42,7 +42,9 @@ getrandom = "0.4.3"
 gpui = "0.2.2"
 hanconv = { path = "crates/hanconv" }
 hanstat-analysis = { path = "crates/analysis" }
+hanstat-comics = { path = "crates/comics" }
 hanstat-dict = { path = "crates/dict" }
+hanstat-ocr = { path = "crates/ocr" }
 hanstat-reading-core = { path = "crates/reading-core" }
 if-addrs = { version = "0.15.0", features = ["link-local"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
@@ -91,7 +93,7 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2
 # src/secret.rs: Windows Credential Manager (plus DPAPI for legacy file migration);
 # src/desktop/app_icon.rs: the window's icon.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 # src/reader/tts/system.rs: Windows WinRT offline speech synthesis (OneCore/SAPI voices).
 windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_Com"] }
 # src/desktop/app_icon.rs: the window's HWND, for its icon (GPUI's own version).
@@ -163,6 +165,15 @@ opt-level = 3
 debug = 0
 overflow-checks = false
 
+# Decodes and looks through whole pictures.
+[profile.dev.package.hanstat-comics]
+opt-level = 3
+[profile.dev.package.rav1d]
+opt-level = 3
+debug = 0
+debug-assertions = false
+overflow-checks = false
+
 # Fast local Android debug native builds: skip ThinLTO and keep incremental codegen
 # while keeping dependencies at opt-level 3 so reader/dictionary performance stays snappy.
 [profile.android-dev]
@@ -174,6 +185,13 @@ incremental = true
 [profile.android-dev.package."*"]
 opt-level = 3
 debug = 0
+[profile.android-dev.package.hanstat-comics]
+opt-level = 3
+[profile.android-dev.package.rav1d]
+opt-level = 3
+debug = 0
+debug-assertions = false
+overflow-checks = false
 [profile.android-dev.package.hanconv]
 opt-level = 3
 debug = 0

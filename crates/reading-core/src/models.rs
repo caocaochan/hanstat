@@ -30,7 +30,17 @@ pub enum Unpack {
     Zip(&'static [Member]),
     /// Extract these members from a `.tar.gz` / `.tgz` archive.
     TarGz(&'static [Member]),
+    /// Extract everything under `folder` of a `.zip` archive, keeping its
+    /// folders. `check` are a few of its files (by the name they get), looked
+    /// at to tell whether the download is still there.
+    ZipFolder {
+        folder: &'static str,
+        check: &'static [Member],
+    },
 }
+
+/// Written last by [`Unpack::ZipFolder`]: without it the folder is incomplete.
+const FOLDER_DONE: &str = ".complete";
 
 /// One pinned download file (verified by SHA-256 and exact byte length).
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +62,64 @@ pub struct Model {
     pub homepage: &'static str,
     pub files: &'static [ModelFile],
 }
+
+/// PP-OCRv6 small, for comics: finds and reads text in every language but
+/// Korean. The file names are `hanstat_ocr::pp`'s.
+pub const PP_OCR: Model = Model {
+    id: "pp-ocrv6-small",
+    title: "PP-OCRv6",
+    description: "Reads the text in comics. Runs on this device.",
+    licence: "Apache-2.0",
+    homepage: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx",
+    files: &[
+        ModelFile {
+            name: "det.onnx",
+            url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx",
+            sha256: "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
+            size: 9_880_512,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "rec.onnx",
+            url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+            sha256: "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+            size: 21_159_378,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "rec.yml",
+            url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
+            sha256: "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+            size: 150_579,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
+/// Korean for [`PP_OCR`], which has no Hangul; it still finds the text.
+pub const PP_OCR_KOREAN: Model = Model {
+    id: "pp-ocrv5-korean",
+    title: "PP-OCRv5 Korean",
+    description: "Korean text in comics, together with PP-OCRv6.",
+    licence: "Apache-2.0",
+    homepage: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx",
+    files: &[
+        ModelFile {
+            name: "rec.onnx",
+            url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.onnx",
+            sha256: "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+            size: 13_418_787,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "rec.yml",
+            url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.yml",
+            sha256: "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998",
+            size: 96_039,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
 
 /// Metadata for a downloadable reader font (5 Chinese + 6 Japanese + 8 Korean).
 #[derive(Clone, Copy, Debug)]
@@ -1129,6 +1197,9 @@ impl ModelFile {
         match self.unpack {
             Unpack::Keep => ok(self.name, self.size),
             Unpack::Zip(ms) | Unpack::TarGz(ms) => ms.iter().all(|m| ok(m.name, m.size)),
+            Unpack::ZipFolder { check, .. } => {
+                dir.join(FOLDER_DONE).is_file() && check.iter().all(|m| ok(m.name, m.size))
+            }
         }
     }
 }
@@ -1211,6 +1282,38 @@ pub fn unpack_zip_members(archive: &Path, dir: &Path, members: &[Member]) -> Res
     Ok(())
 }
 
+/// Extract everything under `folder` of a verified `.zip` archive into `dir`.
+pub fn unpack_zip_folder(archive: &Path, dir: &Path, folder: &str) -> Result<(), String> {
+    let error = |e: &dyn std::fmt::Display| format!("{}: {e}", archive.display());
+    let _ = std::fs::remove_file(dir.join(FOLDER_DONE));
+    let file = std::fs::File::open(archive).map_err(|e| error(&e))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| error(&e))?;
+    let mut found = false;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| error(&e))?;
+        let Some(path) = entry.enclosed_name() else {
+            return Err(error(&"a file would leave its folder"));
+        };
+        let Ok(path) = path.strip_prefix(folder) else {
+            continue;
+        };
+        if entry.is_dir() || path.as_os_str().is_empty() {
+            continue;
+        }
+        let dest = dir.join(path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| error(&e))?;
+        }
+        let mut out = std::fs::File::create(&dest).map_err(|e| error(&e))?;
+        io::copy(&mut entry, &mut out).map_err(|e| error(&e))?;
+        found = true;
+    }
+    if !found {
+        return Err(error(&format!("nothing in {folder}")));
+    }
+    std::fs::write(dir.join(FOLDER_DONE), []).map_err(|e| error(&e))
+}
+
 /// Extract pinned `members` from a `.tar.gz` / `.tgz` archive into `dir`, checking exact sizes.
 pub fn unpack_tar_gz_members(archive: &Path, dir: &Path, members: &[Member]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -1248,6 +1351,51 @@ pub fn unpack_tar_gz_members(archive: &Path, dir: &Path, members: &[Member]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zip_folder_unpacks_with_its_folders_and_an_unfinished_one_does_not_count() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("yedu-zip-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("a.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        for (name, text) in [
+            ("README", "no"),
+            ("res/lib", "library"),
+            ("res/m/x.bin", "model"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let file = ModelFile {
+            name: "a.zip",
+            url: "",
+            sha256: "",
+            size: 0,
+            unpack: Unpack::ZipFolder {
+                folder: "res/",
+                check: &[Member {
+                    path: "res/lib",
+                    name: "lib",
+                    size: 7,
+                }],
+            },
+        };
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        assert!(!file.is_present(&out));
+        unpack_zip_folder(&archive, &out, "res/").unwrap();
+        assert!(file.is_present(&out));
+        assert_eq!(std::fs::read(out.join("m/x.bin")).unwrap(), b"model");
+        assert!(!out.join("README").exists());
+        std::fs::remove_file(out.join(FOLDER_DONE)).unwrap();
+        assert!(!file.is_present(&out));
+        assert!(unpack_zip_folder(&archive, &out, "other/").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn catalog_invariants_hold() {

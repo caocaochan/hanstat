@@ -702,8 +702,16 @@ fragment float4 polychrome_sprite_fragment(
   PolychromeSprite sprite = sprites[input.sprite_id];
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
-  float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  // A stretched image must not mix in what lies beside its tile.
+  float2 atlas_size =
+      float2(atlas_texture.get_width(), atlas_texture.get_height());
+  float2 first_texel = float2(sprite.tile.bounds.origin.x,
+                              sprite.tile.bounds.origin.y) + 0.5;
+  float2 last_texel = first_texel + float2(sprite.tile.bounds.size.width,
+                                           sprite.tile.bounds.size.height) - 1.0;
+  float2 tile_position = clamp(input.tile_position, first_texel / atlas_size,
+                               last_texel / atlas_size);
+  float4 sample = atlas_texture.sample(atlas_texture_sampler, tile_position);
   float distance =
       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
 
