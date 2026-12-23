@@ -43,6 +43,9 @@ try {
         [Environment]::SetEnvironmentVariable("CC_${ccTarget}", $clang)
         [Environment]::SetEnvironmentVariable("AR_${ccTarget}", $llvmAr)
         [Environment]::SetEnvironmentVariable("CFLAGS_${ccTarget}", "--target=${clangTarget}29")
+        # rav1d (AVIF pictures in Comics) asks for 32-bit ARM CPU features with a
+        # function that is not stable yet. This allows it for that crate only.
+        $env:RUSTC_BOOTSTRAP = if ($abi -eq 'armeabi-v7a') { 'rav1d' } else { $null }
         if ($Profile -eq 'release') {
             & cargo build --locked --release --target $rustTarget -p hanstat-android-reader --lib
         } else {
