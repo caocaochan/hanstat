@@ -1,0 +1,1270 @@
+use super::*;
+
+fn id(byte: char) -> String {
+    std::iter::repeat_n(byte, 64).collect()
+}
+
+#[test]
+fn dictionary_titles_match_across_revisions() {
+    assert_eq!(dict_title_key("CC-CEDICT [2026-11-16]"), "CC-CEDICT");
+    assert_eq!(dict_title_key(" 汉语大词典 "), "汉语大词典");
+    assert_eq!(dict_title_key("[only]"), "[only]");
+    let cfg = DictionaryConfig {
+        ordered_titles: vec![
+            "Moe [v1]".into(),
+            "CC-CEDICT [2026-11-16]".into(),
+            "Moe [v2]".into(),
+            "汉语大词典".into(),
+        ],
+        enabled_titles: vec!["CC-CEDICT [2026-11-16]".into(), "Moe [v2]".into()],
+    };
+    // The phone updated CC-CEDICT: its new title still ranks second.
+    assert_eq!(cfg.rank_of("CC-CEDICT [2026-12-10]"), Some(1));
+    assert_eq!(cfg.enabled_of("CC-CEDICT [2026-12-10]"), Some(true));
+    // An exact title wins over another revision of the same name.
+    assert_eq!(cfg.rank_of("Moe [v2]"), Some(2));
+    assert_eq!(cfg.enabled_of("Moe [v1]"), Some(false));
+    assert_eq!(cfg.rank_of("Moe [v3]"), Some(0));
+    assert_eq!(cfg.rank_of("Unknown"), None);
+    assert_eq!(cfg.enabled_of("Unknown"), None);
+}
+
+#[test]
+fn settings_validation_and_selection() {
+    let valid = PortableSettings {
+        direction: Some(DirectionSettings {
+            vertical: true,
+            spread: false,
+            continuous_scroll: false,
+        }),
+        typography: Some(TypographySettings {
+            sans_default: true,
+            font_size: 22,
+            line_spacing_hundredths: 180,
+            paragraph_spacing_hundredths: Some(84),
+            margins_hundredths: 100,
+        }),
+        theme: Some(ThemeSettings {
+            id: "paper-dark".into(),
+            dark: true,
+            paper: "#2c1f1b".into(),
+            ink: "#ede6d3".into(),
+        }),
+        dictionaries: Some(DictionaryConfig {
+            ordered_titles: vec!["CC-CEDICT".into(), "汉语大词典".into()],
+            enabled_titles: vec!["CC-CEDICT".into()],
+        }),
+        vocabulary: None,
+        ..Default::default()
+    };
+    assert!(validate_settings(&valid).is_ok());
+    assert!(
+        select_settings(
+            &valid,
+            SettingsChoice {
+                direction: true,
+                typography: true,
+                theme: false,
+                dict_order: true,
+                dict_enabled: false,
+                vocabulary: false,
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+
+    let partial = PortableSettings {
+        direction: valid.direction,
+        ..Default::default()
+    };
+    assert!(
+        select_settings(
+            &partial,
+            SettingsChoice {
+                direction: true,
+                typography: true,
+                theme: false,
+                dict_order: false,
+                dict_enabled: false,
+                vocabulary: false,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        select_settings(
+            &partial,
+            SettingsChoice {
+                dict_order: true,
+                ..SettingsChoice::default()
+            }
+        )
+        .is_err()
+    );
+
+    let bad_color = PortableSettings {
+        theme: Some(ThemeSettings {
+            id: "paper".into(),
+            dark: false,
+            paper: "not-hex".into(),
+            ink: "#1b1b1b".into(),
+        }),
+        ..PortableSettings::default()
+    };
+    assert!(validate_settings(&bad_color).is_err());
+
+    let bad_font = PortableSettings {
+        typography: Some(TypographySettings {
+            sans_default: false,
+            font_size: 99,
+            line_spacing_hundredths: 180,
+            paragraph_spacing_hundredths: None,
+            margins_hundredths: 100,
+        }),
+        ..PortableSettings::default()
+    };
+    assert!(validate_settings(&bad_font).is_err());
+}
+
+#[test]
+fn shelf_only_offer_validates_and_selects() {
+    let offer = Offer {
+        id: id('a'),
+        title: "雾渡".into(),
+        filename: "wudu.epub".into(),
+        format: BookFormat::Epub,
+        bytes: None,
+        place: None,
+        options: None,
+        shelf: Some(ShelfMeta {
+            title: Some("雾渡".into()),
+            series: Some("江南夜行".into()),
+            series_index_tenths: Some(25),
+            read: Some(true),
+            script: None,
+            ..Default::default()
+        }),
+        saved_items: None,
+        audio_files: Vec::new(),
+        added_at: 0,
+    };
+    assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
+    let pick = Choice {
+        id: offer.id.clone(),
+        shelf: true,
+        ..Choice::default()
+    };
+    assert_eq!(
+        select(std::slice::from_ref(&offer), &[pick]).unwrap().len(),
+        1
+    );
+
+    let unoffered_file = Choice {
+        id: offer.id.clone(),
+        file: true,
+        ..Choice::default()
+    };
+    assert!(select(std::slice::from_ref(&offer), &[unoffered_file]).is_err());
+}
+
+#[test]
+fn compare_places_handles_backward_and_conflicts() {
+    let base_rev = id('1');
+    let next_rev = id('2');
+    let other_rev = id('3');
+    let local = Place {
+        locator: BookPosition {
+            spine: 3,
+            source: 500,
+        },
+        revision: base_rev.clone(),
+        base: Some(base_rev.clone()),
+        passage: None,
+        history: Vec::new(),
+        updated_at: 0,
+    };
+    // Peer intentionally moved backward from our synced revision: must apply, not conflict.
+    let backward = Place {
+        locator: BookPosition {
+            spine: 1,
+            source: 40,
+        },
+        revision: next_rev.clone(),
+        base: Some(base_rev.clone()),
+        passage: None,
+        history: vec![base_rev.clone()],
+        updated_at: 0,
+    };
+    assert_eq!(compare_places(Some(&local), &backward), PlaceChange::Apply);
+
+    // Multi-step offline advance (base_rev -> next_rev -> rev3) still fast-forwards via history.
+    let rev3 = id('4');
+    let multi_step = Place {
+        locator: BookPosition {
+            spine: 6,
+            source: 20,
+        },
+        revision: rev3,
+        base: Some(next_rev.clone()),
+        passage: None,
+        history: vec![base_rev.clone(), next_rev],
+        updated_at: 0,
+    };
+    assert_eq!(
+        compare_places(Some(&local), &multi_step),
+        PlaceChange::Apply
+    );
+    assert_eq!(
+        compare_places(Some(&multi_step), &local),
+        PlaceChange::Older
+    );
+
+    // Divergent edit from an unrelated base is a conflict.
+    let divergent = Place {
+        locator: BookPosition {
+            spine: 4,
+            source: 10,
+        },
+        revision: other_rev,
+        base: None,
+        passage: None,
+        history: Vec::new(),
+        updated_at: 0,
+    };
+    assert_eq!(
+        compare_places(Some(&local), &divergent),
+        PlaceChange::Conflict
+    );
+}
+
+#[test]
+fn saved_items_and_sessions_validate() {
+    let offer = Offer {
+        id: id('b'),
+        title: "雾渡".into(),
+        filename: "wudu.epub".into(),
+        format: BookFormat::Epub,
+        bytes: None,
+        place: None,
+        options: None,
+        shelf: None,
+        saved_items: Some(vec![SavedItem {
+            id: "saved-1".into(),
+            spine: 0,
+            start: 10,
+            end: 18,
+            passage: Some("渡口就只剩下".into()),
+            note: "opening scene".into(),
+            updated_at: 1_700_000_000_000,
+        }]),
+        audio_files: vec![
+            AudioFileOffer {
+                path: "native/0.mp3".into(),
+                bytes: 4096,
+            },
+            AudioFileOffer {
+                path: "native/0.json".into(),
+                bytes: 1024,
+            },
+            AudioFileOffer {
+                path: "0123456789abcdef.opus".into(),
+                bytes: 2048,
+            },
+            AudioFileOffer {
+                path: "profiles/0123456789abcdef.json".into(),
+                bytes: 256,
+            },
+            AudioFileOffer {
+                path: "imported-voice.json".into(),
+                bytes: 256,
+            },
+        ],
+        added_at: 1_700_000_000_000,
+    };
+    assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
+    assert!(!is_valid_audio_rel_path("../escape.mp3"));
+    assert!(!is_valid_audio_rel_path("native/01.mp3"));
+    assert!(!is_valid_audio_rel_path("profiles/nothex.json"));
+    assert!(PeerSyncPrefs::default().book_files);
+    assert!(PeerSyncPrefs::default().audio);
+    assert!(PeerSyncPrefs::default().lastingtales);
+    assert!(PeerSyncPrefs::default().theme);
+    assert!(PeerSyncPrefs::default().dict_enabled);
+
+    let sess = SyncSession {
+        lang: None,
+        id: "uuid-sess-1".into(),
+        book_id: id('b'),
+        book_title: "雾渡".into(),
+        korean: false,
+        day_epoch: 20_500,
+        started_secs: 1_770_000_000,
+        ended_secs: 1_770_000_180,
+        read_secs: 180,
+        read_chars: 650,
+        listen_secs: 0,
+        listen_chars: 0,
+        page_turns: 6,
+        audio_secs_ms: 0,
+        audio_chars: 0,
+        start_progress_bps: Some(1_250),
+        end_progress_bps: Some(1_600),
+    };
+    assert!(validate_sessions(std::slice::from_ref(&sess)).is_ok());
+    // Out-of-range progress basis points (>10_000) must be rejected.
+    let mut bad_prog = sess.clone();
+    bad_prog.end_progress_bps = Some(10_001);
+    assert!(validate_sessions(&[bad_prog]).is_err());
+    // Duplicate session IDs must be rejected with a specific reason.
+    let dup_err = validate_sessions(&[sess.clone(), sess.clone()]).unwrap_err();
+    assert!(dup_err.contains("duplicate"), "unexpected err: {dup_err}");
+
+    // Oversized UTF-8 book_title (>512 bytes) must be rejected.
+    let mut long_title = sess.clone();
+    long_title.book_title = "天".repeat(171); // 513 UTF-8 bytes
+    let title_err = validate_sessions(&[long_title]).unwrap_err();
+    assert!(title_err.contains("title"), "unexpected err: {title_err}");
+
+    // Out-of-range audio totals must be rejected (parity with Android).
+    let mut huge_audio = sess;
+    huge_audio.audio_secs_ms = 86_400_000 * 7 + 1;
+    let audio_err = validate_sessions(&[huge_audio]).unwrap_err();
+    assert!(audio_err.contains("totals"), "unexpected err: {audio_err}");
+}
+
+#[test]
+fn persistent_tracker_and_custom_columns_validate() {
+    let mut values = BTreeMap::new();
+    values.insert(
+        id('a'),
+        BTreeMap::from([("col1".to_owned(), "5".to_owned())]),
+    );
+    let settings = PortableSettings {
+        tracker: Some(TrackerSyncSettings {
+            daily_goal_minutes: 30,
+            daily_goal_chars: 5000,
+            idle_minutes: 3,
+            day_start_hour: 4,
+            auto_start: true,
+            goal_listening: true,
+            speed_audio: true,
+            session_summary_popup: false,
+        }),
+        custom_columns: Some(CustomColumnsSync {
+            columns: vec![CustomColumnDefSync {
+                id: "col1".into(),
+                name: "Rating".into(),
+                kind: "rating".into(),
+                created_at: 1_700_000_000_000,
+                ..Default::default()
+            }],
+            values,
+            updated: BTreeMap::from([(
+                id('a'),
+                BTreeMap::from([("col1".to_owned(), 1_700_000_000_000)]),
+            )]),
+            deleted_columns: BTreeMap::from([(
+                canonical_column_key("text", "OldCol"),
+                1_700_000_000_500,
+            )]),
+        }),
+        skip_hapax: Some(true),
+        ..Default::default()
+    };
+    assert!(validate_settings(&settings).is_ok());
+    assert!(select_settings(&settings, PeerSyncPrefs::default().settings_choice()).is_err());
+    assert!(
+        select_settings(
+            &settings,
+            SettingsChoice {
+                tracker: true,
+                custom_columns: true,
+                skip_hapax: true,
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        persistent_auth_message("sync", "peer1", "desk1", 1234, "abcd"),
+        "yedu-lan-v1|sync|peer1|desk1|1234|abcd"
+    );
+}
+
+#[test]
+fn default_choice_is_cut_down_to_what_was_offered() {
+    let offered = PortableSettings {
+        skip_hapax: Some(true),
+        dictionaries: Some(DictionaryConfig {
+            ordered_titles: vec!["CC-CEDICT".into()],
+            enabled_titles: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    let wanted = PeerSyncPrefs::default().settings_choice();
+    assert!(select_settings(&offered, wanted).is_err());
+    let cut = wanted.and(offered.offered());
+    assert_eq!(
+        cut,
+        SettingsChoice {
+            skip_hapax: true,
+            dict_order: true,
+            dict_enabled: true,
+            ..Default::default()
+        }
+    );
+    assert!(select_settings(&offered, cut).is_ok());
+    // Every category is checked, the newest ones too.
+    let newest = SettingsChoice {
+        tts_prefs: true,
+        ..Default::default()
+    };
+    assert!(select_settings(&offered, newest).is_err());
+}
+
+#[test]
+fn studied_languages_round_trip_and_select() {
+    let settings = PortableSettings {
+        studied_languages: Some(vec!["zh".into(), "ja".into()]),
+        updated_at: BTreeMap::from([("studied_languages".into(), 1_700_000_000_000)]),
+        ..Default::default()
+    };
+    assert!(settings.any());
+    assert!(
+        select_settings(
+            &settings,
+            SettingsChoice {
+                studied_languages: true,
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+    assert!(
+        select_settings(
+            &PortableSettings::default(),
+            SettingsChoice {
+                studied_languages: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    let json = serde_json::to_string(&settings).unwrap();
+    let back: PortableSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, settings);
+}
+
+#[test]
+fn vocabulary_settings_validate_and_select() {
+    let mut settings = PortableSettings {
+        vocabulary: Some(VocabularyConfig {
+            hsk2025: vec![1, 2],
+            marked_zh: vec!["渡口".into()],
+            lists: vec![VocabularyListSync {
+                lang: None,
+                name: "Travel".into(),
+                korean: false,
+                words: vec!["灯笼".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(validate_settings(&settings).is_ok());
+    assert!(
+        select_settings(
+            &settings,
+            SettingsChoice {
+                vocabulary: true,
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+    let book = ReadBookSync {
+        id: "ab".repeat(32),
+        title: "美人剑".into(),
+        read: 100,
+        percent: 90,
+        min_count: 10,
+        words: vec!["江湖".into()],
+        ..Default::default()
+    };
+    settings.vocabulary.as_mut().unwrap().read_books = vec![book.clone()];
+    settings.vocabulary.as_mut().unwrap().lookups = vec![LookupSync {
+        word: "渡口".into(),
+        count: 2,
+        first: 5,
+        last: 9,
+        ..Default::default()
+    }];
+    assert!(validate_settings(&settings).is_ok());
+    settings.vocabulary.as_mut().unwrap().read_books[0].id = "not-a-hash".into();
+    assert!(validate_settings(&settings).is_err());
+    settings.vocabulary = None;
+    assert!(
+        select_settings(
+            &settings,
+            SettingsChoice {
+                vocabulary: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn read_books_and_lookups_merge_idempotently() {
+    let id = "cd".repeat(32);
+    let old = ReadBookSync {
+        id: id.clone(),
+        read: 100,
+        words: vec!["一".into()],
+        started: Some(20_000),
+        finished: Some(20_005),
+        ..Default::default()
+    };
+    let newer = ReadBookSync {
+        id: id.clone(),
+        read: 200,
+        words: vec!["二".into()],
+        ..Default::default()
+    };
+    let mut local = vec![old.clone()];
+    assert!(ReadBookSync::merge(
+        &mut local,
+        std::slice::from_ref(&newer)
+    ));
+    assert_eq!(local[0].words, ["二"]);
+    // The later mark had no dates: the earlier one's are kept.
+    assert_eq!(local[0].started, Some(20_000));
+    assert!(!ReadBookSync::merge(
+        &mut local,
+        std::slice::from_ref(&newer)
+    ));
+    // An older mark arriving later changes nothing.
+    assert!(!ReadBookSync::merge(&mut local, &[old]));
+    let other = ReadBookSync {
+        id: "ef".repeat(32),
+        read: 1,
+        ..Default::default()
+    };
+    assert!(ReadBookSync::merge(&mut local, &[other]));
+    assert_eq!(local.len(), 2);
+
+    let a = LookupSync {
+        word: "渡口".into(),
+        count: 3,
+        first: 10,
+        last: 50,
+        book: "x".into(),
+        ..Default::default()
+    };
+    let b = LookupSync {
+        word: "渡口".into(),
+        count: 2,
+        first: 5,
+        last: 60,
+        book: "y".into(),
+        ..Default::default()
+    };
+    let m = a.merged(&b);
+    assert_eq!((m.count, m.first, m.last, m.book.as_str()), (3, 5, 60, "y"));
+    assert_eq!(m.merged(&b), m);
+    assert_eq!(b.merged(&a), m);
+}
+
+#[test]
+fn danmei_wordlist_and_code_parsing() {
+    assert_eq!(DANMEI_WORDS.len(), 256);
+    let mut seen = BTreeSet::new();
+    for &w in &DANMEI_WORDS {
+        assert!(
+            (3..=6).contains(&w.len()),
+            "word {w:?} outside 3..=6 letter bound"
+        );
+        assert!(
+            w.bytes().all(|b| b.is_ascii_lowercase()),
+            "word {w:?} is not lowercase ASCII"
+        );
+        assert!(seen.insert(w), "duplicate danmei word: {w}");
+    }
+    let canonical = format_danmei_code([32, 33, 0]);
+    assert_eq!(canonical, "jade-lotus-shizun");
+    assert_eq!(display_danmei_code(&canonical), "jade · lotus · shizun");
+    assert_eq!(
+        parse_danmei_code("  JADE   lotus · Shizun ").unwrap(),
+        "jade-lotus-shizun"
+    );
+    let typo = parse_danmei_code("jade louts shizun").unwrap_err();
+    assert!(typo.contains("lotus"), "expected suggestion, got: {typo}");
+    assert!(parse_danmei_code("jade lotus").is_err());
+}
+
+#[test]
+fn shared_saved_items_custom_columns_and_lastingtales_merges() {
+    let book = id('a');
+    let item = SavedItem {
+        id: "s1".into(),
+        spine: 0,
+        start: 10,
+        end: 20,
+        passage: Some("渡口".into()),
+        note: String::new(),
+        updated_at: 1000,
+    };
+    let mut saved = vec![item.clone()];
+    let edited = SavedItem {
+        note: "ferry".into(),
+        updated_at: 2000,
+        ..item
+    };
+    assert!(merge_saved_items(&mut saved, &[edited], None));
+    assert_eq!(saved[0].note, "ferry");
+    let del = BTreeMap::from([("s1".to_owned(), 3000)]);
+    assert!(merge_saved_items(&mut saved, &[], Some(&del)));
+    assert!(saved.is_empty());
+
+    let mut cols = CustomColumnsSync {
+        columns: vec![CustomColumnDefSync {
+            id: "c1".into(),
+            name: "Rating".into(),
+            kind: "rating".into(),
+            created_at: 100,
+            ..Default::default()
+        }],
+        values: BTreeMap::from([(book.clone(), BTreeMap::from([("c1".into(), "4".into())]))]),
+        updated: BTreeMap::from([(book.clone(), BTreeMap::from([("c1".into(), 1000)]))]),
+        deleted_columns: BTreeMap::new(),
+    };
+    let inc_cols = CustomColumnsSync {
+        columns: vec![CustomColumnDefSync {
+            id: "other-id".into(),
+            name: "rating".into(),
+            kind: "rating".into(),
+            created_at: 150,
+            ..Default::default()
+        }],
+        values: BTreeMap::from([(
+            book.clone(),
+            BTreeMap::from([("other-id".into(), "5".into())]),
+        )]),
+        updated: BTreeMap::from([(book.clone(), BTreeMap::from([("other-id".into(), 2000)]))]),
+        deleted_columns: BTreeMap::new(),
+    };
+    assert!(cols.merge(&inc_cols));
+    assert_eq!(cols.columns.len(), 1);
+    assert_eq!(cols.values[&book]["c1"], "5");
+
+    let mut lt = LastingTalesSync::default();
+    let inc_lt = LastingTalesSync {
+        links: BTreeMap::from([(
+            book.clone(),
+            LastingTalesLinkSync {
+                media_id: "m1".into(),
+                journey_id: Some("j1".into()),
+                title: "T".into(),
+                media_type: "web_novel".into(),
+                last_posted_progress: Some(12),
+                updated_at: 1000,
+                ..Default::default()
+            },
+        )]),
+        post_mode: Some("on_book_close".into()),
+        settings_updated_at: 500,
+        ..Default::default()
+    };
+    assert!(lt.merge(&inc_lt));
+    assert_eq!(lt.links[&book].last_posted_progress, Some(12));
+    assert_eq!(lt.post_mode.as_deref(), Some("on_book_close"));
+}
+
+#[test]
+fn pairing_uri_suggestions_receipt_and_vocab_merge() {
+    assert_eq!(
+        danmei_suggestions("shi", 5),
+        vec!["shizun", "shidi", "shifu", "ship"]
+    );
+    assert_eq!(
+        danmei_suggestions("jade lotus shizun", 5),
+        Vec::<&str>::new()
+    );
+    assert_eq!(apply_danmei_suggestion("jade lot", "lotus"), "jade lotus ");
+    assert_eq!(
+        apply_danmei_suggestion("jade lotus shi", "shizun"),
+        "jade lotus shizun"
+    );
+
+    assert!(is_private_ipv4("192.168.1.42"));
+    assert!(is_private_ipv4("10.0.0.1"));
+    assert!(is_private_ipv4("172.16.0.5"));
+    assert!(!is_private_ipv4("8.8.8.8"));
+    assert!(!is_private_ipv4("192.168.01.1"));
+
+    let cert = id('a');
+    let token = id('b');
+    let uri = format!(
+        "yedu://pair?v=1&host=192.168.1.9&port=41836&cert={cert}&token={token}&expires=2000"
+    );
+    let parsed = parse_pairing_uri(&uri, 1000).unwrap();
+    assert_eq!(parsed.host, "192.168.1.9");
+    assert_eq!(parsed.port, 41836);
+    assert!(parse_pairing_uri(&uri, 2000).is_err());
+
+    let agreed = vec![Choice {
+        id: id('c'),
+        file: true,
+        place: true,
+        options: false,
+        shelf: false,
+        saved_items: false,
+        audio_files: Vec::new(),
+    }];
+    let dup_receipt = Receipt {
+        stored: vec![id('c'), id('c')],
+        ..Default::default()
+    };
+    assert!(validate_receipt(&dup_receipt, &agreed, SettingsChoice::default(), 0).is_err());
+
+    let mut v1 = VocabularyConfig {
+        marked_zh: vec!["渡口".into(), "星河".into()],
+        names_zh: vec!["魏无羡".into()],
+        ..Default::default()
+    };
+    let v2 = VocabularyConfig {
+        unknown_zh: vec!["星河".into()],
+        names_zh: vec!["蓝忘机".into()],
+        ..Default::default()
+    };
+    assert!(v1.merge(&v2));
+    assert_eq!(v1.marked_zh, vec!["渡口"]);
+    assert_eq!(v1.unknown_zh, vec!["星河"]);
+    assert_eq!(v1.names_zh, vec!["魏无羡", "蓝忘机"]);
+}
+
+#[test]
+fn vocabulary_langs_and_lookup_lang_merge() {
+    let mut a = VocabularyConfig::default();
+    a.langs.insert(
+        "ja".into(),
+        VocabLangSync {
+            levels: vec![5],
+            marked: vec!["猫".into(), "犬".into()],
+            names: vec!["太郎".into()],
+            ..Default::default()
+        },
+    );
+    let mut b = VocabularyConfig::default();
+    b.langs.insert(
+        "ja".into(),
+        VocabLangSync {
+            levels: vec![4],
+            unknown: vec!["犬".into()],
+            taken_back: vec!["本".into()],
+            ..Default::default()
+        },
+    );
+    b.langs.insert(
+        "de".into(),
+        VocabLangSync {
+            marked: vec!["Haus".into()],
+            ..Default::default()
+        },
+    );
+    assert!(a.merge(&b));
+    let ja = a.langs.get("ja").unwrap();
+    assert_eq!(ja.levels, vec![4, 5]);
+    assert_eq!(ja.marked, vec!["猫"]);
+    assert_eq!(ja.unknown, vec!["犬"]);
+    assert_eq!(ja.names, vec!["太郎"]);
+    assert_eq!(ja.taken_back, vec!["本"]);
+    assert_eq!(a.langs.get("de").unwrap().marked, vec!["Haus"]);
+
+    // Legacy peer lookup (lang: None) merged with newer peer lookup (lang: Some(De)) keeps Some(De).
+    let legacy = LookupSync {
+        word: "Haus".into(),
+        korean: false,
+        lang: None,
+        count: 2,
+        first: 100,
+        last: 200,
+        book: "b1".into(),
+    };
+    let newer = LookupSync {
+        word: "Haus".into(),
+        korean: false,
+        lang: Some(Lang::De),
+        count: 3,
+        first: 90,
+        last: 250,
+        book: "b2".into(),
+    };
+    let merged = legacy.merged(&newer);
+    assert_eq!(merged.lang, Some(Lang::De));
+    assert!(!merged.korean);
+    assert_eq!(merged.count, 3);
+}
+
+#[test]
+fn scalar_lww_untouched_remote_never_overwrites_local() {
+    assert!(!should_apply_scalar_setting(0, 0));
+    assert!(should_apply_scalar_setting(0, 1000));
+    assert!(!should_apply_scalar_setting(5000, 0));
+    assert!(!should_apply_scalar_setting(5000, 4999));
+    assert!(!should_apply_scalar_setting(5000, 5000));
+    assert!(should_apply_scalar_setting(5000, 5001));
+    assert!(should_apply_book_setting(true, 0, 0));
+    assert!(!should_apply_book_setting(false, 0, 0));
+    assert!(!should_apply_book_setting(true, 5000, 0));
+}
+
+#[test]
+fn vocabulary_removals_and_unknown_to_known_propagate_with_tombstones() {
+    let mut device_a = VocabularyConfig {
+        hsk2025: vec![1, 2],
+        marked_zh: vec!["渡口".into()],
+        unknown_zh: vec![],
+        level_states: BTreeMap::from([("hsk2025:3".into(), -2000)]),
+        word_states: BTreeMap::from([(
+            "zh".into(),
+            BTreeMap::from([(
+                "渡口".into(),
+                VocabWordMark {
+                    status: VocabWordStatus::Known,
+                    at: 3000,
+                },
+            )]),
+        )]),
+        lookup_removed: BTreeMap::from([(lookup_key("星河", Lang::Zh), 500_000)]),
+        ..Default::default()
+    };
+    // Device B is an older/unsynced peer still holding HSK 3, 渡口 in unknown_zh, and forgotten lookup 星河.
+    let device_b = VocabularyConfig {
+        hsk2025: vec![1, 2, 3],
+        unknown_zh: vec!["渡口".into()],
+        lookups: vec![LookupSync {
+            word: "星河".into(),
+            count: 4,
+            first: 100,
+            last: 400, // 400s = 400_000ms <= 500_000ms tombstone
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    device_a.merge(&device_b);
+    assert_eq!(device_a.hsk2025, vec![1, 2]); // HSK 3 stays unchecked
+    assert_eq!(device_a.marked_zh, vec!["渡口"]); // Unknown -> Known wins!
+    assert!(device_a.unknown_zh.is_empty());
+    assert!(device_a.lookups.is_empty()); // Forgotten lookup does not resurrect!
+
+    // Merging A back into B propagates every removal & Unknown->Known transition to B.
+    let mut b_copy = device_b.clone();
+    assert!(b_copy.merge(&device_a));
+    assert_eq!(b_copy.hsk2025, vec![1, 2]);
+    assert_eq!(b_copy.marked_zh, vec!["渡口"]);
+    assert!(b_copy.unknown_zh.is_empty());
+    assert!(b_copy.lookups.is_empty());
+}
+
+#[test]
+fn custom_column_rename_deduplicates_and_unicode_case_matches() {
+    let book = id('a');
+    let mut a = CustomColumnsSync {
+        columns: vec![CustomColumnDefSync {
+            id: "1".into(),
+            name: "Übersetzung".into(),
+            kind: "text".into(),
+            created_at: 100,
+            uid: "uid-1".into(),
+            renamed_at: 0,
+        }],
+        values: BTreeMap::from([(book.clone(), BTreeMap::from([("1".into(), "Good".into())]))]),
+        updated: BTreeMap::from([(book.clone(), BTreeMap::from([("1".into(), 1000)]))]),
+        deleted_columns: BTreeMap::new(),
+    };
+    // Peer renamed "Übersetzung" -> "Translation" and emitted legacy old-name tombstone.
+    let b = CustomColumnsSync {
+        columns: vec![CustomColumnDefSync {
+            id: "col-1".into(),
+            name: "Translation".into(),
+            kind: "text".into(),
+            created_at: 100,
+            uid: "uid-1".into(),
+            renamed_at: 2000,
+        }],
+        values: BTreeMap::from([(
+            book.clone(),
+            BTreeMap::from([("col-1".into(), "Great".into())]),
+        )]),
+        updated: BTreeMap::from([(book.clone(), BTreeMap::from([("col-1".into(), 2500)]))]),
+        deleted_columns: BTreeMap::from([(canonical_column_key("text", "Übersetzung"), 2000)]),
+    };
+    assert!(a.merge(&b));
+    assert_eq!(a.columns.len(), 1);
+    assert_eq!(a.columns[0].name, "Translation");
+    assert_eq!(a.values[&book]["1"], "Great");
+}
+
+#[test]
+fn saved_items_content_match_delete_propagates_and_desktop_zero_offset_dedups() {
+    let android_item = SavedItem {
+        id: "uuid-android".into(),
+        spine: 2,
+        start: 120,
+        end: 135,
+        passage: Some("明月松间照".into()),
+        note: "poem".into(),
+        updated_at: 1000,
+    };
+    let desktop_item = SavedItem {
+        id: "uuid-desktop".into(),
+        spine: 2,
+        start: 0,
+        end: 0,
+        passage: Some("明月松间照".into()),
+        note: String::new(),
+        updated_at: 900,
+    };
+    let mut local = vec![desktop_item.clone()];
+    assert!(merge_saved_items(
+        &mut local,
+        std::slice::from_ref(&android_item),
+        None
+    ));
+    // Deduplicated into one item with real offsets and canonicalized smaller ID.
+    assert_eq!(local.len(), 1);
+    assert_eq!((local[0].start, local[0].end), (120, 135));
+    assert_eq!(local[0].id, "uuid-android");
+
+    // Deleting via desktop item fingerprint still removes the Android-ID item.
+    let mut tombstones = LocalSyncTombstones::default();
+    tombstones.record_saved_item_deleted_item(&id('a'), &desktop_item, 5000);
+    let del = tombstones.synced.deleted_saved_items.get(&id('a'));
+    assert!(merge_saved_items(&mut local, &[android_item], del));
+    assert!(local.is_empty());
+}
+
+#[test]
+fn lastingtales_older_snapshot_never_overwrites_newer_post_mode() {
+    let mut local = LastingTalesSync {
+        post_mode: Some("on_chapter_finish".into()),
+        fetch_journeys_on_start: None,
+        settings_updated_at: 5000,
+        ..Default::default()
+    };
+    let older = LastingTalesSync {
+        post_mode: Some("manual".into()),
+        fetch_journeys_on_start: Some(true),
+        settings_updated_at: 1000,
+        ..Default::default()
+    };
+    assert!(local.merge(&older));
+    // Older snapshot fills missing fetch_journeys_on_start, but NEVER overwrites newer post_mode!
+    assert_eq!(local.post_mode.as_deref(), Some("on_chapter_finish"));
+    assert_eq!(local.fetch_journeys_on_start, Some(true));
+    assert_eq!(local.settings_updated_at, 5000);
+}
+
+#[test]
+fn catalogue_duplicate_editions_auto_merge_into_higher_chapter_count_with_rekey() {
+    let mut a = CatalogueRegistrySync::default();
+    a.entries.insert(
+        "jjwxc:12345".into(),
+        CatalogueEntrySync {
+            book_id: id('1'),
+            chapter_count: 50,
+            has_audio: false,
+            updated_at: 2000,
+            options_json: String::new(),
+        },
+    );
+    let mut b = CatalogueRegistrySync::default();
+    b.entries.insert(
+        "jjwxc:12345".into(),
+        CatalogueEntrySync {
+            book_id: id('2'),
+            chapter_count: 85,
+            has_audio: false,
+            updated_at: 1500,
+            options_json: String::new(),
+        },
+    );
+    let (changed, rekeys) = a.merge_with_rekeys(&b);
+    assert!(changed);
+    assert_eq!(a.entries["jjwxc:12345"].book_id, id('2'));
+    assert_eq!(rekeys, vec![(id('1'), id('2'))]);
+}
+
+#[test]
+fn form_factor_layout_scoping_and_new_sync_categories_round_trip() {
+    let mut prefs = PeerSyncPrefs {
+        vocabulary: false,
+        book_files: false,
+        reading_plan: false,
+        saved_words: false,
+        ..Default::default()
+    };
+    prefs.migrate_to_v3(1);
+    // Existing OFF toggles strictly preserved (Decision D2); new v3 defaults enabled.
+    assert!(!prefs.vocabulary);
+    assert!(!prefs.book_files);
+    assert!(prefs.reading_plan);
+    assert!(prefs.saved_words);
+    assert!(!prefs.sync_layout_across_form_factors);
+    assert!(!prefs.custom_fonts);
+    assert!(!prefs.vn_backgrounds);
+    assert!(!prefs.dict_bundles);
+    assert!(!prefs.mascot_sound);
+    assert!(!prefs.column_layout);
+    assert!(!prefs.shortcuts);
+
+    let mut settings = PortableSettings {
+        form_factor: Some("mobile".into()),
+        layout_by_form: BTreeMap::from([(
+            "mobile".into(),
+            FormFactorLayoutSettings {
+                font_size: 20,
+                margins_hundredths: 60,
+                spread: false,
+                line_spacing_hundredths: 160,
+                paragraph_spacing_hundredths: Some(60),
+                continuous_scroll: true,
+            },
+        )]),
+        saved_words: Some(SavedWordsSync {
+            items: vec![SavedWordSync {
+                word: "渡口".into(),
+                book_id: id('a'),
+                fields_json: r#"{"reading":"dùkǒu"}"#.into(),
+                updated_at: 1000,
+            }],
+            deleted: BTreeMap::new(),
+        }),
+        ..Default::default()
+    };
+    sanitize_settings(&mut settings);
+    assert!(validate_settings(&settings).is_ok());
+    let json = serde_json::to_string(&settings).unwrap();
+    let back: PortableSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, settings);
+}
+
+#[test]
+fn backward_compat_old_v1_device_state_deserializes_cleanly() {
+    let legacy_json = r#"{
+            "direction": {"vertical": false, "spread": true},
+            "typography": {"sans_default": false, "font_size": 20, "line_spacing_hundredths": 170, "margins_hundredths": 100},
+            "vocabulary": {"hsk2025": [1, 2], "marked_zh": ["你好"]}
+        }"#;
+    let parsed: PortableSettings = serde_json::from_str(legacy_json).unwrap();
+    assert!(validate_settings(&parsed).is_ok());
+    assert!(parsed.layout_by_form.is_empty());
+    assert!(parsed.reading_plan.is_none());
+    assert!(parsed.saved_words.is_none());
+}
+
+#[test]
+fn lan_asset_offers_validate_and_remain_backward_compatible() {
+    let valid = vec![
+        AssetOffer {
+            kind: "font".into(),
+            name: "LXGWWenKai.ttf".into(),
+            bytes: 4096,
+            ..Default::default()
+        },
+        AssetOffer {
+            kind: "vn_bg".into(),
+            name: "local-1234abcd.jpg".into(),
+            bytes: 8192,
+            ..Default::default()
+        },
+        AssetOffer {
+            kind: "goal_sound".into(),
+            name: "goal-sound.opus".into(),
+            bytes: 2048,
+            ..Default::default()
+        },
+    ];
+    assert!(validate_assets(&valid).is_ok());
+    let picked = select_assets(&valid, &["font/LXGWWenKai.ttf".into()]).unwrap();
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].bytes, 4096);
+
+    // Path traversal and unknown kinds are rejected.
+    let bad_traversal = vec![AssetOffer {
+        kind: "font".into(),
+        name: "../evil.ttf".into(),
+        bytes: 100,
+        ..Default::default()
+    }];
+    assert!(validate_assets(&bad_traversal).is_err());
+    let bad_kind = vec![AssetOffer {
+        kind: "exe".into(),
+        name: "a.bin".into(),
+        bytes: 100,
+        ..Default::default()
+    }];
+    assert!(validate_assets(&bad_kind).is_err());
+
+    // Legacy Manifest/Proposal/TransferPlan/Receipt JSON without `assets` fields deserialize cleanly.
+    let legacy_manifest: Manifest = serde_json::from_str(r#"{"offers":[]}"#).unwrap();
+    assert!(legacy_manifest.assets.is_empty());
+    let legacy_proposal: Proposal = serde_json::from_str(r#"{"download":[],"upload":[]}"#).unwrap();
+    assert!(legacy_proposal.download_assets.is_empty());
+    assert!(legacy_proposal.upload_assets.is_empty());
+    let legacy_plan: TransferPlan = serde_json::from_str(r#"{"download":[],"upload":[]}"#).unwrap();
+    assert!(legacy_plan.download_assets.is_empty());
+    assert!(legacy_plan.upload_assets.is_empty());
+    let legacy_receipt: Receipt =
+        serde_json::from_str(r#"{"stored":[],"places":[],"errors":[]}"#).unwrap();
+    assert_eq!(legacy_receipt.assets, 0);
+}
+
+#[test]
+fn shortcuts_sync_is_platform_scoped_and_does_not_clobber() {
+    // Legacy Android payload putting "android:..." into reader_shortcuts with empty shortcuts
+    let legacy_android = ShortcutsSync {
+        shortcuts: BTreeMap::new(),
+        reader_shortcuts: BTreeMap::from([("android:Next".into(), "22:0".into())]),
+        updated_at: 500,
+        ..Default::default()
+    };
+    assert!(legacy_android.effective_desktop().is_none());
+    let (a_map, a_ts) = legacy_android.effective_android().unwrap();
+    assert_eq!(a_map.get("android:Next").map(String::as_str), Some("22:0"));
+    assert_eq!(a_ts, 500);
+
+    // New v4 platform-scoped payload carries both safely
+    let v4 = ShortcutsSync {
+        desktop_shortcuts: Some(BTreeMap::from([("open".into(), "ctrl-o".into())])),
+        desktop_reader_shortcuts: Some(BTreeMap::from([("tts".into(), "k".into())])),
+        android_reader_shortcuts: Some(BTreeMap::from([("android:Find".into(), "34:1".into())])),
+        desktop_updated_at: 1000,
+        android_updated_at: 2000,
+        ..Default::default()
+    };
+    let (dg, dr, dts) = v4.effective_desktop().unwrap();
+    assert_eq!(dg.get("open").map(String::as_str), Some("ctrl-o"));
+    assert_eq!(dr.get("tts").map(String::as_str), Some("k"));
+    assert_eq!(dts, 1000);
+    let (ar, ats) = v4.effective_android().unwrap();
+    assert_eq!(ar.get("android:Find").map(String::as_str), Some("34:1"));
+    assert_eq!(ats, 2000);
+}
+
+#[test]
+fn deleted_assets_tombstones_merge_and_filter() {
+    let mut a = LocalSyncTombstones::default();
+    a.record_asset_deleted("font", "LXGWWenKai.ttf", 5000);
+    a.record_asset_deleted("dict", "deadbeef01234567.zip", 7000);
+    assert!(a.is_local_asset_deleted("font", &["LXGWWenKai.ttf"], 4000));
+    assert!(!a.is_local_asset_deleted("font", &["LXGWWenKai.ttf"], 6000));
+    assert!(!a.is_local_asset_deleted("font", &["../evil.ttf"], 0));
+
+    let mut b = LocalSyncTombstones::default();
+    assert!(b.merge_remote(&a.synced));
+    assert!(b.is_local_asset_deleted("dict", &["deadbeef01234567.zip"], 1000));
+}
+
+#[test]
+fn reading_plan_order_follows_the_last_change() {
+    let [a, b, c, k] = ["a", "b", "c", "d"].map(|s| s.repeat(64));
+    let lang_of = |id: &str| Some(if id == k { "ko" } else { "zh" }.to_owned());
+    let mark = |days, at| ReinforceMark {
+        days,
+        floor: 85,
+        at,
+    };
+    let v = |x: &[&String]| x.iter().map(|s| (*s).clone()).collect::<Vec<_>>();
+    let mut pc = ReadingPlanSync::default();
+    assert!(pc.order("zh", lang_of).is_none());
+    pc.set_order("zh", &v(&[&b, &a]), mark(60, 10), lang_of);
+    pc.set_order("ko", &v(&[&k]), mark(0, 5), lang_of);
+    let mut phone = ReadingPlanSync::default();
+    assert!(phone.merge(&pc));
+    assert_eq!(
+        phone.order("zh", lang_of),
+        Some((v(&[&b, &a]), mark(60, 10)))
+    );
+    // Exporting again without a change stamps nothing.
+    let same = phone.clone();
+    phone.set_order("zh", &v(&[&b, &a]), mark(60, 10), lang_of);
+    assert_eq!(phone, same);
+    // Changed by hand on the phone: it is no longer the chosen strategy.
+    phone.set_order("zh", &v(&[&c, &a, &b]), mark(0, 20), lang_of);
+    assert!(pc.merge(&phone) && !pc.merge(&phone));
+    assert_eq!(
+        pc.order("zh", lang_of),
+        Some((v(&[&c, &a, &b]), mark(0, 20)))
+    );
+    // Back to automatic on the desktop, while another language stays.
+    pc.set_order("zh", &[], mark(0, 30), lang_of);
+    assert!(phone.merge(&pc));
+    assert_eq!(phone.order("zh", lang_of), Some((vec![], mark(0, 30))));
+    assert_eq!(phone.order("ko", lang_of).unwrap().0, v(&[&k]));
+    // A device without the books keeps their places for later.
+    assert!(phone.order("zh", |_| None).is_none());
+}
+
+#[test]
+fn reading_plan_excluded_by_lang_and_book_style_ratings_merge() {
+    let b1 = "11".repeat(32);
+    let b2 = "22".repeat(32);
+    let mut local = ReadingPlanSync::default();
+    local
+        .excluded_by_lang
+        .entry("ja".into())
+        .or_default()
+        .insert(
+            b1.clone(),
+            BookBoolMark {
+                value: true,
+                at: 100,
+            },
+        );
+    let mut incoming = ReadingPlanSync::default();
+    incoming
+        .excluded_by_lang
+        .entry("ja".into())
+        .or_default()
+        .insert(
+            b1.clone(),
+            BookBoolMark {
+                value: false,
+                at: 200,
+            },
+        );
+    incoming
+        .excluded_by_lang
+        .entry("ko".into())
+        .or_default()
+        .insert(
+            b2.clone(),
+            BookBoolMark {
+                value: true,
+                at: 150,
+            },
+        );
+    assert!(local.merge(&incoming));
+    assert!(!local.excluded_by_lang["ja"][&b1].value);
+    assert!(local.excluded_by_lang["ko"][&b2].value);
+
+    let mut ratings = BookStyleRatingsSync::default();
+    let mut inc_ratings = BookStyleRatingsSync::default();
+    inc_ratings.books.insert(
+        b1.clone(),
+        BookStyleRatingSync {
+            score_hundredths: 640,
+            style_offset_hundredths: -120,
+            updated_at: 500,
+        },
+    );
+    assert!(ratings.merge(&inc_ratings));
+    assert_eq!(ratings.books[&b1].score_hundredths, 640);
+    assert_eq!(ratings.books[&b1].style_offset_hundredths, -120);
+}

@@ -1,0 +1,657 @@
+//! The context menu, notes, deleting and translations.
+
+use super::*;
+
+pub(super) fn sentence_and_context_at(
+    paragraph: &str,
+    byte_idx: Option<usize>,
+) -> (String, Option<String>) {
+    let fallback = paragraph.trim_matches('　').trim().to_owned();
+    let sents = crate::tts_engine::split_sentences(paragraph);
+    if sents.is_empty() {
+        return (fallback, None);
+    }
+    let Some(b) = byte_idx else {
+        return (fallback, None);
+    };
+    let idx = sents
+        .iter()
+        .position(|(r, _)| r.start <= b && b < r.end)
+        .or_else(|| sents.iter().rposition(|(r, _)| r.start <= b))
+        .unwrap_or(0);
+    let target = sents[idx].1.trim_matches('　').trim().to_owned();
+    let target = if target.is_empty() { fallback } else { target };
+    let context = if idx > 0 {
+        let from = idx.saturating_sub(2);
+        let joined: String = sents[from..idx]
+            .iter()
+            .map(|(_, s)| s.trim_matches('　').trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!joined.is_empty()).then_some(joined)
+    } else {
+        None
+    };
+    (target, context)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_reader_context_menu(
+    menu: &ReaderContextMenu,
+    open: &crate::store::OpenBook,
+    ch_idx: usize,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Stateful<Div> {
+    let mw = (224.0_f32 * app_th.ui_scale).round();
+    let mh = (196.0_f32 * app_th.ui_scale).round();
+    let min_top = (50.0_f32 * app_th.ui_scale).round();
+    let vp_w = f32::from(viewport.width).max(mw + 24.0);
+    let vp_h = f32::from(viewport.height).max(mh + 24.0);
+    let left = f32::from(menu.position.x).clamp(12.0, (vp_w - mw - 12.0).max(12.0));
+    let top = f32::from(menu.position.y).clamp(min_top, (vp_h - mh - 12.0).max(min_top));
+
+    let text_copy = menu.text.clone();
+    let text_tr = menu.text.clone();
+    let ctx_tr = menu.context.clone();
+    let anchor_tr = menu.position;
+    let text_ps = menu.text.clone();
+    let text_qt = menu.text.clone();
+    let text_anki = menu.text.clone();
+    let ctx_anki = menu.context.clone();
+    let para_idx = menu.para_idx;
+    let book_lang = open.lang;
+    let book_id = open.id.clone();
+    let book_title = open.title.clone();
+    let ch_label = open
+        .chapters
+        .get(ch_idx)
+        .map(|c| c.label.clone())
+        .unwrap_or_default();
+
+    let row = |id: &'static str, lbl: &'static str, ic: Icon| {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(with_alpha(rth.accent(), 0.14)))
+            .text_size(gpui::rems(12.5 / 16.0))
+            .text_color(rth.text())
+            .child(icon(ic, 14.0, false, rth.subtle()))
+            .child(lbl)
+    };
+
+    div()
+        .id("reader-ctx-menu")
+        .occlude()
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(mw))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            row("rctx-copy", "Copy text", Icon::Copy).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text_copy.clone()));
+                    this.push_toast("Copied text to clipboard", cx);
+                },
+            )),
+        )
+        .child(
+            row("rctx-tts", "Read aloud from here", Icon::Play).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    this.start_reader_tts_from_para(para_idx, cx);
+                },
+            )),
+        )
+        .child(
+            row("rctx-tr", "Translate passage", Icon::Lightbulb).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    this.translate_reader_sentence(
+                        text_tr.clone(),
+                        ctx_tr.clone(),
+                        book_lang,
+                        Some(anchor_tr),
+                        cx,
+                    );
+                },
+            )),
+        )
+        .child(
+            row("rctx-ps", "Save passage", Icon::BookBookmark).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    let (start_off, end_off) = this
+                        .store
+                        .open_book
+                        .as_ref()
+                        .and_then(|b| b.chapters.get(ch_idx))
+                        .map(|ch| {
+                            let before_chars: usize = ch
+                                .paragraphs
+                                .iter()
+                                .take(para_idx)
+                                .map(|p| p.chars().count())
+                                .sum();
+                            let in_para = ch
+                                .paragraphs
+                                .get(para_idx)
+                                .and_then(|p| {
+                                    p.find(text_ps.as_str())
+                                        .map(|byte_ix| p[..byte_ix].chars().count())
+                                })
+                                .unwrap_or(0);
+                            let counted_start = before_chars + in_para;
+                            let counted_end = counted_start + text_ps.chars().count();
+                            let s = ch
+                                .source_for_counted_offset(counted_start)
+                                .unwrap_or(counted_start as u32);
+                            let e = ch
+                                .source_for_counted_offset(counted_end)
+                                .unwrap_or(counted_end as u32)
+                                .max(s);
+                            (s, e)
+                        })
+                        .unwrap_or((0, 0));
+                    this.bookmarks.add_passage_with_offsets(
+                        &book_id,
+                        ch_idx,
+                        start_off,
+                        end_off,
+                        ch_label.clone(),
+                        text_ps.clone(),
+                    );
+                    this.push_toast("Saved passage to Contents → Passages", cx);
+                },
+            )),
+        )
+        .child(
+            row("rctx-anki", "Create Anki card", Icon::Cards).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    this.create_anki_card_from_text(
+                        text_anki.clone(),
+                        ctx_anki.clone(),
+                        String::new(),
+                        Some(ch_idx),
+                        Some(para_idx),
+                        cx,
+                    );
+                },
+            )),
+        )
+        .child(
+            row("rctx-qt", "Export Quote Card…", Icon::Export).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    let cl = this
+                        .store
+                        .open_book
+                        .as_ref()
+                        .and_then(|b| b.chapters.get(ch_idx))
+                        .map(|c| c.label.clone())
+                        .unwrap_or_default();
+                    this.open_quote_modal(text_qt.clone(), book_title.clone(), cl, cx);
+                },
+            )),
+        )
+}
+
+pub(super) fn render_note_editor_modal(
+    app: &YeduApp,
+    ed: &crate::app::ReaderNoteEditor,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let input_el = app.reader_note_input.update(cx, |inp, cx| {
+        inp.render_with_theme(app_th, window, cx).into_any_element()
+    });
+    div()
+        .id("reader-note-editor-backdrop")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(with_alpha(gpui::black(), 0.45))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w(px(440.0))
+                .max_w(px(520.0))
+                .p(px(18.0))
+                .rounded(px(12.0))
+                .bg(rth.bar())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(app_th.popover_shadow())
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(14.0 / 16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.text())
+                                        .child(if ed.is_bookmark {
+                                            "Bookmark Private Note"
+                                        } else {
+                                            "Passage Private Note"
+                                        }),
+                                )
+                                .when(!ed.chapter_label.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(gpui::rems(11.0 / 16.0))
+                                            .text_color(rth.muted())
+                                            .child(ed.chapter_label.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("note-ed-close")
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reader_note_editor = None;
+                                    cx.notify();
+                                }))
+                                .child(icon(Icon::X, 14.0, false, rth.muted())),
+                        ),
+                )
+                .child(
+                    div()
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(with_alpha(rth.page(), 0.65))
+                        .border_1()
+                        .border_color(rth.border())
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .line_height(gpui::rems(17.5 / 16.0))
+                        .text_color(rth.subtle())
+                        .child(ed.excerpt.clone()),
+                )
+                .child(input_el)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            button(
+                                "note-ed-cancel",
+                                "Cancel",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                app_th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_note_editor = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "note-ed-save",
+                                "Save note",
+                                None,
+                                ButtonVariant::Primary,
+                                false,
+                                app_th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_saved_item_note(cx);
+                            })),
+                        ),
+                ),
+        )
+}
+
+pub(super) fn render_delete_confirm_modal(
+    del: &crate::app::ReaderDeleteConfirm,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    div()
+        .id("reader-del-confirm-backdrop")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(with_alpha(gpui::black(), 0.45))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w(px(400.0))
+                .p(px(18.0))
+                .rounded(px(12.0))
+                .bg(rth.bar())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(app_th.popover_shadow())
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(gpui::rems(14.0 / 16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.text())
+                        .child(if del.is_bookmark {
+                            "Delete bookmark with note?"
+                        } else {
+                            "Delete saved passage with note?"
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(rth.subtle())
+                        .child("This item has a private note attached. Removing it will also delete the note:"),
+                )
+                .when(!del.excerpt.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(with_alpha(rth.page(), 0.55))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(rth.subtle())
+                            .truncate()
+                            .child(del.excerpt.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .p(px(9.0))
+                        .rounded(px(7.0))
+                        .bg(with_alpha(rth.accent(), 0.10))
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(rth.text())
+                        .child(del.note.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            button(
+                                "del-conf-cancel",
+                                "Keep",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                app_th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_delete_confirm = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "del-conf-ok",
+                                "Delete",
+                                Some(Icon::Trash),
+                                ButtonVariant::Danger,
+                                false,
+                                app_th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_delete_saved_item(cx);
+                            })),
+                        ),
+                ),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_translation_card(
+    app: &YeduApp,
+    tr: &ReaderTranslation,
+    open: &crate::store::OpenBook,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let vp_w = f32::from(viewport.width).max(360.0);
+    let vp_h = f32::from(viewport.height).max(280.0);
+    let margin = 16.0_f32;
+    let card_w = 430.0_f32.min((vp_w - margin * 2.0).max(280.0));
+    let max_h = 300.0_f32.min((vp_h - 110.0).max(160.0));
+
+    let min_top = (54.0_f32 * app_th.ui_scale).round();
+    let (left, top) = if let Some(anchor) = tr.anchor {
+        let ax = f32::from(anchor.x);
+        let ay = f32::from(anchor.y);
+        let l = (ax - card_w * 0.35).clamp(margin, (vp_w - card_w - margin).max(margin));
+        let space_below = vp_h - ay - 46.0 * app_th.ui_scale;
+        let t = if space_below >= 180.0 {
+            (ay + 14.0).min((vp_h - 170.0).max(min_top))
+        } else {
+            (ay - max_h.min(220.0) - 14.0).max(min_top)
+        };
+        (l, t)
+    } else {
+        (
+            ((vp_w - card_w) * 0.5).max(margin),
+            (vp_h - max_h.min(230.0) - 52.0 * app_th.ui_scale).max(min_top),
+        )
+    };
+
+    let pop_fs = app
+        .dict_engine
+        .config
+        .font_size
+        .unwrap_or(13.5)
+        .clamp(11.0, 22.0);
+    let body_lh = (pop_fs * 1.50).round();
+
+    let (badge_bg, badge_fg) = if tr.is_error {
+        (app_th.red, app_th.red_ink)
+    } else if tr.needs_download.is_some() {
+        (app_th.peach, app_th.peach_ink)
+    } else {
+        (app_th.teal, app_th.teal_ink)
+    };
+    let badge_lbl = if tr.loading && !tr.translated.is_empty() {
+        format!("{} · Translating…", tr.status)
+    } else {
+        tr.status.clone()
+    };
+
+    let can_copy = !tr.translated.trim().is_empty() && !tr.is_error && tr.needs_download.is_none();
+    let copy_text = tr.translated.clone();
+
+    let mut header_actions = div().flex().items_center().gap(px(4.0));
+    if can_copy {
+        header_actions = header_actions.child(
+            div()
+                .id("tr-copy-btn")
+                .w(app_th.sz(26.0))
+                .h(app_th.sz(26.0))
+                .rounded(px(6.0))
+                .bg(with_alpha(rth.muted(), 0.14))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(with_alpha(rth.muted(), 0.24)))
+                .tooltip(tip("Copy translation", rth.dark))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                    this.push_toast("Copied translation to clipboard", cx);
+                }))
+                .child(icon(Icon::Copy, 13.0, false, rth.subtle())),
+        );
+    }
+    header_actions = header_actions.child(
+        div()
+            .id("tr-close-btn")
+            .w(app_th.sz(26.0))
+            .h(app_th.sz(26.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(with_alpha(rth.muted(), 0.20)))
+            .tooltip(tip("Close translation (Esc)", rth.dark))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.dismiss_reader_translation();
+                cx.notify();
+            }))
+            .child(icon(Icon::X, 13.0, false, rth.subtle())),
+    );
+
+    let mut content = div()
+        .id("tr-card-scroll")
+        .w_full()
+        .min_w_0()
+        .max_h(px((max_h - 56.0).max(96.0)))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w_full()
+                .pl(px(9.0))
+                .border_l_2()
+                .border_color(with_alpha(rth.accent(), 0.55))
+                .text_size(px((pop_fs - 1.0).max(11.0)))
+                .line_height(px((pop_fs * 1.42).round()))
+                .text_color(rth.subtle())
+                .child(tr.source.clone()),
+        );
+
+    if let Some(dl_bytes) = tr.needs_download {
+        let mb = (dl_bytes as f64 / (1024.0 * 1024.0)).round() as u64;
+        content = content
+            .child(
+                div()
+                    .text_size(px(pop_fs))
+                    .line_height(px(body_lh))
+                    .text_color(rth.text())
+                    .child(format!(
+                        "Local translation model isn't downloaded yet (~{mb} MB). Download once for offline, private sentence translations."
+                    )),
+            )
+            .child(
+                div().flex().items_center().gap(px(8.0)).child(
+                    button(
+                        "tr-download-now",
+                        "Download & Translate",
+                        Some(Icon::Download),
+                        ButtonVariant::Primary,
+                        false,
+                        app_th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.download_and_translate_reader(cx);
+                    })),
+                ),
+            );
+    } else {
+        let display_text = if tr.translated.is_empty() && tr.loading {
+            "Loading local translation model…".to_owned()
+        } else {
+            tr.translated.clone()
+        };
+        content = content.child(
+            div()
+                .w_full()
+                .text_size(px(pop_fs))
+                .line_height(px(body_lh))
+                .text_color(if tr.is_error {
+                    app_th.red_ink
+                } else if tr.translated.is_empty() && tr.loading {
+                    rth.muted()
+                } else {
+                    rth.text()
+                })
+                .child(display_text),
+        );
+    }
+
+    div()
+        .id("reader-translation-card")
+        .occlude()
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(card_w))
+        .max_h(px(max_h))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .map(|mut el| {
+            el.style().text.get_or_insert_default().font_fallbacks =
+                Some(crate::icons::cjk_fallbacks(open.lang));
+            el
+        })
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(pill_badge(badge_lbl, badge_bg, badge_fg, rth.dark))
+                .child(header_actions),
+        )
+        .child(content)
+}

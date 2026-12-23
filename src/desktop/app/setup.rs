@@ -1,0 +1,686 @@
+//! The setup wizard and what happens at start.
+
+use super::*;
+
+impl YeduApp {
+    pub fn open_setup_wizard(
+        &mut self,
+        mode: crate::views::wizard::WizardMode,
+        cx: &mut Context<Self>,
+    ) {
+        let installed_titles: Vec<String> = self
+            .dict_engine
+            .installed_dict_titles()
+            .into_iter()
+            .map(|t| t.to_lowercase())
+            .collect();
+        let initial_langs = if !self.store.settings.studied_languages.is_empty() {
+            self.store.settings.studied_languages.clone()
+        } else {
+            self.store.book_langs()
+        };
+        self.wizard =
+            crate::views::wizard::WizardState::new(mode, &initial_langs, &installed_titles);
+        self.open_menu = None;
+        self.modal_return = None;
+        self.active_modal = Some(ActiveModal::SetupWizard);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn maybe_prompt_new_languages(&mut self, langs: &[Lang], cx: &mut Context<Self>) {
+        if matches!(self.active_modal, Some(ActiveModal::SetupWizard)) {
+            return;
+        }
+        let mut unseen: Vec<Lang> = Vec::new();
+        for &l in langs {
+            if self.store.settings.needs_language_setup(l) && !unseen.contains(&l) {
+                unseen.push(l);
+            }
+        }
+        if !unseen.is_empty() {
+            self.open_setup_wizard(crate::views::wizard::WizardMode::AddLanguages(unseen), cx);
+        }
+    }
+
+    pub fn dismiss_setup_wizard(
+        &mut self,
+        commit: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut dirty = false;
+        if !self.store.settings.first_run_completed {
+            self.store.settings.first_run_completed = true;
+            dirty = true;
+        }
+        match &self.wizard.mode {
+            crate::views::wizard::WizardMode::FirstRun
+            | crate::views::wizard::WizardMode::Rerun => {
+                if commit && !self.wizard.selected_langs.is_empty() {
+                    if self.store.settings.studied_languages != self.wizard.selected_langs {
+                        self.store.settings.studied_languages = self.wizard.selected_langs.clone();
+                        crate::sync_backend::touch_sync_settings(&["studied_languages"]);
+                        dirty = true;
+                    }
+                    if let Some(&first) = self.wizard.selected_langs.first()
+                        && self.store.books.is_empty()
+                    {
+                        self.library_lang = first;
+                        self.store.settings.set_library_lang(first);
+                        dirty = true;
+                    }
+                    dirty |= self
+                        .store
+                        .settings
+                        .mark_languages_prompted(self.wizard.selected_langs.iter().copied());
+                }
+            }
+            crate::views::wizard::WizardMode::AddLanguages(langs) => {
+                let langs_c = langs.clone();
+                if commit {
+                    let mut added_any = false;
+                    for l in &langs_c {
+                        added_any |= self.store.settings.add_studied_language(*l);
+                    }
+                    if added_any {
+                        crate::sync_backend::touch_sync_settings(&["studied_languages"]);
+                        dirty = true;
+                    }
+                } else {
+                    dirty |= self.store.settings.mark_languages_prompted(langs_c);
+                }
+            }
+        }
+        if dirty {
+            let _ = self.store.settings.save();
+        }
+        self.trigger_library_recompute(cx);
+        self.close_active_modal(window, cx);
+    }
+
+    pub fn start_wizard_downloads(&mut self, cx: &mut Context<Self>) {
+        if self.wizard.downloads_started {
+            return;
+        }
+        let installed_titles: Vec<String> = self
+            .dict_engine
+            .installed_dict_titles()
+            .into_iter()
+            .map(|t| t.to_lowercase())
+            .collect();
+        let items = self.wizard.build_download_queue(&installed_titles);
+        if items.is_empty() {
+            self.wizard.downloads_finished = true;
+            cx.notify();
+            return;
+        }
+        // Persist studied languages & first-run completion immediately so closing to
+        // background keeps everything saved.
+        self.store.settings.first_run_completed = true;
+        match &self.wizard.mode {
+            crate::views::wizard::WizardMode::FirstRun
+            | crate::views::wizard::WizardMode::Rerun => {
+                if !self.wizard.selected_langs.is_empty() {
+                    self.store.settings.studied_languages = self.wizard.selected_langs.clone();
+                    self.store
+                        .settings
+                        .mark_languages_prompted(self.wizard.selected_langs.iter().copied());
+                    crate::sync_backend::touch_sync_settings(&["studied_languages"]);
+                }
+            }
+            crate::views::wizard::WizardMode::AddLanguages(langs) => {
+                let langs_c = langs.clone();
+                for l in langs_c {
+                    self.store.settings.add_studied_language(l);
+                }
+                crate::sync_backend::touch_sync_settings(&["studied_languages"]);
+            }
+        }
+        let _ = self.store.settings.save();
+        self.wizard.downloads = items;
+        self.wizard.downloads_started = true;
+        self.wizard.downloads_finished = false;
+        self.run_wizard_download_indices((0..self.wizard.downloads.len()).collect(), cx);
+    }
+
+    pub fn retry_failed_wizard_downloads(&mut self, cx: &mut Context<Self>) {
+        let failed_indices: Vec<usize> = self
+            .wizard
+            .downloads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                matches!(
+                    item.status,
+                    crate::views::wizard::WizardDownloadStatus::Failed(_)
+                )
+                .then_some(i)
+            })
+            .collect();
+        if failed_indices.is_empty() {
+            return;
+        }
+        for &i in &failed_indices {
+            self.wizard.downloads[i].status = crate::views::wizard::WizardDownloadStatus::Queued;
+        }
+        self.wizard.downloads_finished = false;
+        self.run_wizard_download_indices(failed_indices, cx);
+    }
+
+    pub(super) fn run_wizard_download_indices(
+        &mut self,
+        indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let shared_inner = self.dict_engine.shared_inner();
+        let freq_sort = self.dict_engine.config.freq_sort.clone();
+        let tasks: Vec<(usize, crate::views::wizard::WizardDownloadKind, String)> = indices
+            .into_iter()
+            .filter_map(|idx| {
+                self.wizard
+                    .downloads
+                    .get(idx)
+                    .map(|item| (idx, item.kind.clone(), item.title.clone()))
+            })
+            .collect();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut upgraded_langs: Vec<Lang> = Vec::new();
+            let mut downloaded_any_font = false;
+            for (idx, kind, title) in tasks {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                        item.status = crate::views::wizard::WizardDownloadStatus::Downloading;
+                    }
+                    app.model_downloading = Some(title.clone());
+                    cx.notify();
+                });
+                match kind {
+                    crate::views::wizard::WizardDownloadKind::Model(model) => {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move { model.ensure(&|_, _| {}) })
+                            .await;
+                        let _ = this.update(cx, |app, cx| {
+                            match res {
+                                Ok(_) => {
+                                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                                        item.status =
+                                            crate::views::wizard::WizardDownloadStatus::Done;
+                                    }
+                                    if model.id == hanstat::models::LTP.id {
+                                        upgraded_langs.push(Lang::Zh);
+                                    } else if hanstat::models::KIWI
+                                        .as_ref()
+                                        .is_some_and(|k| k.id == model.id)
+                                    {
+                                        upgraded_langs.push(Lang::Ko);
+                                    } else if model.id == hanstat::models::SUDACHI.id {
+                                        upgraded_langs.push(Lang::Ja);
+                                    } else if model.id == hanstat::models::STYLE_LLM.id {
+                                        app.store.settings.writing_style = true;
+                                        let _ = app.store.settings.save();
+                                    } else if model.id == hanstat::models::QWEN_TTS_MODEL.id
+                                        || model.id == hanstat::models::QWEN_TTS_DESIGN.id
+                                    {
+                                        app.tts.config.local_models_ready = true;
+                                        if !app.tts.config.has_azure_key {
+                                            app.tts.config.source =
+                                                crate::tts_engine::TtsSource::Local;
+                                            app.tts.config.save();
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                                        item.status =
+                                            crate::views::wizard::WizardDownloadStatus::Failed(e);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                    crate::views::wizard::WizardDownloadKind::Font(model) => {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move { model.ensure(&|_, _| {}) })
+                            .await;
+                        let _ = this.update(cx, |app, cx| {
+                            match res {
+                                Ok(_) => {
+                                    downloaded_any_font = true;
+                                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                                        item.status =
+                                            crate::views::wizard::WizardDownloadStatus::Done;
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                                        item.status =
+                                            crate::views::wizard::WizardDownloadStatus::Failed(e);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                    crate::views::wizard::WizardDownloadKind::Dict { title: dt, url } => {
+                        let inner_c = std::sync::Arc::clone(&shared_inner);
+                        let freq_c = freq_sort.clone();
+                        let (res, loaded) = cx
+                            .background_executor()
+                            .spawn(async move {
+                                crate::dict_popup::install_dict_blocking(
+                                    &inner_c,
+                                    dt,
+                                    url,
+                                    freq_c.as_deref(),
+                                    |_| {},
+                                )
+                            })
+                            .await;
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(loaded) = loaded {
+                                app.dict_engine.install_loaded(loaded);
+                                app.notify_dict_popup(cx);
+                            }
+                            match res {
+                                Ok(_) => {
+                                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                                        item.status =
+                                            crate::views::wizard::WizardDownloadStatus::Done;
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(item) = app.wizard.downloads.get_mut(idx) {
+                                        item.status =
+                                            crate::views::wizard::WizardDownloadStatus::Failed(e);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.model_downloading = None;
+                app.wizard.downloads_finished = true;
+                if downloaded_any_font {
+                    app.scan_reader_fonts_async(cx);
+                }
+                if !upgraded_langs.is_empty() {
+                    crate::reader_state::invalidate_word_mark_cache();
+                    if app
+                        .store
+                        .open_book
+                        .as_ref()
+                        .is_some_and(|b| upgraded_langs.contains(&b.lang))
+                    {
+                        app.trigger_book_analysis(cx);
+                    }
+                    app.trigger_library_recompute(cx);
+                }
+                let ok_n = app
+                    .wizard
+                    .downloads
+                    .iter()
+                    .filter(|i| {
+                        matches!(i.status, crate::views::wizard::WizardDownloadStatus::Done)
+                    })
+                    .count();
+                let fail_n = app
+                    .wizard
+                    .downloads
+                    .iter()
+                    .filter(|i| {
+                        matches!(
+                            i.status,
+                            crate::views::wizard::WizardDownloadStatus::Failed(_)
+                        )
+                    })
+                    .count();
+                if fail_n == 0 && ok_n > 0 {
+                    app.push_toast(
+                        format!(
+                            "Finished downloading {ok_n} {}",
+                            if ok_n == 1 { "item" } else { "items" }
+                        ),
+                        cx,
+                    );
+                } else if fail_n > 0 {
+                    app.push_toast(
+                        format!("Setup downloads finished ({ok_n} done, {fail_n} failed)"),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Decode missing book covers off the UI thread (priority Home covers first, then remaining in parallel).
+    pub fn load_missing_covers_async(&mut self, cx: &mut Context<Self>) {
+        let missing = self.store.missing_cover_ids();
+        if missing.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let split = missing.len().min(12);
+            let (first_batch, rest) = missing.split_at(split);
+            let first_ids = first_batch.to_vec();
+            let rest_ids = rest.to_vec();
+            let decoded_first = cx
+                .background_executor()
+                .spawn(async move { crate::store::decode_covers_parallel(&first_ids) })
+                .await;
+            if !decoded_first.is_empty() {
+                let _ = this.update(cx, |app, cx| {
+                    for (id, asset) in decoded_first {
+                        app.store.covers.entry(id).or_insert(asset);
+                    }
+                    cx.notify();
+                });
+            }
+            for chunk in rest_ids.chunks(24) {
+                let ids = chunk.to_vec();
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move { crate::store::decode_covers_parallel(&ids) })
+                    .await;
+                if !decoded.is_empty() {
+                    let ok = this
+                        .update(cx, |app, cx| {
+                            for (id, asset) in decoded {
+                                app.store.covers.entry(id).or_insert(asset);
+                            }
+                            cx.notify();
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Load Anki collection metadata off the UI thread so delta-copy/SQLite open never blocks startup or clicks.
+    pub fn load_anki_info_async(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res: (
+                Option<hanstat::anki::CollectionInfo>,
+                Option<String>,
+                String,
+            ) = cx
+                .background_executor()
+                .spawn(async {
+                    let (mut anki_s, _) = hanstat::anki::Settings::load();
+                    let path_str = anki_s
+                        .collection
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let Some(col_path) = anki_s.collection.clone() else {
+                        return (None, None, path_str);
+                    };
+                    if !anki_s.enabled {
+                        return (None, None, path_str);
+                    }
+                    match hanstat::anki::Collection::open(&col_path) {
+                        Ok(c) => {
+                            // Before the choice of decks is shown.
+                            c.sort_sources(&mut anki_s);
+                            crate::views::vocab_modal::invalidate_anki_view_cache();
+                            (Some((*c.info).clone()), None, path_str)
+                        }
+                        Err(e) => (None, Some(e), path_str),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let (info, err, path_str) = res;
+                app.anki_info = info;
+                app.anki_error = err;
+                if !path_str.is_empty() && app.anki_path_input.read(cx).value.trim().is_empty() {
+                    app.anki_path_input.update(cx, |inp, cx| {
+                        inp.set_value(path_str);
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Initialize LAN sync (interface scan, TLS cert/peers, persistent server) off the UI thread.
+    pub fn init_lan_sync_async(&mut self, cx: &mut Context<Self>) {
+        if self.lan_server.is_some() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async { LanSyncServer::start_background() })
+                .await;
+            let _ = this.update(cx, |app, _| {
+                if app.lan_server.is_none() {
+                    match res {
+                        Ok(srv) => {
+                            app.lan_error = None;
+                            app.lan_server = Some(srv);
+                        }
+                        Err(e) => {
+                            app.lan_error = Some(e);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Observe native move/resize/maximize/restore events so user-chosen window geometry
+    /// (including maximized state and its restored normal size) always persists accurately.
+    pub fn attach_window_observers(
+        &mut self,
+        window: &mut Window,
+        expect_maximized: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if expect_maximized {
+            self.pending_initial_maximize_until = Some(Instant::now() + Duration::from_millis(600));
+        }
+        let sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.record_window_bounds(window, cx);
+            cx.notify();
+        });
+        self._window_bounds_sub = Some(sub);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.sync_system_appearance(window);
+            cx.notify();
+        })
+        .detach();
+    }
+
+    pub fn sync_system_appearance(&mut self, window: &Window) {
+        let sys_dark = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        self.system_dark = sys_dark;
+        if self.dark_mode != self.store.settings.theme.is_dark(sys_dark) {
+            self.apply_appearance();
+        }
+    }
+
+    pub fn record_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let snap = crate::store::window_bounds_snapshot(window);
+        if snap.2 < 300 || snap.3 < 240 {
+            return;
+        }
+        if let Some(deadline) = self.pending_initial_maximize_until {
+            if snap.4 {
+                self.pending_initial_maximize_until = None;
+            } else if Instant::now() < deadline {
+                // Ignore the transient pre-SW_MAXIMIZE normal placement on startup so we don't
+                // clobber `maximized: true` before Windows finishes maximizing asynchronously.
+                return;
+            } else {
+                self.pending_initial_maximize_until = None;
+            }
+        }
+        if self.last_saved_bounds != Some(snap) {
+            self.last_saved_bounds = Some(snap);
+            if let Some(saved) = crate::store::compute_window_bounds(window) {
+                self.window_bounds_save_seq = self.window_bounds_save_seq.wrapping_add(1);
+                let seq = self.window_bounds_save_seq;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let still_latest = this
+                        .read_with(cx, |app, _| app.window_bounds_save_seq == seq)
+                        .unwrap_or(false);
+                    if still_latest {
+                        crate::store::save_window_geometry(saved);
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn init_lan_sync_background(&mut self) {
+        if self.lan_server.is_some() {
+            return;
+        }
+        match LanSyncServer::start_background() {
+            Ok(srv) => {
+                self.lan_error = None;
+                self.lan_server = Some(srv);
+            }
+            Err(e) => {
+                self.lan_error = Some(e);
+            }
+        }
+    }
+
+    pub fn poll_lan_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(mut srv) = self.lan_server.take() else {
+            return false;
+        };
+        // Not the open book's own layout.
+        let layout = self.reader_layout_main;
+        let theme_id = &self.reader_theme_id;
+        let font_size = self.reader_font_size;
+        let line_height = self.reader_line_height;
+        let prefs = &self.reader_prefs;
+        let outcome = srv.poll(&mut self.store, || LanReaderState {
+            layout,
+            theme_id: theme_id.clone(),
+            font_size,
+            line_height,
+            prefs: prefs.clone(),
+        });
+        self.lan_server = Some(srv);
+        if !outcome.changed {
+            return false;
+        }
+        if !outcome.resolved_conflict_ids.is_empty() {
+            self.sync_conflicts
+                .retain(|c| !outcome.resolved_conflict_ids.contains(&c.book_id));
+        }
+        for c in outcome.new_conflicts {
+            if let Some(existing) = self.sync_conflicts.iter_mut().find(|x| {
+                x.book_id == c.book_id
+                    && (x.source_device == c.source_device
+                        || x.remote_place.revision == c.remote_place.revision)
+            }) {
+                *existing = c;
+            } else {
+                self.sync_conflicts.push(c);
+            }
+        }
+        for (old_id, new_id) in outcome.rekeyed_books {
+            self.store.rekey_book(&old_id, &new_id, &[]);
+        }
+        if outcome.need_custom_themes_reload {
+            self.custom_themes = crate::theme::load_custom_themes();
+        }
+        if outcome.need_saved_words_reload {
+            self.saved_words = crate::saved_words::words().unwrap_or_default();
+        }
+        if let Some((ps, choice)) = outcome.applied_reader_settings {
+            self.apply_synced_reader_settings(&ps, choice, cx);
+        }
+        if outcome.need_dict_reload {
+            self.dict_engine.reload();
+        }
+        if outcome.need_tts_reload {
+            self.tts.config =
+                crate::tts_engine::TtsConfig::load_for_slot(self.tts.config.active_slot);
+        }
+        self.apply_appearance();
+        #[cfg(feature = "lastingtales")]
+        if outcome.need_lt_reload {
+            self.lt.store = hanstat::lastingtales::store::Store::load();
+        }
+        if !outcome.import_paths.is_empty() {
+            self.enqueue_synced_import_paths(outcome.import_paths, cx);
+        }
+        self.apply_remote_sync_tombstones(
+            outcome.deleted_book_ids,
+            outcome.reset_book_ids,
+            outcome.need_bookmarks_reload,
+            cx,
+        );
+        if outcome.need_recompute {
+            self.auto_refresh_done_key = None;
+            let rule_changed = self.reload_synced_plan_settings(cx);
+            self.trigger_read_rule_reconcile(rule_changed, 0, true, cx);
+        }
+        if let Some(msg) = outcome.toast {
+            self.push_toast(msg, cx);
+        }
+        self.backfill_place_progress_async(cx);
+        true
+    }
+
+    pub(super) fn startup_updates_and_whats_new(&mut self, cx: &mut Context<Self>) {
+        // Capture our exe path before any self-update can rename it, then clean up
+        // leftover `.hanstat-old` / `.hanstat-new` files off the UI thread (cleanup
+        // retries for up to 10s while a just-restarted predecessor exits).
+        let _ = hanstat::update::exe_path();
+        if hanstat::update::disabled_reason().is_none() {
+            std::thread::spawn(hanstat::update::clean_up_here);
+        }
+
+        // Check if the user just updated to a newer version and show What's New.
+        let mut upd_settings = hanstat::update::Settings::load();
+        let current = hanstat::update::current_version();
+        let (since, record) = crate::views::extra_modals::whats_new_at_start(
+            upd_settings.last_version.as_deref(),
+            current,
+        );
+        if record {
+            upd_settings.last_version = Some(hanstat::update::format_version(current));
+            let _ = upd_settings.save();
+        }
+        if let Some(since_ver) = since {
+            self.whats_new_since = Some(since_ver);
+            self.push_modal(ActiveModal::WhatsNew);
+        }
+
+        // Silent background update check at startup when auto-update is enabled.
+        if upd_settings.auto_update && hanstat::update::disabled_reason().is_none() {
+            self.check_for_updates_inner(true, cx);
+        }
+    }
+}

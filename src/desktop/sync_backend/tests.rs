@@ -1,0 +1,401 @@
+use super::*;
+
+#[test]
+fn anki_sources_sync_by_language() {
+    use hanstat::anki;
+    let deck = |name: &str| anki::DeckRef {
+        id: 7,
+        name: name.into(),
+    };
+    let mut ours = anki::Settings::default();
+    ours.shared.decks = vec![deck("中文")];
+    // An older device: one choice, taken while ours isn't divided.
+    let old = lan::AnkiSyncConfig {
+        scan_decks: vec!["中文".into(), "日本語".into()],
+        ..Default::default()
+    };
+    assert!(apply_anki_sources(&mut ours, &old));
+    assert!(ours.sources.is_none());
+    assert_eq!(ours.shared.decks[0], deck("中文"), "the id is kept");
+    // A current one: language by language.
+    let source = |d: &str| lan::AnkiSourceSync {
+        decks: vec![d.into()],
+        ..Default::default()
+    };
+    let new = lan::AnkiSyncConfig {
+        sources: Some(BTreeMap::from([
+            ("zh".into(), source("中文")),
+            ("ja".into(), source("日本語")),
+        ])),
+        ..old.clone()
+    };
+    assert!(apply_anki_sources(&mut ours, &new));
+    assert!(!apply_anki_sources(&mut ours, &new));
+    let ja = ours.source(hanstat_reading_core::lang::Lang::Ja).unwrap();
+    assert_eq!(ja.decks[0].name, "日本語");
+    // The older device can't undo that.
+    assert!(!apply_anki_sources(&mut ours, &old));
+    let json = serde_json::to_string(&new).unwrap();
+    assert_eq!(
+        serde_json::from_str::<lan::AnkiSyncConfig>(&json).unwrap(),
+        new
+    );
+    assert!(!serde_json::to_string(&old).unwrap().contains("sources"));
+}
+
+#[test]
+fn custom_columns_sync_propagates_deleted_columns_and_cleared_cells() {
+    let book_id = "c".repeat(64);
+    let mut desk_a = Columns::default();
+    let fid_rating = desk_a.add_field("Rating", FieldType::Rating);
+    let fid_notes = desk_a.add_field("Notes", FieldType::Text);
+    desk_a.set_value_at(&book_id, fid_rating, Some(ColValue::Stars(5)), 1_000);
+    desk_a.set_value_at(
+        &book_id,
+        fid_notes,
+        Some(ColValue::Text("great".into())),
+        1_000,
+    );
+
+    // Clone state to Device B via sync export/merge.
+    let mut desk_b = Columns::default();
+    let initial_sync = export_custom_columns_sync(&desk_a).unwrap();
+    assert!(merge_custom_columns_sync(&mut desk_b, &initial_sync));
+    assert_eq!(desk_b.fields.len(), 2);
+
+    // Device A deletes "Notes" column and clears Rating cell at t = 2_000.
+    let _ = desk_a.delete_field(fid_notes);
+    desk_a.set_value_at(&book_id, fid_rating, None, 2_000);
+    let delete_sync = export_custom_columns_sync(&desk_a).unwrap();
+
+    // Device B merges Device A's update: "Notes" column is removed and Rating cell is cleared!
+    assert!(merge_custom_columns_sync(&mut desk_b, &delete_sync));
+    assert_eq!(desk_b.fields.len(), 1);
+    assert_eq!(desk_b.fields[0].name, "Rating");
+    let b_rating_id = desk_b.fields[0].id;
+    assert_eq!(desk_b.value(&book_id, b_rating_id), None);
+    assert_eq!(desk_b.value_updated_at(&book_id, b_rating_id), 2_000);
+
+    // Stale snapshot from Device A before the clear/delete must NOT resurrect either one!
+    assert!(!merge_custom_columns_sync(&mut desk_b, &initial_sync));
+    assert_eq!(desk_b.fields.len(), 1);
+    assert_eq!(desk_b.value(&book_id, b_rating_id), None);
+}
+
+#[test]
+fn vocabulary_sync_preserves_six_languages_and_lists() {
+    use hanstat_reading_core::lang::Lang;
+
+    let mut source = hanstat::known::Settings::default();
+    for (lang, word, name, list_name, list_word) in [
+        (Lang::Ja, "読む", "田中", "JLPT Extra", "図書館"),
+        (Lang::En, "reading", "Sherlock", "Core EN", "ephemeral"),
+        (Lang::De, "lesen", "Faust", "Core DE", "Fernweh"),
+        (Lang::Fr, "lire", "Valjean", "Core FR", "flâner"),
+        (Lang::Es, "leer", "Quijote", "Core ES", "madrugada"),
+    ] {
+        let bucket = source.lang_words_mut(lang).unwrap();
+        bucket.levels = vec![1, 2];
+        bucket.marked = vec![word.to_owned()];
+        bucket.names = vec![name.to_owned()];
+        bucket.lists.push(hanstat::known::WordList {
+            name: list_name.to_owned(),
+            path: PathBuf::new(),
+            words: vec![list_word.to_owned()],
+            ..Default::default()
+        });
+    }
+    let mut de_read = hanstat::known::ReadBook {
+        id: "d".repeat(64),
+        title: "Faust".into(),
+        read: 1_700_000_000,
+        ..Default::default()
+    };
+    de_read.set_lang(Lang::De);
+    source.read.push(de_read);
+
+    let exported = export_vocabulary_config_with(&source, Vec::new(), Vec::new()).unwrap();
+    let mut dest = hanstat::known::Settings::default();
+    let mut names_zh = Vec::new();
+    assert!(merge_vocabulary_config_with(
+        &mut dest,
+        &mut names_zh,
+        &exported
+    ));
+
+    assert!(
+        dest.marked.is_empty(),
+        "non-Chinese words must not leak into zh"
+    );
+    assert!(
+        dest.lists.is_empty(),
+        "non-Chinese lists must not leak into zh"
+    );
+    for (lang, word, name, list_name, list_word) in [
+        (Lang::Ja, "読む", "田中", "JLPT Extra", "図書館"),
+        (Lang::En, "reading", "Sherlock", "Core EN", "ephemeral"),
+        (Lang::De, "lesen", "Faust", "Core DE", "Fernweh"),
+        (Lang::Fr, "lire", "Valjean", "Core FR", "flâner"),
+        (Lang::Es, "leer", "Quijote", "Core ES", "madrugada"),
+    ] {
+        let bucket = dest.lang_words(lang).expect("bucket should be merged");
+        assert_eq!(bucket.levels, vec![1, 2]);
+        assert_eq!(bucket.marked, vec![word.to_owned()]);
+        assert_eq!(bucket.names, vec![name.to_owned()]);
+        assert_eq!(bucket.lists.len(), 1);
+        assert_eq!(bucket.lists[0].name, list_name);
+        assert_eq!(bucket.lists[0].words, vec![list_word.to_owned()]);
+    }
+    assert_eq!(dest.read.len(), 1);
+    assert_eq!(dest.read[0].lang(), Lang::De);
+}
+
+#[test]
+fn custom_column_rename_preserves_uid_and_unicode_case_dedups() {
+    let book_id = "e".repeat(64);
+    let mut desk_a = Columns::default();
+    let fid = desk_a.add_field("Übung", FieldType::Text);
+    desk_a.set_value_at(
+        &book_id,
+        fid,
+        Some(ColValue::Text("Kapitel 1".into())),
+        1_000,
+    );
+
+    // Device B syncs initial state.
+    let mut desk_b = Columns::default();
+    let snap1 = export_custom_columns_sync(&desk_a).unwrap();
+    assert!(merge_custom_columns_sync(&mut desk_b, &snap1));
+    assert_eq!(desk_b.fields.len(), 1);
+    let orig_uid = desk_b.fields[0].uid.clone();
+    assert!(!orig_uid.is_empty());
+
+    // Device A renames "Übung" -> "Übungen" (same UID, newer renamed_at).
+    assert!(desk_a.rename_field(fid, "Übungen"));
+    let snap2 = export_custom_columns_sync(&desk_a).unwrap();
+    assert!(merge_custom_columns_sync(&mut desk_b, &snap2));
+    // Must rename in place without duplicating or losing cell values!
+    assert_eq!(desk_b.fields.len(), 1);
+    assert_eq!(desk_b.fields[0].name, "Übungen");
+    assert_eq!(desk_b.fields[0].uid, orig_uid);
+    assert_eq!(
+        desk_b.value(&book_id, desk_b.fields[0].id),
+        Some(&ColValue::Text("Kapitel 1".into()))
+    );
+
+    // Non-ASCII case variant "übungen" on a third device must dedup rather than duplicate.
+    let mut desk_c = Columns::default();
+    let fid_c = desk_c.add_field("übungen", FieldType::Text);
+    desk_c.set_value_at(
+        &book_id,
+        fid_c,
+        Some(ColValue::Text("Kapitel 2".into())),
+        2_000,
+    );
+    let snap_c = export_custom_columns_sync(&desk_c).unwrap();
+    assert!(merge_custom_columns_sync(&mut desk_b, &snap_c));
+    assert_eq!(desk_b.fields.len(), 1);
+    assert_eq!(
+        desk_b.value(&book_id, desk_b.fields[0].id),
+        Some(&ColValue::Text("Kapitel 2".into()))
+    );
+}
+
+#[test]
+fn dropbox_v1_to_v3_migration_preserves_existing_off_and_enables_new_defaults() {
+    // Simulate an existing v1 user who intentionally disabled `audio` and `vocabulary`.
+    let legacy_json = r#"{
+            "connected": true,
+            "device_name": "MyPC",
+            "prefs": {
+                "book_files": true,
+                "places": true,
+                "sessions": true,
+                "saved_items": true,
+                "audio": false,
+                "vocabulary": false,
+                "theme": false
+            }
+        }"#;
+    let mut cfg: DropboxDesktopConfig = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(cfg.config_version, 0);
+    cfg.prefs.migrate_to_v3(cfg.config_version);
+    // Existing toggles MUST remain untouched (Decision D2)!
+    assert!(!cfg.prefs.audio);
+    assert!(!cfg.prefs.vocabulary);
+    assert!(!cfg.prefs.theme);
+    // Brand-new v3 Default-ON categories are auto-enabled!
+    assert!(cfg.prefs.saved_words);
+    assert!(cfg.prefs.reading_plan);
+    assert!(cfg.prefs.custom_themes);
+    assert!(cfg.prefs.goal_history);
+    assert!(cfg.prefs.hidden_recent);
+    assert!(cfg.prefs.catalogues);
+    assert!(cfg.prefs.anki_settings);
+    assert!(cfg.prefs.popup_settings);
+    assert!(cfg.prefs.reader_prefs);
+    assert!(cfg.prefs.reading_speeds);
+    // Opt-IN categories remain OFF by default (Decision D4)!
+    assert!(!cfg.prefs.mascot_sound);
+    assert!(!cfg.prefs.column_layout);
+    assert!(!cfg.prefs.shortcuts);
+    assert!(!cfg.prefs.sync_layout_across_form_factors);
+    assert!(!cfg.prefs.dict_bundles);
+}
+
+#[test]
+fn vocabulary_lww_deletes_and_unknown_to_known_round_trip() {
+    let mut a = hanstat::known::Settings::default();
+    a.set_band(1, true);
+    a.set_marked("苹果", true);
+    a.set_unknown("香蕉", true, false);
+    let snap1 = export_vocabulary_config_with(&a, Vec::new(), Vec::new()).unwrap();
+
+    let mut b = hanstat::known::Settings::default();
+    let mut names_zh = Vec::new();
+    assert!(merge_vocabulary_config_with(&mut b, &mut names_zh, &snap1));
+    assert!(b.levels.contains(&1));
+    assert!(b.marked.contains(&"苹果".to_owned()));
+    assert!(b.unknown.contains(&"香蕉".to_owned()));
+
+    // Wait 2ms so LWW timestamps strictly advance, then uncheck HSK1, remove 苹果,
+    // and promote 香蕉 from Unknown -> Known on Device A.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    a.set_band(1, false);
+    a.set_marked("苹果", false);
+    a.set_marked("香蕉", true);
+    let snap2 = export_vocabulary_config_with(&a, Vec::new(), Vec::new()).unwrap();
+
+    assert!(merge_vocabulary_config_with(&mut b, &mut names_zh, &snap2));
+    assert!(!b.levels.contains(&1), "unchecked level must propagate");
+    assert!(
+        !b.marked.contains(&"苹果".to_owned()),
+        "removed word must propagate"
+    );
+    assert!(
+        b.marked.contains(&"香蕉".to_owned()),
+        "Unknown -> Known promotion must stick"
+    );
+    assert!(
+        !b.unknown.contains(&"香蕉".to_owned()),
+        "promoted word must leave unknown"
+    );
+}
+
+#[test]
+fn desktop_reader_prefs_export_and_apply_round_trip() {
+    let mut prefs = ReaderPrefs {
+        serif: Some("Songti".into()),
+        ja_serif: Some("Hiragino Mincho".into()),
+        official_forms: true,
+        squeeze_punct: false,
+        latin_gap: false,
+        latin_optical_margins: false,
+        latin_hyphenation: hanstat_reading_core::typeset::HyphenationMode::Off,
+        ko_breaks: hanstat_reading_core::typeset::KoBreaks::Words,
+        ko_indent: hanstat_reading_core::typeset::KoIndent::EveryParagraph,
+        ..Default::default()
+    };
+    prefs.extra.insert(
+        "ja_furigana".into(),
+        serde_json::Value::String("All".into()),
+    );
+    prefs.extra.insert(
+        "layout_ja".into(),
+        serde_json::Value::String("Vertical".into()),
+    );
+    let state = LanReaderState {
+        layout: ReaderLayoutMode::SinglePage,
+        theme_id: "catppuccin-mocha".into(),
+        font_size: 20.0,
+        line_height: 1.7,
+        prefs,
+    };
+    let exported = export_desktop_reader_prefs(&state, 42_000);
+    assert_eq!(exported.ja_furigana, "All");
+    assert_eq!(exported.layout_ja, "Vertical");
+    assert_eq!(exported.ko_breaks, "words");
+    assert!(exported.ko_indent);
+    assert!(!exported.latin_hyphenation);
+    assert!(exported.official_forms);
+    assert_eq!(
+        exported.lang_fonts.get("serif").map(String::as_str),
+        Some("Songti")
+    );
+
+    let mut dest = ReaderPrefs::default();
+    apply_reader_learning_to_prefs(&mut dest, &exported);
+    assert_eq!(dest.serif.as_deref(), Some("Songti"));
+    assert_eq!(dest.ja_serif.as_deref(), Some("Hiragino Mincho"));
+    assert!(dest.official_forms);
+    assert!(!dest.squeeze_punct);
+    assert!(!dest.latin_gap);
+    assert_eq!(
+        dest.latin_hyphenation,
+        hanstat_reading_core::typeset::HyphenationMode::Off
+    );
+    assert_eq!(
+        dest.ko_breaks,
+        hanstat_reading_core::typeset::KoBreaks::Words
+    );
+    assert_eq!(
+        dest.ko_indent,
+        hanstat_reading_core::typeset::KoIndent::EveryParagraph
+    );
+}
+
+#[test]
+fn deduplicate_sessions_globally_preserves_pre_session_days() {
+    let mut stats = hanstat::reading_stats::ReadingStats::default();
+    let day_a = hanstat::reading_stats::local_day(1_770_000_000.0, stats.settings.day_start_hour);
+    let pre_day = day_a - 10;
+    let dup_sess = hanstat::reading_stats::Session {
+        id: Some("dup-sess-1".into()),
+        start: 1_770_000_000,
+        end: 1_770_000_120,
+        totals: hanstat::reading_stats::Day {
+            read_secs: 120.0,
+            read_chars: 400,
+            ..Default::default()
+        },
+        start_progress: None,
+        end_progress: None,
+    };
+    let mut book_a = hanstat::reading_stats::BookStats::default();
+    book_a.days.insert(
+        pre_day,
+        hanstat::reading_stats::Day {
+            read_secs: 600.0,
+            read_chars: 2000,
+            ..Default::default()
+        },
+    );
+    book_a.days.insert(day_a, dup_sess.totals);
+    book_a.sessions.push(dup_sess.clone());
+
+    let mut book_b = hanstat::reading_stats::BookStats::default();
+    let mut bigger = dup_sess;
+    bigger.totals.read_chars = 500;
+    book_b.days.insert(day_a, bigger.totals);
+    book_b.sessions.push(bigger);
+
+    stats.books.insert("a".repeat(64), book_a);
+    stats.books.insert("b".repeat(64), book_b);
+
+    let dirty = hanstat::reading_stats::deduplicate_sessions_globally(&mut stats);
+    assert_eq!(dirty.len(), 1);
+    let kept_a = stats.books.get(&"a".repeat(64)).unwrap();
+    assert!(
+        kept_a.sessions.is_empty(),
+        "duplicate session removed from losing book"
+    );
+    assert!(
+        kept_a.days.contains_key(&pre_day),
+        "historical pre-session day entry must NOT be wiped"
+    );
+    assert_eq!(kept_a.days[&pre_day].read_chars, 2000);
+    assert!(
+        !kept_a.days.contains_key(&day_a),
+        "removed duplicate day subtracted cleanly"
+    );
+}
