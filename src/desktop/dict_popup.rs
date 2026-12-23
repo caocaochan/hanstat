@@ -849,6 +849,15 @@ impl DictPopupEngine {
             collapsed_titles: std::collections::HashSet::new(),
             dict_count: 0,
         }));
+        let shared = std::sync::Arc::downgrade(&inner);
+        hanstat::dict::set_unloader(move |id| {
+            hanstat::dict::service::stop_prefetch_threads();
+            if let Some(inner) = shared.upgrade()
+                && let Ok(mut guard) = inner.lock()
+            {
+                guard.engine.unload(&[id.to_owned()]);
+            }
+        });
         let anki_markers: Vec<(String, String)> = ANKI_MARKERS
             .iter()
             .map(|&(m, d)| (m.to_owned(), d.to_owned()))
@@ -1070,15 +1079,9 @@ impl DictPopupEngine {
         res
     }
 
-    pub fn delete_dict(&mut self, id: &str) -> Result<(), String> {
+    pub fn delete_dict(&mut self, id: &str, everywhere: bool) -> Result<(), String> {
         let root = hanstat::dict::root();
-        let slug = dict_manage::list(&root)
-            .into_iter()
-            .find(|(e, _)| e.id == id)
-            .and_then(|(_, m)| m)
-            .map(|m| m.title.trim().to_owned())
-            .filter(|t| !t.is_empty())
-            .map(|t| hanstat::android_lan_core::transport::dict_bundle_slug(&t));
+        let title = dict_manage::read_meta(&root.join(id)).map(|m| m.title);
         hanstat::dict::service::stop_prefetch_threads();
         // Drop active memory maps before deleting the folder
         if let Ok(mut guard) = self.inner.lock() {
@@ -1086,16 +1089,9 @@ impl DictPopupEngine {
         }
         let res = dict_manage::delete(&root, id);
         if res.is_ok() {
-            if let Some(slug) = slug {
-                let mut tb = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                tb.record_asset_deleted(
-                    "dict",
-                    &slug,
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis() as u64),
-                );
-                let _ = tb.save();
+            if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+                let names = hanstat_reading_core::sync_assets::dict_mark_names(&title);
+                crate::sync_files::note_deleted("dict", &names, everywhere);
             }
             crate::sync_backend::touch_sync_settings(&["dict_manifest"]);
         }
@@ -2552,7 +2548,9 @@ pub fn import_yomitan_zip_blocking(zip: &Path) -> Result<String, String> {
     let _ = std::fs::create_dir_all(&root);
     let progress = dict_import::Progress::default();
     let cancel = AtomicBool::new(false);
-    let (_, meta) = dict_manage::install(&root, zip, None, &progress, &cancel, |_| Ok(()))?;
+    let (_, meta) =
+        dict_manage::install(&root, zip, None, &progress, &cancel, hanstat::dict::unload)?;
+    crate::sync_files::note_dictionary_added(&meta.title);
     Ok(format!("Imported {} ({} entries)", meta.title, meta.terms))
 }
 
@@ -2639,6 +2637,7 @@ pub fn update_dict_blocking(
     let reloaded = load_dict_engine_blocking(freq_sort);
     match placed {
         Ok(()) => {
+            crate::sync_files::note_dictionary_added(&meta.title);
             let got = dict_manage::read_meta(&root.join(id))
                 .map(|m| m.revision)
                 .unwrap_or_else(|| meta.revision.clone());

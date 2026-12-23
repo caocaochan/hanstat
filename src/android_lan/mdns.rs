@@ -7,7 +7,6 @@ use hanstat_reading_core::lan::{MDNS_PAIR_SERVICE_TYPE, MDNS_SERVICE_TYPE, PROTO
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const MDNS_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
@@ -19,34 +18,30 @@ const PAIR_TTL_SECONDS: u32 = 60;
 
 pub struct Advertiser {
     stop: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
 }
 
 impl Advertiser {
     pub fn start(device_id: String, port: u16) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
-        let handle = std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("yedu-mdns".into())
             .spawn(move || run_mdns(&device_id, port, &stop_flag))
             .ok();
-        Self { stop, handle }
+        Self { stop }
     }
 }
 
 impl Drop for Advertiser {
+    /// The thread says goodbye by itself: the window must not wait for it.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
     }
 }
 
 /// Short-lived mDNS advertiser for `_yedu-pair._tcp.local.` while a manual/QR pairing window is open.
 pub struct PairingAdvertiser {
     stop: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
 }
 
 impl PairingAdvertiser {
@@ -60,12 +55,11 @@ impl PairingAdvertiser {
         if bind_ip.is_loopback() {
             return Self {
                 stop: Arc::new(AtomicBool::new(true)),
-                handle: None,
             };
         }
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
-        let handle = std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("yedu-mdns-pair".into())
             .spawn(move || {
                 run_pair_mdns(
@@ -78,16 +72,13 @@ impl PairingAdvertiser {
                 );
             })
             .ok();
-        Self { stop, handle }
+        Self { stop }
     }
 }
 
 impl Drop for PairingAdvertiser {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
     }
 }
 
@@ -251,6 +242,12 @@ fn run_mdns(device_id: &str, port: u16, stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now.duration_since(last_announce) >= ANNOUNCE_INTERVAL {
+            // Also a network this computer has joined since. Again is harmless.
+            if listening {
+                for ip in private_ipv4s() {
+                    let _ = socket.join_multicast_v4(&MDNS_ADDR, &ip);
+                }
+            }
             send_announcement_on_all_interfaces(&socket, dest, device_id, port, TTL_SECONDS);
             last_announce = now;
         }

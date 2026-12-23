@@ -30,7 +30,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -762,6 +761,6 @@ private fun EInkToggleRow(
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        YeduSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

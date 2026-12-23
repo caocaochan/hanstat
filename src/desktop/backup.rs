@@ -385,7 +385,15 @@ impl YeduApp {
             line_height: self.reader_line_height,
             prefs: self.reader_prefs.clone(),
         };
-        let profile = crate::sync_backend::backup_snapshot(&self.store, &reader);
+        let profile = match crate::sync_backend::backup_snapshot(&self.store, &reader) {
+            Ok(profile) => profile,
+            Err(e) => {
+                self.backup.busy = false;
+                self.backup.message = Some(e);
+                cx.notify();
+                return;
+            }
+        };
         let books: Vec<_> = self
             .store
             .books
@@ -502,7 +510,16 @@ impl YeduApp {
             line_height: self.reader_line_height,
             prefs: self.reader_prefs.clone(),
         };
-        let current_profile = crate::sync_backend::backup_snapshot(&self.store, &reader);
+        // Without it nothing is replaced.
+        let current_profile = match crate::sync_backend::backup_snapshot(&self.store, &reader) {
+            Ok(profile) => profile,
+            Err(e) => {
+                self.backup.prepared = Some(prepared);
+                self.backup.message = Some(e);
+                cx.notify();
+                return;
+            }
+        };
         let current_books: Vec<_> = self
             .store
             .books

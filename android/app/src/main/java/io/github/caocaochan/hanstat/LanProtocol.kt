@@ -19,8 +19,11 @@ internal const val LanDefaultPersistentPort = 41835
 internal const val LanDefaultPairingPort = 41836
 internal const val LanMdnsServiceType = "_yedu._tcp."
 internal const val LanMdnsPairServiceType = "_yedu-pair._tcp."
+/** Limits of computers up to 2026.12.22, and of Dropbox. Newer ones take longer lists. */
 internal const val MaxLanFrame = 16 * 1024 * 1024
 internal const val MaxLanBooks = 500
+internal const val MaxSyncBooks = 20_000
+internal const val MaxSyncSessions = 200_000
 internal const val MaxLanSavedItemsPerBook = 2_000
 internal const val MaxLanSessions = 5_000
 internal const val MaxLanDictionaries = 200
@@ -587,12 +590,6 @@ internal data class LanSyncTombstones(
         val files = deletedAudio[bookId] ?: return false
         val delTs = maxOf(files["*"] ?: 0L, files[relPath] ?: 0L)
         return delTs > 0L && delTs > mtimeMs
-    }
-
-    fun isAssetDeleted(kind: String, name: String, mtimeMs: Long = 0L): Boolean {
-        val key = "${kind.trim().lowercase()}/${name.trim().lowercase()}"
-        val delTs = deletedAssets[key] ?: 0L
-        return delTs > 0L && (mtimeMs <= 0L || delTs > mtimeMs)
     }
 
     fun resolveRekeyTarget(bookId: String): String? {
@@ -1171,6 +1168,13 @@ internal data class LanSettingsChoice(
             (if (userDictOverrides) 1 else 0) + (if (appAppearance) 1 else 0)
 
     /** The categories chosen on both sides. */
+    /** Whether a newer setting took the place of an older one. Lists are put together every time. */
+    val replaces: Boolean get() = copy(
+        vocabulary = false, customColumns = false, lastingtales = false, readingPlan = false, analysisOverrides = false,
+        hiddenRecent = false, goalHistory = false, customThemes = false, catalogues = false, savedWords = false,
+        dictManifest = false, bookStyleRatings = false, userDictOverrides = false,
+    ).any
+
     fun and(other: LanSettingsChoice) = LanSettingsChoice(
         direction = direction && other.direction,
         typography = typography && other.typography,
@@ -1202,6 +1206,40 @@ internal data class LanSettingsChoice(
         bookStyleRatings = bookStyleRatings && other.bookStyleRatings,
         userDictOverrides = userDictOverrides && other.userDictOverrides,
         appAppearance = appAppearance && other.appAppearance,
+    )
+
+    /** The categories chosen on either side. */
+    fun or(other: LanSettingsChoice) = LanSettingsChoice(
+        direction = direction || other.direction,
+        typography = typography || other.typography,
+        theme = theme || other.theme,
+        dictOrder = dictOrder || other.dictOrder,
+        dictEnabled = dictEnabled || other.dictEnabled,
+        vocabulary = vocabulary || other.vocabulary,
+        tracker = tracker || other.tracker,
+        customColumns = customColumns || other.customColumns,
+        skipHapax = skipHapax || other.skipHapax,
+        lastingtales = lastingtales || other.lastingtales,
+        studiedLanguages = studiedLanguages || other.studiedLanguages,
+        readingPlan = readingPlan || other.readingPlan,
+        analysisOverrides = analysisOverrides || other.analysisOverrides,
+        hiddenRecent = hiddenRecent || other.hiddenRecent,
+        goalHistory = goalHistory || other.goalHistory,
+        customThemes = customThemes || other.customThemes,
+        catalogues = catalogues || other.catalogues,
+        ankiSettings = ankiSettings || other.ankiSettings,
+        popupSettings = popupSettings || other.popupSettings,
+        readerPrefs = readerPrefs || other.readerPrefs,
+        readingSpeeds = readingSpeeds || other.readingSpeeds,
+        savedWords = savedWords || other.savedWords,
+        mascotSound = mascotSound || other.mascotSound,
+        columnLayout = columnLayout || other.columnLayout,
+        shortcuts = shortcuts || other.shortcuts,
+        dictManifest = dictManifest || other.dictManifest,
+        ttsPrefs = ttsPrefs || other.ttsPrefs,
+        bookStyleRatings = bookStyleRatings || other.bookStyleRatings,
+        userDictOverrides = userDictOverrides || other.userDictOverrides,
+        appAppearance = appAppearance || other.appAppearance,
     )
 
     fun within(allowed: LanSettingsChoice) =
@@ -1255,33 +1293,68 @@ internal data class LanSettingsChoice(
         .put("app_appearance", appAppearance)
 }
 
-internal const val MaxLanAssets = 128
-internal const val MaxLanAssetBytes = 120L * 1024 * 1024
+internal const val MaxSyncAssets = 2_000
 
 internal data class LanAssetOffer(
     val kind: String,
     val name: String,
     val bytes: Long,
+    /** Unix ms when it was added on the offering device (0 from an older app). */
+    val addedAt: Long = 0L,
+    /** The file's own time, Unix ms (0 from an older app). */
+    val modifiedAt: Long = 0L,
+    val hash: String = "",
+    /** A dictionary's title, revision and update address. */
+    val title: String = "",
+    val revision: String = "",
+    val updateUrl: String = "",
 ) {
     val key: String get() = "$kind/$name"
-    fun json(): JSONObject = JSONObject().put("kind", kind).put("name", name).put("bytes", bytes)
+
+    /** What to call it on screen. */
+    val label: String get() = when {
+        title.isNotEmpty() -> title
+        kind == "goal_sound" -> "Goal sound"
+        kind == "vn_bg" -> "Reader background"
+        kind == "dict_bundle" -> "Dictionary"
+        else -> name
+    }
+
+    fun json(): JSONObject = JSONObject().put("kind", kind).put("name", name).put("bytes", bytes).apply {
+        if (addedAt > 0L) put("added_at", addedAt)
+        if (modifiedAt > 0L) put("modified_at", modifiedAt)
+        if (hash.isNotEmpty()) put("hash", hash)
+        if (title.isNotEmpty()) put("title", title)
+        if (revision.isNotEmpty()) put("revision", revision)
+        if (updateUrl.isNotEmpty()) put("update_url", updateUrl)
+    }
+
+    companion object {
+        fun read(o: JSONObject) = LanAssetOffer(
+            kind = o.optString("kind").trim(),
+            name = o.optString("name").trim(),
+            bytes = o.optLong("bytes", 0L),
+            addedAt = o.optLong("added_at", 0L).coerceAtLeast(0L),
+            modifiedAt = o.optLong("modified_at", 0L).coerceAtLeast(0L),
+            hash = o.optString("hash"),
+            title = o.optString("title"),
+            revision = o.optString("revision"),
+            updateUrl = o.optString("update_url"),
+        )
+    }
 }
 
 internal fun isValidLanAssetOffer(a: LanAssetOffer): Boolean =
     a.kind in setOf("font", "vn_bg", "goal_sound", "voice", "dict_bundle") &&
         a.name.isNotEmpty() && a.name.length <= 180 && !a.name.startsWith('.') &&
         '/' !in a.name && '\\' !in a.name && ".." !in a.name &&
-        a.name.none(Char::isISOControl) && a.bytes in 1L..MaxLanAssetBytes
+        a.name.none(Char::isISOControl) && a.bytes >= 1L
 
 internal fun JSONArray.readAssetOffers(): List<LanAssetOffer> = buildList {
     val seen = hashSetOf<String>()
-    for (i in 0 until minOf(length(), MaxLanAssets)) {
+    for (i in 0 until minOf(length(), MaxSyncAssets)) {
         val o = optJSONObject(i) ?: continue
-        val offer = LanAssetOffer(
-            kind = o.optString("kind").trim(),
-            name = o.optString("name").trim(),
-            bytes = o.optLong("bytes", 0L),
-        )
+        val offer = LanAssetOffer.read(o)
         if (isValidLanAssetOffer(offer) && seen.add(offer.key)) add(offer)
     }
 }
@@ -1294,6 +1367,18 @@ internal data class LanManifest(
     val revoked: Boolean = false,
     val tombstones: LanSyncTombstones = LanSyncTombstones(),
     val assets: List<LanAssetOffer> = emptyList(),
+    /** The messages the computer knows. 0 for an older app, which sends none of the rest. */
+    val wire: Int = 0,
+    val app: String = "",
+    val rejected: String? = null,
+    val sentAt: Long = 0L,
+    /** The choices both devices use from now on. */
+    val prefs: LanPeerSyncPrefs? = null,
+    val prefsAt: Long = 0L,
+    /** What was on at only one end before. */
+    val differed: LanPeerSyncPrefs? = null,
+    /** What was left out of the lists. */
+    val notes: List<String> = emptyList(),
 )
 
 internal data class LanOffer(
@@ -1352,6 +1437,11 @@ internal data class LanProposal(
     val downloadAssets: List<String> = emptyList(),
     val uploadAssets: List<LanAssetOffer> = emptyList(),
     val progress: Int = 0,
+    /** How much of the files is here from a sync that broke off. */
+    val have: Map<String, Long> = emptyMap(),
+    /** While pairing: what to sync from now on. Null if the computer is not to be remembered. */
+    val prefs: LanPeerSyncPrefs? = null,
+    val prefsAt: Long = 0L,
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
@@ -1364,6 +1454,8 @@ internal data class LanProposal(
             if (!tombstones.isEmpty) put("tombstones", tombstones.json())
             if (downloadAssets.isNotEmpty()) put("download_assets", JSONArray(downloadAssets))
             if (uploadAssets.isNotEmpty()) put("upload_assets", JSONArray(uploadAssets.map(LanAssetOffer::json)))
+            if (have.isNotEmpty()) put("have", JSONObject(have))
+            if (prefs != null) put("prefs", prefs.json()).put("prefs_at", prefsAt)
         }
 }
 
@@ -1377,6 +1469,8 @@ internal data class LanPlan(
     val downloadAssets: List<String> = emptyList(),
     val uploadAssets: List<String> = emptyList(),
     val progress: Int = 0,
+    /** How much of the files the computer has from a sync that broke off. */
+    val have: Map<String, Long> = emptyMap(),
 )
 
 internal data class LanReceipt(
@@ -1414,13 +1508,21 @@ internal fun JSONObject.manifest(): LanManifest {
         } else null
     }
     return LanManifest(
-        offers = if (revoked && !has("offers")) emptyList() else offers(),
+        offers = if (!has("offers")) emptyList() else offers(),
         settings = optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings(),
         sessions = optJSONArray("sessions")?.readSyncSessions().orEmpty(),
         persistent = persistent,
         revoked = revoked,
         tombstones = optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones(),
         assets = optJSONArray("assets")?.readAssetOffers().orEmpty(),
+        wire = optInt("wire", 0),
+        app = optString("app").take(40),
+        rejected = optString("rejected").takeIf { it.isNotEmpty() },
+        sentAt = optLong("sent_at", 0L),
+        prefs = optJSONObject("prefs")?.let(LanPeerSyncPrefs::fromJson),
+        prefsAt = optLong("prefs_at", 0L).coerceAtLeast(0L),
+        differed = optJSONObject("differed")?.let(LanPeerSyncPrefs::fromJson),
+        notes = optJSONArray("notes")?.let { a -> List(a.length()) { a.optString(it).take(1000) } }.orEmpty(),
     )
 }
 
@@ -1677,6 +1779,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         downloadAssets,
         uploadAssets,
         optInt("progress", 0).also { require((it and proposal.progress) == it) },
+        optJSONObject("have")?.let { o -> o.keys().asSequence().associateWith { o.optLong(it, 0L).coerceAtLeast(0L) } }.orEmpty(),
     )
 }
 
@@ -1706,7 +1809,7 @@ internal fun JSONObject.receipt(
         shelf.size != shelf.distinct().size || savedItems.any { it !in savedPicks } ||
         savedItems.size != savedItems.distinct().size || sessions < 0 || sessions > agreedSessions ||
         audioFiles < 0 || audioFiles > agreedAudioCount ||
-        assets < 0 || assets > MaxLanAssets ||
+        assets < 0 || assets > MaxSyncAssets ||
         !settings.within(agreedSettings)) {
         throw IOException("Desktop reported data outside the confirmed transfer.")
     }
@@ -2286,7 +2389,7 @@ internal fun truncateUtf8Bytes(text: String, maxBytes: Int): String {
 }
 
 internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
-    if (length() > MaxLanSessions) throw IOException("Too many reading sessions in this transfer.")
+    if (length() > MaxSyncSessions) throw IOException("Too many reading sessions in this transfer.")
     val seen = hashSetOf<String>()
     return List(length()) { i ->
         val row = getJSONObject(i)
@@ -2370,6 +2473,6 @@ internal fun JSONObject.uint(name: String): UInt {
 }
 
 private fun <T> JSONArray.values(read: JSONArray.(Int) -> T): List<T> {
-    if (length() > MaxLanBooks) throw IOException("Too many books in this transfer.")
+    if (length() > MaxSyncSessions) throw IOException("Too many entries in this transfer.")
     return List(length()) { read(it) }
 }

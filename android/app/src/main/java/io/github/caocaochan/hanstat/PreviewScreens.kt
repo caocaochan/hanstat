@@ -33,7 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -249,7 +248,7 @@ internal fun SettingsPreview(
                                 glyph = Glyph.Home,
                             )
                         }
-                        Switch(checked = seasonal, onCheckedChange = null)
+                        YeduSwitch(checked = seasonal, onCheckedChange = null)
                     }
                     val reduced = LocalReducedMotion.current
                     PreferenceDivider()
@@ -263,7 +262,7 @@ internal fun SettingsPreview(
                         Box(Modifier.weight(1f)) {
                             PreferenceRow(title = "Reduced motion", detail = "Limit transitions and seasonal animation", glyph = Glyph.Home)
                         }
-                        Switch(checked = reduced.value, onCheckedChange = null)
+                        YeduSwitch(checked = reduced.value, onCheckedChange = null)
                     }
                 }
             }
@@ -358,7 +357,7 @@ internal fun SettingsPreview(
             PreferenceGroupCard {
                 PreferenceRow(
                     title = "Sync with Dropbox",
-                    detail = "Automatic cloud sync across devices",
+                    detail = "Syncs also when your computer is off",
                     glyph = Glyph.Sync,
                     badge = badges.dropboxBadge,
                     badgeColor = if (badges.dropboxError) p.red else p.tealText,
@@ -366,8 +365,8 @@ internal fun SettingsPreview(
                 )
                 PreferenceDivider()
                 PreferenceRow(
-                    title = "Sync with desktop",
-                    detail = "Books, settings, vocabulary and reading progress",
+                    title = "Sync with a computer",
+                    detail = "Over Wi-Fi, without an account",
                     glyph = Glyph.Sync,
                     onClick = onSync,
                 )

@@ -28,7 +28,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Switch
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -74,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -138,7 +138,7 @@ internal fun SettingsDetail(
     onToggleDictionary: (String, Boolean) -> Unit,
     onMoveDictionary: (String, Int) -> Unit,
     onSetDictionaryLanguage: (String, String?) -> Unit = { _, _ -> },
-    onRemoveDictionary: (String) -> Unit,
+    onRemoveDictionary: (String, Boolean) -> Unit,
     installingDefaultDictId: String? = null,
     defaultDictProgress: Float? = null,
     defaultDictError: String? = null,
@@ -668,6 +668,7 @@ private fun GoalClipSettings() {
     val sound = remember(context) { GoalSound(context) }
     DisposableEffect(sound) { onDispose { sound.stop() } }
     var custom by remember { mutableStateOf(store.hasCustom) }
+    var confirmReset by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -709,10 +710,27 @@ private fun GoalClipSettings() {
         }) { Text("Choose audio") }
         TextButton(onClick = { sound.play() }, enabled = !busy) { Text("Preview sound") }
         if (custom) {
-            TextButton(onClick = { changeClip { store.reset() } }, enabled = !busy) { Text("Use built-in cheer") }
+            TextButton(onClick = {
+                scope.launch {
+                    if (withContext(Dispatchers.IO) { SyncFiles(context).isSynced("goal_sound") }) confirmReset = true
+                    else changeClip { store.reset() }
+                }
+            }, enabled = !busy) { Text("Use built-in cheer") }
         }
     }
     error?.let { Text(it, color = LocalYedu.current.red) }
+    if (confirmReset) {
+        DeleteSyncedFileDialog(
+            title = "Delete your goal sound?",
+            question = "The built-in cheer plays instead.",
+            synced = true,
+            onDismiss = { confirmReset = false },
+            onConfirm = { everywhere ->
+                confirmReset = false
+                changeClip { store.reset(everywhere) }
+            },
+        )
+    }
 }
 
 internal data class DictionaryLanguageItem(
@@ -790,7 +808,7 @@ private fun DictionarySettings(
     onToggleCollapsed: (String, Boolean) -> Unit,
     onMove: (String, Int) -> Unit,
     onSetLanguage: (String, String?) -> Unit = { _, _ -> },
-    onRemove: (String) -> Unit,
+    onRemove: (String, Boolean) -> Unit,
     installingDefaultDictId: String? = null,
     defaultDictProgress: Float? = null,
     defaultDictError: String? = null,
@@ -1291,23 +1309,23 @@ private fun DictionarySettings(
         )
     }
     confirmRemoveDict?.let { target ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmRemoveDict = null },
-            title = { Text("Remove dictionary?") },
-            text = {
-                val sizeSuffix = if (target.bytes > 0L) " (${formatStorageBytes(target.bytes)})" else ""
-                Text("Remove \"${target.title}\"$sizeSuffix from 夜读? You can import the Yomitan .zip file again later.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
+        val context = LocalContext.current
+        val synced by produceState<Boolean?>(null, target.id) {
+            value = withContext(Dispatchers.IO) { SyncFiles(context).isSynced("dict") }
+        }
+        val size = if (target.bytes > 0L) " (${formatStorageBytes(target.bytes)})" else ""
+        synced?.let {
+            DeleteSyncedFileDialog(
+                title = "Delete dictionary?",
+                question = "Deletes “${target.title}”$size. You can import its Yomitan .zip again later.",
+                synced = it,
+                onDismiss = { confirmRemoveDict = null },
+                onConfirm = { everywhere ->
                     confirmRemoveDict = null
-                    onRemove(target.id)
-                }) { Text("Remove", color = p.red) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmRemoveDict = null }) { Text("Cancel") }
-            },
-        )
+                    onRemove(target.id, everywhere)
+                },
+            )
+        }
     }
 }
 
@@ -2151,7 +2169,7 @@ private fun SettingSwitch(title: String, detail: String, on: Boolean, onChange: 
             Text(title, color = p.text, style = MaterialTheme.typography.titleSmall)
             Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(on, null)
+        YeduSwitch(on, null)
     }
 }
 

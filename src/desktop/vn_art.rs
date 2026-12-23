@@ -469,6 +469,30 @@ impl YeduApp {
         .detach();
     }
 
+    /// Whether the background is one the user imported, which can be deleted.
+    pub fn is_own_background(id: &str) -> bool {
+        valid_import(id)
+    }
+
+    pub fn remove_vn_background(
+        &mut self,
+        id: &str,
+        everywhere: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        if !valid_import(id) {
+            return Err("Only imported backgrounds can be deleted.".to_owned());
+        }
+        let name = format!("{id}.jpg");
+        std::fs::remove_file(folder().join(&name)).map_err(|e| e.to_string())?;
+        crate::sync_files::note_deleted("vn_bg", &[name], everywhere);
+        self.reader_prefs.vn.book_backgrounds.retain(|_, b| b != id);
+        self.save_reader_prefs();
+        self.vn_art.previews.clear();
+        cx.notify();
+        Ok("Deleted background".to_owned())
+    }
+
     pub fn import_vn_background(&mut self, cx: &mut Context<Self>) {
         let Some(book_id) = self.store.open_book.as_ref().map(|b| b.id.clone()) else {
             return;
@@ -487,6 +511,7 @@ impl YeduApp {
                 .await;
             let _ = this.update(cx, |app, cx| match result {
                 Ok(id) => {
+                    crate::sync_files::note_added("vn_bg", &[format!("{id}.jpg")]);
                     app.vn_art.previews.clear();
                     app.reader_prefs.vn.book_backgrounds.insert(book_id, id);
                     app.save_reader_prefs();

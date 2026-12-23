@@ -20,7 +20,7 @@ import kotlinx.coroutines.sync.withLock
 private const val MaxGoalClipBytes = 16L * 1024 * 1024
 private val goalClipWrites = Mutex()
 
-internal class GoalClipStore(context: Context) {
+internal class GoalClipStore(private val context: Context) {
     val file = File(context.filesDir, "goal-sound")
     val hasCustom get() = file.isFile
 
@@ -57,14 +57,18 @@ internal class GoalClipStore(context: Context) {
                 if (!hasAudio) throw IOException("This file contains no readable audio.")
                 currentCoroutineContext().ensureActive()
                 Files.move(pending.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                SyncFiles(context).noteAdded("goal_sound", GoalSoundSyncName)
             } finally {
                 pending.delete()
             }
         }
     }
 
-    suspend fun reset() {
-        goalClipWrites.withLock { Files.deleteIfExists(file.toPath()) }
+    /** [everywhere]: on all synced devices, not only here. */
+    suspend fun reset(everywhere: Boolean = false) {
+        goalClipWrites.withLock {
+            if (Files.deleteIfExists(file.toPath())) SyncFiles(context).noteDeleted("goal_sound", GoalSoundSyncName, everywhere)
+        }
     }
 }
 

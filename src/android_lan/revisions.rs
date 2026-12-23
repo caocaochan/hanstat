@@ -17,7 +17,7 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct RecordedPlace {
     saved: u64,
     place: Place,
@@ -26,6 +26,7 @@ struct RecordedPlace {
 /// Revisions are created locally and retained when an incoming place is
 /// applied. Acknowledgements advance the base and append to `history` only
 /// if the local place is still the one the other device / cloud received.
+#[derive(Clone)]
 pub struct Revisions {
     path: PathBuf,
     records: BTreeMap<String, RecordedPlace>,
@@ -41,6 +42,7 @@ impl Revisions {
 
     /// Atomically reload, mutate, and persist revisions under a process-wide lock
     /// so long-running Dropbox HTTP syncs never clobber concurrent reader edits.
+    /// The only way to save: nothing `f` calls may take the lock again.
     pub fn update<R>(f: impl FnOnce(&mut Self) -> R) -> Result<R, String> {
         let _g = lock();
         let path = hanstat::models::app_dir().join("android-sync-places.json");
@@ -114,7 +116,20 @@ impl Revisions {
         let mut incoming = incoming;
         incoming.accept_incoming(saved.saved.saturating_mul(1000));
         self.record(id, saved, incoming);
-        self.save()
+        Ok(())
+    }
+
+    /// Keep the revision of a place that [`Self::accept`] applied earlier, on
+    /// another copy, unless the reader has moved on since.
+    pub fn keep_accepted(&mut self, id: &str, mut incoming: Place, offset: usize) {
+        if let Some(now) = reading_stats::left_at(id)
+            && now.spine == incoming.locator.spine
+            && now.offset as usize == offset
+            && now.source == Some(incoming.locator.source)
+        {
+            incoming.accept_incoming(now.saved.saturating_mul(1000));
+            self.record(id, now, incoming);
+        }
     }
 
     pub fn acknowledge(&mut self, id: &str, revision: &str) {
@@ -148,12 +163,6 @@ impl Revisions {
                 place,
             },
         );
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        let _g = lock();
-        let data = serde_json::to_vec(&self.records).map_err(|error| error.to_string())?;
-        hanstat::saver::write(&self.path, data)
     }
 }
 

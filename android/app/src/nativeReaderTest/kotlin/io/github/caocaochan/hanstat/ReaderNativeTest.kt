@@ -2339,7 +2339,7 @@ class ReaderNativeTest {
         assertEquals("List 5: #200" to 5, individual[4])
         assertEquals("#200" to 5, PopupSettings(showDictNames = false, harmonicFreq = false).frequencyBadges(freqs, titles)[4])
         val combined = PopupSettings(harmonicFreq = true)
-        assertEquals(listOf("Harmonic mean: 111" to null), combined.frequencyBadges(freqs, titles))
+        assertEquals(listOf("Rank 111" to null), combined.frequencyBadges(freqs, titles))
         assertTrue(combined.frequencyBadges(freqs.takeLast(1), titles).isEmpty())
         assertTrue(combined.copy(showFreq = false).frequencyBadges(freqs, titles).isEmpty())
         for (count in listOf(1, 2, 7, 100)) {

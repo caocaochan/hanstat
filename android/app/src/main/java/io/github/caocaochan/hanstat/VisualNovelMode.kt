@@ -55,7 +55,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1372,7 +1371,7 @@ private fun VnToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f))
-        Switch(checked, onCheckedChange = null)
+        YeduSwitch(checked, onCheckedChange = null)
     }
 }
 

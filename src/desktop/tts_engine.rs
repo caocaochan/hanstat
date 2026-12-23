@@ -927,7 +927,18 @@ pub struct NativeAudioCtx {
     pub spine_href: Option<String>,
 }
 
-type ActiveSentence = Arc<Mutex<Option<(usize, std::ops::Range<usize>)>>>;
+/// The sentence heard: its paragraph, its bytes there, and how far through
+/// it the voice is (0 to 1).
+type ActiveSentence = Arc<Mutex<Option<(usize, std::ops::Range<usize>, f32)>>>;
+
+/// Note how far through the sentence heard the voice is.
+fn set_voice_at(active_sentence: &ActiveSentence, fraction: f32) {
+    if let Ok(mut g) = active_sentence.lock()
+        && let Some((_, _, at)) = g.as_mut()
+    {
+        *at = fraction;
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum PlaybackScope {
@@ -1118,6 +1129,11 @@ impl TtsController {
     }
 
     pub fn current_sentence(&self) -> Option<(usize, std::ops::Range<usize>)> {
+        self.voice_at().map(|(para, range, _)| (para, range))
+    }
+
+    /// The sentence heard and how far through it (0 to 1) the voice is.
+    pub fn voice_at(&self) -> Option<(usize, std::ops::Range<usize>, f32)> {
         if !self.is_active() {
             return None;
         }
@@ -1636,6 +1652,7 @@ impl TtsController {
                     paused.clone(),
                     skip_req.clone(),
                     restart_req.clone(),
+                    active_sentence.clone(),
                 );
 
                 let mut si = start_sent_idx;
@@ -1648,7 +1665,7 @@ impl TtsController {
                     active_para.store(p_idx, Ordering::Relaxed);
                     sentence_index.store(si, Ordering::Relaxed);
                     if let Ok(mut g) = active_sentence.lock() {
-                        *g = Some((p_idx, range.clone()));
+                        *g = Some((p_idx, range.clone(), 0.0));
                     }
                     if let Ok(mut g) = current_sentence_text.lock() {
                         *g = trimmed.clone();
@@ -1951,8 +1968,7 @@ pub fn set_book_preferred_profile(book_id: &str, profile_id: &str) -> Result<(),
 pub fn clear_book_audio_with_tombstone(book_id: &str) -> Result<(), String> {
     let dir = book_audio_cache_dir(book_id);
     let now = now_unix_ms();
-    let mut tb = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-    let mut recorded = false;
+    let mut files = Vec::new();
     if dir.exists() {
         for sub in ["", "native", "profiles"] {
             let sub_dir = if sub.is_empty() {
@@ -1969,18 +1985,21 @@ pub fn clear_book_audio_with_tombstone(book_id: &str) -> Result<(), String> {
                         } else {
                             format!("{sub}/{name}")
                         };
-                        tb.record_audio_deleted(book_id, &rel, now);
-                        recorded = true;
+                        files.push(rel);
                     }
                 }
             }
         }
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
-    if !recorded {
-        tb.record_audio_deleted(book_id, "*", now);
+    if files.is_empty() {
+        files.push("*".to_owned());
     }
-    let _ = tb.save();
+    let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|tb| {
+        for rel in &files {
+            tb.record_audio_deleted(book_id, rel, now);
+        }
+    });
     Ok(())
 }
 
@@ -2367,14 +2386,9 @@ pub fn save_designed_voice_blocking(
 pub fn delete_designed_voice_blocking(id: &str) -> Result<(), String> {
     let res = hanstat::tts_core::local::VoiceStore::default().delete_voice(id);
     if res.is_ok() {
-        let mut tb = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-        tb.record_voice_deleted(
-            id,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64),
-        );
-        let _ = tb.save();
+        let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|tb| {
+            tb.record_voice_deleted(id, now_unix_ms());
+        });
     }
     res
 }
@@ -2428,14 +2442,11 @@ pub struct VoiceImportSummary {
 pub fn import_designed_voices_blocking(paths: &[PathBuf]) -> VoiceImportSummary {
     let store = hanstat::tts_core::local::VoiceStore::default();
     let mut summary = VoiceImportSummary::default();
-    let mut tombstones = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-    let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
-    let mut tombstones_dirty = false;
+    let mut added = Vec::new();
     for path in paths {
         match store.import_voice_with_id(path) {
             Ok(Some((id, name))) => {
-                tombstones.record_voice_added_manual(&id, now_ms);
-                tombstones_dirty = true;
+                added.push(id);
                 summary.imported.push(name);
             }
             Ok(None) => summary.already_kept += 1,
@@ -2449,9 +2460,11 @@ pub fn import_designed_voices_blocking(paths: &[PathBuf]) -> VoiceImportSummary 
             }
         }
     }
-    if tombstones_dirty {
-        let _ = tombstones.save();
-    }
+    let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|t| {
+        for id in &added {
+            t.record_voice_added_manual(id, now_unix_ms());
+        }
+    });
     summary
 }
 
@@ -3288,6 +3301,7 @@ struct PersistentSentencePlayer {
     paused: Arc<AtomicBool>,
     skip_req: Arc<AtomicIsize>,
     restart_req: Arc<AtomicBool>,
+    active_sentence: ActiveSentence,
 }
 
 impl PersistentSentencePlayer {
@@ -3296,6 +3310,7 @@ impl PersistentSentencePlayer {
         paused: Arc<AtomicBool>,
         skip_req: Arc<AtomicIsize>,
         restart_req: Arc<AtomicBool>,
+        active_sentence: ActiveSentence,
     ) -> Self {
         Self {
             stream: None,
@@ -3308,6 +3323,7 @@ impl PersistentSentencePlayer {
             paused,
             skip_req,
             restart_req,
+            active_sentence,
         }
     }
 
@@ -3407,6 +3423,7 @@ impl PersistentSentencePlayer {
         if samples.is_empty() {
             return Ok(());
         }
+        let voiced = hanstat_reading_core::audio::voiced_range(samples);
         let mut src_resume_idx = 0usize;
         let mut device_retries = 0u32;
         while !self.stop.load(Ordering::Relaxed)
@@ -3441,6 +3458,14 @@ impl PersistentSentencePlayer {
                 return Ok(());
             }
             let ready_len = ready.len();
+            // The sample of the clip that sample `played` of `ready` came from.
+            let remaining_src = samples.len().saturating_sub(src_resume_idx);
+            let src_at = |played: usize| {
+                let advance = (played.min(ready_len) as f64 / ready_len as f64
+                    * remaining_src as f64)
+                    .round() as usize;
+                (src_resume_idx + advance).min(samples.len())
+            };
             if let Ok(mut g) = self.buf.lock() {
                 *g = (Arc::new(ready), 0);
             }
@@ -3470,6 +3495,11 @@ impl PersistentSentencePlayer {
                     speed_changed = true;
                     break;
                 }
+                let played = self.buf.lock().map_or(0, |g| g.1);
+                set_voice_at(
+                    &self.active_sentence,
+                    hanstat_reading_core::audio::voice_fraction(src_at(played), &voiced),
+                );
                 std::thread::sleep(Duration::from_millis(20));
             }
 
@@ -3482,11 +3512,8 @@ impl PersistentSentencePlayer {
             {
                 return Ok(());
             }
-            let played = self.buf.lock().map(|g| g.1).unwrap_or(0).min(ready_len);
-            let remaining_src = samples.len().saturating_sub(src_resume_idx);
-            let advance =
-                ((played as f64 / ready_len.max(1) as f64) * remaining_src as f64).round() as usize;
-            src_resume_idx = (src_resume_idx + advance).min(samples.len());
+            let played = self.buf.lock().map_or(0, |g| g.1);
+            src_resume_idx = src_at(played);
             if self.stream_lost.load(Ordering::Relaxed) {
                 self.stream = None;
                 device_retries += 1;
@@ -3673,7 +3700,7 @@ fn play_native_track_blocking(
         active_para.store(cue.para_idx, Ordering::Relaxed);
         sentence_index.store(ci, Ordering::Relaxed);
         if let Ok(mut g) = active_sentence.lock() {
-            *g = (!cue.range.is_empty()).then(|| (cue.para_idx, cue.range.clone()));
+            *g = (!cue.range.is_empty()).then(|| (cue.para_idx, cue.range.clone(), 0.0));
         }
         if let Ok(mut g) = current_sentence_text.lock() {
             *g = paragraphs
@@ -3693,6 +3720,14 @@ fn play_native_track_blocking(
         }
     };
     set_active(cur_cue);
+    let voice_of = |ci: usize| {
+        let cue = &track.cues[ci];
+        let end = cue.end_sample.min(track.pcm.len());
+        let start = cue.start_sample.min(end);
+        let voiced = hanstat_reading_core::audio::voiced_range(&track.pcm[start..end]);
+        (ci, start + voiced.start..start + voiced.end)
+    };
+    let mut voice = voice_of(cur_cue);
 
     let mut device_retries = 0u32;
     while !stop.load(Ordering::Relaxed) && resume_src < track.pcm.len() {
@@ -3863,6 +3898,13 @@ fn play_native_track_blocking(
                 cur_cue = matched;
                 set_active(cur_cue);
             }
+            if voice.0 != cur_cue {
+                voice = voice_of(cur_cue);
+            }
+            set_voice_at(
+                active_sentence,
+                hanstat_reading_core::audio::voice_fraction(cur_src, &voice.1),
+            );
 
             std::thread::sleep(Duration::from_millis(20));
         }

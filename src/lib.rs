@@ -126,6 +126,7 @@ pub mod android_lan_core {
     pub mod peers;
     pub mod revisions;
     pub mod saved;
+    pub mod seal;
     pub mod server;
     pub mod tombstones;
     pub mod transport;

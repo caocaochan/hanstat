@@ -7,6 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.caocaochan.hanstat.readerbridge.Dropbox
+import io.github.caocaochan.hanstat.readerbridge.DropboxEnd
+import io.github.caocaochan.hanstat.readerbridge.DropboxSpan
+import io.github.caocaochan.hanstat.readerbridge.SyncAskSpace
+import io.github.caocaochan.hanstat.readerbridge.SyncCloudFile
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -14,9 +19,13 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -39,6 +48,8 @@ internal data class RemoteCloudBook(
     val bytes: Long?,
     val deviceName: String,
     val offer: LanOffer,
+    /** Its file in Dropbox. */
+    val file: SyncCloudFile,
 )
 
 internal class DropboxSyncModel(
@@ -50,33 +61,47 @@ internal class DropboxSyncModel(
     private val store = DropboxSyncStore(appContext)
     private val identityStore = LanPeerStore(appContext)
 
+    /** Settings are written one after the other, in the order of the changes. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val saves = Dispatchers.IO.limitedParallelism(1)
+
     var config by mutableStateOf(DropboxSyncConfig())
         private set
-    var busyMessage by mutableStateOf<String?>(null)
+    var openScreenTick by mutableIntStateOf(0)
         private set
-    var authExpired by mutableStateOf(false)
-        private set
-    var statusMessage by mutableStateOf<String?>(null)
-        private set
-    var warningMessage by mutableStateOf<String?>(null)
-        private set
-    var errorMessage by mutableStateOf<String?>(null)
-        private set
-    var pendingConflicts by mutableStateOf<List<DropboxPositionConflict>>(emptyList())
-        private set
+    private var signingIn by mutableStateOf(false)
+    private var note by mutableStateOf<String?>(null)
+    private var problem by mutableStateOf<String?>(null)
+    private var conflicts by mutableStateOf<List<DropboxPositionConflict>>(emptyList())
     var remoteBooks by mutableStateOf<List<RemoteCloudBook>>(emptyList())
         private set
     var cloudFileIds by mutableStateOf<Set<String>>(emptySet())
         private set
-    var openScreenTick by mutableIntStateOf(0)
+
+    /** Dictionaries wait for an answer: they need much of the free space in Dropbox. */
+    var askSpace by mutableStateOf<SyncAskSpace?>(null)
         private set
+
+    val last: SyncResult? get() = SyncResults.all[SyncJob.DropboxKey]
+    val job: SyncJob? get() = SyncJobs.jobs.firstOrNull { isDropbox(it.key) }
+    val authExpired: Boolean get() = config.connected && last?.let { !it.ok && it.needsUser } == true
+    val busyMessage: String? get() = if (signingIn) "Finishing the sign-in…" else job?.text
+
+    /** Of the last step the user took, and whether it failed. */
+    val message: Pair<String, Boolean>? get() = problem?.let { it to true } ?: note?.let { it to false }
+
+    /** One that a computer also reported is shown there. */
+    val pendingConflicts: List<DropboxPositionConflict>
+        get() = conflicts.filterNot { library.lan.reports(it.bookId, it.cloudOffer.place?.revision) }
 
     private var foregrounded = false
     private var lastAppDark = false
     private var debounceJob: Job? = null
     private var periodicJob: Job? = null
-    private var activeJob: Job? = null
     private var lastAutoSyncMs = 0L
+    private var changedMeanwhile = false
+    private val running = mutableSetOf<Job>()
+
     @Volatile
     private var activeReaderBookId: String? = null
 
@@ -91,7 +116,10 @@ internal class DropboxSyncModel(
 
     init {
         scope.launch {
-            config = withContext(Dispatchers.IO) { store.load() }
+            config = withContext(saves) {
+                SyncResults.load(appContext)
+                store.load()
+            }
         }
     }
 
@@ -100,12 +128,9 @@ internal class DropboxSyncModel(
         if (foregrounded) return
         foregrounded = true
         scope.launch {
-            val loaded = withContext(Dispatchers.IO) { store.load() }
-            config = loaded
-            if (loaded.connected && loaded.autoSync && !authExpired) {
-                delay(900L)
-                if (foregrounded) maybeAutoSync(force = true)
-            }
+            config = withContext(saves) { store.load() }
+            delay(900L)
+            if (foregrounded) maybeAutoSync(force = true)
         }
         periodicJob?.cancel()
         periodicJob = scope.launch {
@@ -129,18 +154,18 @@ internal class DropboxSyncModel(
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(8_000L)
-            if (foregrounded) maybeAutoSync(force = true)
+            // The running sync may have read that already.
+            if (job != null) changedMeanwhile = true else if (foregrounded) maybeAutoSync(force = true)
         }
     }
 
     fun beginSignIn(activityContext: Context) {
-        if (busyMessage != null) return
+        if (signingIn) return
         val (verifier, challenge) = DropboxSyncClient.generatePkcePair()
         val state = DropboxSyncClient.generateState()
         store.savePendingOAuth(verifier, state)
         val url = DropboxSyncClient.authorizeUrl(challenge, state)
-        errorMessage = null
-        statusMessage = "Continue sign-in in your browser…"
+        say("Continue in your browser…")
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -148,7 +173,7 @@ internal class DropboxSyncModel(
             activityContext.startActivity(intent)
         }.onFailure { failure ->
             store.clearPendingOAuth()
-            errorMessage = "Could not open browser for Dropbox sign-in: ${failure.message ?: "No browser available"}"
+            fail("The browser for the Dropbox sign-in could not be opened: ${failure.message ?: "there is none"}")
         }
     }
 
@@ -158,261 +183,269 @@ internal class DropboxSyncModel(
         val oauthError = uri.getQueryParameter("error")
         if (!oauthError.isNullOrBlank()) {
             store.clearPendingOAuth()
-            errorMessage = "Dropbox sign-in was cancelled ($oauthError)."
-            statusMessage = null
+            fail("The Dropbox sign-in was cancelled ($oauthError).")
             return
         }
         val code = uri.getQueryParameter("code")?.trim().orEmpty()
         val state = uri.getQueryParameter("state")?.trim().orEmpty()
         val pending = store.consumePendingOAuth()
         if (pending == null || state != pending.state || code.isEmpty()) {
-            errorMessage = "Dropbox sign-in expired or did not match. Please try again."
-            statusMessage = null
+            fail("This Dropbox sign-in has expired. Try again.")
             return
         }
-        activeJob?.cancel()
-        busyMessage = "Completing Dropbox sign-in…"
-        errorMessage = null
-        activeJob = scope.launch {
+        signingIn = true
+        say(null)
+        scope.launch {
             try {
-                val (tokens, label) = withContext(Dispatchers.IO) {
-                    val pair = DropboxSyncClient.exchangeCode(code, pending.codeVerifier)
-                    val account = runCatching {
-                        DropboxSyncClient.fetchAccountLabel(pair.accessToken)
-                    }.getOrDefault("Dropbox account")
-                    pair to account
+                stopSyncs()
+                val (token, label) = withContext(Dispatchers.IO) {
+                    val token = DropboxSyncClient.exchangeCode(code, pending.codeVerifier)
+                    val label = runCatching { dropbox(DropboxHttp(currentCoroutineContext()[Job]!!), token).account() }
+                    token to (label.getOrNull() ?: "Dropbox account")
                 }
-                val updated = config.copy(
-                    connected = true,
-                    accountLabel = label,
-                    refreshToken = tokens.refreshToken,
-                )
-                withContext(Dispatchers.IO) { store.save(updated) }
-                config = updated
-                authExpired = false
-                busyMessage = null
-                statusMessage = "Signed in to Dropbox. Starting first sync…"
+                change { it.copy(connected = true, accountLabel = label, refreshToken = token, lastSyncMs = 0L, uploadedBookIds = emptySet()) }
+                withContext(saves) { SyncResults.forget(appContext, SyncJob.DropboxKey) }
+                forgetAccount()
+                say("Signed in to Dropbox.")
                 syncNow(manual = true, appDark = lastAppDark)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                busyMessage = null
-                errorMessage = bookError(failure)
+                fail(failure.told ?: "The Dropbox sign-in failed.")
+            } finally {
+                signingIn = false
             }
         }
     }
 
-    fun setAutoSync(enabled: Boolean) {
-        val updated = config.copy(autoSync = enabled)
-        config = updated
-        scope.launch(Dispatchers.IO) { store.save(updated) }
+    private fun say(text: String?) {
+        note = text
+        problem = null
     }
 
-    fun updatePrefs(transform: (LanPeerSyncPrefs) -> LanPeerSyncPrefs) {
-        val updated = config.copy(prefs = transform(config.prefs))
-        config = updated
-        scope.launch(Dispatchers.IO) { store.save(updated) }
+    private fun fail(text: String) {
+        note = null
+        problem = text
+    }
+
+    /** Only the fields that [with] changes, so nothing that was set meanwhile is lost. */
+    private fun change(with: (DropboxSyncConfig) -> DropboxSyncConfig) {
+        config = with(config)
+        scope.launch(saves) { store.update(with) }
+    }
+
+    fun setAutoSync(enabled: Boolean) = change { it.copy(autoSync = enabled) }
+
+    fun updatePrefs(transform: (LanPeerSyncPrefs) -> LanPeerSyncPrefs) = change { it.copy(prefs = transform(it.prefs)) }
+
+    fun answerSpace(upload: Boolean) {
+        val ask = askSpace ?: return
+        askSpace = null
+        if (upload) {
+            // Some room for what is added before the next sync.
+            change { it.copy(dictBytesAllowed = (ask.need + ask.need / 10u).toLong()) }
+        } else {
+            updatePrefs { it.copy(dictBundles = false) }
+        }
+        syncNow(manual = true, appDark = lastAppDark)
+    }
+
+    fun cancel() = SyncJobs.jobs.filter { isDropbox(it.key) }.forEach { SyncJobs.cancel(it.key) }
+
+    private suspend fun stopSyncs() {
+        cancel()
+        running.toList().joinAll()
+    }
+
+    private fun forgetAccount() {
+        conflicts = emptyList()
+        remoteBooks = emptyList()
+        cloudFileIds = emptySet()
+        askSpace = null
     }
 
     fun signOut() {
-        activeJob?.cancel()
-        activeJob = null
         debounceJob?.cancel()
         debounceJob = null
+        config = DropboxSyncConfig()
         scope.launch {
-            withContext(Dispatchers.IO) { store.clear() }
+            stopSyncs()
+            withContext(saves) {
+                store.clear()
+                SyncResults.forget(appContext, SyncJob.DropboxKey)
+            }
             config = DropboxSyncConfig()
-            busyMessage = null
-            authExpired = false
-            pendingConflicts = emptyList()
-            remoteBooks = emptyList()
-            cloudFileIds = emptySet()
-            warningMessage = null
-            errorMessage = null
-            statusMessage = "Signed out of Dropbox. Local books stay untouched."
+            forgetAccount()
+            say("Signed out of Dropbox. Your books stay on this phone.")
         }
     }
 
+    /** The user has chosen a position for this book, here or for a computer. */
+    fun settled(bookId: String, revision: String?) {
+        conflicts = conflicts.filterNot { it.bookId == bookId && (revision == null || it.cloudOffer.place?.revision == revision) }
+    }
+
     fun resolveConflict(bookId: String, useCloud: Boolean, deviceName: String? = null) {
-        val conflict = pendingConflicts.firstOrNull {
+        val conflict = conflicts.firstOrNull {
             it.bookId == bookId && (deviceName == null || it.deviceName == deviceName)
         } ?: return
-        pendingConflicts = pendingConflicts.filterNot {
-            it.bookId == bookId && (deviceName == null || it.deviceName == deviceName)
-        }
         scope.launch {
-            if (useCloud) {
-                val expected = library.currentPlace(bookId)
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching { library.receivePlace(conflict.cloudOffer, expected) }.getOrDefault(false)
+            val error = library.settlePlace(conflict.cloudOffer, useCloud)
+            if (error != null) {
+                fail("“${conflict.bookTitle}” was not changed: $error")
+                return@launch
+            }
+            say(
+                if (useCloud) "“${conflict.bookTitle}” is now at the position from ${conflict.deviceName}."
+                else "Kept this phone’s position in “${conflict.bookTitle}”.",
+            )
+            syncNow(manual = false, appDark = lastAppDark)
+        }
+    }
+
+    private fun isDropbox(key: String) = key.startsWith(SyncJob.DropboxKey)
+
+    private fun dropbox(http: DropboxHttp, token: String) = Dropbox(http, token, appContext.filesDir.path)
+
+    /**
+     * Run [work] with the account when it is its turn, and take the settings only then. [failed] gets
+     * the reason why it stopped, except that the user cancelled it.
+     */
+    private fun start(
+        key: String,
+        failed: suspend (String, DropboxEnd?) -> Unit,
+        work: suspend (Dropbox, DropboxSyncConfig) -> Unit,
+    ) {
+        val task = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val http = DropboxHttp(currentCoroutineContext()[Job]!!) { SyncJobs.report(appContext, key, it) }
+            SyncJobs.run(appContext, key, "Dropbox", cancel = {
+                http.job.cancel()
+                scope.launch(Dispatchers.IO) { http.close() }
+            }) {
+                val now = withContext(saves) { store.load() }
+                if (!now.connected) return@run
+                val dropbox = dropbox(http, now.refreshToken)
+                try {
+                    work(dropbox, now)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    failed(failure.told ?: "Dropbox sync failed.", dropbox.ended())
                 }
-                if (ok) {
-                    statusMessage = "Applied cloud position for ${conflict.bookTitle}."
-                    syncNow(manual = false, appDark = lastAppDark)
-                }
-            } else {
-                conflict.cloudOffer.place?.revision?.let { rev ->
-                    library.adoptBaseRevision(bookId, rev)
-                }
-                statusMessage = "Kept phone position for ${conflict.bookTitle}."
-                syncNow(manual = false, appDark = lastAppDark)
             }
         }
+        running += task
+        task.invokeOnCompletion { scope.launch { running -= task } }
+        task.start()
     }
 
     fun syncNow(manual: Boolean, appDark: Boolean) {
         lastAppDark = appDark
-        if (!config.connected || config.refreshToken.isEmpty() || busyMessage != null) return
-        if (manual) {
-            errorMessage = null
-            busyMessage = "Syncing with Dropbox…"
-        }
-        val currentConfig = config
-        activeJob = scope.launch {
-            try {
-                val outcome = withContext(Dispatchers.IO) {
-                    runSyncExchange(currentConfig, appDark, manual)
+        if (!config.connected || SyncJobs.of(SyncJob.DropboxKey) != null) return
+        if (manual) say(null)
+        lastAutoSyncMs = System.currentTimeMillis()
+        start(
+            SyncJob.DropboxKey,
+            failed = { text, end ->
+                withContext(Dispatchers.IO) {
+                    SyncResults.failed(
+                        appContext, SyncJob.DropboxKey, text,
+                        needsUser = end == DropboxEnd.SIGN_IN,
+                        // A phone that is just offline needs no attention.
+                        quiet = !manual && end == DropboxEnd.OFFLINE,
+                    )
                 }
-                val updated = config.copy(
-                    lastSyncMs = System.currentTimeMillis(),
-                    uploadedBookIds = config.uploadedBookIds + outcome.uploadedBookIds,
+            },
+        ) { dropbox, now ->
+            val outcome = withContext(Dispatchers.IO) { runSyncExchange(dropbox, now, appDark, manual) }
+            val at = System.currentTimeMillis()
+            val inCloud = outcome.cloudFiles
+            change {
+                if (it.refreshToken != now.refreshToken) it
+                else it.copy(lastSyncMs = at, uploadedBookIds = inCloud ?: it.uploadedBookIds)
+            }
+            inCloud?.let { cloudFileIds = it }
+            remoteBooks = outcome.remoteBooks
+            conflicts = outcome.conflicts
+            askSpace = outcome.askSpace
+            withContext(Dispatchers.IO) {
+                SyncResults.good(
+                    appContext, SyncJob.DropboxKey, outcome.summary, outcome.warnings, needsUser = outcome.askSpace != null,
                 )
-                withContext(Dispatchers.IO) { store.save(updated) }
-                config = updated
-                authExpired = false
-                cloudFileIds = outcome.cloudFiles
-                remoteBooks = outcome.remoteBooks
-                pendingConflicts = outcome.conflicts
-                statusMessage = outcome.summary
-                warningMessage = outcome.warnings.takeIf { it.isNotEmpty() }?.joinToString("\n")
-                errorMessage = null
-                lastAutoSyncMs = System.currentTimeMillis()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (expired: DropboxAuthExpiredException) {
-                authExpired = true
-                errorMessage = expired.message ?: "Dropbox authorization expired. Tap Reconnect."
-            } catch (failure: Exception) {
-                if (manual) {
-                    errorMessage = bookError(failure)
-                }
-            } finally {
-                if (manual) busyMessage = null
+            }
+            lastAutoSyncMs = System.currentTimeMillis()
+            if (changedMeanwhile) {
+                changedMeanwhile = false
+                notifyLocalChange()
             }
         }
     }
 
     fun uploadBook(book: ImportedBook) {
-        if (!config.connected || config.refreshToken.isEmpty() || busyMessage != null) return
-        val refreshToken = config.refreshToken
-        busyMessage = "Uploading ${book.title} to Dropbox…"
-        errorMessage = null
-        activeJob = scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val fileSize = book.document.length()
-                    val maxBytes = book.format.maxMiB.toLong() * 1024 * 1024
-                    if (fileSize <= 0L || fileSize > maxBytes) {
-                        throw IOException("${book.title} exceeds the cloud upload limit.")
-                    }
-                    val digest = sha256File(book.document)
-                    if (digest != book.id) {
-                        throw IOException("${book.title} changed on disk; re-import before uploading.")
-                    }
-                    val access = DropboxSyncClient.refreshAccessToken(refreshToken)
-                    DropboxSyncClient.uploadFile(
-                        access,
-                        DropboxSyncClient.cloudBookPath(book.id, book.format),
-                        book.document,
-                    )
-                }
-                val updated = config.copy(uploadedBookIds = config.uploadedBookIds + book.id)
-                withContext(Dispatchers.IO) { store.save(updated) }
-                config = updated
-                cloudFileIds = cloudFileIds + book.id
-                statusMessage = "Uploaded ${book.title} to Dropbox."
-                busyMessage = null
-                // Push updated state file so other devices see has_cloud_file = true.
-                syncNow(manual = false, appDark = lastAppDark)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (expired: DropboxAuthExpiredException) {
-                authExpired = true
-                busyMessage = null
-                errorMessage = expired.message ?: "Dropbox authorization expired. Tap Reconnect."
-            } catch (failure: Exception) {
-                busyMessage = null
-                errorMessage = bookError(failure)
-            }
+        if (!config.connected) return
+        say(null)
+        start("${SyncJob.DropboxKey}:${book.id}", failed = { text, _ -> fail("“${book.title}” was not uploaded: $text") }) { dropbox, now ->
+            withContext(Dispatchers.IO) { uploadFile(dropbox, book, DropboxSpan(book.title, 0u, book.document.length().toULong())) }
+            change { if (it.refreshToken != now.refreshToken) it else it.copy(uploadedBookIds = it.uploadedBookIds + book.id) }
+            cloudFileIds = cloudFileIds + book.id
+            say("“${book.title}” is now in Dropbox.")
+            // Other devices learn of it from this phone's list.
+            syncNow(manual = false, appDark = lastAppDark)
         }
     }
 
-    fun downloadCloudBook(entry: RemoteCloudBook) {
-        if (!config.connected || config.refreshToken.isEmpty() || busyMessage != null) return
-        val refreshToken = config.refreshToken
-        busyMessage = "Downloading ${entry.title} from Dropbox…"
-        errorMessage = null
-        activeJob = scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val access = DropboxSyncClient.refreshAccessToken(refreshToken)
-                    val maxBytes = entry.format.maxMiB.toLong() * 1024 * 1024
-                    val tmpFile = File(appContext.cacheDir, "dropbox_book_${entry.id}_${System.nanoTime()}.tmp")
-                    try {
-                        val size = DropboxSyncClient.downloadToFile(
-                            access,
-                            DropboxSyncClient.cloudBookPath(entry.id, entry.format),
-                            tmpFile,
-                            maxBytes,
-                        )
-                        val digest = sha256File(tmpFile)
-                        if (digest != entry.id) {
-                            throw IOException("Downloaded book failed SHA-256 verification.")
-                        }
-                        val offer = entry.offer.copy(bytes = size)
-                        tmpFile.inputStream().use { ins ->
-                            library.receive(
-                                offer,
-                                IncomingBook(ins, size),
-                                entry.offer.options,
-                                manualDownload = true,
-                            )
-                        }
-                        if (entry.offer.shelf != null) {
-                            runCatching { library.applyShelf(entry.id, entry.offer.shelf) }
-                        }
-                        if (!entry.offer.savedItems.isNullOrEmpty()) {
-                            runCatching { library.mergeSavedItems(entry.id, entry.offer.savedItems) }
-                        }
-                        if (entry.offer.place != null) {
-                            val expected = withContext(Dispatchers.Main) { library.places[entry.id] }
-                            runCatching { library.receivePlace(offer, expected) }
-                        }
-                    } finally {
-                        tmpFile.delete()
-                    }
-                }
-                statusMessage = "Downloaded ${entry.title} from Dropbox."
-                busyMessage = null
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (expired: DropboxAuthExpiredException) {
-                authExpired = true
-                busyMessage = null
-                errorMessage = expired.message ?: "Dropbox authorization expired. Tap Reconnect."
-            } catch (failure: Exception) {
-                busyMessage = null
-                errorMessage = bookError(failure)
+    private fun uploadFile(dropbox: Dropbox, book: ImportedBook, span: DropboxSpan) {
+        if (book.document.length() !in 1L..book.format.maxMiB.toLong() * 1024 * 1024) throw IOException("The file is too large.")
+        if (sha256File(book.document) != book.id) throw IOException("The file has changed. Import it again.")
+        dropbox.upload(DropboxSyncClient.cloudBookPath(book.id, book.format), book.document.path, span)
+    }
+
+    /** Fetch a book's file and add it to the Library. */
+    private suspend fun fetchBook(dropbox: Dropbox, entry: RemoteCloudBook, span: DropboxSpan, manual: Boolean) {
+        if (entry.file.bytes > entry.format.maxMiB.toULong() * 1024u * 1024u) throw IOException("The file is too large.")
+        val file = staged(entry.id)
+        try {
+            dropbox.download(entry.file, file.path, span)
+            if (sha256File(file) != entry.id) throw IOException("The file in Dropbox is damaged.")
+            val size = file.length()
+            file.inputStream().use {
+                library.receive(entry.offer.copy(bytes = size), IncomingBook(it, size), entry.offer.options, manualDownload = manual)
             }
+        } finally {
+            file.delete()
+        }
+    }
+
+    /** On the disk of the app's files: a download is moved there. */
+    private fun staged(name: String): File {
+        val folder = File(appContext.filesDir, ".sync-tmp")
+        folder.mkdirs()
+        return File(folder, name)
+    }
+
+    fun downloadCloudBook(entry: RemoteCloudBook) {
+        if (!config.connected) return
+        say(null)
+        start("${SyncJob.DropboxKey}:${entry.id}", failed = { text, _ -> fail("“${entry.title}” was not downloaded: $text") }) { dropbox, _ ->
+            withContext(Dispatchers.IO) {
+                fetchBook(dropbox, entry, DropboxSpan(entry.title, 0u, entry.file.bytes), manual = true)
+                entry.offer.shelf?.let { runCatching { library.applyShelf(entry.id, it) } }
+                entry.offer.savedItems?.takeIf { it.isNotEmpty() }?.let { runCatching { library.mergeSavedItems(entry.id, it) } }
+                if (entry.offer.place != null) {
+                    val expected = withContext(Dispatchers.Main) { library.currentPlace(entry.id) }
+                    runCatching { library.receivePlace(entry.offer, expected) }
+                }
+            }
+            say("“${entry.title}” is now on this phone.")
         }
     }
 
     private fun maybeAutoSync(force: Boolean) {
-        if (!config.connected || !config.autoSync || authExpired || busyMessage != null) return
+        if (!config.connected || !config.autoSync || authExpired || job != null) return
         val now = System.currentTimeMillis()
         val minInterval = if (force) 6_000L else 120_000L
         if (now - lastAutoSyncMs < minInterval) return
-        lastAutoSyncMs = now
         syncNow(manual = false, appDark = lastAppDark)
     }
 
@@ -447,18 +480,32 @@ internal class DropboxSyncModel(
         )
     }
 
+    /** One thing that fails is told and doesn't stop the rest, unless Dropbox is gone as a whole. */
+    private inline fun <T> Dropbox.each(problems: MutableList<String>, what: String, block: () -> T): T? = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        if (ended() != null) throw failure
+        problems += "$what: ${failure.told ?: failure.javaClass.simpleName}"
+        null
+    }
+
     private suspend fun runSyncExchange(
+        dropbox: Dropbox,
         currentConfig: DropboxSyncConfig,
         appDark: Boolean,
         manual: Boolean,
     ): SyncOutcome {
-        val access = DropboxSyncClient.refreshAccessToken(currentConfig.refreshToken)
+        fun step(step: SyncStep) = SyncJobs.report(appContext, SyncJob.DropboxKey, SyncProgress(step))
+        dropbox.signIn()
+        step(SyncStep.Preparing)
         val deviceId = identityStore.deviceId()
         val deviceName = identityStore.deviceName()
         val ownPath = DropboxSyncClient.deviceStatePath(deviceId)
         val ownExtraPath = DropboxSyncClient.deviceExtraStatePath(deviceId)
 
-        val devicePaths = DropboxSyncClient.listFolderPaths(access, DropboxDevicesFolder)
+        val devicePaths = dropbox.list(DropboxDevicesFolder, false).map { it.path }
         val extraPathsByLower = devicePaths
             .filter { it.endsWith("_extra.json", ignoreCase = true) }
             .associateBy { it.lowercase() }
@@ -468,23 +515,21 @@ internal class DropboxSyncModel(
         var ownPreviousState: DeviceCloudState? = null
         for (path in devicePaths) {
             if (!path.endsWith(".json", ignoreCase = true) || path.endsWith("_extra.json", ignoreCase = true)) continue
+            val own = path.equals(ownPath, ignoreCase = true)
+            // What this phone said before is needed. Without an answer the sync stops.
+            val bytes = if (own) dropbox.get(path, DropboxMaxStateBytes.toULong()) else {
+                dropbox.each(warnings, "Another device was left out") { dropbox.get(path, DropboxMaxStateBytes.toULong()) } ?: continue
+            }
             var parsed = try {
-                val bytes = DropboxSyncClient.downloadBytes(access, path, DropboxMaxStateBytes)
-                DeviceCloudState.fromJson(JSONObject(String(bytes, Charsets.UTF_8)))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (expired: DropboxAuthExpiredException) {
-                throw expired
-            } catch (e: Exception) {
-                val label = path.substringAfterLast('/')
-                warnings.add("Skipped $label: ${e.message ?: "invalid sync snapshot"}")
+                DeviceCloudState.fromJson(JSONObject(bytes.decodeToString()))
+            } catch (failure: Exception) {
+                if (!own) warnings += "A device was left out: its list in Dropbox can’t be read. Update 夜读 on all your devices."
                 continue
             }
             val extraDisp = extraPathsByLower[DropboxSyncClient.deviceExtraStatePath(parsed.deviceId).lowercase()]
             if (extraDisp != null) {
-                runCatching {
-                    val extraBytes = DropboxSyncClient.downloadBytes(access, extraDisp, DropboxMaxStateBytes)
-                    val extraObj = JSONObject(String(extraBytes, Charsets.UTF_8))
+                dropbox.each(warnings, "Words from ${parsed.deviceName} were left out") {
+                    val extraObj = JSONObject(dropbox.get(extraDisp, DropboxMaxStateBytes.toULong()).decodeToString())
                     val curSet = parsed.settings
                     val extraSw = if (curSet.savedWordsJson == null) extraObj.optJSONObject("saved_words") else null
                     val extraVocab = if (curSet.vocabulary == null) {
@@ -502,7 +547,7 @@ internal class DropboxSyncModel(
                     }
                 }
             }
-            if (path.equals(ownPath, ignoreCase = true) || parsed.deviceId == deviceId) {
+            if (own || parsed.deviceId == deviceId) {
                 ownPreviousState = parsed
             } else {
                 remotes.add(parsed)
@@ -510,25 +555,32 @@ internal class DropboxSyncModel(
         }
         remotes.sortBy { it.updatedAt }
 
-        val bookPaths = DropboxSyncClient.listFolderPaths(access, DropboxBooksFolder)
-        val cloudBookPaths = linkedMapOf<String, String>()
-        for (path in bookPaths) {
-            val fileName = path.substringAfterLast('/')
-            val stem = fileName.substringBeforeLast('.', "")
+        // A folder that can't be listed is not an empty one: leave out that kind of file.
+        val bookFiles = dropbox.each(warnings, "Books were not synced") { dropbox.list(DropboxBooksFolder, false) }
+        val booksListed = bookFiles != null
+        val cloudBooks = linkedMapOf<String, SyncCloudFile>()
+        for (file in bookFiles.orEmpty()) {
+            val stem = file.path.substringAfterLast('/').substringBeforeLast('.', "")
             if (stem.length == 64 && stem.all { it in '0'..'9' || it in 'a'..'f' }) {
-                cloudBookPaths[stem] = path
+                cloudBooks[stem] = file
             }
         }
-        val cloudFiles = cloudBookPaths.keys.toMutableSet()
+        val cloudFiles = cloudBooks.keys.toMutableSet()
 
         val prefs = currentConfig.prefs
-        if (prefs.progressMask() != 0) library.history.syncCloud(access, prefs.progressMask())
-        val audioPaths = if (prefs.audio) {
-            DropboxSyncClient.listFolderPaths(access, DropboxAudioFolder, recursive = true)
+        if (prefs.progressMask() != 0) {
+            dropbox.each(warnings, "The history for Progress was not synced") {
+                library.history.syncCloud(dropbox, prefs.progressMask())
+            }
+        }
+        val audioFiles = if (prefs.audio) {
+            dropbox.each(warnings, "Read-aloud audio was not synced") { dropbox.list(DropboxAudioFolder, true) }
         } else {
             emptyList()
         }
-        val cloudAudioPaths = audioPaths.mapTo(hashSetOf()) { it.lowercase() }
+        val audioListed = audioFiles != null
+        val cloudAudio = audioFiles.orEmpty().associateBy { it.path.lowercase() }
+        val cloudAudioPaths = cloudAudio.keys.toHashSet()
         var booksDownloaded = 0
         var booksUploaded = 0
         var audioDownloaded = 0
@@ -540,9 +592,8 @@ internal class DropboxSyncModel(
         val conflictsByBook = linkedMapOf<Pair<String, String>, DropboxPositionConflict>()
         val discoveredBooks = linkedMapOf<String, RemoteCloudBook>()
         val mergedAudioPacks = linkedMapOf<String, LinkedHashMap<String, CloudAudioPack>>()
-        val newlyUploadedBookIds = linkedSetOf<String>()
 
-        // Seed known audio packs from our own previous cloud snapshot (only those still on Dropbox)
+        // Seed known audio packs from our own previous list (only those still on Dropbox)
         // so we never re-pack and re-upload audio we already uploaded earlier.
         ownPreviousState?.books?.forEach { (bookId, book) ->
             for (pack in book.audioPacks) {
@@ -558,7 +609,7 @@ internal class DropboxSyncModel(
         for (remote in remotes) {
             combinedRemoteTombstones = combinedRemoteTombstones.mergedWith(remote.tombstones)
         }
-        val tombOutcome = library.applyRemoteTombstones(combinedRemoteTombstones)
+        val tombOutcome = library.applyRemoteTombstones(combinedRemoteTombstones, prefs)
         val mergedTombstones = tombOutcome.tombstones
         val booksDeleted = tombOutcome.booksDeleted
         savedMerged += tombOutcome.savedPruned
@@ -572,7 +623,8 @@ internal class DropboxSyncModel(
             for ((bookId, book) in remote.books) {
                 maxLiveAddedAt[bookId] = maxOf(maxLiveAddedAt[bookId] ?: 0L, book.addedAt)
                 if (mergedTombstones.synced.isBookDeleted(bookId, book.addedAt)) continue
-                if (book.hasCloudFile || bookId in cloudFiles) {
+                val file = cloudBooks[bookId]
+                if (file != null) {
                     val prevAdded = discoveredBooks[bookId]?.offer?.addedAt ?: 0L
                     discoveredBooks[bookId] = RemoteCloudBook(
                         id = book.id,
@@ -582,11 +634,12 @@ internal class DropboxSyncModel(
                         bytes = book.bytes,
                         deviceName = remote.deviceName,
                         offer = book.toOffer().copy(addedAt = maxOf(prevAdded, book.addedAt)),
+                        file = file,
                     )
                 }
                 for (pack in book.audioPacks) {
                     val expectedPath = DropboxSyncClient.cloudAudioPackPath(bookId, pack.hash).lowercase()
-                    if (cloudAudioPaths.isEmpty() || expectedPath in cloudAudioPaths) {
+                    if (expectedPath in cloudAudioPaths) {
                         mergedAudioPacks.getOrPut(bookId) { linkedMapOf() }[pack.hash] = pack
                     }
                 }
@@ -594,7 +647,8 @@ internal class DropboxSyncModel(
         }
 
         // Also surface orphan cloud book files under /books/<sha256>.<ext> not listed in any remote state.
-        for ((bookId, remotePath) in cloudBookPaths) {
+        for ((bookId, file) in cloudBooks) {
+            val remotePath = file.path
             if (bookId in discoveredBooks) continue
             val liveAdded = maxLiveAddedAt[bookId] ?: 0L
             if (mergedTombstones.synced.isBookDeleted(bookId, liveAdded)) continue
@@ -615,26 +669,27 @@ internal class DropboxSyncModel(
                     bytes = null,
                     place = null,
                 ),
+                file = file,
             )
         }
 
         // Clean up cloud book binaries & audio folders in Dropbox for globally deleted books.
-        val cloudToDelete = cloudBookPaths.entries
+        val cloudToDelete = cloudBooks.entries
             .filter { (bookId, _) ->
                 val liveAdded = maxLiveAddedAt[bookId] ?: 0L
                 mergedTombstones.synced.isBookDeleted(bookId, liveAdded)
             }
-            .map { it.key to it.value }
+            .map { it.key to it.value.path }
         for ((bookId, remotePath) in cloudToDelete) {
-            runCatching { DropboxSyncClient.deletePath(access, remotePath) }
+            runCatching { dropbox.delete(remotePath) }
                 .onSuccess {
-                    cloudBookPaths.remove(bookId)
+                    cloudBooks.remove(bookId)
                     cloudFiles.remove(bookId)
                 }
             val audioFolder = "$DropboxAudioFolder/$bookId"
             val audioPrefix = "${audioFolder.lowercase()}/"
             if (cloudAudioPaths.any { it.startsWith(audioPrefix) }) {
-                runCatching { DropboxSyncClient.deletePath(access, audioFolder) }
+                runCatching { dropbox.delete(audioFolder) }
                     .onSuccess {
                         cloudAudioPaths.removeAll { it.startsWith(audioPrefix) }
                         mergedAudioPacks.remove(bookId)
@@ -646,31 +701,19 @@ internal class DropboxSyncModel(
         var localBooks = withContext(Dispatchers.Main) { library.books.associateBy { it.id } }
         val pendingDeletes = withContext(Dispatchers.Main) { library.pendingDeleteBookIds() }
         if (prefs.bookFiles) {
-            for ((bookId, entry) in discoveredBooks) {
-                if (bookId in localBooks || bookId in pendingDeletes) continue
-                if (mergedTombstones.isAutoDownloadSuppressed(bookId, entry.offer.addedAt)) continue
-                val remotePath = cloudBookPaths[bookId] ?: DropboxSyncClient.cloudBookPath(bookId, entry.format)
-                val tmpFile = File(appContext.cacheDir, "dropbox_sync_${bookId}_${System.nanoTime()}.tmp")
-                try {
-                    val maxBytes = entry.format.maxMiB.toLong() * 1024 * 1024
-                    val size = DropboxSyncClient.downloadToFile(access, remotePath, tmpFile, maxBytes)
-                    val digest = sha256File(tmpFile)
-                    if (digest != bookId) {
-                        throw IOException("Downloaded book failed SHA-256 verification.")
-                    }
-                    val offer = entry.offer.copy(bytes = size)
-                    tmpFile.inputStream().use { ins ->
-                        library.receive(offer, IncomingBook(ins, size), entry.offer.options)
-                    }
+            val missing = discoveredBooks.values.filter {
+                it.id !in localBooks && it.id !in pendingDeletes &&
+                    !mergedTombstones.isAutoDownloadSuppressed(it.id, it.offer.addedAt)
+            }.sortedBy { it.file.bytes }
+            val total = missing.sumOf { it.file.bytes }
+            var before = 0uL
+            for (entry in missing) {
+                currentCoroutineContext().ensureActive()
+                val span = DropboxSpan(entry.title, before, total)
+                before += entry.file.bytes
+                dropbox.each(warnings, "“${entry.title}” was not downloaded") {
+                    fetchBook(dropbox, entry, span, manual = false)
                     booksDownloaded++
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (expired: DropboxAuthExpiredException) {
-                    throw expired
-                } catch (_: Exception) {
-                    // Best-effort per-book download so one missing/corrupt cloud file never aborts sync.
-                } finally {
-                    tmpFile.delete()
                 }
             }
             if (booksDownloaded > 0) {
@@ -793,7 +836,7 @@ internal class DropboxSyncModel(
                         syncLayoutAcrossFormFactors = prefs.syncLayoutAcrossFormFactors,
                     )
                 }.getOrDefault(LanSettingsChoice())
-                if (applied.any) settingsApplied = true
+                if (applied.replaces) settingsApplied = true
             }
         }
 
@@ -807,30 +850,34 @@ internal class DropboxSyncModel(
                     if (rMs > prev) bookRemoteUpdatedMs[bid] = rMs
                 }
             }
-            for ((bookId, packMap) in mergedAudioPacks) {
-                if (bookId !in localBooks) continue
+            val missing = mergedAudioPacks.flatMap { (bookId, packMap) ->
+                if (bookId !in localBooks) return@flatMap emptyList()
                 val localAudio = library.collectBookAudioFiles(bookId)
                 val remoteMtimeMs = bookRemoteUpdatedMs[bookId] ?: 0L
-                for (pack in packMap.values) {
-                    val needPack = pack.files.isEmpty() || pack.files.any { rel ->
+                packMap.values.filter { pack ->
+                    pack.files.isEmpty() || pack.files.any { rel ->
                         rel !in localAudio && !mergedTombstones.synced.isAudioDeleted(bookId, rel, remoteMtimeMs)
                     }
-                    if (!needPack) continue
-                    val packPath = DropboxSyncClient.cloudAudioPackPath(bookId, pack.hash)
-                    if (cloudAudioPaths.isNotEmpty() && packPath.lowercase() !in cloudAudioPaths) continue
-                    val tmpZip = File(appContext.cacheDir, "dropbox_audio_${bookId}_${pack.hash}_${System.nanoTime()}.zip")
-                    try {
-                        DropboxSyncClient.downloadToFile(access, packPath, tmpZip, DropboxMaxAudioPackBytes)
-                        audioDownloaded += library.extractAudioPackZip(bookId, pack.hash, tmpZip)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (expired: DropboxAuthExpiredException) {
-                        throw expired
-                    } catch (_: Exception) {
-                        // Best-effort per-pack download.
-                    } finally {
-                        tmpZip.delete()
+                }.mapNotNull { pack ->
+                    cloudAudio[DropboxSyncClient.cloudAudioPackPath(bookId, pack.hash).lowercase()]?.let { Triple(bookId, pack, it) }
+                }
+            }.sortedBy { it.third.bytes }
+            val total = missing.sumOf { it.third.bytes }
+            var before = 0uL
+            for ((bookId, pack, file) in missing) {
+                currentCoroutineContext().ensureActive()
+                val what = "Audio of “${localBooks.getValue(bookId).title}”"
+                val span = DropboxSpan(what, before, total)
+                before += file.bytes
+                val zip = staged("audio_${pack.hash}.zip")
+                try {
+                    dropbox.each(warnings, "$what was not downloaded") {
+                        if (file.bytes > DropboxMaxAudioPackBytes.toULong()) throw IOException("The file is too large.")
+                        dropbox.download(file, zip.path, span)
+                        audioDownloaded += library.extractAudioPackZip(bookId, pack.hash, zip)
                     }
+                } finally {
+                    zip.delete()
                 }
             }
         }
@@ -841,36 +888,33 @@ internal class DropboxSyncModel(
             val pMap = bList.mapNotNull { b -> library.currentPlace(b.id)?.let { b.id to it } }.toMap()
             Triple(bList, pMap, library.pendingDeleteBookIds())
         }
-        val cappedBooks = freshBooks.filterNot { it.id in freshPendingDeletes }.take(MaxLanBooks)
-        if (prefs.bookFiles) {
-            for (book in cappedBooks) {
-                if (book.id in cloudFiles) continue
-                try {
-                    val fileSize = book.document.length()
-                    val maxBytes = book.format.maxMiB.toLong() * 1024 * 1024
-                    if (fileSize !in 1L..maxBytes) continue
-                    if (sha256File(book.document) != book.id) continue
-                    DropboxSyncClient.uploadFile(
-                        access,
-                        DropboxSyncClient.cloudBookPath(book.id, book.format),
-                        book.document,
-                    )
+        val sharedBooks = freshBooks.filterNot { it.id in freshPendingDeletes }
+        // Other devices refuse a longer list.
+        val cappedBooks = if (sharedBooks.size <= MaxLanBooks) sharedBooks else {
+            warnings += "Positions and notes of ${sharedBooks.size - MaxLanBooks} books were left out: Dropbox sync has those of the $MaxLanBooks books you opened last."
+            sharedBooks.sortedByDescending { freshPlaces[it.id]?.openedAt ?: 0L }.take(MaxLanBooks)
+        }
+        if (prefs.bookFiles && booksListed) {
+            val missing = sharedBooks.filter { it.id !in cloudFiles }.sortedBy { it.document.length() }
+            val total = missing.sumOf { it.document.length() }.toULong()
+            var before = 0uL
+            for (book in missing) {
+                currentCoroutineContext().ensureActive()
+                val span = DropboxSpan(book.title, before, total)
+                before += book.document.length().toULong()
+                dropbox.each(warnings, "“${book.title}” was not uploaded") {
+                    uploadFile(dropbox, book, span)
                     cloudFiles.add(book.id)
-                    newlyUploadedBookIds.add(book.id)
                     booksUploaded++
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (expired: DropboxAuthExpiredException) {
-                    throw expired
-                } catch (_: Exception) {
-                    // Best-effort per-book upload.
                 }
             }
         }
-        if (prefs.audio) {
+        if (prefs.audio && audioListed) {
             val nowMs = System.currentTimeMillis()
             val openBookId = activeReaderBookId
             for (book in cappedBooks) {
+                currentCoroutineContext().ensureActive()
+                val what = "Audio of “${book.title}”"
                 val localAudio = library.collectBookAudioFiles(book.id)
                 if (localAudio.isEmpty()) continue
                 val existingPacks = mergedAudioPacks.getOrPut(book.id) { linkedMapOf() }
@@ -893,17 +937,14 @@ internal class DropboxSyncModel(
                         try {
                             if (compacted.size >= DropboxMaxAudioPacksPerBook) continue
                             val packPath = DropboxSyncClient.cloudAudioPackPath(book.id, pack.hash)
-                            if (packPath.lowercase() !in cloudAudioPaths) {
-                                DropboxSyncClient.uploadFile(access, packPath, zipFile)
-                                cloudAudioPaths.add(packPath.lowercase())
+                            val sent = dropbox.each(warnings, "$what was not uploaded") {
+                                if (packPath.lowercase() !in cloudAudioPaths) {
+                                    dropbox.upload(packPath, zipFile.path, DropboxSpan(what, 0u, zipFile.length().toULong()))
+                                    cloudAudioPaths.add(packPath.lowercase())
+                                }
+                                compacted[pack.hash] = pack
                             }
-                            compacted[pack.hash] = pack
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (expired: DropboxAuthExpiredException) {
-                            throw expired
-                        } catch (_: Exception) {
-                            allOk = false
+                            if (sent == null) allOk = false
                         } finally {
                             zipFile.delete()
                         }
@@ -923,7 +964,7 @@ internal class DropboxSyncModel(
                             otherPacks,
                         )
                         for (oldPath in obsolete) {
-                            runCatching { DropboxSyncClient.deletePath(access, oldPath) }
+                            runCatching { dropbox.delete(oldPath) }
                                 .onSuccess { cloudAudioPaths.remove(oldPath.lowercase()) }
                         }
                     }
@@ -932,18 +973,14 @@ internal class DropboxSyncModel(
                         try {
                             if (existingPacks.size >= DropboxMaxAudioPacksPerBook) continue
                             val packPath = DropboxSyncClient.cloudAudioPackPath(book.id, pack.hash)
-                            if (packPath.lowercase() !in cloudAudioPaths) {
-                                DropboxSyncClient.uploadFile(access, packPath, zipFile)
-                                cloudAudioPaths.add(packPath.lowercase())
-                                audioUploaded += pack.files.size
+                            dropbox.each(warnings, "$what was not uploaded") {
+                                if (packPath.lowercase() !in cloudAudioPaths) {
+                                    dropbox.upload(packPath, zipFile.path, DropboxSpan(what, 0u, zipFile.length().toULong()))
+                                    cloudAudioPaths.add(packPath.lowercase())
+                                    audioUploaded += pack.files.size
+                                }
+                                existingPacks[pack.hash] = pack
                             }
-                            existingPacks[pack.hash] = pack
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (expired: DropboxAuthExpiredException) {
-                            throw expired
-                        } catch (_: Exception) {
-                            // Best-effort per-pack upload.
                         } finally {
                             zipFile.delete()
                         }
@@ -952,41 +989,19 @@ internal class DropboxSyncModel(
             }
         }
 
-        // 4b. Opt-IN Dropbox binary asset sync (Decision D4: fonts, VN backgrounds, goal sound).
+        // 4b. Fonts, reader backgrounds, the goal sound and dictionaries.
         val latestTombstones = library.tombstonesStore.load()
-        var assetsSynced = 0
-        if (prefs.customFonts) {
-            assetsSynced += syncDropboxAssetFolder(
-                access = access,
-                kind = "font",
-                remoteFolder = DropboxAssetsFontsFolder,
-                localDir = File(appContext.filesDir, "fonts"),
-                allowedExts = setOf("ttf", "otf", "woff2", "ttc"),
-                maxFileBytes = DropboxMaxFontBytes,
-                tombstones = latestTombstones.synced,
-            )
-        }
-        if (prefs.vnBackgrounds) {
-            assetsSynced += syncDropboxAssetFolder(
-                access = access,
-                kind = "vn_bg",
-                remoteFolder = DropboxAssetsVnBgFolder,
-                localDir = File(appContext.filesDir, "vn-backgrounds"),
-                allowedExts = setOf("jpg", "jpeg", "png", "webp"),
-                maxFileBytes = DropboxMaxVnBgBytes,
-                tombstones = latestTombstones.synced,
-            )
-        }
-        if (prefs.mascotSound) {
-            assetsSynced += syncDropboxGoalSound(access)
-        }
-        if (prefs.dictBundles) {
-            val (dlDicts, ulDicts) = syncDropboxDictBundles(access, latestTombstones.synced)
-            if (dlDicts > 0) {
-                runCatching { library.reloadDictionariesFromDisk() }
-            }
-            assetsSynced += dlDicts + ulDicts
-        }
+        if (prefs.dictBundles) migrateLegacyDropboxDictFolder(dropbox)
+        val files = SyncFiles(appContext)
+            .syncCloud(library.dictStore.openEngine(), dropbox, prefs, currentConfig.dictBytesAllowed)
+        if (files.dictionariesChanged) runCatching { library.reloadDictionariesFromDisk() }
+        warnings.addAll(files.warnings)
+        dropbox.clockWarning()?.let { warnings += it }
+        // Throws the reason if the connection is gone.
+        if (dropbox.ended() != null) dropbox.signIn()
+        currentCoroutineContext().ensureActive()
+        step(SyncStep.Saving)
+        val assetsSynced = (files.downloaded + files.uploaded).toInt()
 
         // 5. Export refreshed local state (after applying non-conflicting remote updates) and upload our own device file.
         val exportedBooks = linkedMapOf<String, CloudBookState>()
@@ -1024,9 +1039,12 @@ internal class DropboxSyncModel(
                 )
             } else null
             val savedItems = if (prefs.savedItems) library.exportSavedItems(book) else emptyList()
-            val audioPacks = if (prefs.audio) {
-                mergedAudioPacks[book.id]?.values?.toList().orEmpty().take(DropboxMaxAudioPacksPerBook)
-            } else emptyList()
+            val before = ownPreviousState?.books?.get(book.id)
+            val audioPacks = when {
+                !prefs.audio -> emptyList()
+                !audioListed -> before?.audioPacks.orEmpty()
+                else -> mergedAudioPacks[book.id]?.values?.toList().orEmpty().take(DropboxMaxAudioPacksPerBook)
+            }
             val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
             exportedBooks[book.id] = CloudBookState(
                 id = book.id,
@@ -1034,7 +1052,7 @@ internal class DropboxSyncModel(
                 filename = filename,
                 format = book.format,
                 bytes = size,
-                hasCloudFile = book.id in cloudFiles,
+                hasCloudFile = if (booksListed) book.id in cloudFiles else before?.hasCloudFile == true,
                 place = place,
                 options = book.options,
                 optionsUpdatedAt = library.getBookMetaTs("options", book.id),
@@ -1058,7 +1076,7 @@ internal class DropboxSyncModel(
             tombstones = latestTombstones.synced,
             voicesJson = ownPreviousState?.voicesJson,
         )
-        // Sanitize & validate before uploading so caps/invariants never corrupt our cloud snapshot.
+        // Sanitize & validate before uploading so caps/invariants never corrupt our list.
         var stateToUpload = localState
         var uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
         var uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
@@ -1084,16 +1102,12 @@ internal class DropboxSyncModel(
             extraObj.put("updated_at", stateToUpload.updatedAt)
             val extraBytes = extraObj.toString().toByteArray(Charsets.UTF_8)
             if (extraBytes.size.toLong() <= DropboxMaxStateBytes) {
-                DropboxSyncClient.uploadBytes(access, ownExtraPath, extraBytes)
+                dropbox.put(ownExtraPath, extraBytes)
             }
         } else if (ownHadExtra) {
-            runCatching { DropboxSyncClient.deletePath(access, ownExtraPath) }
+            runCatching { dropbox.delete(ownExtraPath) }
         }
-        DropboxSyncClient.uploadBytes(
-            access,
-            ownPath,
-            uploadBytes,
-        )
+        dropbox.put(ownPath, uploadBytes)
         if (exportedPlaceRevisions.isNotEmpty()) {
             withContext(Dispatchers.Main) {
                 for ((bookId, rev) in exportedPlaceRevisions) {
@@ -1103,228 +1117,75 @@ internal class DropboxSyncModel(
         }
 
         val parts = buildList {
-            if (booksDownloaded > 0) add("$booksDownloaded book(s) downloaded")
-            if (booksUploaded > 0) add("$booksUploaded book(s) uploaded")
-            if (booksDeleted > 0) add("-$booksDeleted deleted")
-            if (audioDownloaded > 0) add("$audioDownloaded audio file(s) downloaded")
-            if (audioUploaded > 0) add("$audioUploaded audio file(s) uploaded")
-            if (placesUpdated > 0) add("$placesUpdated position(s)")
-            if (sessionsMerged > 0) add("$sessionsMerged session(s)")
-            if (savedMerged > 0) add("$savedMerged book(s) notes")
-            if (assetsSynced > 0) add("$assetsSynced asset(s)")
+            fun part(n: Int, one: String, many: String, what: String = "") {
+                if (n > 0) add("$n ${if (n == 1) one else many}$what")
+            }
+            part(booksDownloaded, "book", "books", " received")
+            part(booksUploaded, "book", "books", " sent")
+            part(booksDeleted, "book", "books", " deleted")
+            part(audioDownloaded + audioUploaded, "audio file", "audio files")
+            part(assetsSynced, "dictionary, font or other file", "dictionaries, fonts and other files")
+            part(placesUpdated, "position", "positions")
+            part(sessionsMerged, "reading session", "reading sessions")
+            part(savedMerged, "book’s notes", "books’ notes")
             if (settingsApplied) add("settings")
         }
         val summary = when {
-            parts.isNotEmpty() -> "Synced ${parts.joinToString(" · ")}"
-            remotes.isEmpty() -> "Uploaded snapshot (no other devices yet)"
-            else -> "Up to date (${remotes.size} other device(s))"
+            parts.isNotEmpty() -> "Synced: ${parts.joinToString()}"
+            remotes.isEmpty() -> "Uploaded. No other device uses this Dropbox yet."
+            else -> "Everything is up to date."
+        }
+        // A place taken later may have settled one that was found earlier.
+        val open = withContext(Dispatchers.Main) {
+            conflictsByBook.values.filter { conflict ->
+                val place = conflict.cloudOffer.place
+                place != null && comparePlaces(library.currentPlace(conflict.bookId)?.portable, place) == LanPlaceChange.Conflict
+            }
         }
         return SyncOutcome(
             summary = summary,
-            conflicts = conflictsByBook.values.toList(),
+            conflicts = open,
             remoteBooks = discoveredBooks.values.toList(),
-            cloudFiles = cloudFiles,
-            uploadedBookIds = newlyUploadedBookIds,
+            cloudFiles = cloudFiles.takeIf { booksListed },
             warnings = warnings,
+            askSpace = files.ask,
         )
     }
 
-    private fun isSafeAssetFilename(name: String): Boolean =
-        name.isNotEmpty() && name.length <= 180 && !name.startsWith('.') &&
-            '/' !in name && '\\' !in name && ".." !in name && name.none { it.isISOControl() }
-
-    private fun syncDropboxAssetFolder(
-        access: String,
-        kind: String,
-        remoteFolder: String,
-        localDir: File,
-        allowedExts: Set<String>,
-        maxFileBytes: Long,
-        maxFiles: Int = 64,
-        tombstones: LanSyncTombstones = LanSyncTombstones(),
-    ): Int {
-        var count = 0
-        localDir.mkdirs()
-        val remoteEntries = runCatching {
-            DropboxSyncClient.listFolderEntriesWithSize(access, remoteFolder, recursive = false)
-        }.getOrDefault(emptyList())
-        val remoteByLower = linkedMapOf<String, Pair<String, Long>>()
-        for ((pDisp, sz) in remoteEntries) {
-            val fname = pDisp.substringAfterLast('/')
-            if (tombstones.isAssetDeleted(kind, fname)) {
-                runCatching { DropboxSyncClient.deletePath(access, pDisp) }
-                continue
-            }
-            val ext = fname.substringAfterLast('.', "").lowercase()
-            if (isSafeAssetFilename(fname) && ext in allowedExts && sz in 1L..maxFileBytes) {
-                remoteByLower[fname.lowercase()] = pDisp to sz
-            }
-        }
-        val localByLower = linkedMapOf<String, Pair<File, Long>>()
-        localDir.listFiles()?.forEach { f ->
-            if (!f.isFile) return@forEach
-            val fname = f.name
-            if (tombstones.isAssetDeleted(kind, fname)) return@forEach
-            val ext = fname.substringAfterLast('.', "").lowercase()
-            val sz = f.length()
-            if (isSafeAssetFilename(fname) && ext in allowedExts && sz in 1L..maxFileBytes) {
-                localByLower[fname.lowercase()] = f to sz
-            }
-        }
-        for ((key, pair) in remoteByLower.entries.take(maxFiles)) {
-            val (remotePath, remoteSz) = pair
-            if (localByLower[key]?.second == remoteSz) continue
-            val fname = remotePath.substringAfterLast('/')
-            val dest = File(localDir, fname)
-            val tmp = File(localDir, ".tmp-$fname")
-            val ok = runCatching {
-                DropboxSyncClient.downloadToFile(access, remotePath, tmp, maxFileBytes)
-                tmp.renameTo(dest)
-            }.getOrDefault(false)
-            if (ok) count++ else tmp.delete()
-        }
-        for ((key, pair) in localByLower.entries.take(maxFiles)) {
-            val (localFile, localSz) = pair
-            if (remoteByLower[key]?.second == localSz) continue
-            val remotePath = "$remoteFolder/${localFile.name}"
-            if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, localFile) }.isSuccess) {
-                count++
-            }
-        }
-        return count
-    }
-
-    private fun syncDropboxGoalSound(access: String): Int {
-        val clipStore = GoalClipStore(appContext)
-        val localFile = clipStore.file
-        val remotePath = "$DropboxAssetsGoalSoundFolder/goal-sound.opus"
-        val remoteEntries = runCatching {
-            DropboxSyncClient.listFolderEntriesWithSize(access, DropboxAssetsGoalSoundFolder, recursive = false)
-        }.getOrDefault(emptyList())
-        val remote = remoteEntries.firstOrNull { it.first.endsWith("/goal-sound.opus", ignoreCase = true) }
-        val localSz = if (localFile.isFile) localFile.length() else null
-        return when {
-            localSz != null && remote == null && localSz in 1L..DropboxMaxGoalSoundBytes -> {
-                if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, localFile) }.isSuccess) 1 else 0
-            }
-            localSz == null && remote != null && remote.second in 1L..DropboxMaxGoalSoundBytes -> {
-                val tmp = File(localFile.parentFile, ".tmp-goal-sound.opus")
-                val ok = runCatching {
-                    DropboxSyncClient.downloadToFile(access, remote.first, tmp, DropboxMaxGoalSoundBytes)
-                    if (localFile.exists()) localFile.delete()
-                    tmp.renameTo(localFile)
-                }.getOrDefault(false)
-                if (ok) 1 else { tmp.delete(); 0 }
-            }
-            localSz != null && remote != null && localSz != remote.second -> {
-                // Replace when local and remote sizes differ: prefer newer remote if mascot_sound
-                // was updated remotely, otherwise upload local replacement.
-                val tmp = File(localFile.parentFile, ".tmp-goal-sound.opus")
-                if (remote.second in 1L..DropboxMaxGoalSoundBytes && localFile.lastModified() == 0L) {
-                    val ok = runCatching {
-                        DropboxSyncClient.downloadToFile(access, remote.first, tmp, DropboxMaxGoalSoundBytes)
-                        if (localFile.exists()) localFile.delete()
-                        tmp.renameTo(localFile)
-                    }.getOrDefault(false)
-                    if (ok) 1 else { tmp.delete(); 0 }
-                } else if (localSz in 1L..DropboxMaxGoalSoundBytes) {
-                    if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, localFile) }.isSuccess) 1 else 0
-                } else {
-                    0
-                }
-            }
-            else -> 0
-        }
-    }
-
-    private fun migrateLegacyDropboxDictFolder(access: String) {
-        val prefs = appContext.getSharedPreferences("dropbox_sync_migrations", android.content.Context.MODE_PRIVATE)
+    private fun migrateLegacyDropboxDictFolder(dropbox: Dropbox) {
+        val prefs = appContext.getSharedPreferences("dropbox_sync_migrations", Context.MODE_PRIVATE)
         if (prefs.getBoolean("migrated_dicts_folder_v1", false)) return
-        val legacyEntries = runCatching {
-            DropboxSyncClient.listFolderEntriesWithSize(access, DropboxLegacyAndroidDictsFolder, recursive = false)
-        }.getOrDefault(emptyList())
+        val legacyEntries = runCatching { dropbox.list(DropboxLegacyAndroidDictsFolder, false) }.getOrNull() ?: return
         if (legacyEntries.isEmpty()) {
             prefs.edit().putBoolean("migrated_dicts_folder_v1", true).apply()
             return
         }
         var allHandled = true
-        for ((fromPath, _) in legacyEntries) {
+        for (fromPath in legacyEntries.map { it.path }) {
             val fname = fromPath.substringAfterLast('/')
-            if (!DictBundleSyncHelper.isSafeFileName(fname)) continue
             val toPath = "$DropboxAssetsDictsFolder/$fname"
-            val moved = runCatching { DropboxSyncClient.movePath(access, fromPath, toPath) }.getOrNull()
+            val moved = runCatching { dropbox.rename(fromPath, toPath) }.getOrNull()
             if (moved == false) {
                 // Destination already exists in `/assets/dicts`; remove the legacy duplicate.
-                runCatching { DropboxSyncClient.deletePath(access, fromPath) }
+                runCatching { dropbox.delete(fromPath) }
             } else if (moved == null) {
                 allHandled = false
             }
         }
         if (allHandled) {
-            runCatching { DropboxSyncClient.deletePath(access, DropboxLegacyAndroidDictsFolder) }
+            runCatching { dropbox.delete(DropboxLegacyAndroidDictsFolder) }
             prefs.edit().putBoolean("migrated_dicts_folder_v1", true).apply()
         }
-    }
-
-    private fun syncDropboxDictBundles(
-        access: String,
-        tombstones: LanSyncTombstones = LanSyncTombstones(),
-    ): Pair<Int, Int> {
-        migrateLegacyDropboxDictFolder(access)
-        var downloaded = 0
-        var uploaded = 0
-        val dictRoot = File(appContext.filesDir, "dictionaries")
-        val localBundles = DictBundleSyncHelper.collectLocalBundles(dictRoot)
-            .filterKeys { !tombstones.isAssetDeleted("dict", it) }
-        val remoteEntries = runCatching {
-            DropboxSyncClient.listFolderEntriesWithSize(access, DropboxAssetsDictsFolder, recursive = false)
-        }.getOrDefault(emptyList())
-        val remoteBySlug = linkedMapOf<String, Pair<String, Long>>()
-        for ((path, sz) in remoteEntries) {
-            val fname = path.substringAfterLast('/')
-            if (tombstones.isAssetDeleted("dict", fname)) {
-                runCatching { DropboxSyncClient.deletePath(access, path) }
-                continue
-            }
-            if (DictBundleSyncHelper.isSafeFileName(fname) && fname.endsWith(".zip", ignoreCase = true) &&
-                sz in 1L..DropboxMaxDictBundleBytes
-            ) {
-                remoteBySlug[fname.lowercase()] = path to sz
-            }
-        }
-        val stageDir = File(appContext.cacheDir, "dropbox-dict-stage").apply { mkdirs() }
-        for ((slug, pair) in remoteBySlug.entries.take(24)) {
-            if (slug in localBundles) continue
-            val tmpZip = File(stageDir, "dl_$slug")
-            val installed = runCatching {
-                DropboxSyncClient.downloadToFile(access, pair.first, tmpZip, DropboxMaxDictBundleBytes)
-                DictBundleSyncHelper.installBundleZip(dictRoot, tmpZip, DropboxMaxDictBundleBytes)
-            }.getOrDefault(false)
-            tmpZip.delete()
-            if (installed) downloaded++
-        }
-        for ((slug, dir) in localBundles.entries.take(24)) {
-            if (slug in remoteBySlug) continue
-            val tmpZip = File(stageDir, "ul_$slug")
-            val zipLen = DictBundleSyncHelper.packBundleZip(dir, tmpZip, DropboxMaxDictBundleBytes)
-            if (zipLen != null) {
-                val remotePath = "$DropboxAssetsDictsFolder/$slug"
-                if (runCatching { DropboxSyncClient.uploadFile(access, remotePath, tmpZip) }.isSuccess) {
-                    uploaded++
-                }
-            }
-            tmpZip.delete()
-        }
-        return downloaded to uploaded
     }
 
     private data class SyncOutcome(
         val summary: String,
         val conflicts: List<DropboxPositionConflict>,
         val remoteBooks: List<RemoteCloudBook>,
-        val cloudFiles: Set<String>,
-        val uploadedBookIds: Set<String>,
-        val warnings: List<String> = emptyList(),
+        /** The books with a file in Dropbox. Null: that could not be found out. */
+        val cloudFiles: Set<String>?,
+        val warnings: List<String>,
+        val askSpace: SyncAskSpace?,
     )
 
     companion object {

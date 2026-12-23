@@ -14,6 +14,10 @@ internal data class LocalSyncTombstones(
     val bookAddedAt: Map<String, Long> = emptyMap(),
     /** Custom voice 32-hex ID -> Unix ms when saved/imported (preserved across sync). */
     val voiceAddedAt: Map<String, Long> = emptyMap(),
+    /** `kind/name` -> Unix ms when a font, background, goal sound or dictionary was added. */
+    val assetAddedAt: Map<String, Long> = emptyMap(),
+    /** `kind/name` of files deleted on this device only: never fetched again by themselves. */
+    val ignoredAssets: Set<String> = emptySet(),
 ) {
     fun addedAt(bookId: String): Long = bookAddedAt[bookId] ?: 0L
 
@@ -39,6 +43,12 @@ internal data class LocalSyncTombstones(
                     voiceAddedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
                 })
             }
+            if (assetAddedAt.isNotEmpty()) {
+                put("asset_added_at", JSONObject().apply {
+                    assetAddedAt.forEach { (k, v) -> if (v > 0L) put(k, v) }
+                })
+            }
+            if (ignoredAssets.isNotEmpty()) put("ignored_assets", JSONArray(ignoredAssets.sorted()))
         }
 }
 
@@ -131,12 +141,15 @@ internal class SyncTombstonesStore(context: Context) {
     fun recordReadUnmarked(bookId: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
         mutate("read_unmarked", arg1 = bookId, tsMs = nowMs)
 
-    /** A synced asset (font, vn_bg, dict, voice, goal_sound) deleted on this device. */
-    fun recordAssetDeleted(
-        kind: String,
-        name: String,
-        nowMs: Long = System.currentTimeMillis(),
-    ): LocalSyncTombstones = mutate("asset_deleted", arg1 = kind, arg2 = name, tsMs = nowMs)
+    /** The user added or deleted a font, background, goal sound (by file name) or dictionary (by title). */
+    fun recordAsset(action: String, kind: String, name: String, nowMs: Long = System.currentTimeMillis()): LocalSyncTombstones =
+        mutate(action, arg1 = kind, arg2 = name, tsMs = nowMs)
+
+    fun assetsReceived(offers: List<LanAssetOffer>): LocalSyncTombstones =
+        mutate("assets_received", arg1 = JSONArray(offers.map(LanAssetOffer::json)).toString())
+
+    /** Take in what a sync that started from an earlier state recorded. */
+    fun absorb(synced: String): LocalSyncTombstones = mutate("absorb", arg1 = synced)
 
     fun mergeRemote(incoming: LanSyncTombstones): TombstoneMergeResult = synchronized(storeLock) {
         val prev = loadUnlocked()
@@ -180,7 +193,15 @@ internal class SyncTombstonesStore(context: Context) {
                 if (voiceDigestRegex.matches(k) && v > 0L) voiceAdded[k] = v
             }
         }
-        return LocalSyncTombstones(synced, ignored, added, voiceAdded)
+        val assetAdded = linkedMapOf<String, Long>()
+        obj.optJSONObject("asset_added_at")?.let { map ->
+            for (k in map.keys()) map.optLong(k, 0L).takeIf { it > 0L }?.let { assetAdded[k] = it }
+        }
+        val ignoredAssets = linkedSetOf<String>()
+        obj.optJSONArray("ignored_assets")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(ignoredAssets::add)
+        }
+        return LocalSyncTombstones(synced, ignored, added, voiceAdded, assetAdded, ignoredAssets)
     }
 
     private fun loadUnlocked(): LocalSyncTombstones {

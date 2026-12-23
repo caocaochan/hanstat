@@ -150,11 +150,9 @@ internal class ProgressHistory(
     fun page(category: Int, cursor: Long, lang: String = "") = JSONObject(request(JSONObject()
         .put("op", "page").put("category", category).put("cursor", cursor).put("lang", lang)))
 
-    fun syncCloud(access: String, mask: Int) {
+    fun syncCloud(dropbox: io.github.caocaochan.hanstat.readerbridge.Dropbox, mask: Int) {
         drain()
-        syncPages(mask, DropboxSyncClient.listFolderPaths(access, "/progress-v1"),
-            { path -> DropboxSyncClient.downloadBytes(access, path, 1048576L) },
-            { path, bytes -> DropboxSyncClient.uploadBytes(access, path, bytes) })
+        syncPages(mask, dropbox.list("/progress-v1", false).map { it.path }, { dropbox.get(it, 1048576u) }, dropbox::put)
     }
 
     internal fun syncPages(

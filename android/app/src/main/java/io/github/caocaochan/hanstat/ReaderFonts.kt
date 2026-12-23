@@ -480,16 +480,17 @@ internal class ReaderFontStore(context: Context) {
             tmp.delete()
             throw IOException("Could not save the font.")
         }
+        SyncFiles(app).noteAdded("font", target.name)
         return scanFontFiles(listOf(target.path))
     }
 
-    /** Delete a downloaded or own family's files. */
-    fun remove(font: InstalledFont) {
+    /** Delete a downloaded or own family's files. [everywhere]: own ones on all synced devices too. */
+    fun remove(font: InstalledFont, everywhere: Boolean = false) {
         if (font.source == FontSource.System) return
         for (face in font.info.faces) {
             val file = File(face.path)
             if (font.source == FontSource.Downloaded) file.parentFile?.takeIf { it.parentFile == downloads }?.deleteRecursively()
-            else file.delete()
+            else if (file.delete()) SyncFiles(app).noteDeleted("font", file.name, everywhere)
         }
         ReaderTypefaces.forget(app, font.name)
     }
@@ -605,6 +606,24 @@ internal fun ReaderFontPanel(
             }.onFailure { message = (it.message ?: "Could not add the font.") to true }
         }
     }
+    suspend fun remove(font: InstalledFont, everywhere: Boolean) {
+        withContext(Dispatchers.IO) { store.remove(font, everywhere) }
+        message = "Removed ${font.name}." to false
+        rescan++
+    }
+    var confirmRemove by remember { mutableStateOf<InstalledFont?>(null) }
+    confirmRemove?.let { font ->
+        DeleteSyncedFileDialog(
+            title = "Delete ${font.name}?",
+            question = "Books that use it change to another font.",
+            synced = true,
+            onDismiss = { confirmRemove = null },
+            onConfirm = { everywhere ->
+                confirmRemove = null
+                scope.launch { remove(font, everywhere) }
+            },
+        )
+    }
     val sample = when (selectedLang) {
         BookLanguage.Korean -> SAMPLE_KO
         BookLanguage.Japanese -> SAMPLE_JA
@@ -703,9 +722,8 @@ internal fun ReaderFontPanel(
             onRemove = if (f.source == FontSource.System) null else {
                 {
                     scope.launch {
-                        withContext(Dispatchers.IO) { store.remove(f) }
-                        message = "Removed ${f.name}." to false
-                        rescan++
+                        val ask = f.source == FontSource.Own && withContext(Dispatchers.IO) { SyncFiles(context).isSynced("font") }
+                        if (ask) confirmRemove = f else remove(f, false)
                     }
                 }
             },

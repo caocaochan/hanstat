@@ -7,25 +7,31 @@
 //!    and `/books/`), storing the refresh token encrypted via `hanstat::secret::Slot`.
 
 use crate::app::ReaderLayoutMode;
+use crate::dropbox_link::DROPBOX_SLOT;
+pub use crate::dropbox_link::*;
 use crate::reader_state::ReaderPrefs;
 use crate::store::YeduStore;
+use crate::sync_files;
+use crate::sync_status::{self, Live, count};
 use hanstat::android_lan_core::peers::{DesktopIdentity, PairedPeer, PeerStore};
 use hanstat::android_lan_core::revisions::Revisions;
 use hanstat::android_lan_core::saved as lan_saved;
 use hanstat::android_lan_core::server::{PersistentServer, ServerEvent};
 use hanstat::android_lan_core::tombstones::LocalSyncTombstones;
 use hanstat::android_lan_core::transport::{
-    AppliedTransfer, Event as PairingEvent, LocalAssetOffer, LocalOffer, Pairing, PendingPeer,
+    AppliedTransfer, Event as PairingEvent, LocalOffer, Pairing, PendingPeer, Progress,
     SessionInput,
 };
+use hanstat::dict::cloud::{self, Cloud, CloudFile, Span};
+use hanstat::dict::dropbox_client::Client;
+use hanstat::dict::sync_files::AskSpace;
 use hanstat::library_columns::{Columns, Field, FieldType, HistCol, Value as ColValue};
 use hanstat::reading_stats::{self, LeftAt};
-use hanstat::secret::Slot;
 use hanstat_reading_core::dropbox::{
     self, APP_KEY, AUDIO_FOLDER, BOOKS_FOLDER, CloudAudioPack, CloudBookState, CloudVoiceState,
     DESKTOP_REDIRECT_PORT, DESKTOP_REDIRECT_URI, DEVICES_FOLDER, DeviceCloudState,
-    MAX_CLOUD_AUDIO_PACK_BYTES, MAX_CLOUD_VOICE_BYTES, MAX_CLOUD_VOICES, OAUTH_TOKEN_URL,
-    STATE_VERSION, VOICES_FOLDER,
+    MAX_CLOUD_AUDIO_PACK_BYTES, MAX_CLOUD_VOICE_BYTES, MAX_CLOUD_VOICES, STATE_VERSION,
+    VOICES_FOLDER,
 };
 use hanstat_reading_core::lan::{
     self, AudioFileOffer, BookFormat, BookOptions, Choice, CustomColumnDefSync, CustomColumnsSync,
@@ -33,29 +39,23 @@ use hanstat_reading_core::lan::{
     PortableSettings, Proposal, Receipt, SettingsChoice, ShelfMeta, ThemeSettings, TransferPlan,
     TypographySettings,
 };
+use hanstat_reading_core::lan_wire::{self, SharedPrefs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-const DROPBOX_SLOT: Slot = Slot {
-    what: "Dropbox sync token",
-    target: "Yedu/Dropbox",
-    file: "dropbox-token.dpapi",
-    entropy: b"yedu-dropbox-refresh-v1",
-    service: "io.github.caocaochan.hanstat",
-    account: "dropbox-refresh",
-    purpose: "dropbox-sync",
-    label: "Yedu Dropbox sync token",
-};
-
+#[derive(Default)]
 struct ActiveSyncCtx {
     offered: Vec<Offer>,
-    proposal: Proposal,
+    upload: Vec<Offer>,
     expected: BTreeMap<String, Option<LeftAt>>,
+    conflicts: Vec<SyncConflict>,
+    resolved: Vec<String>,
 }
 
 /// Snapshot of desktop reader preferences exported during LAN sync.
@@ -188,16 +188,20 @@ pub struct LanSyncServer {
     pub persistent: Option<PersistentServer>,
     pub pairing: Option<Pairing>,
     pub ip: Ipv4Addr,
-    pub cert_fingerprint: String,
     pub pairing_uri: String,
     pub word_code: String,
     pub pairing_port: u16,
     pub status: String,
-    revisions: Revisions,
-    active_auto: Option<ActiveSyncCtx>,
-    active_pairing: Option<ActiveSyncCtx>,
+    /// The sync that is running.
+    pub activity: Option<SyncActivity>,
+    /// What was agreed for it, filled in by the thread that made the plan.
+    active: Arc<Mutex<Option<ActiveSyncCtx>>>,
     pending_peer: Option<PendingPeer>,
-    pairing_offered: Vec<Offer>,
+    pairing_prefs: SharedPrefs,
+    /// This computer's address, looked up every few seconds on another thread.
+    network: Arc<Mutex<Option<Ipv4Addr>>>,
+    /// The one the user picked.
+    chosen_ip: Option<Ipv4Addr>,
 }
 
 impl LanSyncServer {
@@ -205,10 +209,14 @@ impl LanSyncServer {
     /// persistent TLS 1.3 + mDNS listener whenever at least one Android device
     /// is paired (does NOT open a temporary QR pairing socket until requested).
     pub fn start_background() -> Result<Self, String> {
+        if !cfg!(test) && !crate::dropbox_link::sync_disabled() {
+            hanstat::android_lan_core::seal::turn_on();
+        }
         let identity = DesktopIdentity::load_or_create()?;
-        let peers = Arc::new(Mutex::new(PeerStore::load()));
+        let mut peers = PeerStore::load();
+        peers.seal()?;
+        let peers = Arc::new(Mutex::new(peers));
         let ip = first_lan_ipv4_addr().unwrap_or(Ipv4Addr::LOCALHOST);
-        let cert_fingerprint = identity.fingerprint.clone();
 
         let mut srv = Self {
             identity,
@@ -216,16 +224,16 @@ impl LanSyncServer {
             persistent: None,
             pairing: None,
             ip,
-            cert_fingerprint,
             pairing_uri: String::new(),
             word_code: String::new(),
             pairing_port: lan::DEFAULT_PAIRING_PORT,
             status: format!("Ready on {ip}"),
-            revisions: Revisions::load(),
-            active_auto: None,
-            active_pairing: None,
+            activity: None,
+            active: Arc::default(),
             pending_peer: None,
-            pairing_offered: Vec::new(),
+            pairing_prefs: SharedPrefs::default(),
+            network: watch_network(ip),
+            chosen_ip: None,
         };
         srv.ensure_persistent();
         Ok(srv)
@@ -244,10 +252,7 @@ impl LanSyncServer {
                 hanstat::noop_repaint(),
             ) {
                 Ok(ps) => {
-                    self.status = format!(
-                        "Listening on {}:{} (TLS 1.3 · mDNS active)",
-                        self.ip, ps.port
-                    );
+                    self.status = "Waiting for the paired phones.".to_owned();
                     self.persistent = Some(ps);
                 }
                 Err(e) => {
@@ -256,6 +261,7 @@ impl LanSyncServer {
             }
         } else if !has_peers && self.persistent.is_some() {
             self.persistent = None;
+            self.activity = None;
             if self.pairing.is_none() {
                 self.status = format!("Ready on {}", self.ip);
             }
@@ -268,53 +274,33 @@ impl LanSyncServer {
             .map_or(lan::DEFAULT_PERSISTENT_PORT, |s| s.port)
     }
 
-    /// Start (or restart) a QR pairing + initial sync session with a real desktop snapshot.
-    pub fn start_pairing(
-        &mut self,
-        store: &YeduStore,
-        reader: &LanReaderState,
-        chosen_ip: Option<Ipv4Addr>,
-    ) -> Result<(), String> {
-        if let Some(ip) = chosen_ip {
-            self.ip = ip;
-        } else if self.ip.is_loopback()
-            && let Some(lan_ip) = first_lan_ipv4_addr()
-        {
-            self.ip = lan_ip;
+    /// Show a new pairing code. What to offer is prepared once a phone uses it.
+    pub fn start_pairing(&mut self, chosen_ip: Option<Ipv4Addr>) -> Result<(), String> {
+        if chosen_ip.is_some() {
+            self.chosen_ip = chosen_ip;
         }
+        // The network may have changed since the last code. A picked address
+        // counts as long as this computer has it.
+        let here = lan_ipv4_interfaces();
+        self.chosen_ip = self
+            .chosen_ip
+            .filter(|ip| here.iter().any(|(_, a)| a == ip));
+        self.ip = self
+            .chosen_ip
+            .or_else(first_lan_ipv4_addr)
+            .unwrap_or(self.ip);
         self.ensure_persistent();
-        self.revisions = Revisions::load();
-        let prefs = PeerSyncPrefs::default();
-        let input = build_lan_snapshot(store, reader, &mut self.revisions, prefs, None);
-        let _ = self.revisions.save();
-        self.pairing_offered = input.offers.iter().map(|o| o.offer.clone()).collect();
         self.pending_peer = None;
-        self.active_pairing = None;
-
-        let persistent_port = self.persistent_port();
         let pairing = Pairing::start(
             self.ip,
             &self.identity,
-            persistent_port,
-            true,
-            input.offers,
-            input.settings,
-            input.sessions,
-            input.tombstones,
-            input.shelf,
-            input.books_dir,
-            input.audio_dir,
-            input.assets,
+            self.persistent_port(),
             hanstat::noop_repaint(),
         )?;
         self.pairing_uri = pairing.code.clone();
         self.word_code = pairing.word_code.clone();
         self.pairing_port = pairing.port;
-        self.status = if let Some(ps) = &self.persistent {
-            format!("Pairing ready on {} · auto-sync port {}", self.ip, ps.port)
-        } else {
-            format!("Pairing ready on {}", self.ip)
-        };
+        self.status = "Waiting for a phone to use the code.".to_owned();
         self.pairing = Some(pairing);
         Ok(())
     }
@@ -338,6 +324,7 @@ impl LanSyncServer {
         drop(store);
         if !has_active {
             self.persistent = None;
+            self.activity = None;
         }
         Ok(())
     }
@@ -351,8 +338,8 @@ impl LanSyncServer {
         make_reader: impl FnOnce() -> LanReaderState,
     ) -> LanPollOutcome {
         let mut out = LanPollOutcome::default();
-        let mut reader_slot: Option<LanReaderState> = None;
         let mut make_reader = Some(make_reader);
+        let mut reader_slot: Option<LanReaderState> = None;
 
         // 1. Drain PersistentServer events (automatic LAN sync from paired Android devices)
         let srv_events: Vec<ServerEvent> = match &self.persistent {
@@ -364,40 +351,21 @@ impl LanSyncServer {
             match event {
                 ServerEvent::NeedSnapshot { peer, reply } => {
                     let reader = reader_slot.get_or_insert_with(|| (make_reader.take().unwrap())());
-                    self.status = format!("Syncing with {}…", peer.name);
-                    self.revisions = Revisions::load();
-                    let input =
-                        build_lan_snapshot(store, reader, &mut self.revisions, peer.prefs, None);
-                    let _ = self.revisions.save();
-                    let offered = input.offers.iter().map(|o| o.offer.clone()).collect();
-                    self.active_auto = Some(ActiveSyncCtx {
-                        offered,
-                        proposal: Proposal::default(),
-                        expected: BTreeMap::new(),
-                    });
-                    let _ = reply.send(input);
+                    self.begin(&peer.id, &peer.name);
+                    let input = LanSnapshotInput::of(store, reader);
+                    prepare_snapshot(input, peer.prefs, peer.wire, reply);
                 }
                 ServerEvent::AutoReview {
                     peer,
                     proposal,
                     offered,
                     reply,
-                } => {
-                    let (plan, expected, conflicts, resolved) = build_transfer_plan(
-                        store,
-                        &mut self.revisions,
-                        &proposal,
-                        peer.prefs,
-                        &peer.name,
-                    );
-                    out.new_conflicts.extend(conflicts);
-                    out.resolved_conflict_ids.extend(resolved);
-                    self.active_auto = Some(ActiveSyncCtx {
-                        offered,
-                        proposal: *proposal,
-                        expected,
-                    });
-                    let _ = reply.send(plan);
+                } => self.prepare_plan(store, *proposal, offered, peer.prefs, peer.name, reply),
+                ServerEvent::Progress { peer_id, progress } => {
+                    self.set_progress(&peer_id, progress);
+                }
+                ServerEvent::Partial { books, assets } => {
+                    keep_partial(store, books, &assets, &mut out)
                 }
                 ServerEvent::Applying {
                     peer_id,
@@ -405,39 +373,50 @@ impl LanSyncServer {
                     applied,
                     reply,
                 } => {
-                    let ctx_auto = self.active_auto.take();
-                    let (offered, proposal_upload, expected) = match ctx_auto {
-                        Some(a) => (a.offered, a.proposal.upload, a.expected),
-                        None => (Vec::new(), Vec::new(), BTreeMap::new()),
-                    };
-                    let phone_places = applied.phone.places.clone();
-                    let receipt = apply_lan_transfer(
-                        store,
-                        &mut self.revisions,
-                        *applied,
-                        &offered,
-                        &proposal_upload,
-                        &expected,
-                        &mut out,
-                    );
-                    out.resolved_conflict_ids.extend(receipt.places.clone());
-                    out.resolved_conflict_ids.extend(phone_places);
+                    let prefs = self
+                        .paired_peers()
+                        .into_iter()
+                        .find(|p| p.id == peer_id)
+                        .map(|p| p.prefs)
+                        .unwrap_or_default();
+                    let receipt = self.apply(store, *applied, &prefs, &mut out, &peer_id);
                     let _ = self
                         .peers
                         .lock()
                         .map(|mut p| p.mark_synced(&peer_id, &peer_addr));
-                    let summary = format_sync_summary(&receipt);
-                    self.status = format!("Synced with Android ({summary})");
-                    out.toast = Some(format!("Android LAN sync complete · {summary}"));
                     let _ = reply.send(receipt);
                 }
-                ServerEvent::RemoteForget { peer_id } => {
-                    let _ = self.peers.lock().map(|mut p| p.forget(&peer_id));
-                    self.status = "A paired phone disconnected and was forgotten.".to_owned();
-                    self.ensure_persistent();
+                ServerEvent::Done { .. } => self.activity = None,
+                // None is running any more if it was cancelled here.
+                ServerEvent::Failed { peer_id, error } if self.activity.take().is_some() => {
+                    let name = self.peer_name(&peer_id);
+                    self.status = format!("Sync with {name} stopped: {error}");
+                    sync_status::failed(&peer_id, self.status.clone(), false, false);
                 }
-                ServerEvent::Status(msg) => {
-                    self.status = msg;
+                ServerEvent::Failed { .. } => {}
+                ServerEvent::Refused { peer_id, reason } => {
+                    let name = self.peer_name(&peer_id);
+                    self.status = match reason {
+                        lan_wire::reason::CLOCK => format!(
+                            "{name} can't sync: its clock and the one of this computer differ by more than 5 minutes."
+                        ),
+                        lan_wire::reason::VERSION => {
+                            format!(
+                                "{name} can't sync: its version of 夜读 doesn't fit. Update both apps."
+                            )
+                        }
+                        _ => format!("{name} can't sign in. Pair it again with a new code."),
+                    };
+                    if self.paired_peers().iter().any(|p| p.id == peer_id) {
+                        sync_status::failed(&peer_id, self.status.clone(), true, false);
+                    }
+                }
+                ServerEvent::RemoteForget { peer_id } => {
+                    let name = self.peer_name(&peer_id);
+                    let _ = self.peers.lock().map(|mut p| p.forget(&peer_id));
+                    sync_status::forget(&peer_id);
+                    self.status = format!("{name} was unpaired on the phone.");
+                    self.ensure_persistent();
                 }
             }
         }
@@ -450,147 +429,313 @@ impl LanSyncServer {
         for event in pair_events {
             out.changed = true;
             match event {
-                PairingEvent::Connected => {
-                    self.status = "Android phone connected — exchanging library…".to_owned();
+                PairingEvent::Connected {
+                    wire,
+                    device_id,
+                    input: reply,
+                } => {
+                    let reader = reader_slot.get_or_insert_with(|| (make_reader.take().unwrap())());
+                    // A phone that was paired before keeps its choices.
+                    let known = device_id
+                        .as_deref()
+                        .and_then(|id| self.peers.lock().ok()?.prefs_of(id));
+                    self.pairing_prefs = known.unwrap_or(SharedPrefs {
+                        prefs: if wire >= lan_wire::WIRE {
+                            PeerSyncPrefs::for_new_pair()
+                        } else {
+                            PeerSyncPrefs::default()
+                        },
+                        at: 0,
+                    });
+                    self.begin("", "the phone");
+                    let input = LanSnapshotInput::of(store, reader);
+                    prepare_snapshot(input, self.pairing_prefs.prefs, wire, reply);
                 }
                 PairingEvent::Paired(peer) => {
-                    self.status = format!("Paired with {} — syncing…", peer.name);
+                    self.begin(&peer.id, &peer.name);
                     self.pending_peer = Some(peer);
                 }
-                PairingEvent::Review { proposal, offered } => {
-                    self.pairing_offered = offered.clone();
-                    let peer_name = self
-                        .pending_peer
-                        .as_ref()
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| "Android".to_owned());
-                    let prefs = PeerSyncPrefs::default();
-                    let (plan, expected, conflicts, resolved) = build_transfer_plan(
-                        store,
-                        &mut self.revisions,
-                        &proposal,
-                        prefs,
-                        &peer_name,
-                    );
-                    out.new_conflicts.extend(conflicts);
-                    out.resolved_conflict_ids.extend(resolved);
-                    self.active_pairing = Some(ActiveSyncCtx {
-                        offered,
-                        proposal: *proposal,
-                        expected,
-                    });
-                    if let Some(p) = &self.pairing {
-                        let _ = p.review.send(plan);
-                    }
-                    self.status = format!("Transferring sync data with {peer_name}…");
+                PairingEvent::Progress(progress) => {
+                    let id = self.activity.as_ref().map(|a| a.peer_id.clone());
+                    self.set_progress(&id.unwrap_or_default(), progress);
                 }
-                PairingEvent::Applying(applied) => {
-                    let ctx_pair = self.active_pairing.take();
-                    let (offered, proposal_upload, expected) = match ctx_pair {
-                        Some(a) => (a.offered, a.proposal.upload, a.expected),
-                        None => (self.pairing_offered.clone(), Vec::new(), BTreeMap::new()),
-                    };
-                    let phone_places = applied.phone.places.clone();
-                    let receipt = apply_lan_transfer(
-                        store,
-                        &mut self.revisions,
-                        *applied,
-                        &offered,
-                        &proposal_upload,
-                        &expected,
-                        &mut out,
-                    );
-                    out.resolved_conflict_ids.extend(receipt.places.clone());
-                    out.resolved_conflict_ids.extend(phone_places);
-
-                    if let Some(peer) = self.pending_peer.take() {
-                        let peer_name = peer.name.clone();
-                        let auto_prefs = PeerSyncPrefs::default();
-                        let reg: Result<(), String> = match self.peers.lock() {
-                            Ok(mut p) => {
-                                p.register(peer.id, peer.name, peer.secret, peer.addr, auto_prefs)
-                            }
+                PairingEvent::Partial { books, assets } => {
+                    keep_partial(store, books, &assets, &mut out);
+                }
+                PairingEvent::Review { proposal, offered } => {
+                    if let Some(prefs) = proposal.prefs {
+                        self.pairing_prefs = SharedPrefs {
+                            prefs,
+                            at: proposal.prefs_at.max(1),
+                        };
+                    }
+                    // The user has confirmed on the phone: from here on it is
+                    // paired, even if this first sync breaks off.
+                    let mut name = "the phone".to_owned();
+                    // The user may have chosen not to remember this computer.
+                    let remember = proposal.prefs.is_some();
+                    if let Some(peer) = self
+                        .pending_peer
+                        .take()
+                        .filter(|p| remember || p.wire < lan_wire::WIRE)
+                    {
+                        name.clone_from(&peer.name);
+                        let registered = match self.peers.lock() {
+                            Ok(mut p) => p.register(
+                                peer.id,
+                                peer.name,
+                                peer.secret,
+                                peer.addr,
+                                self.pairing_prefs,
+                                (peer.wire, peer.app),
+                            ),
                             Err(_) => Err("Peer lock poisoned".to_owned()),
                         };
-                        match reg {
+                        match registered {
                             Ok(()) => {
                                 self.ensure_persistent();
-                                out.toast =
-                                    Some(format!("Paired with {peer_name} for automatic LAN sync"));
+                                out.toast = Some(format!("Paired with {name}"));
                             }
-                            Err(e) => {
-                                self.status = format!("Could not save paired device: {e}");
-                            }
+                            Err(e) => out.toast = Some(format!("Could not save {name}: {e}")),
                         }
                     }
+                    if let Some(p) = &self.pairing {
+                        let review = p.review.clone();
+                        let prefs = self.pairing_prefs.prefs;
+                        self.prepare_plan(store, *proposal, offered, prefs, name, review);
+                    }
+                }
+                PairingEvent::Applying(applied) => {
+                    let prefs = self.pairing_prefs.prefs;
+                    let peer = self.activity.as_ref().map(|a| a.peer_id.clone());
+                    let peer = peer.unwrap_or_default();
+                    let receipt = self.apply(store, *applied, &prefs, &mut out, &peer);
                     if let Some(p) = &self.pairing {
                         let _ = p.applied.send(receipt);
                     }
                 }
-                PairingEvent::Done => {
-                    self.pairing = None;
-                    self.word_code.clear();
-                    if let Some(ps) = &self.persistent {
-                        self.status = format!(
-                            "Paired & synced! Listening on {}:{} for automatic sync",
-                            self.ip, ps.port
-                        );
-                    } else {
-                        self.status = "Pairing sync finished!".to_owned();
-                    }
-                }
+                PairingEvent::Done => self.end_pairing(),
                 PairingEvent::Error(err) => {
-                    self.pairing = None;
-                    self.word_code.clear();
-                    self.status = format!("LAN sync error: {err}");
-                    out.toast = Some(format!("LAN sync: {err}"));
+                    self.end_pairing();
+                    self.status = format!("Pairing stopped: {err}");
+                    out.toast = Some(format!("Pairing stopped: {err}"));
                 }
             }
         }
 
-        // Refresh expired QR/code automatically if pairing timed out without connecting
+        // The code runs out only while no phone is using it.
         if let Some(p) = &self.pairing
-            && Instant::now() >= p.expires
+            && !p.connected.load(Ordering::Relaxed)
         {
-            self.pairing = None;
-            self.word_code.clear();
-            self.status = "Pairing code expired — click Refresh to generate a new one".to_owned();
-            out.changed = true;
+            if Instant::now() >= p.expires {
+                self.end_pairing();
+                self.status = "The code has run out. Click New code to pair a phone.".to_owned();
+                out.changed = true;
+            } else if self.chosen_ip.is_none()
+                && let Some(ip) = self.network.lock().ok().and_then(|n| *n)
+                && ip != self.ip
+            {
+                // Another network: the address in the code no longer works.
+                let _ = self.start_pairing(None);
+                out.changed = true;
+            }
         }
 
         out
     }
 
+    fn begin(&mut self, peer_id: &str, name: &str) {
+        self.activity = Some(SyncActivity {
+            peer_id: peer_id.to_owned(),
+            name: name.to_owned(),
+            live: Live::default(),
+        });
+    }
+
+    fn set_progress(&mut self, peer_id: &str, progress: Progress) {
+        if let Some(a) = self.activity.as_mut().filter(|a| a.peer_id == peer_id) {
+            a.live.set(progress);
+        }
+    }
+
+    fn end_pairing(&mut self) {
+        self.pairing = None;
+        self.pending_peer = None;
+        self.word_code.clear();
+        self.activity = None;
+    }
+
+    fn peer_name(&self, id: &str) -> String {
+        self.paired_peers()
+            .into_iter()
+            .find(|p| p.id == id)
+            .map_or_else(|| "A phone".to_owned(), |p| p.name)
+    }
+
+    /// Decide what to transfer, off the window's thread: it looks at books and
+    /// their audio on disk.
+    fn prepare_plan(
+        &self,
+        store: &YeduStore,
+        proposal: Proposal,
+        offered: Vec<Offer>,
+        prefs: PeerSyncPrefs,
+        peer_name: String,
+        reply: mpsc::Sender<TransferPlan>,
+    ) {
+        let books = shelf_rows(store);
+        let slot = Arc::clone(&self.active);
+        std::thread::spawn(move || {
+            let shelf = collect_shelf(books);
+            let (plan, expected, conflicts, resolved) =
+                build_transfer_plan(&shelf, &mut Revisions::load(), &proposal, prefs, &peer_name);
+            *slot.lock().unwrap() = Some(ActiveSyncCtx {
+                offered,
+                upload: proposal.upload,
+                expected,
+                conflicts,
+                resolved,
+            });
+            let _ = reply.send(plan);
+        });
+    }
+
+    fn apply(
+        &mut self,
+        store: &mut YeduStore,
+        applied: AppliedTransfer,
+        prefs: &PeerSyncPrefs,
+        out: &mut LanPollOutcome,
+        peer: &str,
+    ) -> Receipt {
+        let ctx = self.active.lock().unwrap().take().unwrap_or_default();
+        out.new_conflicts.extend(ctx.conflicts);
+        out.resolved_conflict_ids.extend(ctx.resolved);
+        out.resolved_conflict_ids
+            .extend(applied.phone.places.iter().cloned());
+        let phone = applied.phone.clone();
+        let receipt = apply_lan_transfer(
+            store,
+            applied,
+            prefs,
+            &ctx.offered,
+            &ctx.upload,
+            &ctx.expected,
+            out,
+        );
+        out.resolved_conflict_ids.extend(receipt.places.clone());
+        self.status = lan::sync_summary(&phone, &receipt);
+        if !peer.is_empty() {
+            let mut problems = receipt.errors.clone();
+            problems.extend(phone.errors);
+            sync_status::good(peer, self.status.clone(), problems, false);
+        }
+        receipt
+    }
+
+    /// Stop the running LAN sync. What has arrived stays.
+    pub fn cancel_sync(&mut self) {
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|p| p.connected.load(Ordering::Relaxed))
+        {
+            self.end_pairing();
+        } else if let Some(srv) = &self.persistent {
+            srv.cancel(None);
+        }
+        if self.activity.take().is_some() {
+            self.status = "Sync cancelled.".to_owned();
+        }
+    }
+
     pub fn status_text(&self) -> String {
-        self.status.clone()
+        self.activity
+            .as_ref()
+            .map_or_else(|| self.status.clone(), SyncActivity::text)
     }
 }
 
-fn format_sync_summary(receipt: &Receipt) -> String {
-    let mut parts = Vec::new();
-    if !receipt.stored.is_empty() {
-        parts.push(format!("{} book(s)", receipt.stored.len()));
+/// A LAN sync that is running.
+pub struct SyncActivity {
+    pub peer_id: String,
+    pub name: String,
+    pub live: Live,
+}
+
+impl SyncActivity {
+    pub fn text(&self) -> String {
+        self.live.text(&self.name)
     }
-    if receipt.audio_files > 0 {
-        parts.push(format!("{} audio file(s)", receipt.audio_files));
+}
+
+/// A sync broke off: add the books that had arrived, and use the files.
+fn keep_partial(
+    store: &mut YeduStore,
+    books: Vec<hanstat::books::Imported>,
+    assets: &[lan::AssetOffer],
+    out: &mut LanPollOutcome,
+) {
+    let _ = LocalSyncTombstones::update(|marks| {
+        for b in &books {
+            marks.record_book_synced_import(&b.id, 0);
+        }
+        hanstat::dict::sync_files::note_received(marks, assets);
+    });
+    out.need_dict_reload |= assets.iter().any(|a| a.kind == "dict_bundle");
+    out.import_paths.extend(
+        books
+            .into_iter()
+            .filter(|b| store.history.find(&b.id).is_none())
+            .map(|b| b.path),
+    );
+}
+
+/// What a LAN sync needs from the app's memory. Copied on the window's thread;
+/// everything on disk is read later, on another.
+struct LanSnapshotInput {
+    books: Vec<ShelfRow>,
+    langs: Vec<(String, hanstat_reading_core::lang::Lang)>,
+    settings: hanstat::settings::Settings,
+    known: hanstat::known::Settings,
+    columns: Columns,
+    reader: LanReaderState,
+}
+
+impl LanSnapshotInput {
+    fn of(store: &YeduStore, reader: &LanReaderState) -> Self {
+        Self {
+            books: shelf_rows(store),
+            langs: book_langs(&store.history),
+            settings: store.settings.clone(),
+            known: store.known.clone(),
+            columns: store.columns.clone(),
+            reader: reader.clone(),
+        }
     }
-    if receipt.assets > 0 {
-        parts.push(format!("{} asset(s)", receipt.assets));
-    }
-    if !receipt.places.is_empty() {
-        parts.push(format!("{} position(s)", receipt.places.len()));
-    }
-    if receipt.sessions > 0 {
-        parts.push(format!("{} session(s)", receipt.sessions));
-    }
-    if !receipt.saved_items.is_empty() {
-        parts.push(format!("{} saved list(s)", receipt.saved_items.len()));
-    }
-    if parts.is_empty() {
-        "up to date".to_owned()
-    } else {
-        parts.join(", ")
-    }
+}
+
+fn book_langs(
+    history: &hanstat::history::History,
+) -> Vec<(String, hanstat_reading_core::lang::Lang)> {
+    history
+        .all()
+        .map(|e| (e.id.clone(), e.stats.language.lang()))
+        .collect()
+}
+
+fn prepare_snapshot(
+    input: LanSnapshotInput,
+    prefs: PeerSyncPrefs,
+    wire: u32,
+    reply: mpsc::Sender<Result<SessionInput, String>>,
+) {
+    std::thread::spawn(move || {
+        if wire >= lan_wire::WIRE {
+            sync_files::folders().remove_packed();
+        }
+        let _ = reply.send(build_lan_snapshot(input, prefs, wire));
+    });
 }
 
 struct ShelfBook {
@@ -600,12 +745,52 @@ struct ShelfBook {
     path: PathBuf,
 }
 
-fn collect_shelf(store: &YeduStore) -> Vec<ShelfBook> {
-    let hist_path = hanstat::history::History::path();
-    let books_dir = hanstat::books::dir_in(&hist_path);
+/// A book as the Library has it in memory.
+struct ShelfRow {
+    id: String,
+    title: String,
+    path: PathBuf,
+}
+
+/// Books that a sync brought and that are still being analysed. The Library
+/// doesn't have them yet, but the next sync must not fetch them again.
+static ARRIVING: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+
+fn note_arriving(id: &str, path: &std::path::Path) {
+    ARRIVING
+        .lock()
+        .unwrap()
+        .insert(id.to_owned(), path.to_owned());
+}
+
+/// Their ids, titles and files.
+pub fn arriving_books(in_library: impl Fn(&str) -> bool) -> Vec<(String, String, PathBuf)> {
+    let mut all = ARRIVING.lock().unwrap();
+    all.retain(|id, path| !in_library(id) && path.is_file());
+    all.iter()
+        .map(|(id, path)| {
+            let title = path.file_stem().unwrap_or_default().to_string_lossy();
+            (id.clone(), title.into_owned(), path.clone())
+        })
+        .collect()
+}
+
+fn shelf_rows(store: &YeduStore) -> Vec<ShelfRow> {
+    let arriving = arriving_books(|id| store.history.find(id).is_some());
     store
         .history
         .all()
+        .map(|b| (b.id.clone(), b.title.clone(), b.path.clone()))
+        .chain(arriving)
+        .map(|(id, title, path)| ShelfRow { id, title, path })
+        .collect()
+}
+
+fn collect_shelf(books: Vec<ShelfRow>) -> Vec<ShelfBook> {
+    let hist_path = hanstat::history::History::path();
+    let books_dir = hanstat::books::dir_in(&hist_path);
+    books
+        .into_iter()
         .filter_map(|book| {
             let path =
                 hanstat::books::stored(&books_dir, &book.id).unwrap_or_else(|| book.path.clone());
@@ -699,6 +884,12 @@ fn resolve_desktop_place(
     if let Some(place) = revisions.get(id) {
         return Some(place);
     }
+    find_place_source(id, path)?;
+    revisions.get(id)
+}
+
+/// Give an older position its place in the source text, which needs the book.
+fn find_place_source(id: &str, path: &std::path::Path) -> Option<()> {
     let local = reading_stats::left_at(id)?;
     if local.source.is_some() {
         return None;
@@ -720,19 +911,35 @@ fn resolve_desktop_place(
     if reading_stats::update_place_source(id, local.spine, local.offset, source) {
         let _ = reading_stats::save();
     }
-    revisions.get(id)
+    Some(())
 }
 
 fn build_lan_snapshot(
-    store: &YeduStore,
-    reader: &LanReaderState,
-    revisions: &mut Revisions,
+    input: LanSnapshotInput,
     prefs: PeerSyncPrefs,
-    grant: Option<lan::PairingGrant>,
-) -> SessionInput {
+    wire: u32,
+) -> Result<SessionInput, String> {
+    let store = input;
+    let reader = &store.reader;
+    let new = wire >= lan_wire::WIRE;
     let _ = reading_stats::deduplicate_sessions_once();
-    let shelf = collect_shelf(store);
+    let mut shelf = collect_shelf(store.books);
+    // The last opened first: an old phone takes only so many.
+    shelf.sort_by_cached_key(|b| std::cmp::Reverse(reading_stats::left_at(&b.id).map(|p| p.saved)));
     let tombstones = LocalSyncTombstones::load();
+    let mut places = BTreeMap::new();
+    if prefs.places {
+        // Books are opened before the revisions are locked: the reader needs them.
+        for b in &shelf {
+            find_place_source(&b.id, &b.path);
+        }
+        places = Revisions::update(|revs| {
+            shelf
+                .iter()
+                .filter_map(|b| Some((b.id.clone(), revs.get(&b.id)?)))
+                .collect::<BTreeMap<_, _>>()
+        })?;
+    }
     let script_marks = crate::script_view::SavedState::load();
     let mut local = Vec::new();
     for book in &shelf {
@@ -745,11 +952,7 @@ fn build_lan_snapshot(
         } else {
             None
         };
-        let place = if prefs.places {
-            resolve_desktop_place(revisions, &book.id, &book.path)
-        } else {
-            None
-        };
+        let place = places.remove(&book.id);
         let shelf_meta = if prefs.shelf {
             let ser = store.settings.book_series.get(&book.id);
             Some(ShelfMeta {
@@ -920,9 +1123,9 @@ fn build_lan_snapshot(
     }
     if prefs.reading_plan {
         let book_langs: BTreeMap<String, String> = store
-            .history
-            .all()
-            .map(|e| (e.id.clone(), e.stats.language.lang().tag().to_owned()))
+            .langs
+            .iter()
+            .map(|(id, lang)| (id.clone(), lang.tag().to_owned()))
             .collect();
         let rp = export_desktop_reading_plan(&book_langs);
         if rp.any() {
@@ -987,7 +1190,7 @@ fn build_lan_snapshot(
         offered_settings.tts_prefs = Some(export_desktop_tts_prefs(ts.get("tts_prefs")));
     }
     if prefs.book_style_ratings {
-        let ratings = export_desktop_book_style_ratings(&store.history);
+        let ratings = export_desktop_book_style_ratings(&store.langs);
         if ratings.any() {
             offered_settings.book_style_ratings = Some(ratings);
         }
@@ -1006,13 +1209,22 @@ fn build_lan_snapshot(
     }
     offered_settings.updated_at = ts.0.updated_at;
     let offered_sessions = if prefs.sessions {
-        reading_stats::export_sync_sessions()
+        reading_stats::export_newest_sessions(lan_wire::Limits::of(wire).sessions)
     } else {
         Vec::new()
     };
     let shelf_map = shelf.into_iter().map(|b| (b.id, b.path)).collect();
-    let local_assets = collect_desktop_lan_assets(prefs);
-    SessionInput {
+    let folders = sync_files::folders();
+    let local_assets = folders.offers(&prefs, &tombstones, !new);
+    let mut notes = Vec::new();
+    if !new && prefs.dict_bundles {
+        for title in folders.too_large(&tombstones) {
+            notes.push(format!(
+                "{title}: too large for this version of 夜读 on the phone. Update it to sync dictionaries of any size."
+            ));
+        }
+    }
+    Ok(SessionInput {
         offers: local,
         settings: offered_settings,
         sessions: offered_sessions,
@@ -1022,179 +1234,12 @@ fn build_lan_snapshot(
         audio_dir: hanstat::models::cache_dir().join("tts"),
         assets: local_assets,
         assets_dir: hanstat::models::app_dir(),
-        grant,
-    }
-}
-
-fn collect_desktop_lan_assets(prefs: PeerSyncPrefs) -> Vec<LocalAssetOffer> {
-    let mut out = Vec::new();
-    let app_dir = hanstat::models::app_dir();
-    let tombstones = LocalSyncTombstones::load();
-    let mut push_dir = |kind: &str, dir: PathBuf, exts: &[&str], max_bytes: u64| {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for ent in rd.flatten() {
-                if out.len() >= lan::MAX_LAN_ASSETS {
-                    break;
-                }
-                let path = ent.path();
-                if !path.is_file() {
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let Ok(meta) = ent.metadata() else {
-                    continue;
-                };
-                let mtime_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_millis() as u64);
-                if tombstones.synced.is_asset_deleted(kind, name, mtime_ms) {
-                    continue;
-                }
-                let ext = name
-                    .rsplit_once('.')
-                    .map(|(_, e)| e.to_ascii_lowercase())
-                    .unwrap_or_default();
-                if is_safe_asset_filename(name)
-                    && exts.contains(&ext.as_str())
-                    && meta.len() > 0
-                    && meta.len() <= max_bytes
-                {
-                    out.push(LocalAssetOffer {
-                        offer: lan::AssetOffer {
-                            kind: kind.to_owned(),
-                            name: name.to_owned(),
-                            bytes: meta.len(),
-                        },
-                        path,
-                    });
-                }
-            }
-        }
-    };
-    if prefs.custom_fonts {
-        push_dir(
-            "font",
-            app_dir.join("fonts"),
-            &["ttf", "otf", "woff2", "ttc"],
-            dropbox::MAX_CLOUD_FONT_BYTES,
-        );
-    }
-    if prefs.vn_backgrounds {
-        push_dir(
-            "vn_bg",
-            app_dir.join("vn-backgrounds"),
-            &["jpg", "jpeg", "png", "webp"],
-            dropbox::MAX_CLOUD_VN_BG_BYTES,
-        );
-    }
-    if prefs.audio {
-        push_dir(
-            "voice",
-            app_dir.join("voices"),
-            &["voice"],
-            dropbox::MAX_CLOUD_VOICE_BYTES,
-        );
-    }
-    drop(push_dir);
-    if prefs.mascot_sound && out.len() < lan::MAX_LAN_ASSETS {
-        let sound = app_dir.join("goal-sound.opus");
-        if let Ok(meta) = sound.metadata()
-            && meta.len() > 0
-            && meta.len() <= dropbox::MAX_CLOUD_GOAL_SOUND_BYTES
-        {
-            out.push(LocalAssetOffer {
-                offer: lan::AssetOffer {
-                    kind: "goal_sound".to_owned(),
-                    name: "goal-sound.opus".to_owned(),
-                    bytes: meta.len(),
-                },
-                path: sound,
-            });
-        }
-    }
-    if prefs.dict_bundles && out.len() < lan::MAX_LAN_ASSETS {
-        let root = hanstat::dict::root();
-        let stage = hanstat::models::cache_dir().join("lan-dict-stage");
-        let _ = std::fs::create_dir_all(&stage);
-        let mut seen_slugs = HashSet::new();
-        for (entry, meta) in hanstat::dict::manage::list(&root).into_iter().take(24) {
-            if out.len() >= lan::MAX_LAN_ASSETS {
-                break;
-            }
-            let Some(m) = meta else {
-                continue;
-            };
-            let title = m.title.trim();
-            if title.is_empty() {
-                continue;
-            }
-            let dir = root.join(&entry.id);
-            let meta_path = dir.join(hanstat::dict::format::META);
-            if !meta_path.is_file() {
-                continue;
-            }
-            let slug = hanstat::android_lan_core::transport::dict_bundle_slug(title);
-            let meta_mtime_ms = meta_path
-                .metadata()
-                .ok()
-                .and_then(|md| md.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64);
-            if tombstones
-                .synced
-                .is_asset_deleted("dict", &slug, meta_mtime_ms)
-            {
-                continue;
-            }
-            if !seen_slugs.insert(slug.clone()) {
-                continue;
-            }
-            let staged_zip = stage.join(&slug);
-            let meta_mtime = meta_path.metadata().and_then(|md| md.modified()).ok();
-            let cached_len = staged_zip
-                .metadata()
-                .ok()
-                .filter(|md| {
-                    md.len() > 0
-                        && md.len() <= lan::MAX_LAN_ASSET_BYTES
-                        && match (md.modified().ok(), meta_mtime) {
-                            (Some(zm), Some(mm)) => zm >= mm,
-                            _ => false,
-                        }
-                })
-                .map(|md| md.len());
-            let zip_bytes = match cached_len {
-                Some(len) => Ok(len),
-                None => hanstat::android_lan_core::transport::pack_dict_bundle_zip(
-                    &dir,
-                    &staged_zip,
-                    lan::MAX_LAN_ASSET_BYTES,
-                ),
-            };
-            if let Ok(bytes) = zip_bytes
-                && bytes > 0
-                && bytes <= lan::MAX_LAN_ASSET_BYTES
-            {
-                out.push(LocalAssetOffer {
-                    offer: lan::AssetOffer {
-                        kind: "dict_bundle".to_owned(),
-                        name: slug,
-                        bytes,
-                    },
-                    path: staged_zip,
-                });
-            }
-        }
-    }
-    out
+        notes,
+    })
 }
 
 fn build_transfer_plan(
-    store: &YeduStore,
+    shelf: &[ShelfBook],
     revisions: &mut Revisions,
     proposal: &Proposal,
     prefs: PeerSyncPrefs,
@@ -1205,7 +1250,6 @@ fn build_transfer_plan(
     Vec<SyncConflict>,
     Vec<String>,
 ) {
-    let shelf = collect_shelf(store);
     let mut tombstones = LocalSyncTombstones::load();
     tombstones.merge_remote(&proposal.tombstones);
     let mut expected = BTreeMap::new();
@@ -1252,6 +1296,7 @@ fn build_transfer_plan(
                     local_chapter: left.map_or(0, |p| p.spine as usize + 1),
                     remote_chapter: incoming.locator.spine as usize + 1,
                     remote_place: incoming.clone(),
+                    dropbox: false,
                 });
             } else {
                 if change == PlaceChange::Same {
@@ -1450,42 +1495,28 @@ fn build_transfer_plan(
             download_settings.app_appearance,
         ),
     };
-    let asset_allowed = |kind: &str| match kind {
-        "font" => prefs.custom_fonts,
-        "vn_bg" => prefs.vn_backgrounds,
-        "goal_sound" => prefs.mascot_sound,
-        "voice" => prefs.audio,
-        "dict_bundle" => prefs.dict_bundles,
-        _ => false,
-    };
     let download_assets: Vec<String> = proposal
         .download_assets
         .iter()
         .filter(|k| {
             k.split_once('/')
-                .is_some_and(|(kind, _)| asset_allowed(kind))
+                .is_some_and(|(kind, _)| hanstat::dict::sync_files::has_kind(&prefs, kind))
         })
         .cloned()
         .collect();
-    let local_asset_keys: HashMap<String, u64> = collect_desktop_lan_assets(prefs)
+    let ours: Vec<lan::AssetOffer> = sync_files::folders()
+        .offers(&prefs, &tombstones, false)
         .into_iter()
-        .map(|a| (a.offer.key(), a.offer.bytes))
+        .map(|a| a.offer)
         .collect();
-    let upload_assets: Vec<String> = proposal
+    let theirs: Vec<lan::AssetOffer> = proposal
         .upload_assets
         .iter()
-        .filter(|a| {
-            asset_allowed(&a.kind)
-                && if a.kind == "dict_bundle" {
-                    !local_asset_keys.contains_key(&a.key())
-                } else {
-                    local_asset_keys
-                        .get(&a.key())
-                        .is_none_or(|&sz| sz != a.bytes)
-                }
-        })
-        .map(lan::AssetOffer::key)
+        .filter(|a| hanstat::dict::sync_files::has_kind(&prefs, &a.kind))
+        .cloned()
         .collect();
+    let upload_assets =
+        hanstat::dict::bundle::wanted(&ours, &theirs, &tombstones, &proposal.tombstones);
     let plan = TransferPlan {
         progress: prefs.progress_mask() & proposal.progress,
         download: proposal.download.clone(),
@@ -1496,14 +1527,15 @@ fn build_transfer_plan(
         upload_sessions: prefs.sessions && !proposal.upload_sessions.is_empty(),
         download_assets,
         upload_assets,
+        ..Default::default()
     };
     (plan, expected, conflicts, resolved)
 }
 
 fn apply_lan_transfer(
     store: &mut YeduStore,
-    revisions: &mut Revisions,
     applied: AppliedTransfer,
+    prefs: &PeerSyncPrefs,
     offered: &[Offer],
     proposal_upload: &[Offer],
     expected: &BTreeMap<String, Option<LeftAt>>,
@@ -1527,22 +1559,16 @@ fn apply_lan_transfer(
     let mut desktop = Receipt {
         errors,
         audio_files: audio_files_stored,
-        assets: assets_stored,
+        assets: assets_stored.len() as u32,
         ..Receipt::default()
     };
-    if assets_stored > 0
-        && plan
-            .upload_assets
-            .iter()
-            .any(|k| k.starts_with("dict_bundle/"))
-    {
-        out.need_dict_reload = true;
-    }
+    out.need_dict_reload |= assets_stored.iter().any(|a| a.kind == "dict_bundle");
 
     let mut tombstones = LocalSyncTombstones::load();
+    let mut forgotten = Vec::new();
     let prev_stats_reset = tombstones.synced.stats_reset_at;
     let prev_book_resets = tombstones.synced.book_resets.clone();
-    let mut tombstones_dirty = tombstones.merge_remote(&incoming_tombstones);
+    tombstones.merge_remote(&incoming_tombstones);
 
     // Apply incoming book resets & global stats reset before merging new sessions/places.
     let mut stats_pruned = false;
@@ -1555,7 +1581,7 @@ fn apply_lan_transfer(
             let pruned_sessions = reading_stats::prune_book_sessions_before(bid, reset_ts);
             let cleared_place = reading_stats::clear_place_if_older(bid, reset_ts);
             if cleared_place {
-                revisions.forget(bid);
+                forgotten.push(bid.clone());
             }
             if pruned_sessions || cleared_place {
                 stats_pruned = true;
@@ -1564,7 +1590,9 @@ fn apply_lan_transfer(
         }
     }
     if stats_pruned {
-        let _ = reading_stats::save();
+        if let Err(e) = reading_stats::save() {
+            desktop.errors.push(e);
+        }
         out.need_recompute = true;
     }
 
@@ -1586,7 +1614,9 @@ fn apply_lan_transfer(
     if !tombstones.synced.deleted_sessions.is_empty()
         && reading_stats::prune_deleted_sessions(&tombstones.synced.deleted_sessions)
     {
-        let _ = reading_stats::save();
+        if let Err(e) = reading_stats::save() {
+            desktop.errors.push(e);
+        }
         out.need_recompute = true;
     }
     // Apply incoming rekeyed_books tombstones locally.
@@ -1598,9 +1628,14 @@ fn apply_lan_transfer(
     }
     // Prune locally cached audio & synced assets superseded by incoming tombstones.
     prune_local_audio_for_tombstones(&tombstones.synced);
-    if prune_local_assets_for_tombstones(&tombstones.synced) {
+    if sync_files::folders().apply_marks(
+        &mut tombstones,
+        |kind| hanstat::dict::sync_files::has_kind(prefs, kind),
+        sync_files::is_synced,
+    ) {
         out.need_dict_reload = true;
     }
+    hanstat::dict::sync_files::note_received(&mut tombstones, &assets_stored);
 
     let offer_added_at: HashMap<&str, u64> = proposal_upload
         .iter()
@@ -1613,7 +1648,6 @@ fn apply_lan_transfer(
             continue;
         }
         tombstones.record_book_synced_import(&book.id, peer_added);
-        tombstones_dirty = true;
         if let Some(existing) = store.history.find(&book.id).cloned() {
             if existing.path.is_file() {
                 desktop.stored.push(book.id);
@@ -1627,6 +1661,7 @@ fn apply_lan_transfer(
             }
             out.need_recompute = true;
         } else {
+            note_arriving(&book.id, &book.path);
             out.import_paths.push(book.path);
         }
         desktop.stored.push(book.id);
@@ -1640,7 +1675,8 @@ fn apply_lan_transfer(
             .get(&id)
             .copied()
             .unwrap_or(0);
-        if !lan::should_apply_scalar_setting(local_opts_ts, opts.updated_at) {
+        let missing = !store.settings.book_inputs.contains_key(&id);
+        if !lan::should_apply_book_setting(missing, local_opts_ts, opts.updated_at) {
             desktop.options.push(id);
             continue;
         }
@@ -1692,7 +1728,8 @@ fn apply_lan_transfer(
                 .book_series
                 .get(&id)
                 .map_or(0, |s| s.updated_at);
-            if lan::should_apply_scalar_setting(local_ser_ts, meta.series_at) {
+            let missing = !store.settings.book_series.contains_key(&id);
+            if lan::should_apply_book_setting(missing, local_ser_ts, meta.series_at) {
                 store.settings.book_series.insert(
                     id.clone(),
                     hanstat::settings::BookSeriesOverride {
@@ -1885,7 +1922,11 @@ fn apply_lan_transfer(
         known_dirty = true;
     }
     if known_dirty {
-        let _ = store.known.save();
+        if let Err(e) = store.known.save() {
+            desktop
+                .errors
+                .push(format!("Could not save known words: {e}"));
+        }
         out.need_recompute = true;
     }
 
@@ -2043,19 +2084,18 @@ fn apply_lan_transfer(
     if plan.upload_settings.catalogues
         && let Some(ref cats) = settings.catalogues
     {
-        let local_books_map: BTreeMap<String, (String, PathBuf)> = collect_shelf(store)
+        let local_books_map: BTreeMap<String, (String, PathBuf)> = collect_shelf(shelf_rows(store))
             .into_iter()
             .map(|b| (b.id, (b.title, b.path)))
             .collect();
         let mut merged_cats = load_desktop_catalogue_registry(&local_books_map);
         let (cats_changed, rekeys) = merged_cats.merge_with_rekeys(cats);
-        if cats_changed {
-            let _ = save_desktop_catalogue_registry(&merged_cats);
+        if cats_changed && let Err(e) = save_desktop_catalogue_registry(&merged_cats) {
+            desktop.errors.push(e);
         }
         let now_ms = now_unix_ms();
         for (loser, winner) in rekeys {
             tombstones.record_book_rekeyed(&loser, &winner, now_ms);
-            tombstones_dirty = true;
             if local_books_map.contains_key(&loser) {
                 out.rekeyed_books.push((loser, winner));
                 out.need_recompute = true;
@@ -2198,6 +2238,7 @@ fn apply_lan_transfer(
         }
     }
 
+    let mut accepted = Vec::new();
     for (id, offset) in positions {
         if options_failed.contains(&id) || deleted_set.contains(id.as_str()) {
             continue;
@@ -2225,33 +2266,47 @@ fn apply_lan_transfer(
             if reset_ts > 0 && place.updated_at <= reset_ts {
                 continue;
             }
-            match revisions.accept(&id, place, offset) {
+            accepted.push((id, place, offset));
+        }
+    }
+
+    if let Err(e) = LocalSyncTombstones::update(|disk| disk.absorb(&tombstones)) {
+        desktop
+            .errors
+            .push(format!("Could not save what was deleted: {e}"));
+    }
+
+    // On the file as it is now: the reader or Dropbox may have changed it
+    // since this sync began.
+    let saved = Revisions::update(|revs| {
+        for id in &forgotten {
+            revs.forget(id);
+        }
+        for (id, place, offset) in accepted {
+            match revs.accept(&id, place, offset) {
                 Ok(()) => desktop.places.push(id),
                 Err(e) => desktop.errors.push(e),
             }
         }
-    }
-
-    if tombstones_dirty {
-        let _ = tombstones.save();
-    }
-
-    for id in &phone.places {
-        if plan
-            .download
-            .iter()
-            .any(|pick| pick.place && &pick.id == id)
-            && let Some(place) = offered
+        for id in &phone.places {
+            if plan
+                .download
                 .iter()
-                .find(|book| &book.id == id)
-                .and_then(|book| book.place.as_ref())
-        {
-            revisions.acknowledge(id, &place.revision);
+                .any(|pick| pick.place && &pick.id == id)
+                && let Some(place) = offered
+                    .iter()
+                    .find(|book| &book.id == id)
+                    .and_then(|book| book.place.as_ref())
+            {
+                revs.acknowledge(id, &place.revision);
+            }
         }
-    }
-
-    if let Err(e) = revisions.save() {
-        desktop.errors.push(e);
+    });
+    if let Err(e) = saved {
+        desktop.places.clear();
+        desktop
+            .errors
+            .push(format!("Could not save reading positions: {e}"));
     }
     store.rebuild_books_from_history();
     store.refresh_reading_summary();
@@ -2968,10 +3023,6 @@ fn apply_lastingtales_sync(
     _ts: &mut SettingsSyncTimestamps,
 ) -> Result<bool, String> {
     Ok(false)
-}
-
-fn default_true_bool() -> bool {
-    true
 }
 
 fn export_desktop_custom_themes() -> lan::CustomThemesSync {
@@ -4165,7 +4216,8 @@ pub fn merge_desktop_analysis_overrides(
     let mut applied_opts = BTreeMap::new();
     for (bid, ov) in &local.books {
         let local_ts = settings.book_inputs_updated.get(bid).copied().unwrap_or(0);
-        if lan::should_apply_scalar_setting(local_ts, ov.updated_at) {
+        let missing = !settings.book_inputs.contains_key(bid);
+        if lan::should_apply_book_setting(missing, local_ts, ov.updated_at) {
             let inp = hanstat::extract::InputOptions {
                 encoding: parse_encoding_wire(&ov.encoding),
                 language: parse_language_wire(&ov.language),
@@ -4227,232 +4279,6 @@ pub fn export_desktop_dict_manifest(updated_at: u64) -> Option<lan::DictManifest
         entries,
         updated_at,
     })
-}
-
-fn is_safe_asset_filename(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 180
-        && !name.starts_with('.')
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains("..")
-        && !name.chars().any(char::is_control)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sync_dropbox_asset_folder(
-    rpc_agent: &ureq::Agent,
-    content_agent: &ureq::Agent,
-    auth: &str,
-    kind: &str,
-    remote_folder: &str,
-    local_dir: &std::path::Path,
-    allowed_exts: &[&str],
-    max_file_bytes: u64,
-    max_files: usize,
-    tombstones: &lan::SyncTombstones,
-) -> (usize, usize) {
-    let mut downloaded = 0usize;
-    let mut uploaded = 0usize;
-    let _ = std::fs::create_dir_all(local_dir);
-    let remote_entries =
-        dropbox_list_folder_all_meta(rpc_agent, auth, remote_folder, false).unwrap_or_default();
-    let mut remote_by_lower: BTreeMap<String, (String, u64)> = BTreeMap::new();
-    for (p_lower, p_disp, sz) in remote_entries {
-        let fname = p_disp.rsplit('/').next().unwrap_or("");
-        if tombstones.is_asset_deleted(kind, fname, 0) {
-            let _ = dropbox_delete_path(rpc_agent, auth, &p_disp);
-            continue;
-        }
-        let ext = fname
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        if is_safe_asset_filename(fname)
-            && allowed_exts.contains(&ext.as_str())
-            && sz > 0
-            && sz <= max_file_bytes
-        {
-            let key = p_lower.rsplit('/').next().unwrap_or("").to_owned();
-            remote_by_lower.insert(key, (p_disp, sz));
-        }
-    }
-    let mut local_by_lower: BTreeMap<String, (String, PathBuf, u64)> = BTreeMap::new();
-    if let Ok(rd) = std::fs::read_dir(local_dir) {
-        for ent in rd.flatten() {
-            let path = ent.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Ok(meta) = ent.metadata() else {
-                continue;
-            };
-            let mtime_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64);
-            if tombstones.is_asset_deleted(kind, fname, mtime_ms) {
-                continue;
-            }
-            let ext = fname
-                .rsplit_once('.')
-                .map(|(_, e)| e.to_ascii_lowercase())
-                .unwrap_or_default();
-            if is_safe_asset_filename(fname)
-                && allowed_exts.contains(&ext.as_str())
-                && meta.len() > 0
-                && meta.len() <= max_file_bytes
-            {
-                local_by_lower.insert(
-                    fname.to_ascii_lowercase(),
-                    (fname.to_owned(), path, meta.len()),
-                );
-            }
-        }
-    }
-    for (key, (remote_path, remote_sz)) in remote_by_lower.iter().take(max_files) {
-        if local_by_lower
-            .get(key)
-            .is_some_and(|(_, _, local_sz)| local_sz == remote_sz)
-        {
-            continue;
-        }
-        let fname = remote_path.rsplit('/').next().unwrap_or("");
-        let dest = local_dir.join(fname);
-        let tmp = local_dir.join(format!(".tmp-{fname}"));
-        if dropbox_download_to_file(content_agent, auth, remote_path, &tmp, max_file_bytes).is_ok()
-        {
-            let _ = hanstat::android_lan_core::transport::atomic_replace_file(&tmp, &dest);
-            downloaded += 1;
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
-    for (key, (fname, local_path, local_sz)) in local_by_lower.iter().take(max_files) {
-        if remote_by_lower
-            .get(key)
-            .is_some_and(|(_, remote_sz)| remote_sz == local_sz)
-        {
-            continue;
-        }
-        let remote_path = format!("{remote_folder}/{fname}");
-        if dropbox_upload_file(content_agent, auth, &remote_path, local_path).is_ok() {
-            uploaded += 1;
-        }
-    }
-    (downloaded, uploaded)
-}
-
-fn sync_dropbox_dict_bundles(
-    rpc_agent: &ureq::Agent,
-    content_agent: &ureq::Agent,
-    auth: &str,
-    tombstones: &lan::SyncTombstones,
-) -> (usize, usize) {
-    let mut downloaded = 0usize;
-    let mut uploaded = 0usize;
-    let root = hanstat::dict::root();
-    let local_rows = hanstat::dict::manage::list(&root);
-    let mut local_bundle_slugs: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
-    for (entry, meta) in &local_rows {
-        let Some(m) = meta else {
-            continue;
-        };
-        let title = m.title.trim();
-        if title.is_empty() {
-            continue;
-        }
-        let dir = root.join(&entry.id);
-        if dir.join(hanstat::dict::format::META).is_file() {
-            let slug = hanstat::android_lan_core::transport::dict_bundle_slug(title);
-            let meta_mtime_ms = dir
-                .join(hanstat::dict::format::META)
-                .metadata()
-                .ok()
-                .and_then(|md| md.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64);
-            if tombstones.is_asset_deleted("dict", &slug, meta_mtime_ms) {
-                continue;
-            }
-            local_bundle_slugs.insert(slug, (entry.id.clone(), dir));
-        }
-    }
-    let remote_entries =
-        dropbox_list_folder_all_meta(rpc_agent, auth, dropbox::ASSETS_DICTS_FOLDER, false)
-            .unwrap_or_default();
-    let mut remote_slugs: BTreeMap<String, (String, u64)> = BTreeMap::new();
-    for (p_lower, p_disp, sz) in remote_entries {
-        let fname = p_lower.rsplit('/').next().unwrap_or("");
-        if tombstones.is_asset_deleted("dict", fname, 0) {
-            let _ = dropbox_delete_path(rpc_agent, auth, &p_disp);
-            continue;
-        }
-        if is_safe_asset_filename(fname)
-            && fname.ends_with(".zip")
-            && sz > 0
-            && sz <= dropbox::MAX_CLOUD_DICT_BUNDLE_BYTES
-        {
-            remote_slugs.insert(fname.to_owned(), (p_disp, sz));
-        }
-    }
-    let stage = dropbox_staging_dir();
-    let _ = std::fs::create_dir_all(&stage);
-
-    // Download missing compiled dictionary bundles (streaming from zip to disk, never loading Yomitan JSONs).
-    for (slug, (remote_path, _)) in remote_slugs.iter().take(24) {
-        if local_bundle_slugs.contains_key(slug) {
-            continue;
-        }
-        let tmp_zip = stage.join(format!("dict_{slug}"));
-        if dropbox_download_to_file(
-            content_agent,
-            auth,
-            remote_path,
-            &tmp_zip,
-            dropbox::MAX_CLOUD_DICT_BUNDLE_BYTES,
-        )
-        .is_err()
-        {
-            let _ = std::fs::remove_file(&tmp_zip);
-            continue;
-        }
-        let installed_ok = hanstat::android_lan_core::transport::install_dict_bundle_zip(
-            &root,
-            &tmp_zip,
-            dropbox::MAX_CLOUD_DICT_BUNDLE_BYTES,
-        );
-        let _ = std::fs::remove_file(&tmp_zip);
-        if matches!(installed_ok, Ok(true)) {
-            downloaded += 1;
-        }
-    }
-
-    // Upload missing local compiled dictionary bundles (stored streaming file-by-file).
-    for (slug, (_, dir)) in local_bundle_slugs.iter().take(24) {
-        if remote_slugs.contains_key(slug) {
-            continue;
-        }
-        let tmp_zip = stage.join(format!("up_dict_{slug}"));
-        if hanstat::android_lan_core::transport::pack_dict_bundle_zip(
-            dir,
-            &tmp_zip,
-            dropbox::MAX_CLOUD_DICT_BUNDLE_BYTES,
-        )
-        .is_ok()
-        {
-            let remote_path = format!("{}/{slug}", dropbox::ASSETS_DICTS_FOLDER);
-            if dropbox_upload_file(content_agent, auth, &remote_path, &tmp_zip).is_ok() {
-                uploaded += 1;
-            }
-        }
-        let _ = std::fs::remove_file(&tmp_zip);
-    }
-    (downloaded, uploaded)
 }
 
 fn export_desktop_shortcuts(
@@ -4521,66 +4347,6 @@ fn prune_local_audio_for_tombstones(tombstones: &lan::SyncTombstones) {
             }
         }
     }
-}
-
-/// Delete locally stored synced binary assets (`font`, `vn_bg`, `goal_sound`, `dict`)
-/// superseded by incoming `deleted_assets` tombstones. Returns `true` if a dictionary was removed.
-fn prune_local_assets_for_tombstones(tombstones: &lan::SyncTombstones) -> bool {
-    let app_dir = hanstat::models::app_dir();
-    let mut dict_removed = false;
-    let file_mtime_ms = |p: &std::path::Path| -> u64 {
-        std::fs::metadata(p)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as u64)
-    };
-    for (kind, names) in &tombstones.deleted_assets {
-        match kind.as_str() {
-            "font" | "vn_bg" => {
-                let dir = if kind == "font" {
-                    app_dir.join("fonts")
-                } else {
-                    app_dir.join("vn-backgrounds")
-                };
-                for (name, &del_ts) in names {
-                    if !lan::is_valid_asset_tombstone_name(name) {
-                        continue;
-                    }
-                    let p = dir.join(name);
-                    if p.is_file() && del_ts > file_mtime_ms(&p) {
-                        let _ = std::fs::remove_file(&p);
-                    }
-                }
-            }
-            "goal_sound" => {
-                let p = app_dir.join("goal-sound.opus");
-                if let Some(&del_ts) = names.get("goal-sound.opus")
-                    && p.is_file()
-                    && del_ts > file_mtime_ms(&p)
-                {
-                    let _ = std::fs::remove_file(&p);
-                }
-            }
-            "dict" => {
-                let root = hanstat::dict::root();
-                for (entry, meta) in hanstat::dict::manage::list(&root) {
-                    let Some(m) = meta else { continue };
-                    let slug = hanstat::android_lan_core::transport::dict_bundle_slug(&m.title);
-                    if let Some(&del_ts) = names.get(&slug) {
-                        let meta_path = root.join(&entry.id).join(hanstat::dict::format::META);
-                        if del_ts > file_mtime_ms(&meta_path)
-                            && hanstat::dict::manage::delete(&root, &entry.id).is_ok()
-                        {
-                            dict_removed = true;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    dict_removed
 }
 
 /// Export portable per-language TTS prefs (Azure voice, playback speed, Azure rate,
@@ -4689,16 +4455,16 @@ fn apply_desktop_tts_prefs(incoming: &lan::TtsPrefsSync) -> bool {
 }
 
 fn export_desktop_book_style_ratings(
-    history: &hanstat::history::History,
+    books: &[(String, hanstat_reading_core::lang::Lang)],
 ) -> lan::BookStyleRatingsSync {
     let (style_store, _) = hanstat::style::Store::load();
     let settings = hanstat::settings::Settings::load();
-    let mut books = BTreeMap::new();
-    for entry in history.all() {
-        if let Some(rating) = style_store.get_for(&entry.id, entry.stats.language.lang()) {
+    let mut ratings = BTreeMap::new();
+    for (id, lang) in books {
+        if let Some(rating) = style_store.get_for(id, *lang) {
             let offset = hanstat::style::target_offset(rating.score, settings.style_weight);
-            books.insert(
-                entry.id.clone(),
+            ratings.insert(
+                id.clone(),
                 lan::BookStyleRatingSync {
                     score_hundredths: (rating.score * 100.0).round().clamp(100.0, 900.0) as u16,
                     style_offset_hundredths: (offset * 100.0).round().clamp(-3000.0, 3000.0) as i16,
@@ -4707,7 +4473,7 @@ fn export_desktop_book_style_ratings(
             );
         }
     }
-    lan::BookStyleRatingsSync { books }
+    lan::BookStyleRatingsSync { books: ratings }
 }
 
 fn merge_desktop_book_style_ratings(incoming: &lan::BookStyleRatingsSync) -> bool {
@@ -4902,124 +4668,15 @@ fn export_desktop_column_layout(cols: &Columns, updated_at: u64) -> lan::ColumnL
     }
 }
 
-pub const DROPBOX_CONFIG_VERSION: u32 = 4;
-
-/// Persisted Desktop Dropbox sync configuration (`dropbox/config.json`).
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
-pub struct DropboxDesktopConfig {
-    #[serde(default)]
-    pub config_version: u32,
-    pub connected: bool,
-    pub device_name: String,
-    #[serde(default)]
-    pub account_label: String,
-    #[serde(default = "default_true_bool")]
-    pub auto_sync: bool,
-    pub last_sync_unix: u64,
-    #[serde(default)]
-    pub prefs: PeerSyncPrefs,
-}
-
-impl Default for DropboxDesktopConfig {
-    fn default() -> Self {
-        let device_name = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "Desktop".to_owned());
-        Self {
-            config_version: DROPBOX_CONFIG_VERSION,
-            connected: false,
-            device_name,
-            account_label: String::new(),
-            auto_sync: true,
-            last_sync_unix: 0,
-            prefs: PeerSyncPrefs::default(),
-        }
-    }
-}
-
 /// One book entry stored in the user's Dropbox App Folder (`/books/`).
 #[derive(Clone, Debug)]
 pub struct CloudBookEntry {
     pub book_id: String,
-    pub remote_path: String,
+    pub file: CloudFile,
     pub title: String,
     pub format: String,
     pub size_bytes: u64,
     pub local_present: bool,
-}
-
-fn dropbox_config_path() -> PathBuf {
-    hanstat::models::app_dir()
-        .join("dropbox")
-        .join("config.json")
-}
-
-pub fn load_dropbox_config() -> DropboxDesktopConfig {
-    let path = dropbox_config_path();
-    let raw = std::fs::read_to_string(&path).ok();
-    let had_file = raw.is_some();
-    let mut cfg: DropboxDesktopConfig = raw
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    if cfg.device_name.trim().is_empty() {
-        cfg.device_name = DropboxDesktopConfig::default().device_name;
-    }
-    if had_file && cfg.config_version < DROPBOX_CONFIG_VERSION {
-        cfg.prefs.migrate_to_v3(cfg.config_version);
-        cfg.config_version = DROPBOX_CONFIG_VERSION;
-        let _ = save_dropbox_config(&cfg);
-    } else if !had_file {
-        cfg.config_version = DROPBOX_CONFIG_VERSION;
-    }
-    cfg
-}
-
-pub fn save_dropbox_config(cfg: &DropboxDesktopConfig) -> Result<(), String> {
-    let path = dropbox_config_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
-    hanstat::saver::write(&path, json)?;
-    invalidate_dropbox_connected_cache();
-    Ok(())
-}
-
-static DROPBOX_CONN_CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
-    std::sync::Mutex::new(None);
-
-pub fn invalidate_dropbox_connected_cache() {
-    if let Ok(mut g) = DROPBOX_CONN_CACHE.lock() {
-        *g = None;
-    }
-}
-
-/// `HANSTAT_NO_SYNC` set: no Dropbox sync at all. For test runs on a scratch
-/// profile, which would otherwise find the user's Dropbox sign-in in the
-/// system credential store and sync as a new device.
-pub fn sync_disabled() -> bool {
-    std::env::var_os("HANSTAT_NO_SYNC").is_some()
-}
-
-/// Check whether Dropbox sync is currently connected (cached 15s so `render()` never hits disk/DPAPI).
-#[allow(dead_code)]
-pub fn is_dropbox_connected() -> bool {
-    if sync_disabled() {
-        return false;
-    }
-    if let Ok(g) = DROPBOX_CONN_CACHE.lock()
-        && let Some((at, v)) = *g
-        && at.elapsed() < std::time::Duration::from_secs(15)
-    {
-        return v;
-    }
-    let cfg = load_dropbox_config();
-    let val = cfg.connected || DROPBOX_SLOT.load().ok().flatten().is_some();
-    if let Ok(mut g) = DROPBOX_CONN_CACHE.lock() {
-        *g = Some((std::time::Instant::now(), val));
-    }
-    val
 }
 
 /// One unresolved reading-position conflict between desktop and a synced phone/cloud device.
@@ -5032,6 +4689,8 @@ pub struct SyncConflict {
     pub local_chapter: usize,
     pub remote_chapter: usize,
     pub remote_place: lan::Place,
+    /// Found by a Dropbox sync. The next complete one brings the whole list again.
+    pub dropbox: bool,
 }
 
 pub fn resolve_conflict_keep_desktop(book_id: &str, remote_rev: &str) -> Result<(), String> {
@@ -5107,6 +4766,8 @@ fn should_upload_dropbox_audio_batch(
 pub struct DropboxSyncOutcome {
     pub summary: String,
     pub warnings: Vec<String>,
+    /// The dictionaries need so much space that the user has to agree.
+    pub ask_space: Option<AskSpace>,
     pub conflicts: Vec<SyncConflict>,
     pub import_paths: Vec<PathBuf>,
     pub deleted_book_ids: Vec<String>,
@@ -5125,6 +4786,9 @@ pub struct DropboxSyncOutcome {
     pub applied_shortcuts: Option<lan::ShortcutsSync>,
     pub applied_column_layout: Option<lan::ColumnLayoutSync>,
     pub applied_app_appearance: Option<lan::AppAppearanceSync>,
+    /// The time stamps of the settings above. What the user has changed since
+    /// then is newer.
+    pub settings_at: lan::SettingsSyncTimestamps,
     pub need_dict_reload: bool,
     pub need_lt_reload: bool,
     pub need_bookmarks_reload: bool,
@@ -5135,239 +4799,40 @@ pub struct DropboxSyncOutcome {
     pub need_recompute: bool,
 }
 
-/// Escape non-ASCII characters as `\uXXXX` for the `Dropbox-API-Arg` HTTP header.
-fn dropbox_api_arg(v: &serde_json::Value) -> String {
-    dropbox::api_arg_header(&v.to_string())
-}
-
-fn dropbox_post_with_retry<F>(mut call: F) -> Result<ureq::http::Response<ureq::Body>, String>
-where
-    F: FnMut() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-{
-    let mut attempt = 0u32;
-    loop {
-        match call() {
-            Ok(resp) => {
-                let status = resp.status().as_u16();
-                if (status == 429 || status == 503) && attempt < 3 {
-                    attempt += 1;
-                    let wait = resp
-                        .headers()
-                        .get("Retry-After")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                        .unwrap_or(2u64 * u64::from(attempt))
-                        .min(15);
-                    std::thread::sleep(Duration::from_secs(wait));
-                    continue;
-                }
-                return Ok(resp);
-            }
-            Err(e) => {
-                if attempt < 2 {
-                    attempt += 1;
-                    std::thread::sleep(Duration::from_millis(600 * u64::from(attempt)));
-                    continue;
-                }
-                return Err(e.to_string());
-            }
+impl DropboxSyncOutcome {
+    /// Drop the settings that the user changed while the sync was running.
+    pub fn keep_newer_settings(&mut self, now: &lan::SettingsSyncTimestamps) {
+        let was = std::mem::take(&mut self.settings_at);
+        let newer = |key: &str| now.get(key) > was.get(key);
+        self.applied_skip_hapax.take_if(|_| newer("skip_hapax"));
+        self.applied_studied_languages
+            .take_if(|_| newer("studied_languages"));
+        self.applied_reading_speeds
+            .take_if(|_| newer("reading_speeds"));
+        self.applied_mascot_sound.take_if(|_| newer("mascot_sound"));
+        self.applied_shortcuts.take_if(|_| newer("shortcuts"));
+        self.applied_column_layout
+            .take_if(|_| newer("column_layout"));
+        self.applied_app_appearance
+            .take_if(|_| newer("app_appearance"));
+        if let Some((_, choice)) = &mut self.applied_reader_settings {
+            choice.direction &= !newer("direction");
+            choice.typography &= !newer("typography");
+            choice.theme &= !newer("theme");
+            choice.reader_prefs &= !newer("reader_prefs");
         }
     }
 }
 
-fn dropbox_fetch_account_label(agent: &ureq::Agent, auth: &str) -> Option<String> {
-    let mut resp = dropbox_post_with_retry(|| {
-        agent
-            .post("https://api.dropboxapi.com/2/users/get_current_account")
-            .header("Authorization", auth)
-            .send(&[][..])
-    })
-    .ok()?;
-    if !(200..300).contains(&resp.status().as_u16()) {
-        return None;
-    }
-    let body = resp.body_mut().read_to_string().ok()?;
-    let json: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let name = json
-        .get("name")
-        .and_then(|n| n.get("display_name"))
-        .and_then(|s| s.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    let email = json
-        .get("email")
-        .and_then(|s| s.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    match (!name.is_empty(), !email.is_empty()) {
-        (true, true) => Some(format!("{name} ({email})")),
-        (true, false) => Some(name.to_owned()),
-        (false, true) => Some(email.to_owned()),
-        (false, false) => None,
-    }
-}
-
-fn dropbox_refresh_access_token(rpc_agent: &ureq::Agent) -> Result<String, String> {
-    if sync_disabled() {
-        return Err("Sync is off (HANSTAT_NO_SYNC)".to_owned());
-    }
-    let refresh_token = DROPBOX_SLOT
-        .load()?
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "Dropbox is not connected yet. Sign in first.".to_owned())?;
-    let form = format!(
-        "grant_type=refresh_token&refresh_token={}&client_id={}",
-        percent_encode_form(refresh_token.trim()),
-        APP_KEY
-    );
-    let mut tok_resp = dropbox_post_with_retry(|| {
-        rpc_agent
-            .post(OAUTH_TOKEN_URL)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(form.as_str())
-    })
-    .map_err(|e| format!("Dropbox token refresh failed: {e}"))?;
-    let tok_status = tok_resp.status().as_u16();
-    let tok_body = tok_resp.body_mut().read_to_string().unwrap_or_default();
-    if tok_status != 200 {
-        return Err(format!(
-            "Dropbox auth error (HTTP {tok_status}): reconnect Dropbox"
-        ));
-    }
-    let tok_json: serde_json::Value =
-        serde_json::from_str(&tok_body).map_err(|e| format!("Invalid token JSON: {e}"))?;
-    tok_json
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| "Dropbox did not return an access_token".to_owned())
-}
-
-fn dropbox_list_folder_all_meta(
-    agent: &ureq::Agent,
-    auth: &str,
-    folder: &str,
-    recursive: bool,
-) -> Result<Vec<(String, String, u64)>, String> {
-    dropbox_list_pages(folder, recursive, |url, body| {
-        let mut resp = dropbox_post_with_retry(|| {
-            agent
-                .post(url)
-                .header("Authorization", auth)
-                .header("Content-Type", "application/json")
-                .send(body.as_str())
-        })
-        .map_err(|e| format!("Dropbox list_folder failed: {e}"))?;
-        let status = resp.status().as_u16();
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
-        Ok((status, text))
-    })
-}
-
-fn dropbox_list_pages(
-    folder: &str,
-    recursive: bool,
-    mut post: impl FnMut(&str, String) -> Result<(u16, String), String>,
-) -> Result<Vec<(String, String, u64)>, String> {
-    let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut relisted = false;
-    loop {
-        let (url, body) = match &cursor {
-            None => (
-                "https://api.dropboxapi.com/2/files/list_folder",
-                serde_json::json!({ "path": folder, "recursive": recursive }).to_string(),
-            ),
-            Some(c) => (
-                "https://api.dropboxapi.com/2/files/list_folder/continue",
-                serde_json::json!({ "cursor": c }).to_string(),
-            ),
-        };
-        let (status, text) = post(url, body)?;
-        if status == 401 {
-            return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
-        }
-        if status == 409 && cursor.is_some() && !relisted && text.contains("reset") {
-            relisted = true;
-            out.clear();
-            cursor = None;
-            continue;
-        }
-        if status == 409 && text.contains("not_found") {
-            return Ok(Vec::new());
-        }
-        if !(200..300).contains(&status) {
-            return Err(format!("Dropbox list_folder HTTP {status}: {text}"));
-        }
-        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        let entries = json["entries"]
-            .as_array()
-            .ok_or("Missing Dropbox entries")?;
-        for ent in entries {
-            if ent.get(".tag").and_then(|s| s.as_str()) != Some("file") {
-                continue;
-            }
-            let lower = ent
-                .get("path_lower")
-                .and_then(|s| s.as_str())
-                .unwrap_or("")
-                .to_owned();
-            let display = ent
-                .get("path_display")
-                .and_then(|s| s.as_str())
-                .unwrap_or(&lower)
-                .to_owned();
-            let size = ent.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            if !lower.is_empty() {
-                out.push((lower, display, size));
-            }
-        }
-        if !json["has_more"]
-            .as_bool()
-            .ok_or("Missing Dropbox pagination flag")?
-        {
-            break;
-        }
-        let next = json["cursor"]
-            .as_str()
-            .filter(|v| !v.is_empty() && Some(*v) != cursor.as_deref())
-            .ok_or("Invalid Dropbox continuation cursor")?;
-        cursor = Some(next.to_owned());
-    }
-    Ok(out)
-}
-
-fn dropbox_list_folder_all(
-    agent: &ureq::Agent,
-    auth: &str,
-    folder: &str,
-    recursive: bool,
-) -> Result<Vec<(String, String)>, String> {
-    Ok(
-        dropbox_list_folder_all_meta(agent, auth, folder, recursive)?
-            .into_iter()
-            .map(|(l, d, _)| (l, d))
-            .collect(),
-    )
-}
-
-fn sync_progress_cloud(
-    rpc: &ureq::Agent,
-    content: &ureq::Agent,
-    auth: &str,
-    mask: u8,
-) -> Result<(), String> {
+fn sync_progress_cloud(client: &Client, mask: u8) -> Result<(), String> {
     hanstat::progress_history::flush();
-    let paths = dropbox_list_folder_all(rpc, auth, "/progress-v1", false)?
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
+    let paths = client.list("/progress-v1")?;
     sync_progress_pages(
         mask,
-        paths,
+        paths.into_iter().map(|f| f.path).collect(),
         |v| hanstat::progress_history::request(v).map_err(|e| e.to_string()),
-        |path| dropbox_download_bytes(content, auth, path, 1048576),
-        |path, bytes| dropbox_upload_bytes(content, auth, path, bytes).map(|_| ()),
+        |path| client.get(path, 1 << 20),
+        |path, bytes| client.put(path, bytes),
     )
 }
 
@@ -5426,178 +4891,55 @@ fn sync_progress_pages(
     Ok(())
 }
 
-fn dropbox_download_bytes(
-    agent: &ureq::Agent,
-    auth: &str,
-    remote_path: &str,
-    max_bytes: u64,
-) -> Result<Vec<u8>, String> {
-    let arg = dropbox_api_arg(&serde_json::json!({ "path": remote_path }));
-    let mut resp = dropbox_post_with_retry(|| {
-        agent
-            .post("https://content.dropboxapi.com/2/files/download")
-            .header("Authorization", auth)
-            .header("Dropbox-API-Arg", &arg)
-            .send(&[][..])
-    })
-    .map_err(|e| format!("Dropbox download {remote_path} failed: {e}"))?;
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
-    }
-    if !(200..300).contains(&status) {
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!(
-            "Dropbox download HTTP {status} for {remote_path}: {body}"
-        ));
-    }
-    resp.body_mut()
-        .with_config()
-        .limit(max_bytes)
-        .read_to_vec()
-        .map_err(|e| format!("Dropbox download read failed for {remote_path}: {e}"))
+/// The library's files in Dropbox by lowercase path.
+fn by_path(files: Vec<CloudFile>) -> BTreeMap<String, CloudFile> {
+    files
+        .into_iter()
+        .map(|f| (f.path.to_lowercase(), f))
+        .collect()
 }
 
-fn dropbox_upload_bytes(
-    agent: &ureq::Agent,
-    auth: &str,
-    remote_path: &str,
-    data: &[u8],
-) -> Result<(), String> {
-    let arg = dropbox_api_arg(&serde_json::json!({
-        "path": remote_path,
-        "mode": "overwrite",
-        "autorename": false,
-        "mute": true,
-    }));
-    let mut resp = dropbox_post_with_retry(|| {
-        agent
-            .post("https://content.dropboxapi.com/2/files/upload")
-            .header("Authorization", auth)
-            .header("Dropbox-API-Arg", &arg)
-            .header("Content-Type", "application/octet-stream")
-            .send(data)
-    })
-    .map_err(|e| format!("Dropbox upload {remote_path} failed: {e}"))?;
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
-    }
-    if !(200..300).contains(&status) {
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!(
-            "Dropbox upload HTTP {status} for {remote_path}: {body}"
-        ));
-    }
-    Ok(())
+/// Files on their way to and from Dropbox.
+fn staging_dir() -> PathBuf {
+    hanstat::models::app_dir().join(hanstat::books::SYNC_STAGING)
 }
 
-fn dropbox_download_to_file(
-    agent: &ureq::Agent,
-    auth: &str,
-    remote_path: &str,
-    dest_path: &std::path::Path,
-    max_bytes: u64,
-) -> Result<u64, String> {
-    use std::io::Read as _;
-    let arg = dropbox_api_arg(&serde_json::json!({ "path": remote_path }));
-    let mut resp = dropbox_post_with_retry(|| {
-        agent
-            .post("https://content.dropboxapi.com/2/files/download")
-            .header("Authorization", auth)
-            .header("Dropbox-API-Arg", &arg)
-            .send(&[][..])
-    })
-    .map_err(|e| format!("Dropbox download {remote_path} failed: {e}"))?;
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
-    }
-    if !(200..300).contains(&status) {
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!(
-            "Dropbox download HTTP {status} for {remote_path}: {body}"
-        ));
-    }
-    let mut out =
-        std::fs::File::create(dest_path).map_err(|e| format!("Cannot create staging file: {e}"))?;
-    let mut reader = resp
-        .body_mut()
-        .as_reader()
-        .take(max_bytes.saturating_add(1));
-    let copied = std::io::copy(&mut reader, &mut out)
-        .map_err(|e| format!("Dropbox download read failed for {remote_path}: {e}"))?;
-    if copied > max_bytes {
-        let _ = std::fs::remove_file(dest_path);
-        return Err(format!("Dropbox file {remote_path} exceeds size limit."));
-    }
-    Ok(copied)
+/// What is needed to go on with a transfer that broke off.
+fn transfer_dir() -> PathBuf {
+    hanstat::dict::sync_files::cloud_dir(&hanstat::models::app_dir())
 }
 
-fn dropbox_upload_file(
-    agent: &ureq::Agent,
-    auth: &str,
-    remote_path: &str,
-    src_path: &std::path::Path,
-) -> Result<(), String> {
-    let arg = dropbox_api_arg(&serde_json::json!({
-        "path": remote_path,
-        "mode": "overwrite",
-        "autorename": false,
-        "mute": true,
-    }));
-    let mut resp = dropbox_post_with_retry(|| {
-        let file = std::fs::File::open(src_path).map_err(ureq::Error::Io)?;
-        agent
-            .post("https://content.dropboxapi.com/2/files/upload")
-            .header("Authorization", auth)
-            .header("Dropbox-API-Arg", &arg)
-            .header("Content-Type", "application/octet-stream")
-            .send(file)
-    })
-    .map_err(|e| format!("Dropbox upload {remote_path} failed: {e}"))?;
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
+/// Get a book and check that it is the one it says. The file is in a folder of
+/// its own below [`staging_dir`].
+fn fetch_book(
+    client: &Client,
+    id: &str,
+    file: &CloudFile,
+    name: &str,
+    format: BookFormat,
+    span: Span,
+) -> Result<PathBuf, String> {
+    if file.bytes > format.max_bytes() {
+        return Err("The file is too large.".to_owned());
     }
-    if !(200..300).contains(&status) {
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!(
-            "Dropbox upload HTTP {status} for {remote_path}: {body}"
-        ));
+    let safe: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !r#"/\:<>"|?*"#.contains(*c))
+        .take(75)
+        .collect();
+    let stem = match safe.trim() {
+        "" => "Book",
+        stem => stem,
+    };
+    let dir = staging_dir().join(id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let to = dir.join(format!("{stem}.{}", format.extension()));
+    cloud::download(client, &transfer_dir(), file, &to, span)?;
+    let (digest, _) = hanstat_reading_core::models::sha256_file(&to).map_err(|e| e.to_string())?;
+    if digest != id {
+        return Err("The copy in Dropbox is damaged.".to_owned());
     }
-    Ok(())
-}
-
-/// Best-effort Dropbox `/2/files/delete_v2` call. Treats `409 path_lookup/not_found` as success.
-fn dropbox_delete_path(agent: &ureq::Agent, auth: &str, remote_path: &str) -> Result<(), String> {
-    let body = serde_json::json!({ "path": remote_path }).to_string();
-    let mut resp = dropbox_post_with_retry(|| {
-        agent
-            .post("https://api.dropboxapi.com/2/files/delete_v2")
-            .header("Authorization", auth)
-            .header("Content-Type", "application/json")
-            .send(body.as_str())
-    })
-    .map_err(|e| format!("Dropbox delete {remote_path} failed: {e}"))?;
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err("Dropbox authorization expired. Reconnect Dropbox.".to_owned());
-    }
-    if (200..300).contains(&status) {
-        return Ok(());
-    }
-    let resp_body = resp.body_mut().read_to_string().unwrap_or_default();
-    if status == 409 && resp_body.contains("not_found") {
-        return Ok(());
-    }
-    Err(format!(
-        "Dropbox delete HTTP {status} for {remote_path}: {resp_body}"
-    ))
-}
-
-fn dropbox_staging_dir() -> PathBuf {
-    hanstat::models::cache_dir().join("dropbox-stage")
+    Ok(to)
 }
 
 /// Execute a full, automatic bidirectional Dropbox App Folder sync:
@@ -5610,123 +4952,117 @@ fn dropbox_staging_dir() -> PathBuf {
 /// 4. Upload any missing local book files and incremental audio packs.
 /// 5. Upload this desktop's merged `/devices/<device_id>.json` and advance place revisions.
 pub fn sync_dropbox_now_blocking(
+    input: DropboxSyncInput,
+    turn: &DropboxTurn,
+) -> Result<DropboxSyncOutcome, SyncFailure> {
+    let run = || {
+        let (client, token) = signed_in(Arc::clone(&turn.watch))?;
+        let mut outcome = sync_dropbox_with(input, &client).map_err(|text| SyncFailure {
+            // Everything after the end fails, the last error says little.
+            text: client.ended().map_or(text, |e| e.text().to_owned()),
+            end: client.ended(),
+        })?;
+        outcome.warnings.extend(client.clock_warning());
+        // The user may have signed out, or in to another account, meanwhile.
+        if refresh_token().as_deref() == Some(token.as_str()) {
+            let label = Some(load_dropbox_config().account_label)
+                .filter(|l| !l.trim().is_empty())
+                .or_else(|| client.account());
+            let _ = update_dropbox_config(|cfg| {
+                cfg.connected = true;
+                cfg.last_sync_unix = crate::store::now_unix();
+                cfg.account_label = label.unwrap_or_default();
+            });
+        } else {
+            outcome.summary = "Synced. The sign-in has changed since.".to_owned();
+        }
+        Ok(outcome)
+    };
+    let result = run();
+    let _ = std::fs::remove_dir_all(staging_dir());
+    result
+}
+
+/// Why a Dropbox sync stopped.
+pub struct SyncFailure {
+    pub text: String,
+    pub end: Option<hanstat::dict::dropbox_client::End>,
+}
+
+impl From<String> for SyncFailure {
+    fn from(text: String) -> Self {
+        use hanstat::dict::dropbox_client::End;
+        let end = [End::Cancelled, End::SignIn, End::Offline]
+            .into_iter()
+            .find(|e| e.text() == text);
+        Self { text, end }
+    }
+}
+
+fn sync_dropbox_with(
     mut input: DropboxSyncInput,
+    client: &Client,
 ) -> Result<DropboxSyncOutcome, String> {
-    if sync_disabled() {
-        return Err("Sync is off (HANSTAT_NO_SYNC)".to_owned());
-    }
     let _ = reading_stats::deduplicate_sessions_once();
-    let refresh_token = DROPBOX_SLOT
-        .load()?
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "Dropbox is not connected yet. Sign in first.".to_owned())?;
-
-    let rpc_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let content_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-
-    // 1. Exchange refresh token for fresh short-lived access token
-    let form = format!(
-        "grant_type=refresh_token&refresh_token={}&client_id={}",
-        percent_encode_form(refresh_token.trim()),
-        APP_KEY
-    );
-    let mut tok_resp = dropbox_post_with_retry(|| {
-        rpc_agent
-            .post(OAUTH_TOKEN_URL)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(form.as_str())
-    })
-    .map_err(|e| format!("Dropbox token refresh failed: {e}"))?;
-    let tok_status = tok_resp.status().as_u16();
-    let tok_body = tok_resp.body_mut().read_to_string().unwrap_or_default();
-    if tok_status != 200 {
-        return Err(format!(
-            "Dropbox auth error (HTTP {tok_status}): reconnect Dropbox"
-        ));
-    }
-    let tok_json: serde_json::Value =
-        serde_json::from_str(&tok_body).map_err(|e| format!("Invalid token JSON: {e}"))?;
-    let access_token = tok_json
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Dropbox did not return an access_token".to_owned())?
-        .to_owned();
-    let auth_header = format!("Bearer {access_token}");
-
-    let identity = DesktopIdentity::load_or_create()?;
-    let device_id = identity.device_id.clone();
-    let mut cfg = load_dropbox_config();
-    if cfg.account_label.trim().is_empty()
-        && let Some(label) = dropbox_fetch_account_label(&rpc_agent, &auth_header)
-    {
-        cfg.account_label = label;
-    }
-    let device_name = cfg.device_name.clone();
+    let device_id = DesktopIdentity::id()?;
+    let cfg = load_dropbox_config();
+    let device_name = cfg.device_name;
     let my_path = dropbox::device_state_path(&device_id);
-    let prefs = input.prefs;
-    if prefs.progress_mask() != 0 {
-        sync_progress_cloud(
-            &rpc_agent,
-            &content_agent,
-            &auth_header,
-            prefs.progress_mask(),
-        )?;
+    let mut prefs = input.prefs;
+    let mut pre_warnings: Vec<String> = Vec::new();
+    if prefs.progress_mask() != 0
+        && let Err(e) = sync_progress_cloud(client, prefs.progress_mask())
+    {
+        client.check()?;
+        pre_warnings.push(format!("Reading history was not synced: {e}"));
     }
 
     // 2. List & download all remote device states (+ optional `_extra.json` sidecars), `/books`, and `/audio` (paginated)
-    let device_entries = dropbox_list_folder_all(&rpc_agent, &auth_header, DEVICES_FOLDER, false)?;
+    let device_entries = by_path(client.list(DEVICES_FOLDER)?);
     let mut extra_paths_by_lower: BTreeMap<String, String> = BTreeMap::new();
-    for (p_lower, p_disp) in &device_entries {
+    for (p_lower, f) in &device_entries {
         if p_lower.ends_with("_extra.json") {
-            extra_paths_by_lower.insert(p_lower.clone(), p_disp.clone());
+            extra_paths_by_lower.insert(p_lower.clone(), f.path.clone());
         }
     }
     let my_extra_path = dropbox::device_extra_state_path(&device_id);
     let own_had_extra = extra_paths_by_lower.contains_key(&my_extra_path.to_ascii_lowercase());
     let mut remotes: Vec<DeviceCloudState> = Vec::new();
     let mut own_previous_state: Option<DeviceCloudState> = None;
-    let mut pre_warnings: Vec<String> = Vec::new();
-    for (p_lower, p_disp) in device_entries {
+    for (p_lower, CloudFile { path: p_disp, .. }) in device_entries {
         if !p_lower.ends_with(".json") || p_lower.ends_with("_extra.json") {
             continue;
         }
-        let raw = match dropbox_download_bytes(&content_agent, &auth_header, &p_disp, 16 << 20) {
+        let own = p_lower.eq_ignore_ascii_case(&my_path);
+        let raw = match client.get(&p_disp, 16 << 20) {
             Ok(b) => b,
+            // Without it, everything this computer has uploaded would be new.
+            Err(e) if own => return Err(e),
             Err(e) => {
-                pre_warnings.push(format!("Could not download {p_disp}: {e}"));
+                client.check()?;
+                pre_warnings.push(format!("A device was skipped ({p_disp}): {e}"));
                 continue;
             }
         };
         let mut state = match serde_json::from_slice::<DeviceCloudState>(&raw) {
             Ok(s) => s,
             Err(e) => {
-                pre_warnings.push(format!("Skipped unreadable device state {p_disp}: {e}"));
+                pre_warnings.push(format!(
+                    "A device was skipped, its data is unreadable ({p_disp}): {e}"
+                ));
                 continue;
             }
         };
         if let Err(reason) = dropbox::validate_device_state(&state) {
             pre_warnings.push(format!(
-                "Skipped invalid device state {} ({}): {reason}",
-                state.device_name, p_disp
+                "“{}” was skipped, its data is not valid: {reason}",
+                state.device_name
             ));
             continue;
         }
         let extra_key = dropbox::device_extra_state_path(&state.device_id).to_ascii_lowercase();
         if let Some(extra_disp) = extra_paths_by_lower.get(&extra_key)
-            && let Ok(extra_raw) = dropbox_download_bytes(
-                &content_agent,
-                &auth_header,
-                extra_disp,
-                dropbox::MAX_STATE_BYTES,
-            )
+            && let Ok(extra_raw) = client.get(extra_disp, dropbox::MAX_STATE_BYTES)
             && let Ok(extra) = serde_json::from_slice::<dropbox::DeviceExtraState>(&extra_raw)
         {
             if state.settings.saved_words.is_none() && extra.saved_words.is_some() {
@@ -5736,7 +5072,7 @@ pub fn sync_dropbox_now_blocking(
                 state.settings.vocabulary = extra.vocabulary;
             }
         }
-        if p_lower.eq_ignore_ascii_case(&my_path) || state.device_id == device_id {
+        if own || state.device_id == device_id {
             own_previous_state = Some(state);
         } else {
             remotes.push(state);
@@ -5744,47 +5080,59 @@ pub fn sync_dropbox_now_blocking(
     }
     remotes.sort_by_key(|r| r.updated_at);
 
-    let book_entries =
-        dropbox_list_folder_all(&rpc_agent, &auth_header, BOOKS_FOLDER, false).unwrap_or_default();
-    let mut cloud_books_map: BTreeMap<String, (String, BookFormat)> = BTreeMap::new();
-    for (p_lower, p_disp) in book_entries {
+    client.check()?;
+
+    // A folder that can't be listed is not an empty one: leave that kind out
+    // this time, and keep what was known about it.
+    let mut unlisted = |what: &str, folder: &str, recursive: bool| {
+        client.list_all(folder, recursive).map_err(|e| {
+            pre_warnings.push(format!("{what} were not synced: {e}"));
+        })
+    };
+    let book_entries = unlisted("Books", BOOKS_FOLDER, false);
+    let books_listed = book_entries.is_ok();
+    prefs.book_files &= books_listed;
+    let mut cloud_books_map: BTreeMap<String, (CloudFile, BookFormat)> = BTreeMap::new();
+    for (p_lower, f) in by_path(book_entries.unwrap_or_default()) {
         let fname = p_lower.rsplit('/').next().unwrap_or("");
         if let Some((stem, ext)) = fname.rsplit_once('.')
             && lan::is_book_id(stem)
         {
-            let fmt = if ext == "txt" {
-                BookFormat::Txt
-            } else if ext == "epub" {
-                BookFormat::Epub
-            } else {
-                continue;
+            let fmt = match ext {
+                "txt" => BookFormat::Txt,
+                "epub" => BookFormat::Epub,
+                _ => continue,
             };
-            cloud_books_map.insert(stem.to_owned(), (p_disp, fmt));
+            cloud_books_map.insert(stem.to_owned(), (f, fmt));
         }
     }
 
-    let audio_entries = if prefs.audio {
-        dropbox_list_folder_all(&rpc_agent, &auth_header, AUDIO_FOLDER, true).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let mut cloud_audio_paths: HashSet<String> =
-        audio_entries.into_iter().map(|(lower, _)| lower).collect();
-
-    let voice_entries = if prefs.audio {
-        dropbox_list_folder_all(&rpc_agent, &auth_header, VOICES_FOLDER, false).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let mut cloud_voices_map: BTreeMap<String, String> = BTreeMap::new();
-    for (p_lower, p_disp) in voice_entries {
-        let fname = p_lower.rsplit('/').next().unwrap_or("");
-        if let Some(stem) = fname.strip_suffix(".voice")
-            && lan::is_voice_id(stem)
-        {
-            cloud_voices_map.insert(stem.to_owned(), p_disp);
+    let mut audio_unlisted = false;
+    let mut cloud_audio_paths: BTreeMap<String, CloudFile> = BTreeMap::new();
+    let mut cloud_voices_map: BTreeMap<String, CloudFile> = BTreeMap::new();
+    if prefs.audio {
+        match (
+            unlisted("Audio files", AUDIO_FOLDER, true),
+            unlisted("Voices", VOICES_FOLDER, false),
+        ) {
+            (Ok(audio), Ok(voices)) => {
+                cloud_audio_paths = by_path(audio);
+                for (p_lower, f) in by_path(voices) {
+                    let fname = p_lower.rsplit('/').next().unwrap_or("");
+                    if let Some(stem) = fname.strip_suffix(".voice")
+                        && lan::is_voice_id(stem)
+                    {
+                        cloud_voices_map.insert(stem.to_owned(), f);
+                    }
+                }
+            }
+            _ => {
+                prefs.audio = false;
+                audio_unlisted = true;
+            }
         }
     }
+    client.check()?;
 
     let books_dir = hanstat::books::dir_in(&hanstat::history::History::path());
     let mut local_books: BTreeMap<String, (String, PathBuf)> = input
@@ -5798,7 +5146,13 @@ pub fn sync_dropbox_now_blocking(
         warnings: pre_warnings,
         ..Default::default()
     };
-    let mut revisions = Revisions::load();
+    // Saved at once: every sync has to give a position the same revision.
+    let mut revisions = Revisions::update(|disk| {
+        for id in local_books.keys() {
+            disk.get(id);
+        }
+        disk.clone()
+    })?;
     let mut ts = SettingsSyncTimestamps::load();
     let mut tombstones = LocalSyncTombstones::load();
     let mut accepted_places: Vec<(String, lan::Place, usize)> = Vec::new();
@@ -5819,8 +5173,15 @@ pub fn sync_dropbox_now_blocking(
     let mut saved_merged = 0usize;
     let mut settings_applied = false;
     let mut known_cloud_packs: BTreeMap<String, Vec<CloudAudioPack>> = BTreeMap::new();
+    // What this computer said last time, for what isn't looked at now.
+    let mut said_before: BTreeMap<String, (bool, Vec<CloudAudioPack>)> = BTreeMap::new();
+    let mut said_voices = BTreeMap::new();
     if let Some(prev) = own_previous_state {
         tombstones.merge_remote(&prev.tombstones);
+        for (id, b) in &prev.books {
+            said_before.insert(id.clone(), (b.has_cloud_file, b.audio_packs.clone()));
+        }
+        said_voices = prev.voices;
         for (bid, bstate) in prev.books {
             let valid: Vec<CloudAudioPack> = bstate
                 .audio_packs
@@ -5828,7 +5189,7 @@ pub fn sync_dropbox_now_blocking(
                 .filter(|pack| {
                     let expected =
                         dropbox::cloud_audio_pack_path(&bid, &pack.hash).to_ascii_lowercase();
-                    cloud_audio_paths.contains(&expected)
+                    cloud_audio_paths.contains_key(&expected)
                 })
                 .collect();
             if !valid.is_empty() {
@@ -5900,7 +5261,11 @@ pub fn sync_dropbox_now_blocking(
     }
     // Prune locally cached audio & synced binary assets superseded by incoming tombstones.
     prune_local_audio_for_tombstones(&tombstones.synced);
-    if prune_local_assets_for_tombstones(&tombstones.synced) {
+    if sync_files::folders().apply_marks(
+        &mut tombstones,
+        |kind| hanstat::dict::sync_files::has_kind(&prefs, kind),
+        sync_files::is_synced,
+    ) {
         outcome.need_dict_reload = true;
     }
 
@@ -5939,20 +5304,20 @@ pub fn sync_dropbox_now_blocking(
             let live_added = max_live_added_at.get(*bid).copied().unwrap_or(0);
             tombstones.synced.is_book_deleted(bid, live_added)
         })
-        .map(|(bid, (path, _))| (bid.clone(), path.clone()))
+        .map(|(bid, (f, _))| (bid.clone(), f.path.clone()))
         .collect();
     for (bid, remote_path) in cloud_to_delete {
-        if dropbox_delete_path(&rpc_agent, &auth_header, &remote_path).is_ok() {
+        if client.delete(&remote_path).is_ok() {
             cloud_books_map.remove(&bid);
         }
         let audio_folder = format!("{AUDIO_FOLDER}/{bid}");
         let audio_prefix = format!("{}/", audio_folder.to_ascii_lowercase());
         if cloud_audio_paths
-            .iter()
+            .keys()
             .any(|p| p.starts_with(&audio_prefix))
-            && dropbox_delete_path(&rpc_agent, &auth_header, &audio_folder).is_ok()
+            && client.delete(&audio_folder).is_ok()
         {
-            cloud_audio_paths.retain(|p| !p.starts_with(&audio_prefix));
+            cloud_audio_paths.retain(|p, _| !p.starts_with(&audio_prefix));
             known_cloud_packs.remove(&bid);
         }
     }
@@ -5995,56 +5360,42 @@ pub fn sync_dropbox_now_blocking(
                 candidates.insert(bid.clone(), (fname.clone(), fname, *fmt, 0));
             }
         }
-        let staging = tempfile::tempdir().ok();
-        for (bid, (title, filename, fmt, remote_added_at)) in candidates {
-            let Some((remote_path, _)) = cloud_books_map.get(&bid) else {
-                continue;
+        let mut candidates: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|(bid, c)| Some((cloud_books_map.get(&bid)?.0.clone(), bid, c)))
+            .collect();
+        candidates.sort_by_key(|c| c.0.bytes);
+        let total = candidates.iter().map(|c| c.0.bytes).sum();
+        let mut before = 0;
+        for (file, bid, (title, filename, fmt, remote_added_at)) in candidates {
+            let name = filename.rsplit_once('.').map_or(filename.as_str(), |p| p.0);
+            let span = Span {
+                what: &title,
+                before,
+                total,
             };
-            let Some(ref stg) = staging else {
-                continue;
+            before += file.bytes;
+            let tmp_file = match fetch_book(client, &bid, &file, name, fmt, span) {
+                Ok(f) => f,
+                Err(e) => {
+                    client.check()?;
+                    outcome
+                        .warnings
+                        .push(format!("“{title}” was not downloaded: {e}"));
+                    continue;
+                }
             };
-            let safe_stem: String = filename
-                .rsplit_once('.')
-                .map_or(filename.as_str(), |(s, _)| s)
-                .chars()
-                .filter(|c| {
-                    !c.is_control()
-                        && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
-                })
-                .take(75)
-                .collect();
-            let clean_name = if safe_stem.trim().is_empty() {
-                format!("Book.{}", fmt.extension())
-            } else {
-                format!("{}.{}", safe_stem.trim(), fmt.extension())
-            };
-            let tmp_dir = stg.path().join(&bid);
-            if std::fs::create_dir_all(&tmp_dir).is_err() {
-                continue;
+            let imported = hanstat::books::import(&books_dir, &tmp_file, Some(&bid));
+            let _ = std::fs::remove_file(&tmp_file);
+            if let Err(e) = &imported {
+                outcome
+                    .warnings
+                    .push(format!("“{title}” was not added: {e}"));
             }
-            let tmp_file = tmp_dir.join(&clean_name);
-            if dropbox_download_to_file(
-                &content_agent,
-                &auth_header,
-                remote_path,
-                &tmp_file,
-                fmt.max_bytes(),
-            )
-            .is_err()
-            {
-                continue;
-            }
-            let Ok((digest, _)) = hanstat_reading_core::models::sha256_file(&tmp_file) else {
-                let _ = std::fs::remove_file(&tmp_file);
-                continue;
-            };
-            if digest != bid {
-                let _ = std::fs::remove_file(&tmp_file);
-                continue;
-            }
-            if let Ok(imported) = hanstat::books::import(&books_dir, &tmp_file, Some(&bid)) {
+            if let Ok(imported) = imported {
                 tombstones.record_book_synced_import(&bid, remote_added_at);
                 local_books.insert(bid.clone(), (title, imported.path.clone()));
+                note_arriving(&bid, &imported.path);
                 outcome.import_paths.push(imported.path);
                 outcome.need_recompute = true;
                 books_downloaded += 1;
@@ -6087,7 +5438,7 @@ pub fn sync_dropbox_now_blocking(
             if prefs.audio {
                 for pack in &bstate.audio_packs {
                     let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
-                    if cloud_audio_paths.contains(&remote_pack.to_ascii_lowercase()) {
+                    if cloud_audio_paths.contains_key(&remote_pack.to_ascii_lowercase()) {
                         let list = known_cloud_packs.entry(bid.clone()).or_default();
                         if !list.iter().any(|p| p.hash == pack.hash) {
                             list.push(pack.clone());
@@ -6108,7 +5459,8 @@ pub fn sync_dropbox_now_blocking(
                         .get(bid)
                         .copied()
                         .unwrap_or(0);
-                    if lan::should_apply_scalar_setting(local_opt_ts, opts.updated_at) {
+                    let missing = !input.settings.book_inputs.contains_key(bid);
+                    if lan::should_apply_book_setting(missing, local_opt_ts, opts.updated_at) {
                         let inp = hanstat::extract::InputOptions {
                             encoding: opts.encoding,
                             language: opts.language,
@@ -6212,6 +5564,7 @@ pub fn sync_dropbox_now_blocking(
                                     local_chapter: local_ch,
                                     remote_chapter: incoming.locator.spine as usize + 1,
                                     remote_place: incoming.clone(),
+                                    dropbox: true,
                                 },
                             );
                         }
@@ -6224,9 +5577,10 @@ pub fn sync_dropbox_now_blocking(
                 let local_audio = crate::tts_engine::collect_book_audio_files(bid, local_path);
                 for pack in &bstate.audio_packs {
                     let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
-                    if !cloud_audio_paths.contains(&remote_pack.to_ascii_lowercase()) {
+                    let Some(file) = cloud_audio_paths.get(&remote_pack.to_ascii_lowercase())
+                    else {
                         continue;
-                    }
+                    };
                     let need_pack = pack.files.iter().any(|f| {
                         !local_audio.contains_key(f)
                             && !tombstones.synced.is_audio_deleted(
@@ -6238,26 +5592,38 @@ pub fn sync_dropbox_now_blocking(
                     if !need_pack {
                         continue;
                     }
-                    let stage = dropbox_staging_dir();
+                    let stage = staging_dir();
                     let _ = std::fs::create_dir_all(&stage);
                     let tmp_zip = stage.join(format!("dl_{}_{}.zip", bid, pack.hash));
-                    if dropbox_download_to_file(
-                        &content_agent,
-                        &auth_header,
-                        &remote_pack,
-                        &tmp_zip,
-                        MAX_CLOUD_AUDIO_PACK_BYTES,
-                    )
-                    .is_ok()
-                    {
-                        if let Ok(n) = dropbox::extract_audio_pack_zip_to_dir(
+                    let what = format!("Audio of {}", bstate.title);
+                    let got = if file.bytes > MAX_CLOUD_AUDIO_PACK_BYTES {
+                        Err("The file is too large.".to_owned())
+                    } else {
+                        cloud::download(
+                            client,
+                            &transfer_dir(),
+                            file,
+                            &tmp_zip,
+                            Span::of(&what, file.bytes),
+                        )
+                    };
+                    let got = got.and_then(|()| {
+                        dropbox::extract_audio_pack_zip_to_dir(
                             &tmp_zip,
                             &pack.hash,
                             &crate::tts_engine::book_audio_cache_dir(bid),
-                        ) {
-                            audio_downloaded += n;
+                        )
+                        .map_err(|e| e.to_string())
+                    });
+                    let _ = std::fs::remove_file(&tmp_zip);
+                    match got {
+                        Ok(n) => audio_downloaded += n,
+                        Err(e) => {
+                            client.check()?;
+                            outcome
+                                .warnings
+                                .push(format!("{what} was not downloaded: {e}"));
                         }
-                        let _ = std::fs::remove_file(&tmp_zip);
                     }
                 }
             }
@@ -6731,39 +6097,65 @@ pub fn sync_dropbox_now_blocking(
             apply_reader_learning_to_prefs(&mut input.reader.prefs, rp);
         }
     }
+    outcome.settings_at = ts.0.clone();
     ts.merge_and_save();
 
     // 5. Step C: Auto-upload local books missing from Dropbox when `prefs.book_files` is enabled
     if prefs.book_files {
-        for (bid, (_, path)) in &local_books {
-            if cloud_books_map.contains_key(bid) || input.pending_delete_ids.contains(bid) {
-                continue;
-            }
-            let fmt = if path
+        let mut missing: Vec<_> = local_books
+            .iter()
+            .filter(|(bid, _)| {
+                !cloud_books_map.contains_key(*bid) && !input.pending_delete_ids.contains(*bid)
+            })
+            .filter_map(|(bid, (title, path))| {
+                let bytes = std::fs::metadata(path).ok()?.len();
+                (bytes > 0).then_some((bytes, bid, title, path))
+            })
+            .collect();
+        missing.sort_by_key(|m| m.0);
+        let total = missing.iter().map(|m| m.0).sum();
+        let mut before = 0;
+        for (bytes, bid, title, path) in missing {
+            let is_txt = path
                 .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
-            {
+                .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+            let fmt = if is_txt {
                 BookFormat::Txt
             } else {
                 BookFormat::Epub
             };
-            let Ok(meta) = std::fs::metadata(path) else {
-                continue;
+            let span = Span {
+                what: title,
+                before,
+                total,
             };
-            if meta.len() == 0 || meta.len() > fmt.max_bytes() {
-                continue;
-            }
-            let Ok((actual_hash, _)) = hanstat_reading_core::models::sha256_file(path) else {
-                continue;
-            };
-            if actual_hash != *bid {
-                continue;
-            }
+            before += bytes;
             let remote_book = dropbox::cloud_book_path(bid, fmt);
-            if dropbox_upload_file(&content_agent, &auth_header, &remote_book, path).is_ok() {
-                cloud_books_map.insert(bid.clone(), (remote_book, fmt));
-                books_uploaded += 1;
+            let same = || {
+                hanstat_reading_core::models::sha256_file(path).is_ok_and(|(hash, _)| hash == *bid)
+            };
+            let sent = if bytes > fmt.max_bytes() {
+                Err("The file is too large.".to_owned())
+            } else if !same() {
+                Err("The file has changed since it was added.".to_owned())
+            } else {
+                cloud::upload(client, &transfer_dir(), &remote_book, path, 0, span)
+            };
+            match sent {
+                Ok(()) => {
+                    let file = CloudFile {
+                        path: remote_book,
+                        ..Default::default()
+                    };
+                    cloud_books_map.insert(bid.clone(), (file, fmt));
+                    books_uploaded += 1;
+                }
+                Err(e) => {
+                    client.check()?;
+                    outcome
+                        .warnings
+                        .push(format!("“{title}” was not uploaded: {e}"));
+                }
             }
         }
     }
@@ -6774,7 +6166,19 @@ pub fn sync_dropbox_now_blocking(
     // the reader or clicking Sync now flushes immediately). Compact packs when approaching the 64-pack cap.
     if prefs.audio {
         let now_sys = std::time::SystemTime::now();
-        for (bid, (_, path)) in &local_books {
+        for (bid, (title, path)) in &local_books {
+            let what = format!("Audio of {title}");
+            let mut send = |zip: &std::path::Path, to: &str| {
+                let bytes = std::fs::metadata(zip).map_or(0, |m| m.len());
+                cloud::upload(client, &transfer_dir(), to, zip, 0, Span::of(&what, bytes))
+                    .inspect_err(|e| {
+                        outcome
+                            .warnings
+                            .push(format!("{what} was not uploaded: {e}"));
+                    })
+                    .is_ok()
+            };
+            client.check()?;
             let local_audio = crate::tts_engine::collect_book_audio_files(bid, path);
             if local_audio.is_empty() {
                 continue;
@@ -6799,7 +6203,8 @@ pub fn sync_dropbox_now_blocking(
             } else {
                 missing
             };
-            let stage = dropbox_staging_dir();
+            let stage = staging_dir();
+            let _ = std::fs::create_dir_all(&stage);
             if let Ok(new_packs) = dropbox::build_audio_pack_zips_to_dir(
                 &to_pack,
                 &stage,
@@ -6815,20 +6220,11 @@ pub fn sync_dropbox_now_blocking(
                         }
                         let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
                         let lower_pack = remote_pack.to_ascii_lowercase();
-                        let uploaded_ok = if cloud_audio_paths.contains(&lower_pack) {
-                            true
-                        } else {
-                            dropbox_upload_file(
-                                &content_agent,
-                                &auth_header,
-                                &remote_pack,
-                                &zip_path,
-                            )
-                            .is_ok()
-                        };
+                        let uploaded_ok = cloud_audio_paths.contains_key(&lower_pack)
+                            || send(&zip_path, &remote_pack);
                         let _ = std::fs::remove_file(&zip_path);
                         if uploaded_ok {
-                            cloud_audio_paths.insert(lower_pack);
+                            cloud_audio_paths.insert(lower_pack, CloudFile::default());
                             compacted.push(pack);
                         } else {
                             all_ok = false;
@@ -6848,7 +6244,7 @@ pub fn sync_dropbox_now_blocking(
                             &other_packs,
                         );
                         for del_path in obsolete {
-                            if dropbox_delete_path(&rpc_agent, &auth_header, &del_path).is_ok() {
+                            if client.delete(&del_path).is_ok() {
                                 cloud_audio_paths.remove(&del_path.to_ascii_lowercase());
                             }
                         }
@@ -6862,20 +6258,11 @@ pub fn sync_dropbox_now_blocking(
                         }
                         let remote_pack = dropbox::cloud_audio_pack_path(bid, &pack.hash);
                         let lower_pack = remote_pack.to_ascii_lowercase();
-                        let uploaded_ok = if cloud_audio_paths.contains(&lower_pack) {
-                            true
-                        } else {
-                            dropbox_upload_file(
-                                &content_agent,
-                                &auth_header,
-                                &remote_pack,
-                                &zip_path,
-                            )
-                            .is_ok()
-                        };
+                        let uploaded_ok = cloud_audio_paths.contains_key(&lower_pack)
+                            || send(&zip_path, &remote_pack);
                         let _ = std::fs::remove_file(&zip_path);
                         if uploaded_ok {
-                            cloud_audio_paths.insert(lower_pack);
+                            cloud_audio_paths.insert(lower_pack, CloudFile::default());
                             audio_uploaded += pack.files.len();
                             existing_packs.push(pack);
                         }
@@ -6889,7 +6276,39 @@ pub fn sync_dropbox_now_blocking(
     let mut cloud_books = BTreeMap::new();
     let script_marks = crate::script_view::SavedState::load();
     let mut exported_revs: Vec<(String, String)> = Vec::new();
-    for (id, (title, path)) in local_books.iter().take(lan::MAX_BOOKS) {
+    let mut listed: Vec<_> = local_books.iter().collect();
+    if listed.len() > lan::MAX_BOOKS {
+        listed.sort_by_key(|(id, _)| {
+            std::cmp::Reverse(reading_stats::left_at(id).map_or(0, |p| p.saved_ms_eff()))
+        });
+        let left = listed.len() - lan::MAX_BOOKS;
+        outcome.warnings.push(format!(
+            "Positions and notes of {} were left out: Dropbox sync has those of the {} books you opened last.",
+            count(left, "book", "books"),
+            lan::MAX_BOOKS
+        ));
+        listed.truncate(lan::MAX_BOOKS);
+    }
+    if prefs.places {
+        for (id, (_, path)) in &listed {
+            find_place_source(id, path);
+        }
+    }
+    // On the file as it is now: the reader may have moved on since.
+    let mut places = Revisions::update(|disk| {
+        for bid in &forgotten_revs {
+            disk.forget(bid);
+        }
+        for (bid, place, offset) in &accepted_places {
+            disk.keep_accepted(bid, place.clone(), *offset);
+        }
+        for (bid, rev) in &acked_revs {
+            disk.acknowledge(bid, rev);
+        }
+        let place = |(id, _): &(&String, _)| Some(((*id).clone(), disk.get(id)?));
+        listed.iter().filter_map(place).collect::<BTreeMap<_, _>>()
+    })?;
+    for (id, (title, path)) in listed {
         let format = if path
             .extension()
             .and_then(|e| e.to_str())
@@ -6913,7 +6332,7 @@ pub fn sync_dropbox_now_blocking(
             filename
         };
         let place = if prefs.places {
-            resolve_desktop_place(&mut revisions, id, path).map(|mut p| {
+            places.remove(id).map(|mut p| {
                 if let Ok((_, passage)) =
                     hanstat::android_lan_core::transport::read_position(path, id, &p, None)
                 {
@@ -6978,6 +6397,8 @@ pub fn sync_dropbox_now_blocking(
         };
         let audio_packs = if prefs.audio {
             known_cloud_packs.get(id).cloned().unwrap_or_default()
+        } else if audio_unlisted {
+            said_before.get(id).map(|b| b.1.clone()).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -6992,7 +6413,11 @@ pub fn sync_dropbox_now_blocking(
                     .ok()
                     .map(|m| m.len())
                     .filter(|&n| n > 0),
-                has_cloud_file: cloud_books_map.contains_key(id),
+                has_cloud_file: if books_listed {
+                    cloud_books_map.contains_key(id)
+                } else {
+                    said_before.get(id).is_some_and(|b| b.0)
+                },
                 place,
                 options,
                 shelf,
@@ -7122,7 +6547,7 @@ pub fn sync_dropbox_now_blocking(
     }
     if prefs.book_style_ratings {
         let (hist, _) = hanstat::history::History::load();
-        let ratings = export_desktop_book_style_ratings(&hist);
+        let ratings = export_desktop_book_style_ratings(&book_langs(&hist));
         if ratings.any() {
             exported_settings.book_style_ratings = Some(ratings);
         }
@@ -7148,6 +6573,9 @@ pub fn sync_dropbox_now_blocking(
     };
 
     let mut exported_voices: BTreeMap<String, CloudVoiceState> = BTreeMap::new();
+    if audio_unlisted {
+        exported_voices = said_voices;
+    }
     if prefs.audio {
         let voice_store = hanstat::tts_core::local::VoiceStore::default();
         let mut local_voices: BTreeMap<String, String> = voice_store
@@ -7194,10 +6622,10 @@ pub fn sync_dropbox_now_blocking(
                 let live_added = max_live_voice_added.get(*vid).copied().unwrap_or(0);
                 tombstones.synced.is_voice_deleted(vid, live_added)
             })
-            .map(|(vid, p)| (vid.clone(), p.clone()))
+            .map(|(vid, f)| (vid.clone(), f.path.clone()))
             .collect();
         for (vid, remote_path) in cloud_voices_to_delete {
-            if dropbox_delete_path(&rpc_agent, &auth_header, &remote_path).is_ok() {
+            if client.delete(&remote_path).is_ok() {
                 cloud_voices_map.remove(&vid);
             }
         }
@@ -7225,17 +6653,28 @@ pub fn sync_dropbox_now_blocking(
             }
         }
         for (vid, remote_added_at) in voice_candidates.into_iter().take(MAX_CLOUD_VOICES) {
-            let Some(remote_path) = cloud_voices_map.get(&vid) else {
+            let Some(file) = cloud_voices_map.get(&vid) else {
                 continue;
             };
-            let Ok(bytes) = dropbox_download_bytes(
-                &content_agent,
-                &auth_header,
-                remote_path,
-                MAX_CLOUD_VOICE_BYTES,
-            ) else {
-                continue;
+            let tmp = staging_dir().join(format!("{vid}.voice"));
+            let _ = std::fs::create_dir_all(staging_dir());
+            let got = if file.bytes > MAX_CLOUD_VOICE_BYTES {
+                Err("The file is too large.".to_owned())
+            } else {
+                let span = Span::of("Voice", file.bytes);
+                cloud::download(client, &transfer_dir(), file, &tmp, span)
             };
+            let bytes = match got.and_then(|()| std::fs::read(&tmp).map_err(|e| e.to_string())) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    client.check()?;
+                    outcome
+                        .warnings
+                        .push(format!("A voice was not downloaded: {e}"));
+                    continue;
+                }
+            };
+            let _ = std::fs::remove_file(&tmp);
             if let Ok(Some((imported_id, name))) =
                 voice_store.import_voice_bytes(&bytes, Some(&vid))
             {
@@ -7247,7 +6686,7 @@ pub fn sync_dropbox_now_blocking(
         }
 
         // 5. Upload any local `.voice` missing from Dropbox `/voices/`.
-        for (vid, _) in local_voices.iter().take(MAX_CLOUD_VOICES) {
+        for (vid, name) in local_voices.iter().take(MAX_CLOUD_VOICES) {
             if cloud_voices_map.contains_key(vid) {
                 continue;
             }
@@ -7255,9 +6694,28 @@ pub fn sync_dropbox_now_blocking(
                 continue;
             };
             let remote_path = dropbox::cloud_voice_path(vid);
-            if dropbox_upload_bytes(&content_agent, &auth_header, &remote_path, &bytes).is_ok() {
-                cloud_voices_map.insert(vid.clone(), remote_path);
-                voices_uploaded += 1;
+            let tmp = staging_dir().join(format!("up_{vid}.voice"));
+            let _ = std::fs::create_dir_all(staging_dir());
+            let span = Span::of(name, bytes.len() as u64);
+            let sent = std::fs::write(&tmp, &bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|()| cloud::upload(client, &transfer_dir(), &remote_path, &tmp, 0, span));
+            let _ = std::fs::remove_file(&tmp);
+            match sent {
+                Ok(()) => {
+                    let file = CloudFile {
+                        path: remote_path,
+                        ..Default::default()
+                    };
+                    cloud_voices_map.insert(vid.clone(), file);
+                    voices_uploaded += 1;
+                }
+                Err(e) => {
+                    client.check()?;
+                    outcome
+                        .warnings
+                        .push(format!("Voice “{name}” was not uploaded: {e}"));
+                }
             }
         }
 
@@ -7274,129 +6732,13 @@ pub fn sync_dropbox_now_blocking(
         }
     }
 
-    // 6b. Opt-IN Dropbox binary asset folders (Decision D4: all default OFF).
-    let mut assets_synced = 0usize;
-    if prefs.custom_fonts {
-        let (dl, ul) = sync_dropbox_asset_folder(
-            &rpc_agent,
-            &content_agent,
-            &auth_header,
-            "font",
-            dropbox::ASSETS_FONTS_FOLDER,
-            &hanstat::models::app_dir().join("fonts"),
-            &["ttf", "otf", "woff2", "ttc"],
-            dropbox::MAX_CLOUD_FONT_BYTES,
-            64,
-            &tombstones.synced,
-        );
-        assets_synced += dl + ul;
-    }
-    if prefs.vn_backgrounds {
-        let (dl, ul) = sync_dropbox_asset_folder(
-            &rpc_agent,
-            &content_agent,
-            &auth_header,
-            "vn_bg",
-            dropbox::ASSETS_VN_BG_FOLDER,
-            &hanstat::models::app_dir().join("vn-backgrounds"),
-            &["jpg", "jpeg", "png", "webp"],
-            dropbox::MAX_CLOUD_VN_BG_BYTES,
-            64,
-            &tombstones.synced,
-        );
-        assets_synced += dl + ul;
-    }
-    if prefs.mascot_sound {
-        let local_sound = hanstat::models::app_dir().join("goal-sound.opus");
-        let remote_sound = format!("{}/goal-sound.opus", dropbox::ASSETS_GOAL_SOUND_FOLDER);
-        let remote_meta = dropbox_list_folder_all_meta(
-            &rpc_agent,
-            &auth_header,
-            dropbox::ASSETS_GOAL_SOUND_FOLDER,
-            false,
-        )
-        .unwrap_or_default();
-        let remote_entry = remote_meta
-            .into_iter()
-            .find(|(low, _, _)| low.ends_with("/goal-sound.opus"));
-        let local_sz = std::fs::metadata(&local_sound).ok().map(|m| m.len());
-        match (local_sz, remote_entry) {
-            (Some(lsz), None) if lsz > 0 && lsz <= dropbox::MAX_CLOUD_GOAL_SOUND_BYTES => {
-                if dropbox_upload_file(&content_agent, &auth_header, &remote_sound, &local_sound)
-                    .is_ok()
-                {
-                    assets_synced += 1;
-                }
-            }
-            (None, Some((_, rdisp, rsz)))
-                if rsz > 0 && rsz <= dropbox::MAX_CLOUD_GOAL_SOUND_BYTES =>
-            {
-                let tmp = hanstat::models::app_dir().join(".tmp-goal-sound.opus");
-                if dropbox_download_to_file(
-                    &content_agent,
-                    &auth_header,
-                    &rdisp,
-                    &tmp,
-                    dropbox::MAX_CLOUD_GOAL_SOUND_BYTES,
-                )
-                .is_ok()
-                {
-                    let _ = hanstat::android_lan_core::transport::atomic_replace_file(
-                        &tmp,
-                        &local_sound,
-                    );
-                    assets_synced += 1;
-                } else {
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            }
-            (Some(lsz), Some((_, rdisp, rsz))) if lsz != rsz => {
-                if lsz > 0
-                    && lsz <= dropbox::MAX_CLOUD_GOAL_SOUND_BYTES
-                    && outcome.applied_mascot_sound.is_none()
-                {
-                    if dropbox_upload_file(
-                        &content_agent,
-                        &auth_header,
-                        &remote_sound,
-                        &local_sound,
-                    )
-                    .is_ok()
-                    {
-                        assets_synced += 1;
-                    }
-                } else if rsz > 0 && rsz <= dropbox::MAX_CLOUD_GOAL_SOUND_BYTES {
-                    let tmp = hanstat::models::app_dir().join(".tmp-goal-sound.opus");
-                    if dropbox_download_to_file(
-                        &content_agent,
-                        &auth_header,
-                        &rdisp,
-                        &tmp,
-                        dropbox::MAX_CLOUD_GOAL_SOUND_BYTES,
-                    )
-                    .is_ok()
-                    {
-                        let _ = hanstat::android_lan_core::transport::atomic_replace_file(
-                            &tmp,
-                            &local_sound,
-                        );
-                        assets_synced += 1;
-                    } else {
-                        let _ = std::fs::remove_file(&tmp);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if prefs.dict_bundles {
-        let (dl, ul) =
-            sync_dropbox_dict_bundles(&rpc_agent, &content_agent, &auth_header, &tombstones.synced);
-        if dl > 0 {
-            outcome.need_dict_reload = true;
-        }
-        assets_synced += dl + ul;
-    }
+    // 6b. Fonts, backgrounds, the goal sound and dictionaries.
+    let files =
+        sync_files::folders().sync_cloud(client, &prefs, &mut tombstones, cfg.dict_bytes_allowed);
+    client.check()?;
+    outcome.need_dict_reload |= files.dictionaries > 0;
+    outcome.warnings.extend(files.warnings);
+    outcome.ask_space = files.ask;
 
     let mut local_state = DeviceCloudState {
         version: STATE_VERSION,
@@ -7439,87 +6781,63 @@ pub fn sync_dropbox_now_blocking(
     if !extra_state.is_empty() {
         let extra_payload = serde_json::to_vec(&extra_state).map_err(|e| e.to_string())?;
         if (extra_payload.len() as u64) <= dropbox::MAX_STATE_BYTES {
-            dropbox_upload_bytes(&content_agent, &auth_header, &my_extra_path, &extra_payload)?;
+            client.put(&my_extra_path, &extra_payload)?;
         }
     } else if own_had_extra {
-        let _ = dropbox_delete_path(&rpc_agent, &auth_header, &my_extra_path);
+        let _ = client.delete(&my_extra_path);
     }
-    dropbox_upload_bytes(&content_agent, &auth_header, &my_path, &payload)?;
+    client.put(&my_path, &payload)?;
     // Atomic reload-merge-save of tombstones so concurrent foreground UI deletes/resets are NEVER clobbered!
-    let merged_tombstones_synced = tombstones.synced.clone();
-    let merged_book_added = tombstones.book_added_at.clone();
-    let merged_voice_added = tombstones.voice_added_at.clone();
-    let _ = LocalSyncTombstones::update(|disk| {
-        disk.merge_remote(&merged_tombstones_synced);
-        for (bid, ts) in merged_book_added {
-            disk.record_book_synced_import(&bid, ts);
-        }
-        for (vid, ts) in merged_voice_added {
-            disk.record_voice_synced_import(&vid, ts);
-        }
-    });
+    if let Err(e) = LocalSyncTombstones::update(|disk| disk.absorb(&tombstones)) {
+        outcome
+            .warnings
+            .push(format!("Could not save what was deleted: {e}"));
+    }
 
-    // Atomic reload-merge-save of revisions so concurrent foreground reader moves are NEVER clobbered!
+    // Dropbox has them now.
     let _ = Revisions::update(|disk| {
-        for bid in &forgotten_revs {
-            disk.forget(bid);
-        }
-        for (bid, place, offset) in &accepted_places {
-            let _ = disk.accept(bid, place.clone(), *offset);
-        }
-        for (bid, rev) in acked_revs.iter().chain(exported_revs.iter()) {
+        for (bid, rev) in &exported_revs {
             disk.acknowledge(bid, rev);
         }
     });
 
-    cfg.connected = true;
-    cfg.last_sync_unix = crate::store::now_unix();
-    let _ = save_dropbox_config(&cfg);
-
     let mut parts = Vec::new();
-    let total_books = books_downloaded + books_uploaded;
-    if total_books > 0 {
-        parts.push(format!("{total_books} book(s)"));
-    }
-    if books_deleted > 0 {
-        parts.push(format!("-{books_deleted} deleted"));
-    }
-    let total_audio = audio_downloaded + audio_uploaded;
-    if total_audio > 0 {
-        parts.push(format!("{total_audio} audio file(s)"));
-    }
-    let total_voices = voices_downloaded + voices_uploaded;
-    if total_voices > 0 {
-        parts.push(format!("{total_voices} voice(s)"));
-    }
-    if voices_deleted > 0 {
-        parts.push(format!("-{voices_deleted} voice(s)"));
-    }
-    if places_applied > 0 {
-        parts.push(format!("{places_applied} position(s)"));
-    }
-    if sessions_added > 0 {
-        parts.push(format!("+{sessions_added} session(s)"));
-    }
-    if saved_merged > 0 {
-        parts.push(format!("{saved_merged} saved list(s)"));
-    }
-    if assets_synced > 0 {
-        parts.push(format!("{assets_synced} asset(s)"));
-    }
+    let mut part = |n: usize, one: &str, many: &str, what: &str| {
+        if n > 0 {
+            parts.push(format!("{}{what}", count(n, one, many)));
+        }
+    };
+    part(books_downloaded, "book", "books", " received");
+    part(books_uploaded, "book", "books", " sent");
+    part(books_deleted, "book", "books", " deleted");
+    part(
+        audio_downloaded + audio_uploaded,
+        "audio file",
+        "audio files",
+        "",
+    );
+    part(voices_downloaded + voices_uploaded, "voice", "voices", "");
+    part(voices_deleted, "voice", "voices", " deleted");
+    part(
+        files.dictionaries,
+        "dictionary",
+        "dictionaries",
+        " received",
+    );
+    let other = (files.downloaded + files.uploaded).saturating_sub(files.dictionaries);
+    part(other, "file", "files", "");
+    part(places_applied, "position", "positions", "");
+    part(sessions_added, "reading session", "reading sessions", "");
+    part(saved_merged, "book’s notes", "books’ notes", "");
     if settings_applied {
         parts.push("settings".to_owned());
     }
     outcome.summary = if !parts.is_empty() {
-        format!(
-            "Dropbox synced ({} device(s)): {}",
-            remotes.len(),
-            parts.join(" · ")
-        )
+        format!("Synced: {}", parts.join(", "))
     } else if remotes.is_empty() {
-        "Dropbox uploaded snapshot (no other devices yet)".to_owned()
+        "Uploaded. No other device uses this Dropbox yet.".to_owned()
     } else {
-        format!("Dropbox up to date ({} other device(s))", remotes.len())
+        "Everything is up to date.".to_owned()
     };
     outcome.conflicts = conflicts_by_book.into_values().collect();
     Ok(outcome)
@@ -7530,37 +6848,21 @@ pub fn sync_dropbox_now_blocking(
 pub fn list_dropbox_cloud_books_blocking(
     local_titles: &HashMap<String, String>,
 ) -> Result<(Option<String>, Vec<CloudBookEntry>), String> {
-    let rpc_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let content_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let access_token = dropbox_refresh_access_token(&rpc_agent)?;
-    let auth_header = format!("Bearer {access_token}");
-
-    let account_label = dropbox_fetch_account_label(&rpc_agent, &auth_header);
-    if let Some(ref lbl) = account_label {
-        let mut cfg = load_dropbox_config();
-        if cfg.account_label != *lbl {
-            cfg.account_label = lbl.clone();
-            let _ = save_dropbox_config(&cfg);
-        }
+    let (client, token) = signed_in(Arc::default())?;
+    let account_label = client.account();
+    if let Some(label) = &account_label
+        && refresh_token().as_deref() == Some(token.as_str())
+    {
+        let _ = update_dropbox_config(|cfg| cfg.account_label.clone_from(label));
     }
 
     let mut titles: HashMap<String, String> = local_titles.clone();
-    if let Ok(dev_entries) =
-        dropbox_list_folder_all(&rpc_agent, &auth_header, DEVICES_FOLDER, false)
-    {
-        for (p_lower, p_disp) in dev_entries {
-            if !p_lower.ends_with(".json") {
+    if let Ok(dev_entries) = client.list(DEVICES_FOLDER) {
+        for f in dev_entries {
+            if !f.path.to_lowercase().ends_with(".json") {
                 continue;
             }
-            if let Ok(raw) = dropbox_download_bytes(&content_agent, &auth_header, &p_disp, 16 << 20)
+            if let Ok(raw) = client.get(&f.path, 16 << 20)
                 && let Ok(state) = serde_json::from_slice::<DeviceCloudState>(&raw)
             {
                 for (bid, b) in state.books {
@@ -7572,9 +6874,10 @@ pub fn list_dropbox_cloud_books_blocking(
         }
     }
 
-    let entries = dropbox_list_folder_all_meta(&rpc_agent, &auth_header, BOOKS_FOLDER, false)?;
+    let entries = client.list(BOOKS_FOLDER)?;
     let mut out = Vec::new();
-    for (p_lower, p_disp, size_bytes) in entries {
+    for file in entries {
+        let p_lower = file.path.to_lowercase();
         let fname = p_lower.rsplit('/').next().unwrap_or("");
         if let Some((stem, ext)) = fname.rsplit_once('.')
             && lan::is_book_id(stem)
@@ -7588,10 +6891,10 @@ pub fn list_dropbox_cloud_books_blocking(
             let local_present = local_titles.contains_key(&bid);
             out.push(CloudBookEntry {
                 book_id: bid,
-                remote_path: p_disp,
                 title,
                 format: ext.to_ascii_uppercase(),
-                size_bytes,
+                size_bytes: file.bytes,
+                file,
                 local_present,
             });
         }
@@ -7604,116 +6907,54 @@ pub fn list_dropbox_cloud_books_blocking(
     Ok((account_label, out))
 }
 
-/// Stream-download a specific cloud book from Dropbox `/books/` to disk, verify its
-/// SHA-256 hash, and import it into the local Library.
-pub fn download_dropbox_book_blocking(
-    book_id: &str,
-    remote_path: &str,
-    title: &str,
-    format: &str,
-) -> Result<PathBuf, String> {
-    let rpc_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let content_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(180)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let access_token = dropbox_refresh_access_token(&rpc_agent)?;
-    let auth_header = format!("Bearer {access_token}");
-    let fmt = if format.eq_ignore_ascii_case("txt") {
+/// Download a book the user picked and add it to the Library's folder.
+pub fn download_dropbox_book_blocking(entry: &CloudBookEntry) -> Result<PathBuf, String> {
+    let turn = wait_dropbox_turn()?;
+    let (client, _) = signed_in(Arc::clone(&turn.watch))?;
+    let format = if entry.format.eq_ignore_ascii_case("txt") {
         BookFormat::Txt
     } else {
         BookFormat::Epub
     };
-    let stg = tempfile::tempdir().map_err(|e| format!("Staging dir error: {e}"))?;
-    let safe_stem: String = title
-        .chars()
-        .filter(|c| {
-            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
-        })
-        .take(75)
-        .collect();
-    let clean_name = if safe_stem.trim().is_empty() {
-        format!("Book.{}", fmt.extension())
-    } else {
-        format!("{}.{}", safe_stem.trim(), fmt.extension())
-    };
-    let tmp_file = stg.path().join(clean_name);
-    dropbox_download_to_file(
-        &content_agent,
-        &auth_header,
-        remote_path,
-        &tmp_file,
-        fmt.max_bytes(),
-    )?;
-    let (digest, _) = hanstat_reading_core::models::sha256_file(&tmp_file)
-        .map_err(|e| format!("Hash verification failed: {e}"))?;
-    if digest != book_id {
-        return Err("Downloaded cloud book failed SHA-256 verification".to_owned());
-    }
-    let books_dir = hanstat::models::app_dir().join("books");
-    let imported = hanstat::books::import(&books_dir, &tmp_file, Some(book_id))
-        .map_err(|e| format!("Failed to import downloaded book: {e}"))?;
-    Ok(imported.path)
+    let span = Span::of(&entry.title, entry.file.bytes);
+    let id = &entry.book_id;
+    let file = fetch_book(&client, id, &entry.file, &entry.title, format, span)?;
+    let books = hanstat::books::dir_in(&hanstat::history::History::path());
+    let imported = hanstat::books::import(&books, &file, Some(id));
+    let _ = std::fs::remove_file(&file);
+    imported
+        .map(|i| i.path)
+        .map_err(|e| format!("The book could not be added: {e}"))
 }
 
-/// Stream-upload a local Library book file to Dropbox `/books/<book_id>.<ext>`.
+/// Upload a book the user picked.
 pub fn upload_dropbox_book_blocking(
     book_id: &str,
+    title: &str,
     local_path: &std::path::Path,
-) -> Result<String, String> {
+) -> Result<CloudFile, String> {
     if !lan::is_book_id(book_id) {
         return Err("Invalid book id".to_owned());
     }
-    let ext = local_path
+    let turn = wait_dropbox_turn()?;
+    let (client, _) = signed_in(Arc::clone(&turn.watch))?;
+    let is_txt = local_path
         .extension()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .filter(|e| e == "epub" || e == "txt")
-        .unwrap_or_else(|| "epub".to_owned());
-    let rpc_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let content_agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(180)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let access_token = dropbox_refresh_access_token(&rpc_agent)?;
-    let auth_header = format!("Bearer {access_token}");
-    let remote_path = format!("{BOOKS_FOLDER}/{book_id}.{ext}");
-    dropbox_upload_file(&content_agent, &auth_header, &remote_path, local_path)?;
-    Ok(remote_path)
-}
-
-/// Disconnect Dropbox: delete the stored refresh token and clear `connected` in `dropbox/config.json`.
-#[allow(dead_code)]
-pub fn disconnect_dropbox() -> Result<(), String> {
-    let _ = DROPBOX_SLOT.store("");
-    let cfg_path = hanstat::models::app_dir()
-        .join("dropbox")
-        .join("config.json");
-    if let Ok(raw) = hanstat::saver::read(&cfg_path)
-        && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&raw)
-        && let Some(obj) = v.as_object_mut()
-    {
-        obj.insert("connected".to_owned(), serde_json::Value::Bool(false));
-        obj.insert(
-            "account_label".to_owned(),
-            serde_json::Value::String(String::new()),
-        );
-        if let Ok(json) = serde_json::to_vec_pretty(&v) {
-            let _ = hanstat::saver::write(&cfg_path, json);
-        }
-    }
-    invalidate_dropbox_connected_cache();
-    Ok(())
+        .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+    let format = if is_txt {
+        BookFormat::Txt
+    } else {
+        BookFormat::Epub
+    };
+    let path = dropbox::cloud_book_path(book_id, format);
+    let bytes = std::fs::metadata(local_path).map_or(0, |m| m.len());
+    let span = Span::of(title, bytes);
+    cloud::upload(&client, &transfer_dir(), &path, local_path, 0, span)?;
+    Ok(CloudFile {
+        path,
+        bytes,
+        ..Default::default()
+    })
 }
 
 /// Start a real Dropbox OAuth 2.0 PKCE authorization flow:
@@ -7845,7 +7086,7 @@ fn handle_dropbox_callback(
         percent_encode_form(verifier),
     );
     let mut resp = agent
-        .post(OAUTH_TOKEN_URL)
+        .post(dropbox::OAUTH_TOKEN_URL)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(form)
         .map_err(|e| format!("Dropbox token exchange failed: {e}"))?;
@@ -7867,36 +7108,16 @@ fn handle_dropbox_callback(
     DROPBOX_SLOT.store(refresh)?;
     invalidate_dropbox_connected_cache();
 
-    let account_label = v
-        .get("access_token")
-        .and_then(|s| s.as_str())
-        .and_then(|tok| dropbox_fetch_account_label(&agent, &format!("Bearer {tok}")))
+    let account_label = client(Arc::default(), refresh)
+        .account()
         .unwrap_or_default();
-
-    // Mark connected in dropbox/config.json (preserving existing fields)
-    let cfg_path = hanstat::models::app_dir()
-        .join("dropbox")
-        .join("config.json");
-    if let Some(dir) = cfg_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let mut cfg_obj = std::fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    cfg_obj.insert("connected".to_owned(), serde_json::Value::Bool(true));
-    if !account_label.is_empty() {
-        cfg_obj.insert(
-            "account_label".to_owned(),
-            serde_json::Value::String(account_label.clone()),
-        );
-    }
-    if let Ok(json) = serde_json::to_string_pretty(&serde_json::Value::Object(cfg_obj)) {
-        let _ = std::fs::write(cfg_path, json);
-    }
+    update_dropbox_config(|cfg| {
+        cfg.connected = true;
+        cfg.account_label.clone_from(&account_label);
+        cfg.dict_bytes_allowed = 0;
+    })?;
     Ok(if account_label.is_empty() {
-        "Dropbox connected and refresh token saved securely!".to_owned()
+        "Connected to Dropbox".to_owned()
     } else {
         format!("Connected to Dropbox as {account_label}")
     })
@@ -7980,18 +7201,31 @@ pub fn lan_ipv4_interfaces() -> Vec<(String, Ipv4Addr)> {
     physical
 }
 
-pub fn first_lan_ipv4_addr() -> Option<Ipv4Addr> {
-    lan_ipv4_interfaces().into_iter().next().map(|(_, ip)| ip)
+/// Keep looking up this computer's address: a laptop changes networks.
+fn watch_network(now: Ipv4Addr) -> Arc<Mutex<Option<Ipv4Addr>>> {
+    let found = Arc::new(Mutex::new(Some(now)));
+    let watched = Arc::downgrade(&found);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let ip = first_lan_ipv4_addr();
+            match watched.upgrade() {
+                Some(found) => *found.lock().unwrap() = ip,
+                None => return,
+            }
+        }
+    });
+    found
 }
 
-pub fn first_lan_ipv4() -> Option<String> {
-    first_lan_ipv4_addr().map(|ip| ip.to_string())
+pub fn first_lan_ipv4_addr() -> Option<Ipv4Addr> {
+    lan_ipv4_interfaces().into_iter().next().map(|(_, ip)| ip)
 }
 
 pub fn backup_snapshot(
     store: &YeduStore,
     reader: &LanReaderState,
-) -> hanstat_reading_core::backup::Profile {
+) -> Result<hanstat_reading_core::backup::Profile, String> {
     let prefs = PeerSyncPrefs {
         column_layout: true,
         shortcuts: true,
@@ -7999,13 +7233,13 @@ pub fn backup_snapshot(
         mascot_sound: true,
         ..Default::default()
     };
-    let input = build_lan_snapshot(store, reader, &mut Revisions::load(), prefs, None);
-    hanstat_reading_core::backup::Profile {
+    let input = build_lan_snapshot(LanSnapshotInput::of(store, reader), prefs, lan_wire::WIRE)?;
+    Ok(hanstat_reading_core::backup::Profile {
         settings: input.settings,
         books: input.offers.into_iter().map(|b| b.offer).collect(),
         sessions: input.sessions,
         tombstones: input.tombstones,
-    }
+    })
 }
 
 /// Backup imports deliberately go through the same conflict/tombstone merge as LAN sync.
@@ -8072,7 +7306,7 @@ pub fn merge_backup(
         sessions: profile.sessions,
         tombstones: profile.tombstones,
         audio_files_stored: 0,
-        assets_stored: 0,
+        assets_stored: Vec::new(),
     };
     let mut out = LanPollOutcome::default();
     let expected = offers
@@ -8081,8 +7315,8 @@ pub fn merge_backup(
         .collect();
     let receipt = apply_lan_transfer(
         store,
-        &mut Revisions::load(),
         applied,
+        &PeerSyncPrefs::default(),
         &[],
         &offers,
         &expected,
@@ -8139,6 +7373,9 @@ pub fn reset_portable_profile_for_replace(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "dropbox_tests.rs"]
+mod dropbox_tests;
 #[cfg(test)]
 #[path = "progress_sync_tests.rs"]
 mod progress_sync_tests;

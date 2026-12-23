@@ -13,8 +13,8 @@ use crate::app::{
 };
 use crate::charts::progress_ring;
 use crate::components::{
-    ButtonVariant, button, divider_h, divider_v, pill_badge, section_bar, segmented_item,
-    segmented_track, tip, toggle_switch,
+    ButtonVariant, button, divider_h, divider_v, pill_badge, pill_shell, section_bar,
+    segmented_item, segmented_track, tip, toggle_switch,
 };
 use crate::dict_popup::{ActiveLookup, LookupModifier};
 use crate::fonts::{
@@ -26,6 +26,7 @@ use crate::fonts::{
 use crate::gloss::{GlossLineKind, GlossPill, GlossSpan, GlossTone};
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
+use crate::popup_select::{PopupPiece, PopupTextHit, PopupTextPos, copied_text, selected_bytes};
 use crate::reader_state::{
     ContentsTab, FuriganaMode, PageItem, PageSlice, WordHighlightMode, WordMark, compute_para_ruby,
     compute_word_marks, find_search_byte_ranges_for_lang, resolved_paragraph_gap,
@@ -358,6 +359,19 @@ struct PopupGlossTarget {
     is_example: bool,
 }
 
+/// A painted text of a popup, for selecting.
+struct PopupTextTarget {
+    bounds: Bounds<Pixels>,
+    level: usize,
+    row: usize,
+    part: usize,
+    text: SharedString,
+    layout: TextLayout,
+    action: bool,
+    /// First and last part of the text it is a piece of.
+    joined: Option<(usize, usize)>,
+}
+
 struct PopupGlossHit {
     level: usize,
     text: String,
@@ -377,6 +391,7 @@ struct PopupGlossHit {
 pub struct ReaderModifierLookupTargets {
     reader: Rc<RefCell<Vec<ReaderHoverTarget>>>,
     popup_gloss: Rc<RefCell<Vec<PopupGlossTarget>>>,
+    popup_text: Rc<RefCell<Vec<PopupTextTarget>>>,
 }
 
 impl ReaderModifierLookupTargets {
@@ -393,10 +408,74 @@ impl ReaderModifierLookupTargets {
 
     pub fn clear_popup_gloss(&self) {
         self.popup_gloss.borrow_mut().clear();
+        self.popup_text.borrow_mut().clear();
     }
 
     fn clear_popup_gloss_level(&self, level: usize) {
         self.popup_gloss.borrow_mut().retain(|t| t.level != level);
+        self.popup_text.borrow_mut().retain(|t| t.level != level);
+    }
+
+    /// The text of popup `level` at `pos`, or without `exact` the nearest one.
+    pub fn popup_text_at(
+        &self,
+        level: usize,
+        pos: gpui::Point<Pixels>,
+        exact: bool,
+    ) -> Option<PopupTextHit> {
+        let outside = |at: Pixels, from: Pixels, to: Pixels| {
+            f32::from(from - at).max(f32::from(at - to)).max(0.0)
+        };
+        let away = |t: &PopupTextTarget| {
+            (
+                outside(pos.y, t.bounds.top(), t.bounds.bottom()),
+                outside(pos.x, t.bounds.left(), t.bounds.right()),
+            )
+        };
+        let list = self.popup_text.borrow();
+        let t = list
+            .iter()
+            .filter(|t| t.level == level && (!exact || away(t) <= (0.0, 3.0)))
+            .min_by(|a, b| {
+                away(a)
+                    .partial_cmp(&away(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
+        // A line above or below still has a nearest character.
+        let edge = px(0.5);
+        let within = point(
+            pos.x,
+            pos.y.clamp(
+                t.bounds.top(),
+                (t.bounds.bottom() - edge).max(t.bounds.top()),
+            ),
+        );
+        let (Ok(mut at) | Err(mut at)) = t.layout.index_for_position(within);
+        at = at.min(t.text.len());
+        while !t.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let mut caret = at;
+        if let Some(c) = t.text[at..].chars().next() {
+            let next = at + c.len_utf8();
+            if let (Some(a), Some(b)) = (
+                t.layout.position_for_index(at),
+                t.layout.position_for_index(next),
+            ) && a.y == b.y
+                && within.x > a.x + (b.x - a.x) / 2.0
+            {
+                caret = next;
+            }
+        }
+        Some(PopupTextHit {
+            row: t.row,
+            part: t.part,
+            text: t.text.clone(),
+            at,
+            caret,
+            action: t.action,
+            joined: t.joined,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11163,8 +11242,11 @@ fn render_aa_popover(
                                 .map(|(i, (key, label, art))| {
                                     let active = key == app.vn_background();
                                     let key = key.clone();
+                                    let own =
+                                        (YeduApp::is_own_background(&key)).then(|| key.clone());
                                     div()
                                         .id(("vn-preview", i))
+                                        .relative()
                                         .w(gpui::relative(0.30))
                                         .rounded(px(8.0))
                                         .bg(rth.desk())
@@ -11194,6 +11276,40 @@ fn render_aa_popover(
                                                 .text_size(px(11.0))
                                                 .child(label.clone()),
                                         )
+                                        .when_some(own, |d, id| {
+                                            d.child(
+                                                div()
+                                                    .id(("vn-preview-del", i))
+                                                    .absolute()
+                                                    .top(px(3.0))
+                                                    .right(px(3.0))
+                                                    .p(px(3.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(rth.desk())
+                                                    .tooltip(tip(
+                                                        "Delete imported background",
+                                                        app_th.dark,
+                                                    ))
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.ask_delete_file(
+                                                            "vn_bg",
+                                                            id.clone(),
+                                                            String::new(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(icon(
+                                                        Icon::Trash,
+                                                        11.0,
+                                                        false,
+                                                        rth.muted(),
+                                                    )),
+                                            )
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.select_vn_background(key.clone(), cx);
                                         }))
@@ -12219,7 +12335,12 @@ fn render_aa_popover(
                                                         cx.stop_propagation()
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.remove_user_font(&fam_name_del, cx);
+                                                        this.ask_delete_file(
+                                                            "font",
+                                                            fam_name_del.clone(),
+                                                            fam_name_del.clone(),
+                                                            cx,
+                                                        );
                                                     }))
                                                     .child(icon(
                                                         Icon::Trash,
@@ -14328,7 +14449,12 @@ struct PopupListCache {
     layout_rev: u64,
     rows: Arc<Vec<PopupRow>>,
     list_state: gpui::ListState,
+    /// Scrolls the rows when they are too few for the list.
+    scroll: gpui::ScrollHandle,
 }
+
+/// Rows from which on the popup is a virtual list.
+const POPUP_LIST_ROWS: usize = 15;
 
 /// Zero-overhead `StyledText` wrapper that registers its exact painted `Bounds<Pixels>`
 /// into `ReaderModifierLookupTargets` during `prepaint` — eliminating per-line
@@ -14345,6 +14471,79 @@ struct GlossTextElement {
     dict_idx: Option<usize>,
     is_example: bool,
     app_ent: gpui::Entity<YeduApp>,
+    /// What it is in the popup, for selecting.
+    row: usize,
+    part: usize,
+    shown: SharedString,
+    action: bool,
+    joined: Option<(usize, usize)>,
+    selected: Option<Range<usize>>,
+    selected_color: Hsla,
+}
+
+impl GlossTextElement {
+    fn highlights(mut self, ranges: Vec<(Range<usize>, HighlightStyle)>) -> Self {
+        self.styled = StyledText::new(self.shown.clone()).with_highlights(ranges);
+        self
+    }
+
+    /// Words in it can be looked up, and `links` are.
+    fn lookup(
+        mut self,
+        dict_idx: usize,
+        links: Vec<(Range<usize>, String)>,
+        is_example: bool,
+        hover: bool,
+    ) -> Self {
+        self.track_hover = hover;
+        if hover {
+            self.text = self.shown.to_string();
+        }
+        self.dict_idx = Some(dict_idx);
+        self.links = links;
+        self.is_example = is_example;
+        self
+    }
+
+    /// It is a piece of the text in the parts `first` to `last`.
+    fn joined(mut self, first: usize, last: usize) -> Self {
+        self.joined = Some((first, last));
+        self
+    }
+
+    /// A click on it does something.
+    fn action(mut self) -> Self {
+        self.action = true;
+        self
+    }
+
+    /// The lines of the selected range.
+    fn selected_bounds(&self, bounds: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        let layout = self.styled.layout();
+        let Some((a, b)) = self.selected.as_ref().and_then(|r| {
+            Some((
+                layout.position_for_index(r.start)?,
+                layout.position_for_index(r.end)?,
+            ))
+        }) else {
+            return Vec::new();
+        };
+        let lh = layout.line_height();
+        let line = |x0: Pixels, x1: Pixels, y: Pixels| {
+            Bounds::from_corners(point(x0, y), point(x1, y + lh))
+        };
+        if a.y == b.y {
+            return vec![line(a.x, b.x, a.y)];
+        }
+        let mut out = vec![line(a.x, bounds.right(), a.y)];
+        let mut y = a.y + lh;
+        while y + lh / 2.0 < b.y {
+            out.push(line(bounds.left(), bounds.right(), y));
+            y += lh;
+        }
+        out.push(line(bounds.left(), b.x, b.y));
+        out
+    }
 }
 
 impl IntoElement for GlossTextElement {
@@ -14398,6 +14597,16 @@ impl Element for GlossTextElement {
                 self.is_example,
             );
         }
+        self.targets.popup_text.borrow_mut().push(PopupTextTarget {
+            bounds,
+            level: self.level,
+            row: self.row,
+            part: self.part,
+            text: self.shown.clone(),
+            layout: self.styled.layout().clone(),
+            action: self.action,
+            joined: self.joined,
+        });
         (!self.links.is_empty()).then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
     }
 
@@ -14411,6 +14620,9 @@ impl Element for GlossTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        for line in self.selected_bounds(bounds) {
+            window.paint_quad(gpui::fill(line, self.selected_color));
+        }
         self.styled
             .paint(id, inspector_id, bounds, req, &mut (), window, cx);
         let Some(hitbox) = prepaint.take() else {
@@ -14433,14 +14645,20 @@ impl Element for GlossTextElement {
         let app_ent = self.app_ent.clone();
         let level = self.level;
         let dict_idx = self.dict_idx;
-        window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
+        // On release: a drag from a link selects text.
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
             if !phase.bubble() || ev.button != gpui::MouseButton::Left || !hitbox.is_hovered(window)
             {
                 return;
             }
             if let Some(query) = link_at(&layout, ev.position) {
-                cx.stop_propagation();
                 app_ent.update(cx, |app, cx| {
+                    let pressed = app
+                        .popup_pressed(level)
+                        .and_then(|pos| link_at(&layout, pos));
+                    if pressed.as_ref() != Some(&query) || app.popup_has_selection() {
+                        return;
+                    }
                     app.open_child_popup(level, &query, 0, dict_idx, true, false, ev.position, cx);
                 });
             }
@@ -14641,17 +14859,52 @@ impl DictPopupOverlay {
         }
     }
 
+    /// Where the rows of popup `level` are on the screen.
+    pub fn body_bounds(&self, level: usize) -> Option<Bounds<Pixels>> {
+        let c = self.list_caches.get(level)?.as_ref()?;
+        Some(if c.rows.len() < POPUP_LIST_ROWS {
+            c.scroll.bounds()
+        } else {
+            c.list_state.viewport_bounds()
+        })
+    }
+
+    /// Scrolls popup `level` one step when `y` is past its rows, faster the further it is.
+    pub fn scroll_towards(&mut self, level: usize, y: Pixels, cx: &mut Context<Self>) -> bool {
+        let (Some(body), Some(Some(c))) = (self.body_bounds(level), self.list_caches.get(level))
+        else {
+            return false;
+        };
+        let past = if y < body.top() {
+            y - body.top()
+        } else if y > body.bottom() {
+            y - body.bottom()
+        } else {
+            return false;
+        };
+        let step = past.clamp(px(-60.0), px(60.0)) * 0.4;
+        if c.rows.len() < POPUP_LIST_ROWS {
+            let mut offset = c.scroll.offset();
+            offset.y = (offset.y - step).clamp(-c.scroll.max_offset().height, px(0.0));
+            c.scroll.set_offset(offset);
+        } else {
+            c.list_state.scroll_by(step);
+        }
+        cx.notify();
+        true
+    }
+
     fn sync_level_cache(
         &mut self,
         app: &YeduApp,
         level: usize,
         lookup: &ActiveLookup,
-    ) -> (Arc<Vec<PopupRow>>, gpui::ListState) {
+    ) -> (Arc<Vec<PopupRow>>, gpui::ListState, gpui::ScrollHandle) {
         let lrev = app.popup_lookup_rev[level];
         let vrev = app.popup_layout_rev[level];
         match &mut self.list_caches[level] {
             Some(c) if c.lookup_rev == lrev && c.layout_rev == vrev => {
-                (Arc::clone(&c.rows), c.list_state.clone())
+                (Arc::clone(&c.rows), c.list_state.clone(), c.scroll.clone())
             }
             Some(c) if c.lookup_rev == lrev => {
                 let new_rows = Arc::new(build_popup_rows(app, level, lookup));
@@ -14659,19 +14912,21 @@ impl DictPopupOverlay {
                 c.list_state.splice(0..old_len, new_rows.len());
                 c.rows = Arc::clone(&new_rows);
                 c.layout_rev = vrev;
-                (new_rows, c.list_state.clone())
+                (new_rows, c.list_state.clone(), c.scroll.clone())
             }
             slot => {
                 let rows = Arc::new(build_popup_rows(app, level, lookup));
                 let list_state =
                     gpui::ListState::new(rows.len(), gpui::ListAlignment::Top, px(96.0));
+                let scroll = gpui::ScrollHandle::new();
                 *slot = Some(PopupListCache {
                     lookup_rev: lrev,
                     layout_rev: vrev,
                     rows: Arc::clone(&rows),
                     list_state: list_state.clone(),
+                    scroll: scroll.clone(),
                 });
-                (rows, list_state)
+                (rows, list_state, scroll)
             }
         }
     }
@@ -14702,14 +14957,13 @@ impl gpui::Render for DictPopupOverlay {
         let app_th = YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale());
         let vp = window.viewport_size();
 
-        let (root_rows, root_list) = self.sync_level_cache(app, 0, lookup);
-        let mut child_synced: Vec<(usize, Arc<Vec<PopupRow>>, gpui::ListState)> =
-            Vec::with_capacity(app.popup_children.len());
+        let (root_rows, root_list, root_scroll) = self.sync_level_cache(app, 0, lookup);
+        let mut child_synced = Vec::with_capacity(app.popup_children.len());
         for (ci, child_lookup) in app.popup_children.iter().enumerate() {
             let lv = ci + 1;
             if lv < 3 {
-                let (r, ls) = self.sync_level_cache(app, lv, child_lookup);
-                child_synced.push((lv, r, ls));
+                let (r, ls, sc) = self.sync_level_cache(app, lv, child_lookup);
+                child_synced.push((lv, r, ls, sc));
             }
         }
 
@@ -14733,6 +14987,7 @@ impl gpui::Render for DictPopupOverlay {
                             if phase == gpui::DispatchPhase::Capture
                                 && moving.update(cx, |this, cx| {
                                     this.drag_popup_size(ev, viewport, top_clear, cx)
+                                        || this.drag_popup_selection(ev, cx)
                                 })
                             {
                                 cx.stop_propagation();
@@ -14742,7 +14997,10 @@ impl gpui::Render for DictPopupOverlay {
                             if phase == gpui::DispatchPhase::Capture
                                 && ev.button == MouseButton::Left
                             {
-                                app.update(cx, |this, cx| this.end_popup_drag(cx));
+                                app.update(cx, |this, cx| {
+                                    this.end_popup_drag(cx);
+                                    this.end_popup_selection();
+                                });
                             }
                         });
                     },
@@ -14751,10 +15009,20 @@ impl gpui::Render for DictPopupOverlay {
                 .size_0()
             })
             .child(render_lookup_popup(
-                app, &app_ent, 0, lookup, &source, root_rows, root_list, vp, &rth, &app_th,
+                app,
+                &app_ent,
+                0,
+                lookup,
+                &source,
+                root_rows,
+                root_list,
+                root_scroll,
+                vp,
+                &rth,
+                &app_th,
             ));
 
-        for (lv, rows, list_state) in child_synced {
+        for (lv, rows, list_state, scroll) in child_synced {
             if let Some(child_lookup) = app.popup_children.get(lv - 1) {
                 layer = layer.child(render_lookup_popup(
                     app,
@@ -14764,6 +15032,7 @@ impl gpui::Render for DictPopupOverlay {
                     &source,
                     rows,
                     list_state,
+                    scroll,
                     vp,
                     &rth,
                     &app_th,
@@ -14771,6 +15040,11 @@ impl gpui::Render for DictPopupOverlay {
             }
         }
 
+        if let Some((level, at)) = app.popup_select.menu {
+            layer = layer.child(render_popup_menu(
+                app, &app_ent, level, at, vp, &rth, &app_th,
+            ));
+        }
         layer.into_any_element()
     }
 }
@@ -14794,6 +15068,155 @@ struct PopupRenderCtx {
     app_th: YeduTheme,
     popup_font: SharedString,
     hover_targets: ReaderModifierLookupTargets,
+    selected: Option<(PopupTextPos, PopupTextPos)>,
+    /// Gathers the texts of the rows, for copying.
+    pieces: Option<Rc<RefCell<Vec<PopupPiece>>>>,
+}
+
+impl PopupRenderCtx {
+    /// Text number `part` of row `row`. In a copy, `before` stands between it and the text before.
+    fn text(
+        &self,
+        row: usize,
+        part: usize,
+        before: &'static str,
+        text: impl Into<SharedString>,
+    ) -> GlossTextElement {
+        self.piece(row, part, before, 0, text)
+    }
+
+    /// [`Self::text`] whose first `skip` bytes are never copied.
+    fn piece(
+        &self,
+        row: usize,
+        part: usize,
+        before: &'static str,
+        skip: usize,
+        text: impl Into<SharedString>,
+    ) -> GlossTextElement {
+        let text = text.into();
+        if let Some(pieces) = &self.pieces {
+            pieces.borrow_mut().push(PopupPiece {
+                row,
+                part,
+                before,
+                skip,
+                text: text.clone(),
+            });
+        }
+        GlossTextElement {
+            styled: StyledText::new(text.clone()),
+            targets: self.hover_targets.clone(),
+            level: self.level,
+            text: String::new(),
+            track_hover: false,
+            links: Vec::new(),
+            dict_idx: None,
+            is_example: false,
+            app_ent: self.app_ent.clone(),
+            row,
+            part,
+            action: false,
+            joined: None,
+            selected: self
+                .selected
+                .and_then(|(start, end)| selected_bytes(row, part, text.len(), start, end)),
+            selected_color: with_alpha(self.rth.accent(), 0.30),
+            shown: text,
+        }
+    }
+}
+
+/// The text of popup `level` from `start` to `end`.
+pub fn popup_text_between(
+    app: &YeduApp,
+    app_ent: &gpui::Entity<YeduApp>,
+    level: usize,
+    start: PopupTextPos,
+    end: PopupTextPos,
+) -> String {
+    let lookup = if level == 0 {
+        app.active_lookup.as_ref()
+    } else {
+        app.popup_children.get(level - 1)
+    };
+    let (Some(lookup), Some(source)) = (lookup, app.popup_source()) else {
+        return String::new();
+    };
+    let rth = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+    let app_th = YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale());
+    let mut pctx = popup_render_ctx(app, app_ent, level, lookup, &source, &rth, &app_th);
+    let pieces = Rc::new(RefCell::new(Vec::new()));
+    pctx.pieces = Some(Rc::clone(&pieces));
+    for (ix, row) in build_popup_rows(app, level, lookup).iter().enumerate() {
+        if (start.row..=end.row).contains(&ix) {
+            render_popup_row(app, lookup, ix, row, &pctx);
+        }
+    }
+    copied_text(pieces.take(), start, end)
+}
+
+/// Copy and Select all, on a right click in the popup.
+fn render_popup_menu(
+    app: &YeduApp,
+    app_ent: &gpui::Entity<YeduApp>,
+    level: usize,
+    at: gpui::Point<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+) -> impl IntoElement {
+    let (w, h) = (150.0, 80.0);
+    let row = |id: &'static str, label: &'static str, ic: Icon| {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(with_alpha(rth.accent(), 0.14)))
+            .text_size(gpui::rems(12.5 / 16.0))
+            .text_color(rth.text())
+            .child(icon(ic, 14.0, false, rth.subtle()))
+            .child(label)
+    };
+    let (copy, all) = (app_ent.clone(), app_ent.clone());
+    div()
+        .id("popup-text-menu")
+        .occlude()
+        .absolute()
+        .left(at.x.min(viewport.width - px(w + 8.0)).max(px(8.0)))
+        .top(at.y.min(viewport.height - px(h + 8.0)).max(px(8.0)))
+        .w(px(w))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .when(app.popup_selected(level).is_some(), |d| {
+            d.child(
+                row("popup-copy", "Copy", Icon::Copy).on_click(move |_, _, cx| {
+                    copy.update(cx, |this, cx| this.copy_popup_selection(cx));
+                }),
+            )
+        })
+        .child(
+            row("popup-select-all", "Select all", Icon::Check).on_click(move |_, _, cx| {
+                all.update(cx, |this, cx| this.select_all_popup_text(Some(level), cx));
+            }),
+        )
 }
 
 fn resolve_tone_color(tone: u8, cfg: &crate::dict_popup::PopupConfig, app_th: &YeduTheme) -> Hsla {
@@ -14851,6 +15274,7 @@ fn resolve_gender_color(
 fn render_popup_row(
     app: &YeduApp,
     lookup: &ActiveLookup,
+    ix: usize,
     row: &PopupRow,
     pctx: &PopupRenderCtx,
 ) -> AnyElement {
@@ -14913,7 +15337,10 @@ fn render_popup_row(
                 let line = rth.subtle();
                 let mut kana = div().flex().items_baseline();
                 for (i, m) in morae.iter().enumerate() {
-                    let mut el = div().text_color(col).child(m.to_string());
+                    let mut el = div().text_color(col).child(
+                        pctx.text(ix, 100 + i, if i == 0 { "\n" } else { "" }, m.to_string())
+                            .joined(100, 100 + morae.len() - 1),
+                    );
                     if pop_cfg.pitch_line {
                         el = el.border_color(line).pt(px(1.0));
                         if heights[i] {
@@ -14930,67 +15357,102 @@ fn render_popup_row(
                         .text_color(rth.subtle())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(pctx.read_fs * 0.85))
-                        .child(format!(
-                            "[{}]",
-                            g.pitch
-                                .iter()
-                                .map(|p| p.to_string())
-                                .collect::<Vec<_>>()
-                                .join("·")
+                        .child(pctx.text(
+                            ix,
+                            500,
+                            " ",
+                            format!(
+                                "[{}]",
+                                g.pitch
+                                    .iter()
+                                    .map(|p| p.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join("·")
+                            ),
                         )),
                 );
-            } else {
+            }
+            if morae.is_empty() && !g.reading_tones.is_empty() {
+                // One word and one text, so that it is selected and copied as one.
+                let mut reading = String::new();
+                let mut tones = Vec::new();
                 for (syl, tone) in &g.reading_tones {
+                    // As in xī'ān.
+                    if tones_apply
+                        && !reading.is_empty()
+                        && syl.starts_with(|c| "aāáǎàeēéěèoōóǒò".contains(c))
+                    {
+                        reading.push('\'');
+                    }
                     let col = if pop_cfg.tone_colors && tones_apply {
                         resolve_tone_color(*tone, pop_cfg, app_th)
                     } else {
                         rth.subtle()
                     };
-                    reading_row = reading_row.child(div().text_color(col).child(syl.clone()));
+                    let start = reading.len();
+                    reading.push_str(syl);
+                    tones.push((start..reading.len(), HighlightStyle::color(col)));
                 }
+                reading_row =
+                    reading_row.child(pctx.text(ix, 100, "\n", reading).highlights(tones));
             }
-            if !g.pron.is_empty() {
-                reading_row = reading_row.child(
-                    div()
-                        .text_color(rth.subtle())
-                        .font_weight(FontWeight::NORMAL)
-                        .child(g.pron.join(" · ")),
-                );
+            // The IPA stands over the word when nothing else does.
+            let read = !morae.is_empty() || !g.reading_tones.is_empty();
+            let mut pron = (!g.pron.is_empty()).then(|| {
+                div()
+                    .text_size(px(pctx.read_fs))
+                    .text_color(rth.subtle())
+                    .child(pctx.text(
+                        ix,
+                        if read { 4000 } else { 600 },
+                        if read { " " } else { "\n" },
+                        g.pron.join(" · "),
+                    ))
+            });
+            if !read && let Some(pron) = pron.take() {
+                reading_row = reading_row.child(pron);
             }
 
             let gender_article = g.gender.and_then(|gd| gd.article(lang_for_word));
             let gender_color = g.gender.map(|gd| resolve_gender_color(gd, pop_cfg, app_th));
-            let headword_el =
-                if pop_cfg.tone_colors_word && tones_apply && !g.reading_tones.is_empty() {
-                    let mut hw = div()
-                        .flex()
-                        .items_baseline()
-                        .text_size(px(pctx.head_fs))
-                        .font_weight(FontWeight::SEMIBOLD);
-                    let mut tone_idx = 0usize;
-                    for ch in g.headword.chars() {
-                        let col = if hanstat::chars::is_han(ch) {
-                            let tone = g.reading_tones.get(tone_idx).map(|(_, t)| *t);
-                            tone_idx += 1;
-                            tone.map(|t| resolve_tone_color(t, pop_cfg, app_th))
-                                .unwrap_or_else(|| rth.text())
-                        } else {
-                            rth.text()
-                        };
-                        hw = hw.child(div().text_color(col).child(ch.to_string()));
-                    }
-                    hw
-                } else {
+            let word_before = if gender_article.is_some() { " " } else { "\n" };
+            let word_color = match (accent_color, gender_color) {
+                (Some(c), _) if pop_cfg.pitch_colors_word => c,
+                (_, Some(c)) if pop_cfg.gender_colors_word => c,
+                _ => rth.text(),
+            };
+            let word_tone = |i: usize| {
+                let (_, tone) = g.reading_tones.get(i)?;
+                (pop_cfg.tone_colors_word && tones_apply)
+                    .then(|| resolve_tone_color(*tone, pop_cfg, app_th))
+            };
+            let mut tones = Vec::new();
+            let han = g
+                .headword
+                .char_indices()
+                .filter(|&(_, c)| hanstat::chars::is_han(c));
+            for (i, (at, ch)) in han.enumerate() {
+                if let Some(col) = word_tone(i) {
+                    tones.push((at..at + ch.len_utf8(), HighlightStyle::color(col)));
+                }
+            }
+            let headword_el = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .min_w_0()
+                .when(read || !g.pron.is_empty(), |d| d.child(reading_row))
+                .child(
                     div()
                         .text_size(px(pctx.head_fs))
+                        .line_height(px((pctx.head_fs * 1.3).round()))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(match (accent_color, gender_color) {
-                            (Some(c), _) if pop_cfg.pitch_colors_word => c,
-                            (_, Some(c)) if pop_cfg.gender_colors_word => c,
-                            _ => rth.text(),
-                        })
-                        .child(g.headword.clone())
-                };
+                        .text_color(word_color)
+                        .child(
+                            pctx.text(ix, 1000, word_before, g.headword.clone())
+                                .highlights(tones),
+                        ),
+                );
 
             let mut header = div()
                 .w_full()
@@ -15000,10 +15462,12 @@ fn render_popup_row(
                 .gap(px(8.0))
                 .child(
                     div()
+                        .id(("pop-word", id_base + gi))
+                        .cursor(CursorStyle::IBeam)
                         .flex()
                         .flex_wrap()
-                        .items_baseline()
-                        .gap(px(8.0))
+                        .items_end()
+                        .gap_x(px(8.0))
                         .min_w_0()
                         .when_some(gender_article, |d, art| {
                             let pill_col = if pop_cfg.gender_colors {
@@ -15022,13 +15486,11 @@ fn render_popup_row(
                                     .text_size(px((pctx.read_fs * 0.85).max(11.0)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pill_col)
-                                    .child(art),
+                                    .child(pctx.text(ix, 900, "\n", art)),
                             )
                         })
                         .child(headword_el)
-                        .when(!g.reading_tones.is_empty() || !g.pron.is_empty(), |d| {
-                            d.child(reading_row)
-                        })
+                        .children(pron)
                         .when(
                             matches!(
                                 anki_raw_status,
@@ -15052,7 +15514,7 @@ fn render_popup_row(
                                         .text_size(px((pctx.read_fs * 0.78).max(10.5)))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(badge_ink)
-                                        .child(badge_txt),
+                                        .child(pctx.text(ix, 5000, " ", badge_txt)),
                                 )
                             },
                         ),
@@ -15433,6 +15895,13 @@ fn render_popup_row(
                 );
 
             let mut badges = div().flex().flex_wrap().items_center().gap(px(5.0));
+            let badge_part = Cell::new(7000);
+            let badge = |label: String, tint: Hsla, ink: Hsla| {
+                let part = badge_part.get();
+                badge_part.set(part + 1);
+                let before = if part == 7000 { "\n" } else { " " };
+                pill_shell(tint, ink, rth.dark).child(pctx.text(ix, part, before, label))
+            };
             let mut any_badge = false;
             if !pop_cfg.show_levels {
                 // Level pills turned off in the popup settings.
@@ -15445,12 +15914,7 @@ fn render_popup_row(
                                 "National Institute of Korean Language curriculum",
                                 rth.dark,
                             ))
-                            .child(pill_badge(
-                                format!("NIKL {lvl}"),
-                                rth.accent(),
-                                rth.accent(),
-                                rth.dark,
-                            )),
+                            .child(badge(format!("NIKL {lvl}"), rth.accent(), rth.accent())),
                     );
                     any_badge = true;
                 }
@@ -15472,7 +15936,7 @@ fn render_popup_row(
                         div()
                             .id(("pop-lvl", id_base + gi * 16))
                             .tooltip(tip(tooltip_text, rth.dark))
-                            .child(pill_badge(label, rth.accent(), rth.accent(), rth.dark)),
+                            .child(badge(label, rth.accent(), rth.accent())),
                     );
                     any_badge = true;
                 }
@@ -15489,7 +15953,7 @@ fn render_popup_row(
                                 "Frequency-calibrated CEFR band (CC BY-SA 4.0)",
                                 rth.dark,
                             ))
-                            .child(pill_badge(label, rth.accent(), rth.accent(), rth.dark)),
+                            .child(badge(label, rth.accent(), rth.accent())),
                     );
                     any_badge = true;
                 }
@@ -15501,11 +15965,10 @@ fn render_popup_row(
                             div()
                                 .id(("pop-lvl", id_base + gi * 16 + li))
                                 .tooltip(tip(ll.name(), rth.dark))
-                                .child(pill_badge(
+                                .child(badge(
                                     format!("{list_name} {lvl_str}"),
                                     rth.accent(),
                                     rth.accent(),
-                                    rth.dark,
                                 )),
                         );
                         any_badge = true;
@@ -15513,19 +15976,14 @@ fn render_popup_row(
                 }
             }
             if !g.trace.is_empty() {
-                badges = badges.child(pill_badge(
-                    g.trace.join(" ← "),
-                    rth.accent(),
-                    rth.accent(),
-                    rth.dark,
-                ));
+                badges = badges.child(badge(g.trace.join(" ← "), rth.accent(), rth.accent()));
                 any_badge = true;
             }
             for (label, slot) in
                 pop_cfg.frequency_badges(&g.freqs_full, &pctx.installed_freq_titles)
             {
                 let (tint, ink) = rth.frequency_badge_colors(slot);
-                badges = badges.child(pill_badge(label, tint, ink, rth.dark).whitespace_normal());
+                badges = badges.child(badge(label, tint, ink).whitespace_normal());
                 any_badge = true;
             }
             let group_meta = lookup.meta.get(gi);
@@ -15575,7 +16033,7 @@ fn render_popup_row(
                                 "Other written forms (Traditional / Simplified / variants)",
                                 rth.dark,
                             ))
-                            .child(g.forms.join(" · ")),
+                            .child(pctx.text(ix, 6000, "\n", g.forms.join(" · "))),
                     );
                 }
                 if any_badge {
@@ -15592,7 +16050,7 @@ fn render_popup_row(
                             .text_size(gpui::rems(11.0 / 16.0))
                             .text_color(rth.muted())
                             .tooltip(tip(tip_str, rth.dark))
-                            .child(meta_str),
+                            .child(pctx.text(ix, 9000, "\n", meta_str)),
                     );
                 }
                 header = hdr_col;
@@ -15630,9 +16088,12 @@ fn render_popup_row(
                     div()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(rth.subtle())
-                        .child(
+                        .child(pctx.text(
+                            ix,
+                            0,
+                            "\n",
                             "Not in your dictionaries. Enter an optional reading & definition for Anki:",
-                        ),
+                        )),
                 );
             if app.popup_unlisted_word == g.book_word {
                 unlisted_box = unlisted_box
@@ -15664,7 +16125,7 @@ fn render_popup_row(
             let bar_el = if show_name {
                 section_bar(
                     ("pop-dict-hdr", id_base + gi * 64 + ei),
-                    entry.dict_title.clone(),
+                    pctx.text(ix, 0, "\n", entry.dict_title.clone()).action(),
                     is_collapsed,
                     rth.accent(),
                     with_alpha(rth.border(), 0.75),
@@ -15692,6 +16153,10 @@ fn render_popup_row(
                 })
                 .child(bar_el.on_click(move |_, _, cx| {
                     app_c.update(cx, |this, cx| {
+                        // The end of a drag over the bar.
+                        if this.popup_has_selection() {
+                            return;
+                        }
                         this.toggle_popup_dict_collapsed(level, gi, ei, &dt_tog, !is_collapsed, cx);
                     });
                 }))
@@ -15756,6 +16221,7 @@ fn render_popup_row(
                     .font_family(pctx.popup_font.clone());
                 let spans = &line.spans;
                 let mut si = 0usize;
+                let mut first_chip = true;
                 while si < spans.len() {
                     let first = &spans[si];
                     if first.pill == GlossPill::None {
@@ -15781,22 +16247,13 @@ fn render_popup_row(
                                     | GlossPill::Simplified
                                     | GlossPill::Traditional
                             );
-                        let chip_content: AnyElement = if is_lookupable_chip {
-                            GlossTextElement {
-                                styled: StyledText::new(SharedString::from(label.clone())),
-                                targets: pctx.hover_targets.clone(),
-                                level,
-                                text: label,
-                                track_hover: true,
-                                links: Vec::new(),
-                                dict_idx: Some(entry.dict_idx),
-                                is_example: false,
-                                app_ent: pctx.app_ent.clone(),
-                            }
-                            .into_any_element()
-                        } else {
-                            label.into_any_element()
-                        };
+                        let before = if first_chip { "\n" } else { " " };
+                        first_chip = false;
+                        let mut chip_content = pctx.text(ix, si, before, label);
+                        if is_lookupable_chip {
+                            chip_content =
+                                chip_content.lookup(entry.dict_idx, Vec::new(), false, true);
+                        }
                         chips = chips.child(
                             div()
                                 .px(px(5.5))
@@ -15817,10 +16274,12 @@ fn render_popup_row(
 
             let mut buf = String::new();
             let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+            let mut arrow_len = 0;
 
             if is_summary {
                 let start = buf.len();
                 buf.push_str(if open_now { "▾ " } else { "▸ " });
+                arrow_len = buf.len();
                 highlights.push((
                     start..buf.len(),
                     HighlightStyle {
@@ -15956,23 +16415,19 @@ fn render_popup_row(
             };
 
             let track_hover = !is_summary && level < 2;
-            let nested_text = if track_hover {
-                buf.clone()
-            } else {
-                String::new()
-            };
-            let styled = StyledText::new(SharedString::from(buf)).with_highlights(highlights);
-            let text_el = GlossTextElement {
-                styled,
-                targets: pctx.hover_targets.clone(),
-                level,
-                text: nested_text,
-                track_hover,
-                links,
-                dict_idx: Some(entry.dict_idx),
-                is_example: line.kind == GlossLineKind::Example,
-                app_ent: pctx.app_ent.clone(),
-            };
+            let marked = line.depth > 0 && !line.marker.is_empty();
+            let mut text_el = pctx
+                .piece(ix, 1, if marked { " " } else { "\n" }, arrow_len, buf)
+                .highlights(highlights)
+                .lookup(
+                    entry.dict_idx,
+                    links,
+                    line.kind == GlossLineKind::Example,
+                    track_hover,
+                );
+            if is_summary {
+                text_el = text_el.action();
+            }
 
             let mut row_div = div()
                 .id(("pop-gl", id_base + gi * 4096 + ei * 256 + li))
@@ -15984,6 +16439,7 @@ fn render_popup_row(
                 .flex()
                 .items_start()
                 .gap(px(4.0))
+                .cursor(CursorStyle::IBeam)
                 .font_family(pctx.popup_font.clone())
                 .text_size(px(row_fs))
                 .line_height(px(row_lh))
@@ -16009,7 +16465,9 @@ fn render_popup_row(
                             FontWeight::SEMIBOLD
                         })
                         .text_color(marker_col)
-                        .child(line.marker.clone()),
+                        .when(marked, |d| {
+                            d.child(pctx.text(ix, 0, "\n", line.marker.clone()))
+                        }),
                 );
             }
 
@@ -16041,6 +16499,9 @@ fn render_popup_row(
                     .rounded(px(4.0))
                     .on_click(move |_, _, cx| {
                         app_c.update(cx, |this, cx| {
+                            if this.popup_has_selection() {
+                                return;
+                            }
                             this.popup_open_folds.insert(fk.clone(), !open_now);
                             this.popup_layout_rev[level.min(2)] =
                                 this.popup_layout_rev[level.min(2)].wrapping_add(1);
@@ -16290,6 +16751,77 @@ fn place_lookup_popup(
     }
 }
 
+fn popup_render_ctx(
+    app: &YeduApp,
+    app_ent: &gpui::Entity<YeduApp>,
+    level: usize,
+    lookup: &ActiveLookup,
+    source: &crate::app::PopupSource,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+) -> PopupRenderCtx {
+    let pop_fs = app
+        .dict_engine
+        .config
+        .font_size
+        .unwrap_or(13.0)
+        .clamp(10.0, 26.0);
+    let head_fs = (pop_fs * 1.55).round();
+    let read_fs = (pop_fs * 1.02).round();
+    let body_lh = (pop_fs * 1.38).round();
+
+    // The book's own text, like the looked-up word (the 简/繁 switch may show it converted).
+    let root = if level == 0 {
+        Some(lookup)
+    } else {
+        app.active_lookup.as_ref()
+    };
+    let para_excerpt = root
+        .and_then(|root| app.popup_source_text(root.chapter_idx, root.para_idx))
+        .unwrap_or_default();
+
+    let (source_chapter_idx, source_para_idx, source_byte_start) = if level == 0 {
+        (
+            Some(lookup.chapter_idx),
+            Some(lookup.para_idx),
+            Some(lookup.byte_start),
+        )
+    } else if let Some(root) = app.active_lookup.as_ref() {
+        (Some(root.chapter_idx), Some(root.para_idx), None)
+    } else {
+        (None, None, None)
+    };
+    let installed_freq_titles: Vec<String> = app
+        .dict_engine
+        .freq_dicts()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    let popup_lang = lookup.lang;
+    let popup_font = SharedString::from(crate::icons::popup_body_font(popup_lang));
+    PopupRenderCtx {
+        app_ent: app_ent.clone(),
+        level,
+        lang: popup_lang,
+        book_title: source.title.clone(),
+        para_excerpt,
+        source_chapter_idx,
+        source_para_idx,
+        source_byte_start,
+        installed_freq_titles,
+        pop_fs,
+        head_fs,
+        read_fs,
+        body_lh,
+        rth: *rth,
+        app_th: *app_th,
+        popup_font,
+        hover_targets: app.reader_hover_targets.clone(),
+        selected: app.popup_selected(level),
+        pieces: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_lookup_popup(
     app: &YeduApp,
@@ -16299,6 +16831,7 @@ fn render_lookup_popup(
     source: &crate::app::PopupSource,
     rows: Arc<Vec<PopupRow>>,
     list_state: gpui::ListState,
+    scroll: gpui::ScrollHandle,
     viewport: gpui::Size<Pixels>,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
@@ -16358,69 +16891,15 @@ fn render_lookup_popup(
     let actual_max_h = placement.max_height;
     let place_above = placement.placed_above;
 
-    let pop_fs = app
-        .dict_engine
-        .config
-        .font_size
-        .unwrap_or(13.0)
-        .clamp(10.0, 26.0);
-    let head_fs = (pop_fs * 1.55).round();
-    let read_fs = (pop_fs * 1.02).round();
-    let body_lh = (pop_fs * 1.38).round();
-
-    // The book's own text, like the looked-up word (the 简/繁 switch may show it converted).
-    let root = if level == 0 {
-        Some(lookup)
-    } else {
-        app.active_lookup.as_ref()
-    };
-    let para_excerpt = root
-        .and_then(|root| app.popup_source_text(root.chapter_idx, root.para_idx))
-        .unwrap_or_default();
-
-    let (source_chapter_idx, source_para_idx, source_byte_start) = if level == 0 {
-        (
-            Some(lookup.chapter_idx),
-            Some(lookup.para_idx),
-            Some(lookup.byte_start),
-        )
-    } else if let Some(root) = app.active_lookup.as_ref() {
-        (Some(root.chapter_idx), Some(root.para_idx), None)
-    } else {
-        (None, None, None)
-    };
-    let installed_freq_titles: Vec<String> = app
-        .dict_engine
-        .freq_dicts()
-        .iter()
-        .map(|(_, t)| t.clone())
-        .collect();
-    let popup_lang = lookup.lang;
-    let popup_font = SharedString::from(crate::icons::popup_body_font(popup_lang));
-    let pctx = PopupRenderCtx {
-        app_ent: app_ent.clone(),
-        level,
-        lang: popup_lang,
-        book_title: source.title.clone(),
-        para_excerpt,
-        source_chapter_idx,
-        source_para_idx,
-        source_byte_start,
-        installed_freq_titles,
-        pop_fs,
-        head_fs,
-        read_fs,
-        body_lh,
-        rth: *rth,
-        app_th: *app_th,
-        popup_font: popup_font.clone(),
-        hover_targets: app.reader_hover_targets.clone(),
-    };
+    let pctx = popup_render_ctx(app, app_ent, level, lookup, source, rth, app_th);
+    let popup_lang = pctx.lang;
+    let popup_font = pctx.popup_font.clone();
+    let (source_para_idx, source_byte_start) = (pctx.source_para_idx, pctx.source_byte_start);
 
     // Virtualize with `gpui::list` when >14 rows so off-screen dictionary entries cost zero
     // DirectWrite shaping/layout time. Short entries (<= 14 rows) always shrink-wrap tightly
     // to their content even after the user has dragged the popup resize handle.
-    let use_virtual_list = rows.len() > 14;
+    let use_virtual_list = rows.len() >= POPUP_LIST_ROWS;
     let body_inner: AnyElement = if use_virtual_list {
         let rows_c = Arc::clone(&rows);
         let pctx_c = pctx.clone();
@@ -16437,7 +16916,7 @@ fn render_lookup_popup(
             let Some(lk) = lookup_opt else {
                 return div().into_any_element();
             };
-            render_popup_row(app_r, lk, row, &pctx_c)
+            render_popup_row(app_r, lk, ix, row, &pctx_c)
         })
         .flex_1()
         .w_full()
@@ -16453,10 +16932,11 @@ fn render_lookup_popup(
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .flex()
             .flex_col();
-        for row in rows.iter() {
-            col = col.child(render_popup_row(app, lookup, row, &pctx));
+        for (ix, row) in rows.iter().enumerate() {
+            col = col.child(render_popup_row(app, lookup, ix, row, &pctx));
         }
         col.into_any_element()
     };
@@ -16520,7 +17000,9 @@ fn render_lookup_popup(
                 let pos = ev.position;
                 let mods = ev.modifiers;
                 app_nested_move.update(cx, |this, cx| {
-                    if this.popup_resize_drag.is_some() || !this.dict_engine.modifier.is_held(&mods)
+                    if this.popup_resize_drag.is_some()
+                        || this.popup_lookup_off()
+                        || !this.dict_engine.modifier.is_held(&mods)
                     {
                         return;
                     }
@@ -16539,9 +17021,20 @@ fn render_lookup_popup(
                 });
             })
         })
-        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+        .on_mouse_down(MouseButton::Right, {
+            let app = app_ent.clone();
+            move |ev: &MouseDownEvent, _, cx| {
+                app.update(cx, |this, cx| {
+                    this.popup_select.menu = Some((level, ev.position));
+                    this.notify_dict_popup(cx);
+                });
+                cx.stop_propagation();
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
             let pos = ev.position;
             let mods = ev.modifiers;
+            let clicks = ev.click_count;
             app_dismiss.update(cx, |this, cx| {
                 if level < 2
                     && this.dict_engine.modifier.is_modifier_held(&mods)
@@ -16565,6 +17058,8 @@ fn render_lookup_popup(
                     this.sync_unlisted_inputs(cx);
                     this.notify_dict_popup(cx);
                 }
+                this.focus_handle.focus(window);
+                this.press_popup_text(level, pos, clicks, &targets_down, cx);
             });
             cx.stop_propagation();
         })

@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -423,7 +422,7 @@ internal fun ReaderFind(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Keep open when jumping to a match", style = MaterialTheme.typography.bodySmall, color = p.muted)
-                Switch(checked = keepOpen, onCheckedChange = onKeepOpen)
+                YeduSwitch(checked = keepOpen, onCheckedChange = onKeepOpen)
             }
         }
         if (term.isNotEmpty()) {

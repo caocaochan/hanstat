@@ -1,24 +1,14 @@
 package io.github.caocaochan.hanstat
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,15 +21,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -47,28 +34,22 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import io.github.caocaochan.hanstat.readerbridge.jaPitchContour
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,7 +57,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -88,11 +68,13 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang
-import kotlin.math.abs
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.foundation.text.selection.DisableSelection
 
 /** Every form of a known word is known ([VocabularyState.matchWordForms]). */
 internal val LocalMatchWordForms = androidx.compose.runtime.staticCompositionLocalOf { true }
@@ -124,54 +106,6 @@ internal data class LookupPlayback(
     val loading: Boolean = false,
     val error: String? = null,
 )
-
-@Composable
-private fun LookupToolbar(playback: LookupPlayback, onTools: (() -> Unit)?) {
-    val p = LocalYedu.current
-    // Equal side columns keep the transport centred independently of Tools.
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.weight(1f))
-        LookupTransportButton(Glyph.Sync, "Replay sentence", playback.onReplay)
-        if (playback.loading) {
-            Box(Modifier.size(48.dp, 44.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(16.dp), color = p.text, strokeWidth = 2.dp)
-            }
-        } else {
-            LookupTransportButton(
-                if (playback.playing) Glyph.Pause else Glyph.Play,
-                if (playback.playing) "Pause read aloud" else "Play read aloud",
-                playback.onPlayPause,
-            )
-        }
-        LookupTransportButton(Glyph.SkipForward, "Next sentence", playback.onNext)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            if (onTools != null) {
-                Box(
-                    Modifier.minimumInteractiveComponentSize().heightIn(min = 44.dp).widthIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onTools),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Tools", style = MaterialTheme.typography.labelLarge, color = p.accentText)
-                }
-            }
-        }
-    }
-    playback.error?.let { Text(it, color = p.red, style = MaterialTheme.typography.bodySmall) }
-    HorizontalDivider(color = p.border)
-}
-
-@Composable
-private fun LookupTransportButton(glyph: Glyph, label: String, onClick: (() -> Unit)?) {
-    val p = LocalYedu.current
-    Box(
-        Modifier.minimumInteractiveComponentSize().width(48.dp).height(44.dp)
-            .semantics { contentDescription = label }
-            .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Symbol(glyph, if (onClick != null) p.text else p.muted.copy(alpha = 0.45f), 19, filled = true)
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -248,21 +182,21 @@ internal fun ReaderLookupSheet(
     val windowSize = LocalWindowSizeClass.current
     val motion = LocalYeduMotion.current
     val sideDocked = windowSize.isExpanded
-    val maxHeight = if (sideDocked) {
-        (windowSize.heightDp - 48.dp).coerceAtLeast(260.dp)
-    } else {
-        (windowSize.heightDp * 0.50f).coerceIn(260.dp, 460.dp)
-    }
+    val panelSize = remember(ctx) { LookupPanelSize.of(ctx) }
+    val panelShare = panelSize.share(sideDocked)
+    val resize = remember(root, sideDocked) { LookupResize() }
+    val selection = rememberLookupSelection()
     val baseDensity = LocalDensity.current
     val popupDensity = remember(baseDensity, popupSettings.popupFontSizeSp) {
         if (popupSettings.popupFontSizeSp == null) baseDensity
         else Density(baseDensity.density, baseDensity.fontScale * popupSettings.fontScale)
     }
-    val dismissDrag = with(baseDensity) { 56.dp.toPx() }
-    val dragY = remember(frame) { Animatable(0f) }
     val goBack: () -> Unit = {
-        if (nestedStack.isEmpty()) onDismiss() else nestedStack.removeAt(nestedStack.lastIndex)
+        if (!selection.end()) {
+            if (nestedStack.isEmpty()) onDismiss() else nestedStack.removeAt(nestedStack.lastIndex)
+        }
     }
+    LaunchedEffect(frame, visible) { selection.end() }
     BackHandler(enabled = visible, onBack = goBack)
     val listState = frame.listState
     val openFolds = frame.openFolds
@@ -318,6 +252,12 @@ internal fun ReaderLookupSheet(
                 ankiAddingTerms.remove(key)
             }
         }
+    }
+    val windowSpan = (if (sideDocked) windowSize.widthDp else windowSize.heightDp).value
+    val saveSize: (Float) -> Unit = { px -> panelSize.save(sideDocked, (px / baseDensity.density / windowSpan).coerceIn(0.01f, 0.99f)) }
+    val stopResize: suspend (Float) -> Unit = { velocity ->
+        val size = with(baseDensity) { resize.stop(velocity, 56.dp.toPx(), 1500.dp.toPx(), motion.enabled) { saveSize(it) } }
+        if (!size) onDismiss()
     }
     var nestedTapSeq by remember(root) { mutableIntStateOf(0) }
     LaunchedEffect(frame) {
@@ -395,7 +335,7 @@ internal fun ReaderLookupSheet(
             Modifier.matchParentSize()
                 .background(if (BuildConfig.EREADER_BUILD) Color.Transparent else MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
                 .semantics { contentDescription = "Close sheet" }
-                .clickable(interactionSource = null, indication = null, onClick = onDismiss),
+                .clickable(interactionSource = null, indication = null) { if (!selection.end()) onDismiss() },
         )
         // A floating panel, at the bottom unless it would cover the tapped word: then at the top.
         // Placed in the layout pass, from its measured height, so it never jumps a frame later.
@@ -421,133 +361,51 @@ internal fun ReaderLookupSheet(
                     frame.page = it
                     listState.requestScrollToItem(0)
                 }
-                val panelWidthMod = if (sideDocked) {
-                    Modifier.widthIn(min = 340.dp, max = 420.dp).fillMaxWidth(0.42f)
-                } else {
-                    Modifier.widthIn(max = 640.dp).fillMaxWidth()
-                }
+                val panelShape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 16.dp)
                 Surface(
-                    panelWidthMod
-                        .border(
-                            if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp,
-                            palette.border,
-                            RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
-                        )
-                        .graphicsLayer { translationY = dragY.value }
+                    Modifier
+                        .graphicsLayer {
+                            if (sideDocked) translationX = resize.offset() else translationY = resize.offset()
+                        }
+                        .border(if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp, palette.border, panelShape)
                         .semantics { if (visible) paneTitle = "Dictionary" },
-                    shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
+                    shape = panelShape,
                     color = palette.base,
                     contentColor = palette.text,
                     shadowElevation = 0.dp,
                 ) {
                     Column {
-                        // The handle: a swipe up or down closes the panel.
-                        Box(
-                            Modifier.fillMaxWidth().height(if (BuildConfig.EREADER_BUILD) 14.dp else 18.dp).draggable(
-                                rememberDraggableState { delta ->
-                                    sheetScope.launch { dragY.snapTo(dragY.value + delta) }
-                                },
-                                Orientation.Vertical,
-                                onDragStopped = {
-                                    if (abs(dragY.value) > dismissDrag) {
-                                        sheetScope.launch { dragY.snapTo(0f) }
-                                        onDismiss()
-                                    } else {
-                                        sheetScope.launch {
-                                            if (motion.enabled) {
-                                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                            } else {
-                                                dragY.snapTo(0f)
-                                            }
-                                        }
-                                    }
-                                },
-                            ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(32.dp, 4.dp)
-                                    .background(
-                                        if (BuildConfig.EREADER_BUILD) palette.border else palette.muted.copy(alpha = 0.4f),
-                                        RoundedCornerShape(2.dp),
-                                    ),
-                            )
-                        }
+                        LookupStrip(
+                            playback = playback,
+                            onTools = onTools,
+                            backTo = when (nestedStack.size) {
+                                0 -> null
+                                1 -> groups?.firstOrNull()?.term ?: selectedText.take(10)
+                                else -> nestedStack[nestedStack.lastIndex - 1].let { it.groups?.firstOrNull()?.term ?: it.query.take(10) }
+                            },
+                            depth = "${nestedStack.size}/$MAX_NESTED_LOOKUP_DEPTH",
+                            onBack = goBack,
+                            modifier = Modifier.resizesLookup(resize, sideDocked, stopResize),
+                        )
+                        LookupSelectable(selection, Modifier.weight(1f, fill = false)) {
             LazyColumn(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxHeight)
                     .einkPageJumpScroll(listState, enabled = jumpScroll),
                 state = listState,
                 userScrollEnabled = !jumpScroll,
                 flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
-                contentPadding = if (BuildConfig.EREADER_BUILD) {
-                    PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)
-                } else {
-                    PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp)
-                },
-                verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 2.5.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                item(key = "header", contentType = "header") {
-                    if (nestedStack.isNotEmpty()) {
-                        val parentLabel = if (nestedStack.size == 1) {
-                            groups?.firstOrNull()?.term ?: selectedText.take(10)
-                        } else {
-                            val parent = nestedStack[nestedStack.lastIndex - 1]
-                            parent.groups?.firstOrNull()?.term ?: parent.query.take(10)
-                        }
-                        val backShape = RoundedCornerShape(10.dp)
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                                .clip(backShape)
-                                .let { m ->
-                                    if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, backShape)
-                                    else m.background(palette.surface.copy(alpha = 0.7f))
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            TextButton(
-                                onClick = goBack,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text("‹ Back to $parentLabel")
-                            }
-                            Text(
-                                "${nestedStack.size}/$MAX_NESTED_LOOKUP_DEPTH",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.muted,
-                                modifier = Modifier.padding(end = 6.dp),
-                            )
-                        }
-                    } else if (playback != null) {
-                        LookupToolbar(playback, onTools)
-                    }
-                }
                 when {
-                    orderedGroups == null -> if (visible) item(key = "loading", contentType = "loading") { Text("Looking up…", color = palette.muted) }
+                    orderedGroups == null -> if (visible) item(key = "loading", contentType = "loading") { PopupText("Looking up…", color = palette.muted) }
                     orderedGroups.isNotEmpty() -> {
                         val groupStart = if (totalLookupPages > 1) safeLookupPage * lookupPageSize else 0
                         val groupEnd = if (totalLookupPages > 1) {
                             (groupStart + lookupPageSize).coerceAtMost(orderedGroups.size)
                         } else {
                             orderedGroups.size
-                        }
-                        if (totalLookupPages > 1) {
-                            item(key = "pager-top", contentType = "pager-top") {
-                                EInkPagerBar(
-                                    pageIndex = safeLookupPage,
-                                    pageCount = totalLookupPages,
-                                    totalItems = orderedGroups.size,
-                                    itemLabel = "entries",
-                                    onPage = changePage,
-                                    modifier = Modifier.padding(bottom = 4.dp),
-                                )
-                            }
                         }
                         for (index in groupStart until groupEnd) {
                             val group = orderedGroups[index]
@@ -569,9 +427,6 @@ internal fun ReaderLookupSheet(
                             }
                             val dupKey = ankiTermKey(term, activeLanguage)
                             val isDup = ankiDuplicates[dupKey] == true
-                            if (onWordHistory != null) androidx.compose.material3.TextButton({ onWordHistory(activeLanguage, word) }) {
-                                androidx.compose.material3.Text("Word history")
-                            }
                             LookupTerm(
                                 group, activeLanguage, status, named, info, popupSettings, frequencyTitles, openNested,
                                 allowLatinLookup = hasLatinDicts,
@@ -599,6 +454,7 @@ internal fun ReaderLookupSheet(
                                     }
                                 },
                                 onAnkiLongPress = openAnkiDialog,
+                                onHistory = onWordHistory?.let { open -> { open(activeLanguage, word) } },
                                 modifier = Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
                                 ankiDuplicate = isDup,
                                 allowAnkiDuplicates = allowAnkiDuplicates,
@@ -616,35 +472,20 @@ internal fun ReaderLookupSheet(
                             item(key = "dict-$dictBarKey", contentType = "dictionary") {
                                 val title = sense.dictionaryTitle.takeIf { popupSettings.showDictNames }
                                 val header = listOfNotNull(title, sense.tags.takeIf { it.isNotBlank() }).joinToString(" · ")
-                                val barShape = RoundedCornerShape(6.dp)
                                 val labelColor = if (BuildConfig.EREADER_BUILD) palette.text else palette.muted
-                                val arrow = if (barOpen) "▾" else "▸"
                                 val toggle = { openDictBars[dictBarKey] = !barOpen }
                                 if (header.isEmpty()) {
                                     Row(
-                                        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle)
+                                        Modifier.fillMaxWidth().clickable(role = Role.Button) { if (!selection.end()) toggle() }
                                             .semantics { contentDescription = if (barOpen) "Collapse definitions" else "Expand definitions" },
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(arrow, style = MaterialTheme.typography.labelSmall, color = labelColor)
+                                        DisableSelection { Text(if (barOpen) "▾" else "▸", style = MaterialTheme.typography.labelSmall, color = labelColor) }
                                         HorizontalDivider(color = palette.border)
                                     }
                                 } else {
-                                    Text(
-                                        text = "$arrow  $header",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = labelColor,
-                                        modifier = Modifier.fillMaxWidth()
-                                            .padding(top = 3.dp, bottom = 1.dp)
-                                            .clip(barShape)
-                                            .let { m ->
-                                                if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, barShape)
-                                                else m.background(palette.surface.copy(alpha = 0.55f))
-                                            }
-                                            .clickable(onClick = toggle)
-                                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
+                                    LookupBar(header, barOpen, labelColor, toggle)
                                 }
                             }
                             if (barOpen) {
@@ -785,23 +626,10 @@ internal fun ReaderLookupSheet(
                             val kanjiBarKey = "kanji-$index"
                             val kanjiOpen = openDictBars[kanjiBarKey] ?: false
                             item(key = "kanji-hdr-$index", contentType = "dictionary") {
-                                val arrow = if (kanjiOpen) "▾" else "▸"
-                                val barShape = RoundedCornerShape(6.dp)
-                                val labelColor = if (BuildConfig.EREADER_BUILD) palette.text else palette.muted
-                                Text(
-                                    text = "$arrow  Kanji (${group.kanji.map { it.character }.distinct().joinToString("")})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = labelColor,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .padding(top = 4.dp, bottom = 2.dp)
-                                        .clip(barShape)
-                                        .let { m ->
-                                            if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, barShape)
-                                            else m.background(palette.surface.copy(alpha = 0.55f))
-                                        }
-                                        .clickable { openDictBars[kanjiBarKey] = !kanjiOpen }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
+                                LookupBar(
+                                    "Kanji (${group.kanji.map { it.character }.distinct().joinToString("")})", kanjiOpen,
+                                    if (BuildConfig.EREADER_BUILD) palette.text else palette.muted,
+                                ) { openDictBars[kanjiBarKey] = !kanjiOpen }
                             }
                             if (kanjiOpen) {
                                 items(group.kanji.size, key = { ki -> "kanji-$index-$ki" }, contentType = { "kanji" }) { ki ->
@@ -809,8 +637,8 @@ internal fun ReaderLookupSheet(
                                 }
                             }
                         }
-                        item(key = "divider-$index", contentType = "divider") {
-                            HorizontalDivider(Modifier.padding(vertical = if (BuildConfig.EREADER_BUILD) 3.dp else 6.dp), color = palette.border)
+                        if (index < groupEnd - 1) item(key = "divider-$index", contentType = "divider") {
+                            HorizontalDivider(Modifier.padding(vertical = 1.dp), color = palette.border)
                         }
                         }
                         if (totalLookupPages > 1) {
@@ -828,10 +656,7 @@ internal fun ReaderLookupSheet(
                     }
                     sample -> {
                         item(key = "sample-title", contentType = "term") {
-                            Text(
-                                activeSelectedText.take(16), Modifier.measureLookupResult(performance, performanceId),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
+                            LookupHeadword(AnnotatedString(activeSelectedText.take(16)), Modifier.measureLookupResult(performance, performanceId))
                         }
                         val entries = PreviewWords.filter { it.language == language && activeSelectedText.contains(it.term) }
                         items(entries) { word ->
@@ -841,17 +666,14 @@ internal fun ReaderLookupSheet(
                                 TextButton(onClick = { onSampleMarkKnown(word, !known) }) { Text(if (known) "Known" else "Mark known") }
                             }
                         }
-                        if (entries.isEmpty()) item(key = "sample-empty") { Text("No entry in the sample dictionary", color = palette.muted) }
+                        if (entries.isEmpty()) item(key = "sample-empty") { PopupText("No entry in the sample dictionary", color = palette.muted) }
                     }
                     else -> {
                         item(key = "empty-title", contentType = "term") {
                             val term = activeSelectedText.trim().take(16)
                             val status = remember(term, activeLanguage, vocabVersion) { knowledgeStatus(term, activeLanguage) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    term, Modifier.weight(1f).measureLookupResult(performance, performanceId),
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
+                                LookupHeadword(AnnotatedString(term), Modifier.weight(1f).measureLookupResult(performance, performanceId))
                                 if (term.isNotEmpty()) {
                                     val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
                                     val dupKey = ankiTermKey(term, activeLanguage)
@@ -871,6 +693,7 @@ internal fun ReaderLookupSheet(
                                             }
                                         },
                                         onAnkiLongPress = { onAnki(term, "") },
+                                        onHistory = onWordHistory?.let { open -> { open(activeLanguage, term) } },
                                         ankiDuplicate = isDup,
                                         allowAnkiDuplicates = allowAnkiDuplicates,
                                         ankiDuplicateScope = ankiDuplicateScope,
@@ -880,7 +703,7 @@ internal fun ReaderLookupSheet(
                             }
                         }
                         item(key = "empty-msg", contentType = "gloss") {
-                            Text(
+                            PopupText(
                                 if (hasDictionaries) "No matching entry in enabled dictionaries."
                                 else "No Yomitan dictionaries installed yet. Import a .zip dictionary in Settings → Dictionaries.",
                                 color = palette.muted,
@@ -889,6 +712,7 @@ internal fun ReaderLookupSheet(
                     }
                 }
             }
+                        }
                         if (jumpScroll) {
                             EInkScrollJumpBar(
                                 canScrollUp = listState.canScrollBackward,
@@ -903,37 +727,75 @@ internal fun ReaderLookupSheet(
                                 },
                             )
                         }
+                        // Keeps the last line clear of the mark, which is at the bottom here.
+                        if (resize.atStart && !sideDocked) Spacer(Modifier.height(12.dp))
                     }
                 }
+                LookupMark(
+                    resize, sideDocked,
+                    onReset = { panelSize.save(sideDocked, null) },
+                    onStep = { larger -> saveSize((resize.shown * if (larger) 1.2f else 1 / 1.2f).coerceIn(resize.least, resize.most)) },
+                    modifier = Modifier.resizesLookup(resize, sideDocked, stopResize),
+                )
                 }
             },
         ) { measurables, constraints ->
-            val panel = measurables.first().measure(constraints.copy(minWidth = 0, minHeight = 0))
+            // Read here, so that dragging only measures again.
+            val asked = resize.asked.takeUnless { BuildConfig.EREADER_BUILD }
+            val limit = (if (sideDocked) constraints.maxWidth else constraints.maxHeight).toFloat()
+            fun px(dp: Float) = (dp * density).coerceAtMost(limit)
+            resize.least = px(if (sideDocked) lookupPanelWidth(windowSpan, 0.001f) else lookupPanelHeight(windowSpan, 0.001f))
+            resize.most = px(if (sideDocked) lookupPanelWidth(windowSpan, 0.999f) else lookupPanelHeight(windowSpan, 0.999f))
+            val span = (asked ?: px(if (sideDocked) lookupPanelWidth(windowSpan, panelShare) else lookupPanelHeight(windowSpan, panelShare)))
+                .coerceAtLeast(resize.least.takeIf { asked != null } ?: 0f).toInt()
+            val panel = measurables[0].measure(
+                if (sideDocked) Constraints(span, span, 0, constraints.maxHeight)
+                else {
+                    val width = minOf(constraints.maxWidth, 640.dp.roundToPx())
+                    // A size the user chose is kept, also for a short entry.
+                    Constraints(width, width, if (asked != null || panelShare != null) span else 0, span)
+                },
+            )
+            val mark = measurables[1].measure(Constraints())
+            resize.shown = (if (sideDocked) panel.width else panel.height).toFloat()
             layout(constraints.maxWidth, constraints.maxHeight) {
+                val inside = LOOKUP_MARK_IN.roundToPx()
+                val outside = LOOKUP_MARK_OUT.roundToPx()
                 if (sideDocked) {
-                    val originX = coordinates?.positionInWindow()?.x ?: 0f
-                    val localTapX = if (!wordX.isNaN()) wordX - originX else Float.NaN
-                    val dockLeft = !localTapX.isNaN() && localTapX > constraints.maxWidth * 0.55f
-                    val x = if (dockLeft) 0 else (constraints.maxWidth - panel.width).coerceAtLeast(0)
+                    if (!resize.placed) {
+                        val originX = coordinates?.positionInWindow()?.x ?: 0f
+                        resize.atStart = !wordX.isNaN() && wordX - originX > constraints.maxWidth * 0.55f
+                    }
+                    val x = if (resize.atStart) 0 else (constraints.maxWidth - panel.width).coerceAtLeast(0)
                     val y = ((constraints.maxHeight - panel.height) / 2).coerceAtLeast(0)
                     panel.place(x, y)
+                    mark.placeWithLayer(
+                        if (resize.atStart) x + panel.width - inside else x - outside,
+                        y + (panel.height - mark.height) / 2,
+                    ) { translationX = resize.offset() }
                 } else {
                     val x = (constraints.maxWidth - panel.width) / 2
                     val atBottom = constraints.maxHeight - panel.height
-                    val origin = coordinates?.positionInWindow()?.y ?: 0f
-                    val gap = 6.dp.toPx()
-                    val y = wordSpan?.takeIf { !it.start.isNaN() && !it.endInclusive.isNaN() }?.let { span ->
-                        val top = span.start - origin
-                        val bottom = span.endInclusive - origin
-                        when {
-                            bottom + gap <= atBottom -> atBottom
-                            top - gap >= panel.height -> 0
-                            // Covered either way (a tall panel): the side away from the word.
-                            top + bottom > constraints.maxHeight -> 0
-                            else -> atBottom
-                        }
-                    } ?: atBottom
+                    if (!resize.placed) {
+                        val origin = coordinates?.positionInWindow()?.y ?: 0f
+                        val gap = 6.dp.toPx()
+                        resize.atStart = wordSpan?.takeIf { !it.start.isNaN() && !it.endInclusive.isNaN() }?.let { word ->
+                            val top = word.start - origin
+                            val bottom = word.endInclusive - origin
+                            when {
+                                bottom + gap <= atBottom -> false
+                                top - gap >= panel.height -> true
+                                // Covered either way (a tall panel): the side away from the word.
+                                else -> top + bottom > constraints.maxHeight
+                            }
+                        } ?: false
+                    }
+                    val y = if (resize.atStart) 0 else atBottom
                     panel.place(x, y)
+                    mark.placeWithLayer(
+                        x + (panel.width - mark.width) / 2,
+                        if (resize.atStart) y + panel.height - inside else y - outside,
+                    ) { translationY = resize.offset() }
                 }
             }
         }
@@ -958,26 +820,46 @@ private fun Pair<String, String>?.ankiMeaning(): String =
 private fun UnlistedFields(word: String) {
     val palette = LocalYedu.current
     val typed = typedUnlisted[word]
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        PopupText(
             "Not in your dictionaries. Type a reading and a definition for an Anki card (both optional).",
             style = MaterialTheme.typography.labelSmall,
             color = palette.muted,
         )
-        androidx.compose.material3.OutlinedTextField(
-            value = typed?.first.orEmpty(),
-            onValueChange = { typedUnlisted[word] = it to typed?.second.orEmpty() },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Reading") },
-            singleLine = true,
-        )
-        androidx.compose.material3.OutlinedTextField(
-            value = typed?.second.orEmpty(),
-            onValueChange = { typedUnlisted[word] = typed?.first.orEmpty() to it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Definition") },
-        )
+        DisableSelection {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = typed?.first.orEmpty(),
+                    onValueChange = { typedUnlisted[word] = it to typed?.second.orEmpty() },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Reading") },
+                    singleLine = true,
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = typed?.second.orEmpty(),
+                    onValueChange = { typedUnlisted[word] = typed?.first.orEmpty() to it },
+                    modifier = Modifier.weight(2f),
+                    label = { Text("Definition") },
+                    maxLines = 3,
+                )
+            }
+        }
     }
+}
+
+/** A dictionary's name over its definitions; a tap folds them. */
+@Composable
+private fun LookupBar(label: String, open: Boolean, color: Color, onToggle: () -> Unit) {
+    val selection = LocalLookupSelection.current
+    PopupText(
+        remember(label, open) { AnnotatedString(uncopied(if (open) "▾  " else "▸  ") + label) },
+        Modifier.fillMaxWidth()
+            .clickable(onClickLabel = if (open) "Collapse" else "Expand") { if (selection?.end() != true) onToggle() }
+            .padding(vertical = 1.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        onTap = { onToggle(); true },
+    )
 }
 
 internal fun DictionaryLookupGroup.ankiMeaning(): String = buildString {
@@ -999,15 +881,7 @@ private data class ToneHeadwordKey(
     val customColors: List<Int>?,
 )
 
-private data class ToneReadingsKey(
-    val headword: String,
-    val readings: List<String>,
-    val palette: YeduPalette,
-    val customColors: List<Int>?,
-)
-
 private val toneHeadwordCache = android.util.LruCache<ToneHeadwordKey, AnnotatedString>(256)
-private val toneReadingsCache = android.util.LruCache<ToneReadingsKey, AnnotatedString>(256)
 
 private fun cachedWordLevelBadges(word: String, langCode: String): List<String> {
     val key = "$langCode:$word"
@@ -1037,6 +911,7 @@ private fun LookupTerm(
     onToggleSaveWord: (() -> Unit)? = null,
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit,
+    onHistory: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     allowLatinLookup: Boolean = true,
     ankiDuplicate: Boolean = false,
@@ -1062,102 +937,62 @@ private fun LookupTerm(
     val frequencyBadges = remember(group.freqs, frequencyTitles, popupSettings.showDictNames, popupSettings.showFreq, popupSettings.harmonicFreq) {
         popupSettings.frequencyBadges(group.freqs, frequencyTitles)
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        // Headword and readings level with the icons; the info lines below use the full width.
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val genderArticle = when {
-                    group.gender.isEmpty() -> null
-                    language == BookLanguage.German -> when (group.gender) {
-                        "m" -> "der"
-                        "f" -> "die"
-                        "n" -> "das"
-                        "mf" -> "der/die"
-                        else -> null
-                    }
-                    language == BookLanguage.French -> when (group.gender) {
-                        "m" -> "le"
-                        "f" -> "la"
-                        "mf" -> "le/la"
-                        else -> null
-                    }
-                    language == BookLanguage.Spanish -> when (group.gender) {
-                        "m" -> "el"
-                        "f" -> "la"
-                        "mf" -> "el/la"
-                        else -> null
-                    }
-                    else -> null
+    val article = genderArticle(language, group.gender)
+    val genderCol = if (!BuildConfig.EREADER_BUILD && article != null) popupSettings.genderColor(group.gender, palette) else null
+    val contours = remember(group.pitch, group.readings, group.term, language) {
+        if (language != BookLanguage.Japanese) emptyList() else {
+            val kana = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
+            group.pitch.distinct().take(4).map { jaPitchContour(kana, it.coerceIn(0, 255).toUByte()) }
+        }
+    }
+    val showPitch = contours.isNotEmpty() && (popupSettings.pitchLine || popupSettings.pitchColors || popupSettings.showPitchAccent)
+    val readings = remember(group.readings, group.term) { group.readings.filterNot { it.equals(group.term, ignoreCase = true) } }
+    // The first reading stands over the word, the others and the IPA follow it.
+    val sounds = remember(group, readings, palette, popupSettings.toneColors, popupSettings.customToneColors) {
+        val ipa = group.pronunciations.filterNot { it in group.readings }
+            .map { if (it.startsWith("[") || it.startsWith("/")) it else "[$it]" }
+        val spoken = readings.map {
+            if (isChinese) tonedReading(it, group.term, palette, popupSettings) else AnnotatedString(it, SpanStyle(color = palette.accentText))
+        } + ipa.map { AnnotatedString(it, SpanStyle(color = palette.accentText)) }
+        spoken.firstOrNull() to spoken.drop(1).takeIf { it.isNotEmpty() }?.let { rest ->
+            buildAnnotatedString {
+                rest.forEachIndexed { i, sound ->
+                    append(AnnotatedString(if (i > 0) " · " else "· ", SpanStyle(color = palette.muted)))
+                    append(sound)
                 }
-                val genderCol = if (!BuildConfig.EREADER_BUILD && genderArticle != null) {
-                    popupSettings.genderColor(group.gender, palette)
-                } else {
-                    null
-                }
-                if (genderArticle != null) {
-                    val badgeInk = if (popupSettings.genderColors && genderCol != null) genderCol else palette.muted
-                    Text(
-                        genderArticle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = badgeInk,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badgeInk.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                if (!BuildConfig.EREADER_BUILD && isChinese && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
-                    val coloredWord = remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
-                        toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
-                    }
-                    LookupText(coloredWord, onLookup, modifier, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleMedium)
-                } else {
-                    val pitchHeadwordColor = if (!BuildConfig.EREADER_BUILD && language == BookLanguage.Japanese && popupSettings.pitchColorsWord && group.pitch.isNotEmpty()) {
-                        val pr = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
-                        val c0 = jaPitchContour(pr, group.pitch.first().coerceIn(0, 255).toUByte())
-                        val kind = when {
-                            c0.downstep == 0.toUByte() -> "heiban"
-                            c0.downstep == 1.toUByte() -> "atamadaka"
-                            c0.patternName == "尾高" -> "odaka"
-                            else -> "nakadaka"
-                        }
-                        popupSettings.pitchColor(kind, palette)
-                    } else null
-                    val headwordColor = pitchHeadwordColor
-                        ?: if (popupSettings.genderColorsWord && genderCol != null) genderCol else palette.text
-                    LookupText(AnnotatedString(group.term), onLookup, modifier, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleMedium, color = headwordColor)
-                }
-                val distinctReadings = group.readings.filterNot { it.equals(group.term, ignoreCase = true) }
-                if (distinctReadings.isNotEmpty()) {
-                    if (BuildConfig.EREADER_BUILD || !isChinese || !popupSettings.toneColors) {
-                        Text(
-                            distinctReadings.joinToString(" · "),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (BuildConfig.EREADER_BUILD || !isChinese) palette.accentText else palette.muted,
-                        )
-                    } else {
-                        val colored = remember(group.term, distinctReadings, palette, popupSettings.customToneColors) {
-                            toneColoredReadings(distinctReadings, group.term, palette, popupSettings)
-                        }
-                        Text(colored, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (group.pronunciations.isNotEmpty()) {
-                    val ipaLine = group.pronunciations
-                        .filterNot { it in group.readings }
-                        .joinToString(" · ") { if (it.startsWith("[") || it.startsWith("/")) it else "[$it]" }
-                    if (ipaLine.isNotEmpty()) {
-                        Text(
-                            ipaLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.accentText,
-                        )
-                    }
-                }
+            }
+        }
+    }
+    val word = if (!BuildConfig.EREADER_BUILD && isChinese && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
+        remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
+            toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
+        }
+    } else {
+        AnnotatedString(group.term)
+    }
+    val wordColor = when {
+        !BuildConfig.EREADER_BUILD && popupSettings.pitchColorsWord && contours.isNotEmpty() -> popupSettings.pitchColor(contours.first().kind, palette)
+        popupSettings.genderColorsWord && genderCol != null -> genderCol
+        else -> palette.text
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            Box(Modifier.weight(1f).heightIn(min = 40.dp).padding(end = 6.dp), contentAlignment = Alignment.CenterStart) {
+                LookupHeadword(
+                    word, modifier,
+                    spoken = (readings + group.pronunciations).joinToString(", "),
+                    over = sounds.first,
+                    more = sounds.second,
+                    reading = if (!showPitch) null else ({
+                        PitchReading(contours, group.readings.firstOrNull().orEmpty().ifBlank { group.term }, popupSettings)
+                    }),
+                    form = group.forms.joinToString(" · "),
+                    article = article,
+                    articleColor = if (popupSettings.genderColors && genderCol != null) genderCol else palette.muted,
+                    color = wordColor,
+                    allowLatinLookup = allowLatinLookup,
+                    onLookup = onLookup,
+                )
             }
             LookupActions(
                 status = status,
@@ -1168,65 +1003,69 @@ private fun LookupTerm(
                 onToggleSaveWord = onToggleSaveWord,
                 onAnki = onAnki,
                 onAnkiLongPress = onAnkiLongPress,
+                onHistory = onHistory,
                 ankiDuplicate = ankiDuplicate,
                 allowAnkiDuplicates = allowAnkiDuplicates,
                 ankiDuplicateScope = ankiDuplicateScope,
                 ankiAdding = ankiAdding,
             )
         }
-        if (group.forms.isNotEmpty()) {
-            // The Traditional / Simplified forms, in place of the dictionaries' 【…】 lines and pills.
-            LookupText(AnnotatedString(group.forms.joinToString(" · ")), onLookup, allowLatinLookup = allowLatinLookup, style = MaterialTheme.typography.titleSmall, color = palette.muted)
+        LookupInfoLine(badgeLine, frequencyBadges, group.trace, info)
+    }
+}
+
+private fun genderArticle(language: BookLanguage, gender: String): String? = when (language) {
+    BookLanguage.German -> mapOf("m" to "der", "f" to "die", "n" to "das", "mf" to "der/die")[gender]
+    BookLanguage.French -> mapOf("m" to "le", "f" to "la", "mf" to "le/la")[gender]
+    BookLanguage.Spanish -> mapOf("m" to "el", "f" to "la", "mf" to "el/la")[gender]
+    else -> null
+}
+
+/** Levels, card status, ranks, inflection and counts as one text that wraps. */
+@Composable
+private fun LookupInfoLine(levels: String, ranks: List<Pair<String, Int?>>, trace: List<String>, info: String?) {
+    val palette = LocalYedu.current
+    val pills = ArrayList<Pill>()
+    val text = buildAnnotatedString {
+        fun next() {
+            if (length > 0) append(" · ")
         }
-        if (group.trace.isNotEmpty()) {
-            Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
-        }
-        if (language == BookLanguage.Japanese && (popupSettings.pitchLine || popupSettings.pitchColors || popupSettings.showPitchAccent) && group.pitch.isNotEmpty()) {
-            val pitchReading = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
-            PitchAccentBadgeRow(pitchReading, group.pitch, palette, popupSettings)
-        }
-        if (badgeLine.isNotEmpty() || frequencyBadges.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (badgeLine.isNotEmpty()) {
-                    Text(badgeLine, style = MaterialTheme.typography.labelSmall, color = palette.tealText)
-                }
-                for ((label, slot) in frequencyBadges) {
-                    val shape = RoundedCornerShape(6.dp)
-                    val (tint, ink) = remember(palette, slot) {
-                        if (BuildConfig.EREADER_BUILD) palette.border to palette.text
-                        else palette.frequencyBadgeColors(slot)
-                    }
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ink,
-                        modifier = Modifier.then(
-                            if (BuildConfig.EREADER_BUILD) Modifier.border(1.dp, tint, shape)
-                            else Modifier.background(tint.copy(alpha = if (palette.dark) 0.16f else 0.12f), shape)
-                                .border(1.dp, tint.copy(alpha = if (palette.dark) 0.32f else 0.26f), shape),
-                        ).padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
+        if (levels.isNotEmpty()) append(AnnotatedString(levels, SpanStyle(color = palette.tealText)))
+        for ((label, slot) in ranks) {
+            if (slot == null) {
+                next()
+                append(label)
+            } else {
+                // Each list has its own colour.
+                if (length > 0) append("  ")
+                val (tint, ink) = if (BuildConfig.EREADER_BUILD) palette.border to palette.text else palette.frequencyBadgeColors(slot)
+                val start = length
+                append(AnnotatedString("\u2009$label\u2009", SpanStyle(color = ink)))
+                pills += Pill(start, length, tint.copy(alpha = if (palette.dark) 0.2f else 0.15f))
             }
+        }
+        if (trace.isNotEmpty()) {
+            next()
+            append(trace.joinToString(" · "))
         }
         if (info != null) {
             // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
             val shown = info.substringBefore(HiddenInfo)
-            val text = buildAnnotatedString {
+            if (shown.isNotEmpty()) {
+                next()
                 append(shown)
-                if (shown.length < info.length) {
-                    pushStyle(SpanStyle(color = Color.Transparent))
-                    append(info.substringAfter(HiddenInfo))
-                    pop()
-                }
             }
-            Text(text, style = MaterialTheme.typography.labelSmall, color = palette.muted)
+            if (shown.length < info.length) {
+                val held = (if (shown.isEmpty() && length > 0) " · " else "") + info.substringAfter(HiddenInfo)
+                append(AnnotatedString(uncopied(held), SpanStyle(color = Color.Transparent)))
+            }
         }
     }
+    if (text.isEmpty()) return
+    PillText(
+        text, pills, emptyList(), null, Modifier.padding(top = 1.dp, bottom = 1.dp),
+        style = MaterialTheme.typography.labelSmall, color = palette.muted,
+    )
 }
 
 /**
@@ -1241,7 +1080,6 @@ internal fun isWordAnkiStudied(status: WordKnowledgeStatus): Boolean =
     status == WordKnowledgeStatus.ANKI_YOUNG || status == WordKnowledgeStatus.ANKI_MATURE
 
 /** Known, name and Anki actions matching desktop: non-interactive Anki badge for Young/Mature, short tap adds to Anki immediately, long tap opens the customizable card dialog (including force-adding duplicates). */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun LookupActions(
     status: WordKnowledgeStatus,
@@ -1252,6 +1090,7 @@ internal fun LookupActions(
     onToggleSaveWord: (() -> Unit)? = null,
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit = onAnki,
+    onHistory: (() -> Unit)? = null,
     ankiDuplicate: Boolean = false,
     allowAnkiDuplicates: Boolean = false,
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
@@ -1263,74 +1102,43 @@ internal fun LookupActions(
     val inAnki = isWordInAnki(status, ankiDuplicate)
     val dupBlocked = inAnki && !allowAnkiDuplicates
     val known = status.listedOrStudied
-    // 40 dp: level with the headword without pushing the lines below it down.
-    val size = Modifier.size(40.dp)
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row {
         if (ankiStudied) {
-            val badgeColor = if (status == WordKnowledgeStatus.ANKI_MATURE) palette.green else palette.teal
-            val badgeShape = RoundedCornerShape(6.dp)
-            Box(
-                Modifier
-                    .padding(end = 4.dp)
-                    .clip(badgeShape)
-                    .let { m ->
-                        if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, badgeShape)
-                        else m.background(badgeColor.copy(alpha = 0.16f))
-                    }
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                    .semantics {
-                        contentDescription = if (status == WordKnowledgeStatus.ANKI_MATURE) "Anki Mature" else "Anki Young"
-                    },
-            ) {
-                Text(
-                    if (status == WordKnowledgeStatus.ANKI_MATURE) "Mature" else "Young",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (status == WordKnowledgeStatus.ANKI_MATURE) palette.green else palette.tealText,
-                )
-            }
-        } else {
-            GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", size, onMarkKnown)
-        }
-        GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", size, onToggleName)
-        if (onToggleSaveWord != null) {
-            GlyphToggle(Glyph.Bookmark, saved, if (saved) "Saved word (tap to remove)" else "Save word", size, onToggleSaveWord)
-        }
-        Box(
-            modifier = size
-                .clip(CircleShape)
-                .combinedClickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = if (BuildConfig.EREADER_BUILD) null else ripple(bounded = true),
-                    enabled = !ankiAdding,
-                    role = Role.Button,
-                    onClickLabel = if (dupBlocked) "Already in ${ankiDuplicateScope.locationNoun}" else "Add to Anki",
-                    onClick = onAnki,
-                    onLongClickLabel = "Customize Anki card",
-                    onLongClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onAnkiLongPress()
-                    },
-                )
-                .semantics {
-                    contentDescription = when {
-                        ankiAdding -> "Adding to Anki"
-                        dupBlocked -> "Already in ${ankiDuplicateScope.locationNoun}"
-                        inAnki -> "Already in ${ankiDuplicateScope.locationNoun}, tap to add another"
-                        else -> "Add to Anki"
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Symbol(
-                if (dupBlocked) Glyph.Check else Glyph.Add,
-                when {
-                    ankiAdding -> palette.muted.copy(alpha = 0.7f)
-                    dupBlocked -> palette.muted.copy(alpha = 0.55f)
-                    inAnki -> palette.tealText
-                    else -> palette.text
-                },
+            val mature = status == WordKnowledgeStatus.ANKI_MATURE
+            LookupIcon(
+                Glyph.CheckCircle, if (mature) "Anki Mature" else "Anki Young", onClick = null, on = true,
+                tint = if (BuildConfig.EREADER_BUILD) palette.text else if (mature) palette.green else palette.tealText,
             )
+        } else {
+            LookupIcon(Glyph.CheckCircle, if (known) "Known (tap to unmark)" else "Mark known", onMarkKnown, on = known)
         }
+        LookupIcon(Glyph.Person, if (named) "Name (tap to unmark)" else "Mark as a name", onToggleName, on = named)
+        if (onToggleSaveWord != null) {
+            LookupIcon(Glyph.Bookmark, if (saved) "Saved word (tap to remove)" else "Save word", onToggleSaveWord, on = saved)
+        }
+        if (onHistory != null) LookupIcon(Glyph.History, "Word history", onHistory)
+        LookupIcon(
+            if (dupBlocked) Glyph.Check else Glyph.Add,
+            when {
+                ankiAdding -> "Adding to Anki"
+                dupBlocked -> "Already in ${ankiDuplicateScope.locationNoun}"
+                inAnki -> "Already in ${ankiDuplicateScope.locationNoun}, tap to add another"
+                else -> "Add to Anki"
+            },
+            onAnki,
+            tint = when {
+                ankiAdding -> palette.muted.copy(alpha = 0.7f)
+                dupBlocked -> palette.muted.copy(alpha = 0.55f)
+                inAnki -> palette.tealText
+                else -> palette.text
+            },
+            enabled = !ankiAdding,
+            onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onAnkiLongPress()
+            },
+            longClickLabel = "Customize Anki card",
+        )
     }
 }
 
@@ -1374,137 +1182,25 @@ internal fun toneColoredHeadword(
     }.also { toneHeadwordCache.put(cacheKey, it) }
 }
 
-private fun toneColoredReadings(
-    readings: List<String>,
-    headword: String,
-    palette: YeduPalette,
-    popupSettings: PopupSettings,
-): AnnotatedString {
-    val cacheKey = ToneReadingsKey(headword, readings, palette, popupSettings.customToneColors)
-    toneReadingsCache.get(cacheKey)?.let { return it }
+/** One pinyin reading as one word, with each syllable in its tone's colour. */
+internal fun tonedReading(reading: String, headword: String, palette: YeduPalette, settings: PopupSettings): AnnotatedString {
+    val plain = if (BuildConfig.EREADER_BUILD) palette.accentText else palette.muted
+    val spans = cachedPinyinToneSpans(reading, headword)
     return buildAnnotatedString {
-        readings.forEachIndexed { idx, reading ->
-            if (idx > 0) {
-                pushStyle(SpanStyle(color = palette.muted))
-                append(" · ")
-                pop()
-            }
-            val spans = cachedPinyinToneSpans(reading, headword)
-            if (spans.isEmpty()) {
-                pushStyle(SpanStyle(color = palette.accentText))
-                append(reading)
-                pop()
-            } else {
-                var cursor = 0
-                for (span in spans) {
-                    val start = span.start.toInt().coerceIn(cursor, reading.length)
-                    val end = span.end.toInt().coerceIn(start, reading.length)
-                    if (start > cursor) {
-                        pushStyle(SpanStyle(color = palette.muted))
-                        append(reading.substring(cursor, start))
-                        pop()
-                    }
-                    if (end > start) {
-                        pushStyle(SpanStyle(color = popupSettings.toneColor(span.tone.toInt(), palette, neutralColor = palette.muted)))
-                        append(reading.substring(start, end))
-                        pop()
-                    }
-                    cursor = end
-                }
-                if (cursor < reading.length) {
-                    pushStyle(SpanStyle(color = palette.muted))
-                    append(reading.substring(cursor))
-                    pop()
-                }
-            }
+        pushStyle(SpanStyle(color = plain))
+        var at = 0
+        for (span in spans) {
+            val start = span.start.toInt().coerceIn(at, reading.length)
+            val between = reading.substring(at, start)
+            at = span.end.toInt().coerceIn(start, reading.length)
+            // Spaces go; a syllable that starts with a vowel is set off, as in xī'ān.
+            if (between.isNotBlank()) append(between)
+            else if (length > 0 && reading[start] in "aāáǎàeēéěèoōóǒò") append("'")
+            val color = if (BuildConfig.EREADER_BUILD || !settings.toneColors) plain
+                else settings.toneColor(span.tone.toInt(), palette, neutralColor = palette.muted)
+            append(AnnotatedString(reading.substring(start, at), SpanStyle(color = color)))
         }
-    }.also { toneReadingsCache.put(cacheKey, it) }
-}
-
-@Composable
-private fun PitchAccentBadgeRow(
-    reading: String,
-    positions: List<Int>,
-    palette: YeduPalette,
-    popupSettings: PopupSettings = PopupSettings(),
-) {
-    val contours = remember(reading, positions) {
-        positions.distinct().take(4).map { pos ->
-            jaPitchContour(reading, pos.coerceIn(0, 255).toUByte())
-        }
-    }
-    if (contours.isEmpty()) return
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        contours.forEach { contour ->
-            val kind = when {
-                contour.downstep == 0.toUByte() -> "heiban"
-                contour.downstep == 1.toUByte() -> "atamadaka"
-                contour.patternName == "尾高" -> "odaka"
-                else -> "nakadaka"
-            }
-            val accentColor = when {
-                BuildConfig.EREADER_BUILD || !popupSettings.pitchColors -> palette.muted
-                else -> popupSettings.pitchColor(kind, palette)
-            }
-            val shape = RoundedCornerShape(6.dp)
-            Row(
-                modifier = Modifier
-                    .clip(shape)
-                    .let { m ->
-                        if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
-                        else m.background(accentColor.copy(alpha = if (palette.dark) 0.14f else 0.10f))
-                            .border(1.dp, accentColor.copy(alpha = if (palette.dark) 0.34f else 0.28f), shape)
-                    }
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (contour.morae.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        contour.morae.forEachIndexed { idx, mora ->
-                            val isHigh = contour.high.getOrElse(idx) { false }
-                            val dropsAfter = contour.downstep.toInt() == idx + 1
-                            Text(
-                                text = mora,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (!BuildConfig.EREADER_BUILD && popupSettings.pitchColors) accentColor else palette.text,
-                                modifier = Modifier
-                                    .drawBehind {
-                                        if (!popupSettings.pitchLine) return@drawBehind
-                                        val stroke = 1.5.dp.toPx()
-                                        if (isHigh) {
-                                            drawLine(
-                                                color = accentColor,
-                                                start = Offset(0f, 1.dp.toPx()),
-                                                end = Offset(size.width, 1.dp.toPx()),
-                                                strokeWidth = stroke,
-                                            )
-                                        }
-                                        if (dropsAfter) {
-                                            drawLine(
-                                                color = accentColor,
-                                                start = Offset(size.width - stroke / 2f, 1.dp.toPx()),
-                                                end = Offset(size.width - stroke / 2f, size.height * 0.55f),
-                                                strokeWidth = stroke,
-                                            )
-                                        }
-                                    }
-                                    .padding(top = 2.dp, end = if (dropsAfter) 2.dp else 0.dp),
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = "[${contour.downstep}] ${contour.patternName}".trim(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accentColor,
-                )
-            }
-        }
+        append(reading.substring(at))
     }
 }
 
@@ -1520,32 +1216,32 @@ private fun KanjiInfoCard(entry: DictionaryKanjiEntry, palette: YeduPalette) {
                 if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
                 else m.background(palette.surface.copy(alpha = 0.45f))
             }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Text(
+        PopupText(
             text = entry.character,
             style = MaterialTheme.typography.headlineSmall,
             color = palette.text,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (entry.onyomi.isNotEmpty()) {
-                Text(
+                PopupText(
                     text = "音  ${entry.onyomi.joinToString("・")}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.accentText,
                 )
             }
             if (entry.kunyomi.isNotEmpty()) {
-                Text(
+                PopupText(
                     text = "訓  ${entry.kunyomi.joinToString("・")}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.tealText,
                 )
             }
             if (entry.meanings.isNotEmpty()) {
-                Text(
+                PopupText(
                     text = entry.meanings.joinToString("; "),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.text,
@@ -1553,7 +1249,7 @@ private fun KanjiInfoCard(entry: DictionaryKanjiEntry, palette: YeduPalette) {
             }
             val meta = (entry.stats + entry.tags).filter { it.isNotBlank() }.take(5)
             if (meta.isNotEmpty()) {
-                Text(
+                PopupText(
                     text = meta.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.muted,

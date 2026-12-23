@@ -439,6 +439,63 @@ pub fn sentence_text(chars: &[char], range: &Range<u32>) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Where in a sentence the voice is (turning the page within a sentence)
+// ---------------------------------------------------------------------------
+
+/// Quieter than this is silence (about -46 dBFS).
+pub const VOICE_SILENCE: f32 = 0.005;
+
+/// The samples from the first to the last one louder than silence (all of
+/// them if none is).
+pub fn voiced_range(samples: &[f32]) -> Range<usize> {
+    let loud = |s: &f32| s.abs() > VOICE_SILENCE;
+    match (
+        samples.iter().position(loud),
+        samples.iter().rposition(loud),
+    ) {
+        (Some(a), Some(z)) => a..z + 1,
+        _ => 0..samples.len(),
+    }
+}
+
+/// How far through its voice (0 to 1) a clip is at `pos`.
+pub fn voice_fraction(pos: usize, voiced: &Range<usize>) -> f32 {
+    if voiced.is_empty() {
+        return 0.0;
+    }
+    (pos.saturating_sub(voiced.start) as f32 / voiced.len() as f32).min(1.0)
+}
+
+/// Spaces, quotes and brackets take no time to read. Other punctuation is
+/// a pause, about as long as a character.
+fn takes_time(c: char) -> bool {
+    !c.is_whitespace() && !"\"'“”‘’«»‹›„‚()[]（）「」『』《》〈〉【】［］〔〕".contains(c)
+}
+
+/// How far through the voice (0 to 1) the character at byte `at` of a
+/// sentence is reached, taking every character to last equally long.
+pub fn spoken_fraction(sentence: &str, at: usize) -> f32 {
+    let (mut before, mut all) = (0u32, 0u32);
+    for (i, _) in sentence.char_indices().filter(|&(_, c)| takes_time(c)) {
+        all += 1;
+        before += u32::from(i < at);
+    }
+    before as f32 / all.max(1) as f32
+}
+
+/// The byte of the character being read when the voice is `fraction` of the
+/// way through a sentence: the reverse of [`spoken_fraction`].
+pub fn spoken_byte(sentence: &str, fraction: f32) -> usize {
+    let spoken = || sentence.char_indices().filter(|&(_, c)| takes_time(c));
+    let all = spoken().count();
+    // The margin keeps a rounded-down product from landing one short.
+    let read = (f64::from(fraction.clamp(0.0, 1.0)) * all as f64 + 1e-3) as usize;
+    spoken()
+        .nth(read.min(all.saturating_sub(1)))
+        .map_or(0, |(i, _)| i)
+}
+
+// ---------------------------------------------------------------------------
 // Pure Azure AI Speech helpers (zero HTTP)
 // ---------------------------------------------------------------------------
 
@@ -3780,5 +3837,47 @@ mod tests {
         assert!(!t.is_expired(exp - 1));
         assert!(t.is_expired(exp));
         assert_eq!(t.fade_gain(exp), 0.0);
+    }
+
+    #[test]
+    fn voice_is_found_between_silences() {
+        let mut x = vec![0.0f32; 100];
+        x[20] = 0.3;
+        x[70] = -0.2;
+        x[90] = 0.001;
+        let voiced = voiced_range(&x);
+        assert_eq!(voiced, 20..71);
+        assert_eq!(voiced_range(&[0.0; 5]), 0..5);
+        assert_eq!(voiced_range(&[]), 0..0);
+
+        assert_eq!(voice_fraction(5, &voiced), 0.0);
+        assert!((voice_fraction(45, &voiced) - 25.0 / 51.0).abs() < 1e-6);
+        assert_eq!(voice_fraction(99, &voiced), 1.0);
+        assert_eq!(voice_fraction(3, &(0..0)), 0.0);
+    }
+
+    #[test]
+    fn the_voice_reaches_each_character_in_turn() {
+        for s in [
+            "对比之下，风月无双更显得全方位无短板，剧粉对这部爆剧念念不忘。",
+            "“你好，”他说：“走吧。”",
+            "The quick brown fox (as they say) jumps over the lazy dog.",
+        ] {
+            assert_eq!(spoken_byte(s, 0.0), s.find(takes_time).unwrap());
+            let last = s.rfind(takes_time).unwrap();
+            assert_eq!(spoken_byte(s, 1.0), last);
+            // A page starting at any character is turned to when the voice
+            // gets there, and not before.
+            for (at, _) in s.char_indices().skip(1).filter(|&(i, _)| i <= last) {
+                let f = spoken_fraction(s, at);
+                assert!(spoken_byte(s, f) >= at, "{s:?} at {at}");
+                if f > 0.0 {
+                    assert!(spoken_byte(s, f - 0.01) < at, "{s:?} at {at}");
+                }
+            }
+        }
+        assert_eq!(spoken_byte("", 0.5), 0);
+        assert_eq!(spoken_byte("“”", 0.5), 0);
+        assert_eq!(spoken_fraction("“”", 3), 0.0);
     }
 }

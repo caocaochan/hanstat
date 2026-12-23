@@ -3,7 +3,6 @@ package io.github.caocaochan.hanstat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,12 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -29,7 +24,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -190,6 +184,7 @@ internal fun GlossPillRow(
     val palette = LocalYedu.current
     val indent = (if (depth > 1) (depth - 1) * 14 else 0).dp
     val shape = RoundedCornerShape(5.dp)
+    val selection = LocalLookupSelection.current
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
@@ -235,7 +230,7 @@ internal fun GlossPillRow(
                         .let { m ->
                             if (isLookupablePill) {
                                 m.clickable {
-                                    glossTapRequest(
+                                    if (selection?.end() != true) glossTapRequest(
                                         text = label,
                                         offset = 0,
                                         sourceDictId = sourceDictId,
@@ -249,8 +244,9 @@ internal fun GlossPillRow(
                         }
                         .padding(horizontal = 6.dp, vertical = 1.5.dp),
                 ) {
-                    Text(
+                    PopupText(
                         text = label,
+                        end = if (spans.drop(j).none { it.pill != GlossPill.NONE && it.text.isNotBlank() }) CopyLine else CopySpace,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Medium,
                             lineHeight = 14.sp,
@@ -374,12 +370,13 @@ internal fun GlossLineRow(
     onToggle: () -> Unit,
 ) {
     val palette = LocalYedu.current
+    val selection = LocalLookupSelection.current
     val depth = line.depth.toInt()
     val indent = (if (depth > 1) (depth - 1) * 16 else 0).dp
     var modifier = Modifier.fillMaxWidth().padding(start = indent)
     if (line.summary != 0u) {
         modifier = modifier
-            .clickable(onClick = onToggle)
+            .clickable { if (selection?.end() != true) onToggle() }
             .semantics {
                 role = Role.Button
                 stateDescription = if (open) "Expanded" else "Collapsed"
@@ -387,11 +384,11 @@ internal fun GlossLineRow(
     }
     Row(modifier) {
         if (depth > 0) {
-            Text(
+            PopupText(
                 line.marker,
                 Modifier.width(22.dp),
-                style = MaterialTheme.typography.bodyMedium,
                 color = if (line.marker == "•") palette.muted else palette.accentText,
+                end = CopySpace,
             )
         }
         val built = remember(line, open, palette) { glossText(line, open, palette) }
@@ -409,7 +406,7 @@ internal fun GlossLineRow(
 }
 
 /** A pill: its text range and colour. */
-private data class Pill(val start: Int, val end: Int, val color: Color)
+internal data class Pill(val start: Int, val end: Int, val color: Color)
 
 /** A clickable cross-reference link range inside a glossary line. */
 internal data class GlossLinkRange(val start: Int, val end: Int, val query: String)
@@ -437,7 +434,7 @@ private fun AnnotatedString.Builder.appendGlossLineSpans(
     links: MutableList<GlossLinkRange>,
 ) {
     if (line.summary != 0u) {
-        withStyle(SpanStyle(color = p.accentText)) { append(if (open) "▾ " else "▸ ") }
+        withStyle(SpanStyle(color = p.accentText)) { append(uncopied(if (open) "▾ " else "▸ ")) }
     }
     // Whether the text so far ends in a space (or is empty).
     var spaced = true
@@ -542,12 +539,12 @@ private fun pillBackground(s: GlossSpan, p: YeduPalette): Color {
     }
 }
 
-private class TextLayoutHolder {
+internal class TextLayoutHolder {
     var result: TextLayoutResult? = null
 }
 
 /** Compose returns a caret position. The right half of a glyph resolves to the caret after it. */
-private fun TextLayoutResult.glyphAt(pos: Offset): Int? {
+internal fun TextLayoutResult.glyphAt(pos: Offset): Int? {
     val text = layoutInput.text.text
     val caret = getOffsetForPosition(pos)
     if (caret in text.indices && getBoundingBox(caret).contains(pos)) {
@@ -701,6 +698,7 @@ internal fun LookupText(
     allowLatinLookup: Boolean = true,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = Color.Unspecified,
+    end: String = CopyLine,
 ) {
     PillText(
         text = text,
@@ -712,12 +710,13 @@ internal fun LookupText(
         allowLatinLookup = allowLatinLookup,
         style = style,
         color = color,
+        end = end,
     )
 }
 
 /** Styled glossary text. Explicit dictionary links take precedence over word lookup. */
 @Composable
-private fun PillText(
+internal fun PillText(
     text: AnnotatedString,
     pills: List<Pill>,
     links: List<GlossLinkRange>,
@@ -729,12 +728,13 @@ private fun PillText(
     allowLatinLookup: Boolean = true,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = Color.Unspecified,
+    end: String = CopyLine,
 ) {
     val borderColor = LocalYedu.current.border
     val layoutHolder = remember { TextLayoutHolder() }
     var finalModifier: Modifier = if (pills.isEmpty()) modifier else modifier.drawBehind {
         val l = layoutHolder.result ?: return@drawBehind
-        if (l.layoutInput.text != text) return@drawBehind
+        if (!l.layoutInput.text.startsWith(text)) return@drawBehind
         val inset = 1.5.dp.toPx()
         val radius = CornerRadius(4.dp.toPx())
         val einkStroke = if (BuildConfig.EREADER_BUILD) Stroke(width = 1.dp.toPx()) else null
@@ -759,45 +759,31 @@ private fun PillText(
         }
     }
     // Keep summary labels tappable to expand examples, including summaries containing links.
-    if (onLinkTap != null && (onToggle == null || links.isNotEmpty())) {
-        finalModifier = finalModifier.pointerInput(text, links, onLinkTap, onToggle, sourceDictId, isExampleLine, allowLatinLookup) {
-            detectTapGestures { pos ->
-                val idx = layoutHolder.result?.glyphAt(pos)
-                if (onToggle != null) {
-                    val link = idx?.let { i -> links.firstOrNull { i in it.start until it.end } }
-                    if (link != null) {
-                        onLinkTap(
-                            NestedLookupRequest(
-                                text = link.query,
-                                utf16Offset = 0,
-                                displayQuery = link.query,
-                                sourceDictId = sourceDictId,
-                                isExplicitLink = true,
-                                isExampleLine = false,
-                                isLatinTap = false,
-                            ),
-                        )
-                    } else {
-                        onToggle()
-                    }
-                } else if (idx != null) {
-                    glossTapRequest(
-                        text = text.text,
-                        offset = idx,
-                        links = links,
-                        sourceDictId = sourceDictId,
-                        isExampleLine = isExampleLine,
-                        allowLatin = allowLatinLookup,
-                    )?.let(onLinkTap)
-                }
-            }
-        }
-    }
-    Text(
+    PopupText(
         text,
         finalModifier,
         style = style,
         color = color,
+        end = end,
         onTextLayout = { layoutHolder.result = it },
+        onTap = if (onLinkTap == null || onToggle != null && links.isEmpty()) null else ({ pos ->
+            val idx = layoutHolder.result?.glyphAt(pos)?.takeIf { it < text.length }
+            val link = idx?.let { i -> links.firstOrNull { i in it.start until it.end } }
+            if (onToggle != null && link == null) {
+                onToggle()
+                true
+            } else {
+                val request = if (idx == null) null else glossTapRequest(
+                    text = text.text,
+                    offset = idx,
+                    links = links,
+                    sourceDictId = sourceDictId,
+                    isExampleLine = isExampleLine && link == null,
+                    allowLatin = allowLatinLookup,
+                )
+                request?.let(onLinkTap)
+                request != null
+            }
+        }),
     )
 }

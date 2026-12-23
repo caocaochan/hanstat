@@ -489,6 +489,11 @@ pub fn difficulty_pill(d: Difficulty, th: &YeduTheme) -> Div {
 
 /// General small pill badge (script, HSK level, format, etc.).
 pub fn pill_badge(label: impl Into<SharedString>, tint: Hsla, ink: Hsla, dark: bool) -> Div {
+    pill_shell(tint, ink, dark).child(label.into())
+}
+
+/// A [`pill_badge`] without its label.
+pub fn pill_shell(tint: Hsla, ink: Hsla, dark: bool) -> Div {
     div()
         .flex()
         .flex_none()
@@ -503,7 +508,6 @@ pub fn pill_badge(label: impl Into<SharedString>, tint: Hsla, ink: Hsla, dark: b
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink)
         .whitespace_nowrap()
-        .child(label.into())
 }
 
 /// Monospace keyboard shortcut keycap (`Ctrl+F`, `Esc`).
@@ -707,7 +711,7 @@ pub fn divider_v(height_px: f32, th: &YeduTheme) -> Div {
 /// stay visually distinct from rounded metadata pill badges.
 pub fn section_bar(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+    label: impl IntoElement,
     collapsed: bool,
     fg: Hsla,
     rule_color: Hsla,
@@ -742,7 +746,7 @@ pub fn section_bar(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .whitespace_nowrap()
-                .child(label.into()),
+                .child(label),
         )
         .child(div().flex_1().h(px(1.0)).bg(rule_color))
 }

@@ -21,45 +21,6 @@ class ProgressIntegrationTest {
     private val context = instrumentation.targetContext
     private val flags = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
 
-    private fun listing(paths: List<String>, twice: Boolean = false): List<String> {
-        var step = 0
-        fun file(path: String) = JSONObject().put(".tag", "file").put("path_display", path)
-        fun page(cursor: String?, vararg files: JSONObject) = 200 to JSONObject()
-            .put("entries", JSONArray(files.toList())).put("has_more", cursor != null)
-            .put("cursor", cursor).toString().encodeToByteArray()
-        val reset = 409 to """{"error":{".tag":"reset"}}""".encodeToByteArray()
-        val rows = DropboxSyncClient.listPages("/progress-v1", false) { url, body ->
-            step++
-            if (step == 1 || step == 3) {
-                assertTrue(url.endsWith("/list_folder"))
-                assertEquals("/progress-v1", body.getString("path"))
-            } else {
-                assertTrue(url.endsWith("/continue"))
-                assertEquals(if (step == 2) "expired" else "fresh", body.getString("cursor"))
-            }
-            when (step) {
-                1 -> page("expired", file("/progress-v1/stale.json"))
-                2 -> reset
-                3 -> page("fresh", file("/progress-v1/legacy.json"))
-                4 -> if (twice) reset else page(null, *paths.map(::file).toTypedArray())
-                else -> error("Unbounded relist")
-            }
-        }
-        assertEquals(4, step)
-        return rows.map { it.first }
-    }
-
-    @Test fun progressDropboxCursorReset() {
-        val path = "/progress-v1/current.json"
-        assertEquals(listOf("/progress-v1/legacy.json", path), listing(listOf(path)))
-        assertTrue(runCatching { listing(emptyList(), twice = true) }.exceptionOrNull() is IOException)
-        assertTrue(runCatching {
-            DropboxSyncClient.listPages("/progress-v1", false) { _, _ ->
-                200 to """{"entries":[],"has_more":true}""".encodeToByteArray()
-            }
-        }.exceptionOrNull() is IOException)
-    }
-
     private fun seed(store: ProgressHistory) {
         store.event("lookup", "zh", "山", extra = JSONObject().put("occurrence", "phone"))
         store.event("save", "zh", "山")
@@ -254,7 +215,7 @@ class ProgressIntegrationTest {
                     ProgressHistory(context, stats, cloud).use { store ->
                         store.reconcileNow()
                         if (round == 0) seed(store)
-                        store.syncPages(4, listing(files.keys().asSequence().toList()),
+                        store.syncPages(4, files.keys().asSequence().toList(),
                             { path -> files.getString(path).encodeToByteArray() },
                             { path, bytes ->
                                 assertFalse(files.has(path))

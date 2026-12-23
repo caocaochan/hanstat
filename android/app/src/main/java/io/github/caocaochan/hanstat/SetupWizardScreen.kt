@@ -42,7 +42,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -897,7 +896,7 @@ private fun WizardWelcomeBody(
         Text("ALREADY USING 夜读?", style = kickerStyle(), color = p.muted)
         Spacer(Modifier.height(4.dp))
         Text(
-            "Bring over your library, reading progress, and studied languages from Dropbox or desktop first.",
+            "Bring over your books, positions and languages first, from Dropbox or a computer.",
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
         )
@@ -907,7 +906,7 @@ private fun WizardWelcomeBody(
                 Text(if (dropboxConnected) "Dropbox ✓" else "Dropbox", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(onClick = onOpenLanSync, modifier = Modifier.weight(1f)) {
-                Text("Desktop LAN", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("A computer", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1408,7 +1407,7 @@ private fun WizardAnkiSyncBody(
     WizardStepHeader(
         kicker = if (isAddLang) "ANKIDROID" else "ANKI & SYNC",
         title = if (isAddLang) "Connect AnkiDroid for this language?" else "Connect AnkiDroid and cross-device sync?",
-        subtitle = "Optional — sync your known cards from AnkiDroid, add flashcards from the reader, or sync books with desktop.",
+        subtitle = "Optional — sync your known cards from AnkiDroid, add flashcards from the reader, or sync books with a computer.",
     )
 
     YeduCard(Modifier.fillMaxWidth()) {
@@ -1464,12 +1463,12 @@ private fun WizardAnkiSyncBody(
     if (!isAddLang) {
         YeduCard(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Cloud & Desktop Sync", style = MaterialTheme.typography.titleMedium, color = p.text)
+                Text("Sync", style = MaterialTheme.typography.titleMedium, color = p.text)
                 if (dropboxConnected) StatusBadge(text = "Dropbox ✓", accent = p.green)
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Keep books, reading positions, vocabulary, and studied languages synced across Android and desktop.",
+                "Keep books, positions and words the same on all your devices.",
                 style = MaterialTheme.typography.bodySmall,
                 color = p.muted,
             )
@@ -1479,7 +1478,7 @@ private fun WizardAnkiSyncBody(
                     Text(if (dropboxConnected) "Manage Dropbox" else "Dropbox", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(onClick = onOpenLanSync, modifier = Modifier.weight(1f)) {
-                    Text("Desktop LAN", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("A computer", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1575,7 +1574,7 @@ private fun WizardPersonalizeBody(
                     Text("Reading companion mascot", style = MaterialTheme.typography.titleSmall, color = p.text)
                     Text("Pixel-art companion on Home that cheers on goals", style = MaterialTheme.typography.bodySmall, color = p.muted)
                 }
-                Switch(checked = mascotOn, onCheckedChange = onToggleMascot)
+                YeduSwitch(checked = mascotOn, onCheckedChange = onToggleMascot)
             }
             if (mascotOn) {
                 Spacer(Modifier.height(10.dp))

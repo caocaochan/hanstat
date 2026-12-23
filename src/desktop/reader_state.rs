@@ -2385,9 +2385,104 @@ pub fn find_page_for_para_byte(
     fallback
 }
 
+/// The page showing byte `byte` of paragraph `para_idx`, a byte that fell
+/// between two pages (a space cut off at the break) counting for the first.
+pub fn page_of_spoken_byte(pages: &[PageSlice], para_idx: usize, byte: usize) -> Option<usize> {
+    let starts = |page: &PageSlice, upto: usize| {
+        page.items.iter().any(|it| {
+            matches!(it, PageItem::Paragraph { para_idx: p, byte_offset, .. }
+                if *p == para_idx && *byte_offset <= upto)
+        })
+    };
+    pages
+        .iter()
+        .rposition(|p| starts(p, byte))
+        .or_else(|| pages.iter().position(|p| starts(p, usize::MAX)))
+}
+
+/// The page the voice of Read Aloud is on, and the sentence it reads there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpokenPage {
+    pub chapter: usize,
+    pub para_idx: usize,
+    /// First byte of the sentence in its paragraph.
+    pub sentence: usize,
+    /// Pages in the chapter: it changes when the text is laid out anew.
+    pub pages: usize,
+    pub page: usize,
+}
+
+impl SpokenPage {
+    /// The page to turn to, if any. A new sentence is always turned to.
+    /// Within a sentence the page turns with the voice, but only if the page
+    /// it leaves is the one shown: pages turned by hand stay.
+    pub fn turn_from(self, last: Option<Self>, shown: usize) -> Option<usize> {
+        let place = |s: Self| (s.chapter, s.para_idx, s.sentence, s.pages);
+        let within = last.filter(|l| place(*l) == place(self));
+        let follow = within.is_none_or(|l| l.page == shown);
+        (follow && self.page != shown).then_some(self.page)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_turns_with_the_voice_within_a_paragraph() {
+        let part = |para_idx, byte_offset, text: &str| PageItem::Paragraph {
+            text: text.to_owned(),
+            para_idx,
+            byte_offset,
+            indent: false,
+            uncounted: false,
+            spoiler: false,
+        };
+        let page = |items| PageSlice {
+            items,
+            chars_before: 0,
+            chars_on_page: 0,
+        };
+        // Paragraph 1 runs over three pages; a space is cut off at byte 5.
+        let pages = [
+            page(vec![part(0, 0, "Zero."), part(1, 0, "Aaaa.")]),
+            page(vec![part(1, 6, "Bbbb bbbb")]),
+            page(vec![part(1, 16, "bbbb."), part(2, 0, "Two.")]),
+        ];
+        let at = |para, byte| page_of_spoken_byte(&pages, para, byte);
+        assert_eq!(at(1, 0), Some(0));
+        assert_eq!(at(1, 5), Some(0));
+        assert_eq!(at(1, 6), Some(1));
+        assert_eq!(at(1, 20), Some(2));
+        assert_eq!(at(2, 3), Some(2));
+        assert_eq!(at(3, 0), None);
+
+        let voice = |sentence, page| SpokenPage {
+            chapter: 0,
+            para_idx: 1,
+            sentence,
+            pages: 3,
+            page,
+        };
+        // Playing starts on another page, then a sentence starts there.
+        assert_eq!(voice(0, 0).turn_from(None, 2), Some(0));
+        assert_eq!(voice(6, 1).turn_from(Some(voice(0, 0)), 0), Some(1));
+        // The voice stays, reaches the next page, and starts again.
+        assert_eq!(voice(6, 1).turn_from(Some(voice(6, 1)), 1), None);
+        assert_eq!(voice(6, 2).turn_from(Some(voice(6, 1)), 1), Some(2));
+        assert_eq!(voice(6, 1).turn_from(Some(voice(6, 2)), 2), Some(1));
+        // Turned by hand: ahead of the voice, then away from it.
+        assert_eq!(voice(6, 1).turn_from(Some(voice(6, 1)), 2), None);
+        assert_eq!(voice(6, 2).turn_from(Some(voice(6, 1)), 2), None);
+        assert_eq!(voice(6, 2).turn_from(Some(voice(6, 1)), 0), None);
+        // Until the next sentence, or a new layout.
+        assert_eq!(voice(16, 2).turn_from(Some(voice(6, 2)), 0), Some(2));
+        let relaid = SpokenPage {
+            pages: 5,
+            ..voice(6, 3)
+        };
+        assert_eq!(relaid.turn_from(Some(voice(6, 1)), 2), Some(3));
+    }
 
     #[test]
     fn paginator_splits_long_chapter_into_multiple_pages() {

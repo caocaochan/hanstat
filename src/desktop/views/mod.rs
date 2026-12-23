@@ -9,5 +9,6 @@ pub mod modals;
 pub mod progress;
 pub mod reader;
 pub mod session_summary;
+pub mod sync;
 pub mod vocab_modal;
 pub mod wizard;

@@ -25,7 +25,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.dp
 internal fun DropboxSyncScreen(
     model: DropboxSyncModel,
     localBooks: List<ImportedBook>,
+    dictionaries: Int,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -57,7 +57,6 @@ internal fun DropboxSyncScreen(
     val downloadable = remember(model.remoteBooks, localIds) {
         model.remoteBooks.filter { it.id !in localIds }
     }
-    var showOptions by rememberSaveable { mutableStateOf(false) }
     var showBooks by rememberSaveable { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
 
@@ -66,7 +65,7 @@ internal fun DropboxSyncScreen(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out of Dropbox?") },
             text = {
-                Text("Cloud sync on this phone will stop. Your local books, vocabulary, and reading history stay untouched.")
+                Text("This phone no longer syncs with Dropbox. Nothing is deleted, here or there.")
             },
             confirmButton = {
                 Button(onClick = {
@@ -96,13 +95,13 @@ internal fun DropboxSyncScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Dropbox Cloud Sync",
+                        "Dropbox",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = p.text,
                     )
                     Text(
-                        "Keep book files, audio, reading positions, sessions, vocabulary, saved notes, LastingTales, and settings automatically in sync across devices even when your PC is off. Uses a private Dropbox App Folder — 夜读 only accesses its own folder.",
+                        "Syncs all your devices, also when your computer is off. 夜读 only sees its own folder in your Dropbox.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = p.muted,
                     )
@@ -132,17 +131,12 @@ internal fun DropboxSyncScreen(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                config.accountLabel.ifEmpty { "Dropbox App Folder" },
+                                config.accountLabel.ifEmpty { "Dropbox" },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = p.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                if (config.lastSyncMs > 0L) "Last synced ${formatDropboxSyncAge(config.lastSyncMs)}" else "Not synced yet",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.muted,
                             )
                         }
                         Row(
@@ -163,7 +157,7 @@ internal fun DropboxSyncScreen(
                                     .background(if (model.authExpired) p.peach else p.green),
                             )
                             Text(
-                                if (model.authExpired) "Auth expired" else "Connected",
+                                if (model.authExpired) "Signed out" else "Connected",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (model.authExpired) p.peach else p.green,
                             )
@@ -181,7 +175,7 @@ internal fun DropboxSyncScreen(
                                 enabled = busy == null,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Reconnect Dropbox")
+                                Text("Sign in again")
                             }
                         } else {
                             Button(
@@ -205,14 +199,14 @@ internal fun DropboxSyncScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Auto-sync", style = MaterialTheme.typography.bodyLarge, color = p.text)
+                            Text("Sync by itself", style = MaterialTheme.typography.bodyLarge, color = p.text)
                             Text(
-                                "Sync when returning to the app and after reading edits",
+                                "When you open 夜读, and after you read",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.muted,
                             )
                         }
-                        Switch(
+                        YeduSwitch(
                             checked = config.autoSync,
                             onCheckedChange = model::setAutoSync,
                         )
@@ -221,40 +215,24 @@ internal fun DropboxSyncScreen(
             }
         }
 
-        if (busy != null) {
+        if (config.connected || busy != null || model.message != null) {
             item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.surface)
-                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text(busy, style = MaterialTheme.typography.bodyMedium, color = p.text)
-                }
-            }
-        }
-
-        model.errorMessage?.let { err ->
-            item {
-                OperationStatus(err, failed = true)
-            }
-        }
-
-        model.warningMessage?.let { warn ->
-            item {
-                OperationStatus(warn, failed = false)
-            }
-        }
-
-        model.statusMessage?.let { status ->
-            if (model.errorMessage == null && busy == null) {
-                item {
-                    OperationStatus(status, failed = false)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val job = model.job
+                    when {
+                        job != null -> SyncRunning(job)
+                        busy != null -> Text(busy, style = MaterialTheme.typography.bodyMedium, color = p.text)
+                        model.message != null -> OperationStatus(model.message!!.first, failed = model.message!!.second)
+                    }
+                    if (job == null && config.connected) SyncLast(model.last)
+                    model.askSpace?.let { ask ->
+                        SyncAsk("Your dictionaries need ${syncSize(ask.need.toLong())} in Dropbox, and ${syncSize(ask.free.toLong())} are free. Upload them?") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { model.answerSpace(true) }) { Text("Upload them") }
+                                OutlinedButton(onClick = { model.answerSpace(false) }) { Text("Don’t sync them") }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -263,7 +241,7 @@ internal fun DropboxSyncScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Reading position conflicts (${conflicts.size})",
+                        "Read on both devices (${conflicts.size}): where do you want to continue?",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = p.peach,
@@ -280,7 +258,7 @@ internal fun DropboxSyncScreen(
                         ) {
                             Text(c.bookTitle, style = MaterialTheme.typography.titleSmall, color = p.text)
                             Text(
-                                "This phone Ch ${c.phoneChapter} · ${c.deviceName} Ch ${c.cloudChapter}",
+                                "This phone: chapter ${c.phoneChapter} · ${c.deviceName}: chapter ${c.cloudChapter}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.muted,
                             )
@@ -295,10 +273,10 @@ internal fun DropboxSyncScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(onClick = { model.resolveConflict(c.bookId, useCloud = false, deviceName = c.deviceName) }) {
-                                    Text("Keep phone")
+                                    Text("This phone")
                                 }
                                 Button(onClick = { model.resolveConflict(c.bookId, useCloud = true, deviceName = c.deviceName) }) {
-                                    Text("Use cloud")
+                                    Text("Other device")
                                 }
                             }
                         }
@@ -319,94 +297,7 @@ internal fun DropboxSyncScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { showOptions = !showOptions },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Sync options",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = p.text,
-                        )
-                        Text(
-                            if (showOptions) "Hide" else "Show",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.accent,
-                        )
-                    }
-                    if (showOptions) {
-                        Text("Library & reading", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SyncOptionChip("Book files", prefs.bookFiles) { model.updatePrefs { it.copy(bookFiles = !it.bookFiles) } }
-                            SyncOptionChip("Audio", prefs.audio) { model.updatePrefs { it.copy(audio = !it.audio) } }
-                            SyncOptionChip("Positions", prefs.places) { model.updatePrefs { it.copy(places = !it.places) } }
-                            SyncOptionChip("Sessions", prefs.sessions) { model.updatePrefs { it.copy(sessions = !it.sessions) } }
-                            SyncOptionChip("Saved notes", prefs.savedItems) { model.updatePrefs { it.copy(savedItems = !it.savedItems) } }
-                            SyncOptionChip("Shelf metadata", prefs.shelf) { model.updatePrefs { it.copy(shelf = !it.shelf) } }
-                            SyncOptionChip("Hidden recent", prefs.hiddenRecent) { model.updatePrefs { it.copy(hiddenRecent = !it.hiddenRecent) } }
-                            SyncOptionChip("Catalogues", prefs.catalogues) { model.updatePrefs { it.copy(catalogues = !it.catalogues) } }
-                        }
-                        Text("Study & settings", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SyncOptionChip("Vocabulary", prefs.vocabulary) { model.updatePrefs { it.copy(vocabulary = !it.vocabulary) } }
-                            SyncOptionChip("Saved words", prefs.savedWords) { model.updatePrefs { it.copy(savedWords = !it.savedWords) } }
-                            SyncOptionChip("Reading plan", prefs.readingPlan) { model.updatePrefs { it.copy(readingPlan = !it.readingPlan) } }
-                            SyncOptionChip("Analysis overrides", prefs.analysisOverrides) { model.updatePrefs { it.copy(analysisOverrides = !it.analysisOverrides) } }
-                            SyncOptionChip("Languages", prefs.studiedLanguages) { model.updatePrefs { it.copy(studiedLanguages = !it.studiedLanguages) } }
-                            SyncOptionChip("LastingTales", prefs.lastingtales) { model.updatePrefs { it.copy(lastingtales = !it.lastingtales) } }
-                            SyncOptionChip("Direction", prefs.direction) { model.updatePrefs { it.copy(direction = !it.direction) } }
-                            SyncOptionChip("Typography", prefs.typography) { model.updatePrefs { it.copy(typography = !it.typography) } }
-                            SyncOptionChip("Reader prefs", prefs.readerPrefs) { model.updatePrefs { it.copy(readerPrefs = !it.readerPrefs) } }
-                            if (!BuildConfig.EREADER_BUILD) {
-                                SyncOptionChip("Reader theme", prefs.theme) { model.updatePrefs { it.copy(theme = !it.theme) } }
-                                SyncOptionChip("Custom themes", prefs.customThemes) { model.updatePrefs { it.copy(customThemes = !it.customThemes) } }
-                            }
-                            SyncOptionChip("Dict order", prefs.dictOrder) { model.updatePrefs { it.copy(dictOrder = !it.dictOrder) } }
-                            SyncOptionChip("Dict enabled", prefs.dictEnabled) { model.updatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }
-                            SyncOptionChip("Popup settings", prefs.popupSettings) { model.updatePrefs { it.copy(popupSettings = !it.popupSettings) } }
-                            SyncOptionChip("Anki config", prefs.ankiSettings) { model.updatePrefs { it.copy(ankiSettings = !it.ankiSettings) } }
-                            SyncOptionChip("Goals & timer", prefs.tracker) { model.updatePrefs { it.copy(tracker = !it.tracker) } }
-                            listOf(1 to "Progress goals", 2 to "Reading history", 4 to "Word history", 8 to "Anki history").forEach { (bit, title) ->
-                                SyncOptionChip(title, (prefs.progress and bit) != 0) { model.updatePrefs { it.copy(progress = it.progress xor bit) } }
-                            }
-                            Text("History can be large and reveal reading positions, lookups or Anki words. Reading needs Sessions. Word history needs Sessions, Vocabulary and Saved words. Anki history needs Vocabulary.", style = MaterialTheme.typography.bodySmall)
-                            SyncOptionChip("Goal history", prefs.goalHistory) { model.updatePrefs { it.copy(goalHistory = !it.goalHistory) } }
-                            SyncOptionChip("Reading speeds", prefs.readingSpeeds) { model.updatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
-                            SyncOptionChip("Custom columns", prefs.customColumns) { model.updatePrefs { it.copy(customColumns = !it.customColumns) } }
-                            SyncOptionChip("Skip hapax", prefs.skipHapax) { model.updatePrefs { it.copy(skipHapax = !it.skipHapax) } }
-                            SyncOptionChip("TTS prefs", prefs.ttsPrefs) { model.updatePrefs { it.copy(ttsPrefs = !it.ttsPrefs) } }
-                            SyncOptionChip("Style ratings", prefs.bookStyleRatings) { model.updatePrefs { it.copy(bookStyleRatings = !it.bookStyleRatings) } }
-                            SyncOptionChip("User dict", prefs.userDictOverrides) { model.updatePrefs { it.copy(userDictOverrides = !it.userDictOverrides) } }
-                        }
-                        Text("Optional (opt-in)", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SyncOptionChip("Layout across devices", prefs.syncLayoutAcrossFormFactors) {
-                                model.updatePrefs { it.copy(syncLayoutAcrossFormFactors = !it.syncLayoutAcrossFormFactors) }
-                            }
-                            if (!BuildConfig.EREADER_BUILD) {
-                                SyncOptionChip("App theme", prefs.appAppearance) { model.updatePrefs { it.copy(appAppearance = !it.appAppearance) } }
-                            }
-                            SyncOptionChip("Mascot & sound", prefs.mascotSound) { model.updatePrefs { it.copy(mascotSound = !it.mascotSound) } }
-                            SyncOptionChip("Column layout", prefs.columnLayout) { model.updatePrefs { it.copy(columnLayout = !it.columnLayout) } }
-                            SyncOptionChip("Shortcuts", prefs.shortcuts) { model.updatePrefs { it.copy(shortcuts = !it.shortcuts) } }
-                            SyncOptionChip("Custom fonts", prefs.customFonts) { model.updatePrefs { it.copy(customFonts = !it.customFonts) } }
-                            SyncOptionChip("VN backgrounds", prefs.vnBackgrounds) { model.updatePrefs { it.copy(vnBackgrounds = !it.vnBackgrounds) } }
-                            SyncOptionChip("Dict bundles", prefs.dictBundles) { model.updatePrefs { it.copy(dictBundles = !it.dictBundles) } }
-                        }
-                    }
+                    SyncChoices(prefs, model::updatePrefs, installedDictionaries(dictionaries))
                 }
             }
 
@@ -429,17 +320,17 @@ internal fun DropboxSyncScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Cloud books",
+                                "Books in Dropbox",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = p.text,
                             )
                             Text(
                                 if (downloadable.isEmpty()) {
-                                    if (config.prefs.bookFiles) "All books sync automatically with Dropbox"
-                                    else "Enable Book files above or upload individual books"
+                                    if (config.prefs.bookFiles) "All books sync by themselves"
+                                    else "Turn on Books above, or upload single ones"
                                 } else {
-                                    "${downloadable.size} book(s) available on Dropbox"
+                                    if (downloadable.size == 1) "1 book is only in Dropbox" else "${downloadable.size} books are only in Dropbox"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.muted,
@@ -454,7 +345,7 @@ internal fun DropboxSyncScreen(
                     }
                     if (showBooks) {
                         if (downloadable.isNotEmpty()) {
-                            Text("Available on Dropbox", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                            Text("Only in Dropbox", style = MaterialTheme.typography.labelMedium, color = p.muted)
                             for (entry in downloadable) {
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -519,15 +410,6 @@ internal fun DropboxSyncScreen(
                 }
             }
         }
-    }
-}
-
-private fun formatDropboxSyncAge(lastSyncMs: Long): String {
-    val diffSec = ((System.currentTimeMillis() - lastSyncMs) / 1000L).coerceAtLeast(0L)
-    return when {
-        diffSec <= 45 -> "just now"
-        diffSec < 3600 -> "${diffSec / 60}m ago"
-        diffSec < 86_400 -> "${diffSec / 3600}h ago"
-        else -> "${diffSec / 86_400}d ago"
+        item { CopySyncReport(localBooks.size) }
     }
 }

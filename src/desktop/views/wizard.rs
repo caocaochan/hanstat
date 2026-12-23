@@ -1109,7 +1109,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                             div()
                                 .text_size(th.sz(12.0))
                                 .text_color(th.muted)
-                                .child("Sign in to Dropbox or pair with Android over Wi-Fi to bring over your library, vocabulary, and studied languages first."),
+                                .child("Sync first, and your books, words and languages from there are here at once."),
                         ),
                 ),
         )
@@ -1124,7 +1124,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                         if db_conn {
                             "Dropbox connected ✓"
                         } else {
-                            "Sync with Dropbox…"
+                            "Sync through Dropbox…"
                         },
                         Some(Icon::Globe),
                         ButtonVariant::Secondary,
@@ -1139,7 +1139,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                 .child(
                     button(
                         "wiz-welcome-lan",
-                        "Pair with Android (LAN)…",
+                        "Sync with a phone on Wi-Fi…",
                         Some(Icon::ArrowSquareIn),
                         ButtonVariant::Secondary,
                         false,
@@ -2785,7 +2785,7 @@ fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                                     .text_size(th.sz(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(th.text)
-                                    .child("Cloud & Android Sync"),
+                                    .child("Sync"),
                             )
                             .child(
                                 div()
@@ -2794,14 +2794,14 @@ fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                                     .text_size(th.sz(12.0))
                                     .text_color(th.muted)
                                     .child(format!(
-                                        "Dropbox: {} · Android LAN: {} paired {}",
+                                        "Dropbox: {} · {} paired {}",
                                         if db_conn {
-                                            "Connected"
+                                            "connected"
                                         } else {
-                                            "Not connected"
+                                            "not connected"
                                         },
                                         lan_peers,
-                                        if lan_peers == 1 { "device" } else { "devices" }
+                                        if lan_peers == 1 { "phone" } else { "phones" }
                                     )),
                             ),
                     )
@@ -2837,7 +2837,7 @@ fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                     .child(
                         button(
                             "wiz-sync-lan",
-                            "Pair with Android (LAN)…",
+                            "Sync with a phone on Wi-Fi…",
                             Some(Icon::ArrowSquareIn),
                             ButtonVariant::Secondary,
                             false,

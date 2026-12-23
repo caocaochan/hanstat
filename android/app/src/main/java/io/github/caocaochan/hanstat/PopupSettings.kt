@@ -169,7 +169,7 @@ internal data class PopupSettings(
         if (!showFreq || freqs.isEmpty()) return emptyList()
         if (harmonicFreq) {
             val rank = freqs.harmonicRank() ?: return emptyList()
-            return listOf("Harmonic mean: $rank" to null)
+            return listOf("Rank $rank" to null)
         }
         return freqs.groupBy { it.dictionaryTitle }.entries.mapIndexed { index, (title, values) ->
             val slot = installedTitles.indexOf(title).takeIf { it >= 0 } ?: index

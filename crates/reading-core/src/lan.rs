@@ -1117,15 +1117,16 @@ pub const SYNC_SETTING_KEYS: [&str; 22] = [
 ];
 
 /// Pure LWW predicate for scalar settings sync.
-/// An untouched/legacy remote setting (`incoming_ts == 0`) NEVER overwrites an
-/// explicitly configured local setting (`local_ts > 0`), and only applies when
-/// the local setting has never been touched (`local_ts == 0`).
+/// A remote setting nobody touched (`incoming_ts == 0`) never overwrites the
+/// local one. Two devices that both have none would undo each other for ever.
 pub fn should_apply_scalar_setting(local_ts: u64, incoming_ts: u64) -> bool {
-    if local_ts == 0 {
-        true
-    } else {
-        incoming_ts > local_ts
-    }
+    incoming_ts > local_ts
+}
+
+/// [`should_apply_scalar_setting`] for something of a book that this device may
+/// not have at all (`missing`): then one without a time stamp is welcome too.
+pub fn should_apply_book_setting(missing: bool, local_ts: u64, incoming_ts: u64) -> bool {
+    incoming_ts > local_ts || missing && local_ts == 0
 }
 
 /// Canonical `SettingsSyncTimestamps` keys for every LWW scalar setting category.
@@ -2037,18 +2038,6 @@ impl SyncTombstones {
         trim_nested_map(&mut self.deleted_assets, 8, MAX_TOMBSTONES);
     }
 
-    /// Whether a synced asset (`font` / `vn_bg` / `goal_sound` / `dict`) was explicitly
-    /// deleted at or after `mtime_ms`.
-    pub fn is_asset_deleted(&self, kind: &str, name: &str, mtime_ms: u64) -> bool {
-        let Some(names) = self.deleted_assets.get(kind) else {
-            return false;
-        };
-        names
-            .get(name)
-            .copied()
-            .is_some_and(|del_ts| del_ts > 0 && del_ts > mtime_ms)
-    }
-
     /// Follow any `rekeyed_books` chain (with cycle protection) to find the
     /// canonical target book ID for `book_id`, if it was rekeyed.
     pub fn resolve_rekey_target<'a>(&'a self, book_id: &'a str) -> Option<&'a str> {
@@ -2148,6 +2137,13 @@ pub struct LocalSyncTombstones {
     /// Custom voice 32-hex id -> Unix ms when saved/imported (or synced peer's `added_at`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub voice_added_at: BTreeMap<String, u64>,
+    /// `<kind>/<name in lower case>` of a font, background, goal sound or
+    /// dictionary -> Unix ms when added (see [`crate::sync_assets`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asset_added_at: BTreeMap<String, u64>,
+    /// The same keys, for files removed "from this device only".
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored_assets: BTreeSet<String>,
 }
 
 impl LocalSyncTombstones {
@@ -2399,6 +2395,21 @@ impl LocalSyncTombstones {
     /// Whether an existing local book should be removed due to a newer global deletion tombstone.
     pub fn should_delete_local_book(&self, book_id: &str) -> bool {
         self.synced.is_book_deleted(book_id, self.added_at(book_id))
+    }
+
+    /// Take over what a finished sync learned, into the state on disk, which
+    /// may have changed meanwhile.
+    pub fn absorb(&mut self, synced: &Self) {
+        fn newest(ours: &mut BTreeMap<String, u64>, theirs: &BTreeMap<String, u64>) {
+            for (k, &at) in theirs {
+                let e = ours.entry(k.clone()).or_insert(0);
+                *e = (*e).max(at);
+            }
+        }
+        self.synced.merge(&synced.synced);
+        newest(&mut self.book_added_at, &synced.book_added_at);
+        newest(&mut self.voice_added_at, &synced.voice_added_at);
+        newest(&mut self.asset_added_at, &synced.asset_added_at);
     }
 
     /// Merge incoming synced tombstones. Returns `true` if our stored tombstones changed.
@@ -4263,6 +4274,41 @@ impl PeerSyncPrefs {
 
     /// Upgrade a pre-v3 `PeerSyncPrefs` to v3: strictly preserves all existing
     /// toggles untouched and enables only the newly added Default-ON categories.
+    /// For a phone paired from now on: dictionaries too.
+    pub fn for_new_pair() -> Self {
+        Self {
+            dict_bundles: true,
+            ..Self::default()
+        }
+    }
+
+    /// What is on in both.
+    pub fn and(self, other: Self) -> Self {
+        self.combine(other, |a, b| a && b, |a, b| a & b)
+    }
+
+    /// What is on in either.
+    pub fn or(self, other: Self) -> Self {
+        self.combine(other, |a, b| a || b, |a, b| a | b)
+    }
+
+    fn combine(self, other: Self, on: fn(bool, bool) -> bool, mask: fn(u8, u8) -> u8) -> Self {
+        let (Ok(serde_json::Value::Object(mut a)), Ok(serde_json::Value::Object(b))) =
+            (serde_json::to_value(self), serde_json::to_value(other))
+        else {
+            return self;
+        };
+        for (k, v) in &mut a {
+            if let Some(here) = v.as_bool() {
+                let there = b.get(k).and_then(serde_json::Value::as_bool) == Some(true);
+                *v = on(here, there).into();
+            }
+        }
+        let progress = mask(self.progress_mask(), other.progress_mask());
+        a.insert("progress".into(), progress.into());
+        serde_json::from_value(a.into()).unwrap_or(self)
+    }
+
     pub fn migrate_to_v3(&mut self, from_version: u32) {
         if from_version < 3 {
             self.reading_plan = true;
@@ -5053,6 +5099,14 @@ pub struct Hello {
     pub forget: bool,
     /// Optional 512-hex SPEKE public value (`A = g^a mod p`) for short-code manual pairing.
     pub pake_pub: Option<String>,
+    /// The messages this device knows ([`crate::lan_wire::WIRE`]), 0 from an older app.
+    pub wire: u32,
+    /// Its clock, Unix ms, and its app version.
+    pub sent_at: u64,
+    pub app: String,
+    /// What it syncs with this computer, and when that was last changed.
+    pub prefs: Option<PeerSyncPrefs>,
+    pub prefs_at: u64,
 }
 
 /// Server SPEKE public value (`B = g^b mod p`) sent in response to a manual-code `Hello`.
@@ -5372,15 +5426,46 @@ pub struct AssetOffer {
     /// Single-segment safe filename (e.g. `"LXGWWenKai.ttf"`, `"local-abc.jpg"`, `"goal-sound.opus"`).
     pub name: String,
     pub bytes: u64,
+    /// Unix ms when it was added on the offering device (0 from an older app).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub added_at: u64,
+    /// The file's own time, Unix ms (0 from an older app).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub modified_at: u64,
+    /// [`crate::sync_assets::content_hash`] of a font, background or sound.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hash: String,
+    /// A dictionary's title, revision and update address.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub revision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub update_url: String,
 }
 
 impl AssetOffer {
     pub fn key(&self) -> String {
         format!("{}/{}", self.kind, self.name)
     }
+
+    /// The names its deletion marks may have.
+    pub fn mark_names(&self) -> Vec<String> {
+        let mut names = vec![self.name.clone()];
+        if !self.title.is_empty() {
+            names.extend(crate::sync_assets::dict_mark_names(&self.title));
+            names.dedup();
+        }
+        names
+    }
 }
 
 pub fn is_valid_asset_offer(offer: &AssetOffer) -> bool {
+    is_safe_asset_offer(offer) && offer.bytes <= MAX_LAN_ASSET_BYTES
+}
+
+/// A known kind of file with a name that can't leave its folder.
+pub fn is_safe_asset_offer(offer: &AssetOffer) -> bool {
     let kind_ok = matches!(
         offer.kind.as_str(),
         "font" | "vn_bg" | "goal_sound" | "voice" | "dict_bundle"
@@ -5392,7 +5477,7 @@ pub fn is_valid_asset_offer(offer: &AssetOffer) -> bool {
         && !offer.name.contains('\\')
         && !offer.name.contains("..")
         && !offer.name.chars().any(char::is_control);
-    kind_ok && name_ok && offer.bytes > 0 && offer.bytes <= MAX_LAN_ASSET_BYTES
+    kind_ok && name_ok && offer.bytes > 0
 }
 
 pub fn validate_assets(assets: &[AssetOffer]) -> Result<(), &'static str> {
@@ -5443,6 +5528,34 @@ pub struct Manifest {
     pub tombstones: SyncTombstones,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<AssetOffer>,
+    // The rest is only sent to a device that knows `lan_wire`.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub wire: u32,
+    /// More of the lists follows in another message.
+    #[serde(skip_serializing_if = "is_false")]
+    pub more: bool,
+    /// Why this device was refused ([`crate::lan_wire::reason`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejected: Option<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sent_at: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    /// The choices both devices use from now on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<PeerSyncPrefs>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub prefs_at: u64,
+    /// What was on at only one end when the choices became shared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differed: Option<PeerSyncPrefs>,
+    /// What was left out of the lists, for the user to read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -5468,6 +5581,16 @@ pub struct Proposal {
     pub download_assets: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upload_assets: Vec<AssetOffer>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub more: bool,
+    /// How much of a requested file the phone already has.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub have: BTreeMap<String, u64>,
+    /// When pairing: the choices from the review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefs: Option<PeerSyncPrefs>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub prefs_at: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -5488,6 +5611,11 @@ pub struct TransferPlan {
     pub download_assets: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upload_assets: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
+    /// How much of an accepted file the computer already has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub have: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -5509,6 +5637,72 @@ pub struct Receipt {
     #[serde(default)]
     pub assets: u32,
     pub errors: Vec<String>,
+}
+
+impl SettingsChoice {
+    /// Whether a newer setting took the place of an older one. Lists, such as
+    /// known words, are put together every time, also if nothing is new.
+    pub fn replaces(self) -> bool {
+        Self {
+            vocabulary: false,
+            custom_columns: false,
+            lastingtales: false,
+            reading_plan: false,
+            analysis_overrides: false,
+            hidden_recent: false,
+            goal_history: false,
+            custom_themes: false,
+            catalogues: false,
+            saved_words: false,
+            dict_manifest: false,
+            book_style_ratings: false,
+            user_dict_overrides: false,
+            ..self
+        }
+        .any()
+    }
+}
+
+/// What a LAN sync did, in both directions.
+pub fn sync_summary(phone: &Receipt, desktop: &Receipt) -> String {
+    let both = |count: fn(&Receipt) -> usize| count(phone) + count(desktop);
+    let mut parts = Vec::new();
+    for (n, one, many) in [
+        (both(|r| r.stored.len()), "book", "books"),
+        (
+            both(|r| r.audio_files as usize),
+            "audio file",
+            "audio files",
+        ),
+        (
+            both(|r| r.assets as usize),
+            "dictionary, font or other file",
+            "dictionaries, fonts and other files",
+        ),
+        (both(|r| r.places.len()), "position", "positions"),
+        (
+            both(|r| r.sessions as usize),
+            "reading session",
+            "reading sessions",
+        ),
+        (
+            both(|r| r.saved_items.len()),
+            "book’s notes",
+            "books’ notes",
+        ),
+    ] {
+        if n > 0 {
+            parts.push(format!("{n} {}", if n == 1 { one } else { many }));
+        }
+    }
+    if phone.settings.replaces() || desktop.settings.replaces() {
+        parts.push("settings".to_owned());
+    }
+    if parts.is_empty() {
+        "Everything is up to date.".to_owned()
+    } else {
+        format!("Synced: {}", parts.join(", "))
+    }
 }
 
 fn no_progress(mask: &u8) -> bool {
@@ -5565,9 +5759,9 @@ pub fn validate_receipt(
         || !unique_subset(&receipt.saved_items, &saved_items)
         || (receipt.sessions as usize) > agreed_sessions
         || (receipt.audio_files as usize) > agreed_audio_files
-        || (receipt.assets as usize) > MAX_LAN_ASSETS
+        || receipt.assets > 20_000
         || !receipt.settings.within(agreed_settings)
-        || receipt.errors.len() > MAX_BOOKS
+        || receipt.errors.len() > 200_000
     {
         return Err("The peer reported data outside the confirmed transfer.");
     }
@@ -6390,12 +6584,15 @@ mod tests {
 
     #[test]
     fn scalar_lww_untouched_remote_never_overwrites_local() {
-        assert!(should_apply_scalar_setting(0, 0));
+        assert!(!should_apply_scalar_setting(0, 0));
         assert!(should_apply_scalar_setting(0, 1000));
         assert!(!should_apply_scalar_setting(5000, 0));
         assert!(!should_apply_scalar_setting(5000, 4999));
         assert!(!should_apply_scalar_setting(5000, 5000));
         assert!(should_apply_scalar_setting(5000, 5001));
+        assert!(should_apply_book_setting(true, 0, 0));
+        assert!(!should_apply_book_setting(false, 0, 0));
+        assert!(!should_apply_book_setting(true, 5000, 0));
     }
 
     #[test]
@@ -6650,16 +6847,19 @@ mod tests {
                 kind: "font".into(),
                 name: "LXGWWenKai.ttf".into(),
                 bytes: 4096,
+                ..Default::default()
             },
             AssetOffer {
                 kind: "vn_bg".into(),
                 name: "local-1234abcd.jpg".into(),
                 bytes: 8192,
+                ..Default::default()
             },
             AssetOffer {
                 kind: "goal_sound".into(),
                 name: "goal-sound.opus".into(),
                 bytes: 2048,
+                ..Default::default()
             },
         ];
         assert!(validate_assets(&valid).is_ok());
@@ -6672,12 +6872,14 @@ mod tests {
             kind: "font".into(),
             name: "../evil.ttf".into(),
             bytes: 100,
+            ..Default::default()
         }];
         assert!(validate_assets(&bad_traversal).is_err());
         let bad_kind = vec![AssetOffer {
             kind: "exe".into(),
             name: "a.bin".into(),
             bytes: 100,
+            ..Default::default()
         }];
         assert!(validate_assets(&bad_kind).is_err());
 
@@ -6737,16 +6939,13 @@ mod tests {
         let mut a = LocalSyncTombstones::default();
         a.record_asset_deleted("font", "LXGWWenKai.ttf", 5000);
         a.record_asset_deleted("dict", "deadbeef01234567.zip", 7000);
-        assert!(a.synced.is_asset_deleted("font", "LXGWWenKai.ttf", 4000));
-        assert!(!a.synced.is_asset_deleted("font", "LXGWWenKai.ttf", 6000));
-        assert!(!a.synced.is_asset_deleted("font", "../evil.ttf", 0));
+        assert!(a.is_local_asset_deleted("font", &["LXGWWenKai.ttf"], 4000));
+        assert!(!a.is_local_asset_deleted("font", &["LXGWWenKai.ttf"], 6000));
+        assert!(!a.is_local_asset_deleted("font", &["../evil.ttf"], 0));
 
         let mut b = LocalSyncTombstones::default();
         assert!(b.merge_remote(&a.synced));
-        assert!(
-            b.synced
-                .is_asset_deleted("dict", "deadbeef01234567.zip", 1000)
-        );
+        assert!(b.is_local_asset_deleted("dict", &["deadbeef01234567.zip"], 1000));
     }
 
     #[test]

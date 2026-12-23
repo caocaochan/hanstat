@@ -56,7 +56,7 @@ try {
         if (!$bindingInput) { $bindingInput = $artifact }
     }
     New-Item -ItemType Directory -Force $KotlinOutput | Out-Null
-    & cargo run --locked -p hanstat-android-reader --features bindgen --bin hanstat-reader-bindgen -- generate --language kotlin --no-format --out-dir $KotlinOutput $bindingInput
+    & cargo run --locked -p hanstat-reader-bindgen -- generate --language kotlin --no-format --out-dir $KotlinOutput $bindingInput
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location

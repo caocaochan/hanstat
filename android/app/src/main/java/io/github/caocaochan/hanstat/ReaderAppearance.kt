@@ -27,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1500,7 +1499,7 @@ private fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f), color = if (enabled) p.text else p.muted)
-        Switch(checked, onCheckedChange = null, enabled = enabled)
+        YeduSwitch(checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

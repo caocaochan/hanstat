@@ -204,6 +204,22 @@ pub fn record_azure_profile(
     Ok(speech.profile_id())
 }
 
+/// How far through the voice (0 to 1) the character at UTF-16 offset `at` of
+/// a sentence is reached.
+#[uniffi::export]
+pub fn spoken_fraction(sentence: String, at: u32) -> f32 {
+    let mut utf16 = 0;
+    let byte = sentence
+        .char_indices()
+        .find(|&(_, c)| {
+            let here = utf16 >= at as usize;
+            utf16 += c.len_utf16();
+            here
+        })
+        .map_or(sentence.len(), |(i, _)| i);
+    core_audio::spoken_fraction(&sentence, byte)
+}
+
 #[uniffi::export]
 pub fn chapter_spoken_sentences(
     book: Arc<ReaderBook>,

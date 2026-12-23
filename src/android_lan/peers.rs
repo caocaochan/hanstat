@@ -1,6 +1,8 @@
 //! Long-lived desktop TLS identity and paired Android device trust store (Stage 1C+).
 
+use super::seal;
 use hanstat_reading_core::lan::{self, Hello, PeerSyncPrefs};
+use hanstat_reading_core::lan_wire::{self as wire, SharedPrefs, reason};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -45,6 +47,29 @@ struct StoredIdentity {
     key_hex: String,
 }
 
+impl StoredIdentity {
+    fn load(dir: &Path) -> Option<Self> {
+        let path = dir.join("identity.json");
+        if !path.is_file() {
+            return None;
+        }
+        hanstat::saver::load_json::<Self>(&path).filter(|s| !s.device_id.is_empty())
+    }
+
+    /// Encrypt a key that is still as older versions wrote it.
+    fn seal(dir: &Path) -> Result<(), String> {
+        let Some(mut stored) = Self::load(dir).filter(|s| !seal::is_sealed(&s.key_hex)) else {
+            return Ok(());
+        };
+        stored.key_hex = seal::seal(&stored.key_hex);
+        if !seal::is_sealed(&stored.key_hex) {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec_pretty(&stored).map_err(|e| e.to_string())?;
+        hanstat::saver::write(&dir.join("identity.json"), bytes)
+    }
+}
+
 #[derive(Clone)]
 pub struct DesktopIdentity {
     pub device_id: String,
@@ -59,13 +84,36 @@ impl DesktopIdentity {
         Self::load_or_create_in(&lan_dir())
     }
 
+    /// Only the id, without a look into the system's store for the key.
+    pub fn id() -> Result<String, String> {
+        match StoredIdentity::load(&lan_dir()) {
+            Some(stored) => Ok(stored.device_id),
+            None => Ok(Self::load_or_create()?.device_id),
+        }
+    }
+
     pub fn load_or_create_in(dir: &Path) -> Result<Self, String> {
         let path = dir.join("identity.json");
-        if path.is_file()
-            && let Some(stored) = hanstat::saver::load_json::<StoredIdentity>(&path)
-            && !stored.device_id.is_empty()
-            && let (Some(cert_der), Some(key_der)) =
-                (hex_decode(&stored.cert_hex), hex_decode(&stored.key_hex))
+        let stored = StoredIdentity::load(dir);
+        let key = match stored.as_ref().map(|s| seal::open(&s.key_hex)) {
+            Some(Ok(key)) => hex_decode(&key),
+            // A new key here would end every pairing, so wait until it opens.
+            Some(Err(seal::Error::Closed(e))) => {
+                return Err(format!(
+                    "Sync with phones is off, because the key {} can't be read: {e}",
+                    crate::secret::where_kept()
+                ));
+            }
+            Some(Err(seal::Error::Lost)) => {
+                // Nothing can open the secrets of the paired phones either.
+                let peers = dir.join("peers.json");
+                let _ = std::fs::rename(&peers, dir.join("peers.json.lost"));
+                None
+            }
+            None => None,
+        };
+        if let (Some(stored), Some(key_der)) = (stored, key)
+            && let Some(cert_der) = hex_decode(&stored.cert_hex)
         {
             let fingerprint = hex_encode(&Sha256::digest(&cert_der));
             return Ok(Self {
@@ -122,11 +170,22 @@ impl DesktopIdentity {
 pub struct PairedPeer {
     pub id: String,
     pub name: String,
+    /// As in the file: [`seal::open`] gives the secret itself.
     pub secret: String,
     pub paired_at: u64,
     pub last_sync: u64,
     pub last_addr: String,
     pub prefs: PeerSyncPrefs,
+    /// When `prefs` was last changed on either device, Unix ms. 0: they were
+    /// never shared with this phone.
+    pub prefs_at: u64,
+    /// The messages and app version of the phone, as last seen.
+    pub wire: u32,
+    pub app: String,
+    /// What was on at only one end when the choices became shared, to offer
+    /// turning it on. Shown once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differed: Option<PeerSyncPrefs>,
     pub revoked: bool,
 }
 
@@ -141,10 +200,11 @@ struct StoredPeers {
 }
 
 pub enum PeerAuth {
-    Authenticated(PairedPeer),
+    Authenticated(Box<PairedPeer>),
     Revoked,
     Forget(String),
-    Rejected(#[allow(dead_code)] &'static str),
+    /// A [`reason`].
+    Rejected(&'static str),
 }
 
 pub struct PeerStore {
@@ -185,6 +245,26 @@ impl PeerStore {
         hanstat::saver::write(&self.path, data)
     }
 
+    /// Encrypt what older versions wrote as it is: the secrets of the phones
+    /// and this computer's TLS key. Only once a phone is paired, so that
+    /// nobody else is asked to unlock a keyring.
+    pub fn seal(&mut self) -> Result<(), String> {
+        if !self.has_active_peers() {
+            return Ok(());
+        }
+        let mut changed = false;
+        for peer in &mut self.peers {
+            if !seal::is_sealed(&peer.secret) {
+                peer.secret = seal::seal(&peer.secret);
+                changed |= seal::is_sealed(&peer.secret);
+            }
+        }
+        if changed {
+            self.save()?;
+        }
+        self.path.parent().map_or(Ok(()), StoredIdentity::seal)
+    }
+
     pub fn active_peers(&self) -> Vec<PairedPeer> {
         self.peers.iter().filter(|p| !p.revoked).cloned().collect()
     }
@@ -193,14 +273,60 @@ impl PeerStore {
         self.peers.iter().any(|p| !p.revoked)
     }
 
+    /// The choices of a phone that is paired here, also if it was forgotten.
+    pub fn prefs_of(&self, id: &str) -> Option<SharedPrefs> {
+        self.peers.iter().find(|p| p.id == id).map(|p| SharedPrefs {
+            prefs: p.prefs,
+            at: p.prefs_at,
+        })
+    }
+
+    /// Bring the choices here and on the phone together ([`wire::share_prefs`]).
+    pub fn share_prefs(&mut self, id: &str, hello: &Hello) -> Option<PairedPeer> {
+        let peer = self.peers.iter_mut().find(|p| p.id == id && !p.revoked)?;
+        let before = peer.clone();
+        peer.wire = hello.wire;
+        if !hello.app.is_empty() {
+            peer.app = hello.app.chars().take(40).collect();
+        }
+        if wire::is_new(hello)
+            && let Some(prefs) = hello.prefs
+        {
+            let here = SharedPrefs {
+                prefs: peer.prefs,
+                at: peer.prefs_at,
+            };
+            let there = SharedPrefs {
+                prefs,
+                // A clock that is ahead must not win for good.
+                at: hello.prefs_at.min(now_unix() * 1000 + 300_000),
+            };
+            let (both, differed) = wire::share_prefs(here, there);
+            if differed {
+                peer.differed = Some(here.prefs.or(there.prefs));
+            }
+            (peer.prefs, peer.prefs_at) = (both.prefs, both.at);
+        }
+        let peer = peer.clone();
+        if peer != before {
+            let _ = self.save();
+        }
+        Some(peer)
+    }
+
     pub fn register(
         &mut self,
         id: String,
         name: String,
         secret: String,
         addr: String,
-        prefs: PeerSyncPrefs,
+        prefs: SharedPrefs,
+        (wire, app): (u32, String),
     ) -> Result<(), String> {
+        let SharedPrefs {
+            prefs,
+            at: prefs_at,
+        } = prefs;
         let now = now_unix();
         let clean_name = name
             .trim()
@@ -220,6 +346,8 @@ impl PeerStore {
             existing.last_sync = now;
             existing.last_addr = addr;
             existing.prefs = prefs;
+            existing.prefs_at = prefs_at;
+            (existing.wire, existing.app) = (wire, app);
             existing.revoked = false;
         } else {
             self.peers.push(PairedPeer {
@@ -230,10 +358,15 @@ impl PeerStore {
                 last_sync: now,
                 last_addr: addr,
                 prefs,
+                prefs_at,
+                wire,
+                app,
+                differed: None,
                 revoked: false,
             });
         }
-        self.save()
+        self.save()?;
+        self.seal()
     }
 
     pub fn mark_synced(&mut self, id: &str, addr: &str) -> Result<(), String> {
@@ -250,6 +383,8 @@ impl PeerStore {
     pub fn update_prefs(&mut self, id: &str, prefs: PeerSyncPrefs) -> Result<(), String> {
         if let Some(peer) = self.peers.iter_mut().find(|p| p.id == id && !p.revoked) {
             peer.prefs = prefs;
+            peer.prefs_at = (now_unix() * 1000).max(peer.prefs_at + 1);
+            peer.differed = None;
             self.save()?;
         }
         Ok(())
@@ -272,41 +407,44 @@ impl PeerStore {
         seen_nonces: &mut BTreeMap<String, u64>,
     ) -> PeerAuth {
         if hello.version != lan::PROTOCOL_VERSION {
-            return PeerAuth::Rejected("Protocol version mismatch. Update both apps.");
+            return PeerAuth::Rejected(reason::VERSION);
         }
         let Some(peer_id) = hello.peer_id.as_deref().filter(|s| !s.is_empty()) else {
-            return PeerAuth::Rejected("Missing peer identity.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
         };
         let Some(ts) = hello.timestamp else {
-            return PeerAuth::Rejected("Missing authentication timestamp.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
         };
         let Some(nonce) = hello
             .nonce
             .as_deref()
             .filter(|s| s.len() >= 16 && s.len() <= 64)
         else {
-            return PeerAuth::Rejected("Missing authentication nonce.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
         };
         let Some(mac) = hello.auth_mac.as_deref().filter(|s| s.len() == 64) else {
-            return PeerAuth::Rejected("Missing authentication code.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
         };
         if now_secs.abs_diff(ts) > REPLAY_WINDOW_SECS {
-            return PeerAuth::Rejected("Device clocks differ too much for persistent sync.");
+            return PeerAuth::Rejected(reason::CLOCK);
         }
         seen_nonces
             .retain(|_, &mut seen_at| now_secs.saturating_sub(seen_at) <= REPLAY_WINDOW_SECS);
         let nonce_key = format!("{peer_id}:{nonce}");
         if seen_nonces.contains_key(&nonce_key) {
-            return PeerAuth::Rejected("Replayed sync handshake rejected.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
         }
         let Some(peer) = self.peers.iter().find(|p| p.id == peer_id) else {
-            return PeerAuth::Rejected("Unknown device. Pair again with a QR code.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
+        };
+        let Ok(secret) = seal::open(&peer.secret) else {
+            return PeerAuth::Rejected(reason::UNKNOWN);
         };
         let action = if hello.forget { "forget" } else { "sync" };
         let payload = lan::persistent_auth_message(action, peer_id, desktop_id, ts, nonce);
-        let expected = hmac_sha256_hex(peer.secret.as_bytes(), payload.as_bytes());
+        let expected = hmac_sha256_hex(secret.as_bytes(), payload.as_bytes());
         if !bool::from(expected.as_bytes().ct_eq(mac.as_bytes())) {
-            return PeerAuth::Rejected("Authentication failed. Pair again with a QR code.");
+            return PeerAuth::Rejected(reason::UNKNOWN);
         }
         if seen_nonces.len() >= MAX_SEEN_NONCES {
             seen_nonces.clear();
@@ -318,7 +456,7 @@ impl PeerStore {
         if hello.forget {
             return PeerAuth::Forget(peer.id.clone());
         }
-        PeerAuth::Authenticated(peer.clone())
+        PeerAuth::Authenticated(Box::new(peer.clone()))
     }
 }
 
@@ -340,6 +478,55 @@ mod tests {
     }
 
     #[test]
+    fn keys_of_an_older_version_are_sealed_and_still_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        let write = |name: &str, v: &serde_json::Value| {
+            std::fs::write(dir.path().join(name), v.to_string()).unwrap();
+        };
+        let old = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
+        let secret = "ab".repeat(32);
+        write(
+            "peers.json",
+            &serde_json::json!({"config_version": PEERS_CONFIG_VERSION, "peers": [
+                {"id": "phone", "name": "Phone", "secret": secret}
+            ]}),
+        );
+        seal::use_test_key();
+        PeerStore::load_in(dir.path()).seal().unwrap();
+        assert!(!read("peers.json").contains(&secret));
+        assert!(!read("identity.json").contains(&hex_encode(&old.key_der)));
+
+        let now = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
+        assert_eq!(now.fingerprint, old.fingerprint);
+        assert_eq!(now.key_der, old.key_der);
+        let store = PeerStore::load_in(dir.path());
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let payload = lan::persistent_auth_message("sync", "phone", &now.device_id, 1_000, nonce);
+        let hello = Hello {
+            version: lan::PROTOCOL_VERSION,
+            peer_id: Some("phone".into()),
+            timestamp: Some(1_000),
+            nonce: Some(nonce.into()),
+            auth_mac: Some(hmac_sha256_hex(secret.as_bytes(), payload.as_bytes())),
+            ..Default::default()
+        };
+        assert!(matches!(
+            store.verify_hello(&hello, &now.device_id, 1_000, &mut BTreeMap::new()),
+            PeerAuth::Authenticated(_)
+        ));
+
+        // Copied to another computer: a new key, and the phones pair again.
+        let mut v: serde_json::Value = serde_json::from_str(&read("identity.json")).unwrap();
+        v["key_hex"] = "sealed:0011".into();
+        write("identity.json", &v);
+        let new = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
+        assert_ne!(new.device_id, old.device_id);
+        assert!(!PeerStore::load_in(dir.path()).has_active_peers());
+        assert!(dir.path().join("peers.json.lost").is_file());
+    }
+
+    #[test]
     fn peer_store_auth_replay_and_revocation() {
         let dir = tempfile::tempdir().unwrap();
         let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
@@ -354,7 +541,8 @@ mod tests {
                 "Pixel 8 Pro".into(),
                 "a".repeat(64),
                 "192.168.1.50".into(),
-                PeerSyncPrefs::default(),
+                SharedPrefs::default(),
+                (0, String::new()),
             )
             .unwrap();
         let store = PeerStore::load_in(dir.path());
@@ -404,5 +592,56 @@ mod tests {
             store.verify_hello(&hello2, &identity.device_id, now + 10, &mut seen),
             PeerAuth::Revoked
         ));
+    }
+
+    #[test]
+    fn choices_are_shared_and_a_later_change_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = PeerStore::load_in(dir.path());
+        let of = |at| SharedPrefs {
+            prefs: PeerSyncPrefs {
+                dict_bundles: true,
+                ..Default::default()
+            },
+            at,
+        };
+        store
+            .register(
+                "p".into(),
+                "P".into(),
+                "s".into(),
+                String::new(),
+                of(0),
+                (0, String::new()),
+            )
+            .unwrap();
+        // An old phone says nothing.
+        assert!(
+            store
+                .share_prefs("p", &Hello::default())
+                .unwrap()
+                .prefs
+                .dict_bundles
+        );
+        // Off on the phone: off for both, with a note about it.
+        let mut hello = Hello {
+            wire: wire::WIRE,
+            app: "2026.12.23.00".into(),
+            prefs: Some(PeerSyncPrefs::default()),
+            ..Default::default()
+        };
+        let peer = store.share_prefs("p", &hello).unwrap();
+        assert!(!peer.prefs.dict_bundles && peer.differed.unwrap().dict_bundles);
+        assert_eq!((peer.prefs_at, peer.app.as_str()), (1, "2026.12.23.00"));
+        // Turned on here: the phone's older choice no longer counts.
+        store.update_prefs("p", of(0).prefs).unwrap();
+        hello.prefs_at = 1;
+        let peer = PeerStore::load_in(dir.path())
+            .share_prefs("p", &hello)
+            .unwrap();
+        assert!(peer.prefs.dict_bundles && peer.differed.is_none());
+        // A clock years ahead doesn't win for good.
+        hello.prefs_at = u64::MAX;
+        assert!(store.share_prefs("p", &hello).unwrap().prefs_at < u64::MAX / 2);
     }
 }

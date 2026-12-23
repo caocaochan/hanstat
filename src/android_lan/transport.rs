@@ -1,14 +1,17 @@
 use super::mdns;
 use super::pake;
 use super::peers::{self, DesktopIdentity};
+use crate::dict::sync_files::{Folders, LocalAsset};
+use crate::dict::transfer::{self, Sink, Source};
 use hanstat_reading_core::lan::{
     self, BookOptions, Hello, Manifest, Offer, PairingGrant, PakeConfirm, PakeServerHello,
     PakeVerify, Passage, Place, PortableSettings, Proposal, Receipt, SavedItem, SettingsChoice,
     ShelfMeta, SyncSession, SyncTombstones, TransferPlan,
 };
+use hanstat_reading_core::lan_wire::{self as wire, Limits, SharedPrefs};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
@@ -22,6 +25,74 @@ const QR_LIFETIME: Duration = Duration::from_secs(180);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(90);
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(240);
+/// A device that is at work says so this often...
+const BUSY_EVERY: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
+/// ...so one that is silent for this long is gone.
+const SILENCE: Duration = Duration::from_secs(45);
+/// The longest this computer may take to prepare or to save.
+const WORK_LIMIT: Duration = Duration::from_secs(1_800);
+
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// One sync at a time, over LAN or with Dropbox: they all work on the same
+/// data. The next one can start when this is dropped.
+pub struct Turn(());
+
+impl Turn {
+    pub fn try_take() -> Option<Self> {
+        let free = TAKEN.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed);
+        // Not `then_some`: a turn that is made and dropped frees the lock.
+        free.is_ok().then(|| Self(()))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TAKEN.store(false, Ordering::Release);
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn app_version() -> String {
+    hanstat::update::format_version(hanstat::update::current_version())
+}
+
+/// What to tell the user about a sync that broke off.
+pub fn plain_error(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::NotConnected => "The connection to the phone was lost.".into(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+            "The phone stopped answering.".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// Closes a connection that is not done with its first messages in time, also
+/// one that sends a byte now and then.
+pub struct Deadline(#[allow(dead_code)] mpsc::Sender<()>);
+
+impl Deadline {
+    pub fn new(socket: &TcpStream, limit: Duration) -> io::Result<Self> {
+        let socket = socket.try_clone()?;
+        let (send, done) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if done.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        });
+        Ok(Self(send))
+    }
+}
 
 #[derive(Clone)]
 pub struct LocalOffer {
@@ -29,12 +100,6 @@ pub struct LocalOffer {
     pub path: PathBuf,
     /// Relative audio path (`native/0.mp3`, `<16hex>.opus`, etc.) -> source file on disk.
     pub audio_paths: BTreeMap<String, PathBuf>,
-}
-
-#[derive(Clone)]
-pub struct LocalAssetOffer {
-    pub offer: lan::AssetOffer,
-    pub path: PathBuf,
 }
 
 pub struct AppliedTransfer {
@@ -50,7 +115,7 @@ pub struct AppliedTransfer {
     pub sessions: Vec<SyncSession>,
     pub tombstones: SyncTombstones,
     pub audio_files_stored: u32,
-    pub assets_stored: u32,
+    pub assets_stored: Vec<lan::AssetOffer>,
 }
 
 pub struct PendingPeer {
@@ -58,10 +123,41 @@ pub struct PendingPeer {
     pub name: String,
     pub secret: String,
     pub addr: String,
+    pub wire: u32,
+    pub app: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Step {
+    Preparing,
+    Sending,
+    Receiving,
+    Saving,
+}
+
+/// How far a sync is. `total` is 0 where it is not known.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Progress {
+    pub step: Step,
+    /// The file on its way.
+    pub name: String,
+    pub done: u64,
+    pub total: u64,
 }
 
 pub enum Event {
-    Connected,
+    /// A phone used the pairing code. `input` takes what to offer it.
+    Connected {
+        wire: u32,
+        device_id: Option<String>,
+        input: mpsc::Sender<Result<SessionInput, String>>,
+    },
+    Progress(Progress),
+    /// The connection broke off after these had arrived whole.
+    Partial {
+        books: Vec<crate::books::Imported>,
+        assets: Vec<lan::AssetOffer>,
+    },
     Paired(PendingPeer),
     Review {
         proposal: Box<Proposal>,
@@ -80,9 +176,23 @@ pub struct SessionInput {
     pub shelf: BTreeMap<String, PathBuf>,
     pub books_dir: PathBuf,
     pub audio_dir: PathBuf,
-    pub assets: Vec<LocalAssetOffer>,
+    pub assets: Vec<LocalAsset>,
     pub assets_dir: PathBuf,
+    /// What was left out, for the user to read.
+    pub notes: Vec<String>,
+}
+
+/// What one sync needs besides the connection.
+pub struct Session {
+    pub wire: u32,
+    pub input: mpsc::Receiver<Result<SessionInput, String>>,
+    pub approved: mpsc::Receiver<TransferPlan>,
+    pub applied: mpsc::Receiver<Receipt>,
     pub grant: Option<PairingGrant>,
+    /// The choices both devices use from now on.
+    pub shared: Option<SharedPrefs>,
+    /// What was on at only one end before that.
+    pub differed: Option<lan::PeerSyncPrefs>,
 }
 
 pub struct Pairing {
@@ -95,6 +205,8 @@ pub struct Pairing {
     pub events: mpsc::Receiver<Event>,
     pub review: mpsc::Sender<TransferPlan>,
     pub applied: mpsc::Sender<Receipt>,
+    /// A phone has used the code: it no longer runs out.
+    pub connected: Arc<AtomicBool>,
     _mdns_pair: mdns::PairingAdvertiser,
     control: Arc<Control>,
 }
@@ -131,20 +243,10 @@ pub fn addresses() -> Vec<(String, Ipv4Addr)> {
 }
 
 impl Pairing {
-    #[allow(clippy::too_many_arguments)]
     pub fn start(
         ip: Ipv4Addr,
         identity: &DesktopIdentity,
         persistent_port: u16,
-        allow_persistent: bool,
-        offers: Vec<LocalOffer>,
-        settings: PortableSettings,
-        sessions: Vec<SyncSession>,
-        tombstones: SyncTombstones,
-        shelf: BTreeMap<String, PathBuf>,
-        books_dir: PathBuf,
-        audio_dir: PathBuf,
-        assets: Vec<LocalAssetOffer>,
         repaint: crate::Repaint,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((ip, lan::DEFAULT_PAIRING_PORT))
@@ -180,6 +282,8 @@ impl Pairing {
         let (send, events) = mpsc::channel();
         let (review, approved) = mpsc::channel();
         let (applied, receive_applied) = mpsc::channel();
+        let connected = Arc::new(AtomicBool::new(false));
+        let worker_connected = Arc::clone(&connected);
         let worker_control = Arc::clone(&control);
         let worker_word_code = word_code.clone();
         std::thread::Builder::new()
@@ -200,9 +304,14 @@ impl Pairing {
                         expires,
                         &worker_control,
                     )?;
-                    report(Event::Connected);
-                    let grant = if allow_persistent
-                        && hello.want_persistent
+                    worker_connected.store(true, Ordering::Relaxed);
+                    let (give, input) = mpsc::channel();
+                    report(Event::Connected {
+                        wire: hello.wire,
+                        device_id: hello.device_id.clone(),
+                        input: give,
+                    });
+                    let grant = if hello.want_persistent
                         && let Some(device_id) = hello
                             .device_id
                             .as_deref()
@@ -219,6 +328,8 @@ impl Pairing {
                             name,
                             secret: secret.clone(),
                             addr: peer_addr,
+                            wire: hello.wire,
+                            app: hello.app.clone(),
                         }));
                         Some(PairingGrant {
                             desktop_id,
@@ -230,29 +341,26 @@ impl Pairing {
                     } else {
                         None
                     };
+                    // One sync at a time. The phone hears that this computer is busy.
+                    let _turn = wait_turn(&mut stream, wire::is_new(&hello))?;
                     exchange(
                         &mut stream,
-                        SessionInput {
-                            offers,
-                            settings,
-                            sessions,
-                            tombstones,
-                            shelf,
-                            books_dir,
-                            audio_dir,
-                            assets,
-                            assets_dir: crate::models::app_dir(),
+                        Session {
+                            wire: hello.wire,
+                            input,
+                            approved,
+                            applied: receive_applied,
                             grant,
+                            shared: None,
+                            differed: None,
                         },
-                        approved,
-                        receive_applied,
                         &report,
                     )
                 })();
                 if !worker_control.cancelled.load(Ordering::Relaxed) {
                     match result {
                         Ok(()) => report(Event::Done),
-                        Err(error) => report(Event::Error(error.to_string())),
+                        Err(error) => report(Event::Error(plain_error(&error))),
                     }
                 }
             })
@@ -266,6 +374,7 @@ impl Pairing {
             events,
             review,
             applied,
+            connected,
             _mdns_pair: mdns_pair,
             control,
         })
@@ -304,18 +413,8 @@ fn authenticate(
                 socket.set_write_timeout(Some(CONNECT_TIMEOUT))?;
                 // Use a single wall-clock deadline across the complete handshake, hello, and PAKE,
                 // including a peer that trickles data within each individual read timeout.
+                let deadline = Deadline::new(&socket, CONNECT_TIMEOUT)?;
                 let cancellation = socket.try_clone()?;
-                let shutdown = cancellation.try_clone()?;
-                let finished = Arc::new(AtomicBool::new(false));
-                let checked = finished.clone();
-                let (finished_tx, finished_rx) = mpsc::channel::<()>();
-                std::thread::spawn(move || {
-                    if finished_rx.recv_timeout(CONNECT_TIMEOUT).is_err()
-                        && !checked.load(Ordering::Acquire)
-                    {
-                        let _ = shutdown.shutdown(Shutdown::Both);
-                    }
-                });
                 *control.socket.lock().unwrap() = Some(cancellation);
                 let conn =
                     rustls::ServerConnection::new(config.clone()).map_err(io::Error::other)?;
@@ -397,8 +496,7 @@ fn authenticate(
                     }
                 }
 
-                finished.store(true, Ordering::Release);
-                let _ = finished_tx.send(());
+                drop(deadline);
                 if let Some(hello) = authenticated {
                     stream.sock.set_read_timeout(Some(REVIEW_TIMEOUT))?;
                     stream.sock.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
@@ -422,15 +520,283 @@ fn authenticate(
     ))
 }
 
-pub fn exchange(
+/// Wait for another thread's answer. Meanwhile tell the phone, if it knows
+/// that message, that this computer is at work.
+fn wait<T>(stream: &mut Tls, new: bool, from: &mpsc::Receiver<T>, what: &str) -> io::Result<T> {
+    let start = Instant::now();
+    let limit = if new { WORK_LIMIT } else { REVIEW_TIMEOUT };
+    loop {
+        match from.recv_timeout(BUSY_EVERY) {
+            Ok(v) => return Ok(v),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("The sync was stopped on this computer."));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if start.elapsed() > limit => {
+                return Err(io::Error::other("This computer took too long to answer."));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if new => wire::write_busy(stream, what)?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+fn wait_turn(stream: &mut Tls, new: bool) -> io::Result<Turn> {
+    let (start, mut said) = (Instant::now(), Instant::now());
+    loop {
+        if let Some(turn) = Turn::try_take() {
+            return Ok(turn);
+        }
+        if start.elapsed() > REVIEW_TIMEOUT {
+            return Err(io::Error::other("Another sync is still running."));
+        }
+        if new && said.elapsed() > BUSY_EVERY {
+            wire::write_busy(stream, "waiting")?;
+            said = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Run `work` on another thread and [`wait`] for it.
+fn working<T: Send>(
     stream: &mut Tls,
-    input: SessionInput,
-    approved: mpsc::Receiver<TransferPlan>,
-    applied: mpsc::Receiver<Receipt>,
-    report: &impl Fn(Event),
+    new: bool,
+    what: &str,
+    work: impl FnOnce() -> T + Send,
+) -> io::Result<T> {
+    std::thread::scope(|threads| {
+        let (send, done) = mpsc::channel();
+        threads.spawn(move || {
+            let _ = send.send(work());
+        });
+        wait(stream, new, &done, what)
+    })
+}
+
+/// The passages at the reading positions, kept because every sync needs them
+/// and most positions stay the same. By book, revision and reading options.
+static PASSAGES: Mutex<Option<HashMap<String, Passage>>> = Mutex::new(None);
+
+/// The offers with their passages. A position that can't be read is left out
+/// and reported: one damaged book doesn't stop the sync.
+fn prepare_offers(local: &[LocalOffer], errors: &mut Vec<String>) -> Vec<Offer> {
+    let settings = hanstat::settings::Settings::load();
+    let mut offers = Vec::with_capacity(local.len());
+    for book in local {
+        let mut offer = book.offer.clone();
+        if let Some(place) = &mut offer.place {
+            let input = settings.inputs_for(&book.path, Some(&offer.id));
+            let key = format!("{} {} {input:?}", offer.id, place.revision);
+            let known = PASSAGES
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|m| m.get(&key).cloned());
+            let passage = match known {
+                Some(p) => Ok(p),
+                None => read_passage(&book.path, place, input).map(|(_, p)| p),
+            };
+            match passage {
+                Ok(p) => {
+                    let mut kept = PASSAGES.lock().unwrap();
+                    let kept = kept.get_or_insert_default();
+                    if kept.len() > 50_000 {
+                        kept.clear();
+                    }
+                    kept.insert(key, p.clone());
+                    place.passage = Some(p);
+                }
+                Err(e) => {
+                    errors.push(format!("{}: {e}", offer.title));
+                    offer.place = None;
+                }
+            }
+        }
+        offers.push(offer);
+    }
+    offers
+}
+
+/// A file to send.
+struct Outgoing {
+    key: String,
+    name: String,
+    path: PathBuf,
+    bytes: u64,
+    /// An old phone gets exactly the bytes that were offered.
+    open: Option<File>,
+}
+
+/// Send one file to a phone that knows [`wire`]. A file that can't be read is
+/// told, and the sync goes on.
+fn send_file(
+    stream: &mut Tls,
+    file: &Outgoing,
+    offset: u64,
+    mut sent: impl FnMut(u64),
 ) -> io::Result<()> {
+    let opened = Source::open(&file.path).and_then(|mut source| {
+        let offset = if offset < source.bytes() { offset } else { 0 };
+        source.skip(offset)?;
+        Ok((source, offset))
+    });
+    let (mut source, offset) = match opened {
+        Ok(v) => v,
+        Err(e) => {
+            return write_frame(
+                stream,
+                &wire::FileHead {
+                    key: file.key.clone(),
+                    error: e.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+    };
+    write_frame(
+        stream,
+        &wire::FileHead {
+            key: file.key.clone(),
+            offset,
+            files: source
+                .parts()
+                .iter()
+                .map(|p| wire::FilePart {
+                    name: p.name.clone(),
+                    bytes: p.bytes,
+                })
+                .collect(),
+            error: String::new(),
+        },
+    )?;
+    sent(offset);
+    let mut buf = vec![0; transfer::CHUNK];
+    let mut error = String::new();
+    loop {
+        match source.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                wire::write_chunk(stream, &buf[..n])?;
+                sent(n as u64);
+            }
+            Err(e) => {
+                error = e.to_string();
+                break;
+            }
+        }
+    }
+    wire::write_chunk(stream, &[])?;
+    write_frame(
+        stream,
+        &wire::FileEnd {
+            sha256: source.finish(),
+            error,
+        },
+    )
+}
+
+/// Receive the file `key` into `root`. The outer error ends the sync, the inner
+/// one is about this file.
+fn receive_part(
+    stream: &mut Tls,
+    root: &Path,
+    key: &str,
+    stamp: &str,
+    mut got: impl FnMut(u64),
+) -> io::Result<Result<PathBuf, String>> {
+    let head: wire::FileHead = wire::read(stream)?;
+    if head.key != key {
+        return Err(io::Error::other("The phone sent another file than agreed."));
+    }
+    if !head.error.is_empty() {
+        return Ok(Err(head.error));
+    }
+    let parts = head
+        .files
+        .into_iter()
+        .map(|p| transfer::Part {
+            name: p.name,
+            bytes: p.bytes,
+        })
+        .collect();
+    let mut sink = Sink::open(root, key, stamp, parts, head.offset);
+    got(head.offset);
+    let mut buf = Vec::new();
+    loop {
+        let n = wire::read_chunk(stream, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        sink.write(&buf);
+        got(n as u64);
+    }
+    let end: wire::FileEnd = wire::read(stream)?;
+    if !end.error.is_empty() {
+        return Ok(Err(end.error));
+    }
+    Ok(sink.finish(&end.sha256))
+}
+
+/// What has arrived and is in place, in case the connection breaks off.
+#[derive(Default)]
+struct Received {
+    books: Vec<crate::books::Imported>,
+    assets: Vec<lan::AssetOffer>,
+}
+
+pub fn exchange(stream: &mut Tls, session: Session, report: &impl Fn(Event)) -> io::Result<()> {
+    let mut received = Received::default();
+    let result = run_exchange(stream, session, report, &mut received);
+    if result.is_err() && !(received.books.is_empty() && received.assets.is_empty()) {
+        report(Event::Partial {
+            books: received.books,
+            assets: received.assets,
+        });
+    }
+    result
+}
+
+fn run_exchange(
+    stream: &mut Tls,
+    session: Session,
+    report: &impl Fn(Event),
+    received: &mut Received,
+) -> io::Result<()> {
+    let Session {
+        wire: version,
+        input,
+        approved,
+        applied,
+        grant,
+        shared,
+        differed,
+    } = session;
+    let new = version >= wire::WIRE;
+    let limits = Limits::of(version);
+    let shown = std::cell::Cell::new(None::<Instant>);
+    let step = |step, name: &str, done, total| {
+        shown.set(Some(Instant::now()));
+        report(Event::Progress(Progress {
+            step,
+            name: name.to_owned(),
+            done,
+            total,
+        }));
+    };
+    // Not for every chunk.
+    let due = || {
+        shown
+            .get()
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(250))
+    };
+    if new {
+        stream.sock.set_read_timeout(Some(SILENCE))?;
+        // It reads on only when it has saved the file before.
+        stream.sock.set_write_timeout(Some(REVIEW_TIMEOUT))?;
+    }
+    step(Step::Preparing, "", 0, 0);
     let SessionInput {
-        offers: local,
+        offers: mut local,
         settings: offered_settings,
         sessions: offered_sessions,
         tombstones: offered_tombstones,
@@ -439,71 +805,94 @@ pub fn exchange(
         audio_dir,
         assets: local_assets,
         assets_dir,
-        grant,
-    } = input;
+        mut notes,
+    } = wait(stream, new, &input, "preparing")?.map_err(io::Error::other)?;
     let books_dir = books_dir.as_path();
-    let mut offers = Vec::with_capacity(local.len());
-    for book in &local {
-        let mut offer = book.offer.clone();
-        if let Some(place) = &mut offer.place {
-            let (_, passage) =
-                read_position(&book.path, &offer.id, place, None).map_err(io::Error::other)?;
-            place.passage = Some(passage);
-        }
-        offers.push(offer);
+    let partial = assets_dir.join(".sync-partial");
+    transfer::prune(&partial);
+
+    // An old phone refuses the whole list if it is longer. The books are in the
+    // order they were last opened.
+    if local.len() > limits.books {
+        notes.push(format!(
+            "{} books were left out: this version of 夜读 on the phone takes {} at most. Update it to sync all.",
+            local.len() - limits.books,
+            limits.books
+        ));
+        local.truncate(limits.books);
     }
-    let asset_offers: Vec<lan::AssetOffer> = local_assets.iter().map(|a| a.offer.clone()).collect();
-    lan::validate_offers(&offers)
-        .map_err(|e| io::Error::other(format!("Local offer validation failed: {e}")))?;
-    lan::validate_assets(&asset_offers)
-        .map_err(|e| io::Error::other(format!("Local asset offer validation failed: {e}")))?;
+    let mut errors = Vec::new();
+    let offers = working(stream, new, "preparing", || {
+        prepare_offers(&local, &mut errors)
+    })?;
+    let (offers, bad) = wire::valid_offers(offers, limits.books);
+    if bad > 0 {
+        notes.push(format!("{bad} books with damaged details were left out."));
+    }
+    let (offered_sessions, _) = wire::valid_sessions(offered_sessions, limits.sessions);
+    let (asset_offers, _) = wire::valid_assets(
+        local_assets.iter().map(|a| a.offer.clone()).collect(),
+        limits,
+    );
     lan::validate_settings(&offered_settings)
         .map_err(|e| io::Error::other(format!("Local settings validation failed: {e}")))?;
-    lan::validate_sessions(&offered_sessions)
-        .map_err(|e| io::Error::other(format!("Local reading session validation failed: {e}")))?;
     lan::validate_tombstones(&offered_tombstones)
         .map_err(|e| io::Error::other(format!("Local sync tombstone validation failed: {e}")))?;
-    write_frame(
-        stream,
-        &Manifest {
-            offers: offers.clone(),
-            settings: offered_settings.clone(),
-            sessions: offered_sessions.clone(),
-            persistent: grant,
-            revoked: false,
-            tombstones: offered_tombstones,
-            assets: asset_offers.clone(),
-        },
-    )?;
-    let mut proposal: Proposal = read_frame(stream)?;
-    lan::validate_offers(&proposal.upload).map_err(io::Error::other)?;
+    let mut manifest = Manifest {
+        offers: offers.clone(),
+        settings: offered_settings.clone(),
+        sessions: offered_sessions.clone(),
+        persistent: grant,
+        tombstones: offered_tombstones,
+        assets: asset_offers.clone(),
+        ..Default::default()
+    };
+    if new {
+        manifest.wire = wire::WIRE;
+        manifest.sent_at = now_ms();
+        manifest.app = app_version();
+        manifest.prefs = shared.map(|s| s.prefs);
+        manifest.prefs_at = shared.map_or(0, |s| s.at);
+        manifest.differed = differed;
+        manifest.notes = notes.clone();
+        wire::write_parts(stream, manifest)?;
+    } else {
+        errors.append(&mut notes);
+        write_frame(stream, &manifest)?;
+    }
+
+    let mut proposal: Proposal = if new {
+        wire::read_parts(stream)?
+    } else {
+        read_frame(stream)?
+    };
+    if new {
+        let (kept, bad) = wire::valid_offers(proposal.upload, limits.books);
+        proposal.upload = kept;
+        if bad > 0 {
+            errors.push(format!("{bad} books with damaged details were left out."));
+        }
+        proposal.upload_sessions =
+            wire::valid_sessions(proposal.upload_sessions, limits.sessions).0;
+        proposal.upload_assets = wire::valid_assets(proposal.upload_assets, limits).0;
+    } else {
+        lan::validate_offers(&proposal.upload).map_err(io::Error::other)?;
+        lan::validate_assets(&proposal.upload_assets).map_err(io::Error::other)?;
+        lan::validate_sessions(&proposal.upload_sessions).map_err(io::Error::other)?;
+    }
     lan::select(&offers, &proposal.download).map_err(io::Error::other)?;
-    lan::validate_assets(&proposal.upload_assets).map_err(io::Error::other)?;
-    lan::select_assets(&asset_offers, &proposal.download_assets).map_err(io::Error::other)?;
+    pick_assets(&asset_offers, &proposal.download_assets)?;
     lan::validate_settings(&proposal.upload_settings).map_err(io::Error::other)?;
     // Phones up to 2026.12.22.00 ask for every category they sync when pairing,
     // offered or not. There is nothing to send for the others, so drop them.
     proposal.download_settings = proposal.download_settings.and(offered_settings.offered());
-    lan::validate_sessions(&proposal.upload_sessions).map_err(io::Error::other)?;
+    proposal.download_sessions &= !offered_sessions.is_empty();
     lan::validate_tombstones(&proposal.tombstones).map_err(io::Error::other)?;
-    if proposal.download_sessions && offered_sessions.is_empty() {
-        return Err(io::Error::other(
-            "The peer requested reading sessions outside the offer.",
-        ));
-    }
     report(Event::Review {
         proposal: Box::new(proposal.clone()),
         offered: offers.clone(),
     });
-    let plan = approved
-        .recv_timeout(REVIEW_TIMEOUT)
-        .map_err(|_| io::Error::other("Desktop approval expired."))?;
-    let downloads = lan::select(&offers, &plan.download).map_err(io::Error::other)?;
-    let uploads = lan::select(&proposal.upload, &plan.upload).map_err(io::Error::other)?;
-    let download_assets =
-        lan::select_assets(&asset_offers, &plan.download_assets).map_err(io::Error::other)?;
-    let upload_assets = lan::select_assets(&proposal.upload_assets, &plan.upload_assets)
-        .map_err(io::Error::other)?;
+    let mut plan = wait(stream, new, &approved, "preparing")?;
     if !plan.download_settings.within(proposal.download_settings) {
         return Err(io::Error::other(
             "Desktop confirmed settings outside the phone request.",
@@ -519,63 +908,51 @@ pub fn exchange(
     lan::select_settings(&offered_settings, plan.download_settings).map_err(io::Error::other)?;
     lan::select_settings(&proposal.upload_settings, plan.upload_settings)
         .map_err(io::Error::other)?;
-    let paths: BTreeMap<_, _> = local
-        .iter()
-        .map(|book| (book.offer.id.as_str(), book.path.as_path()))
-        .collect();
-    let audio_map: BTreeMap<_, _> = local
-        .iter()
-        .map(|book| (book.offer.id.as_str(), &book.audio_paths))
-        .collect();
 
-    // The chosen SHA-256 ID must still identify the local file at send time.
-    // Keep open handles so replaced pathnames can't switch files during transfer.
-    let mut outgoing: Vec<(File, u64)> = Vec::new();
-    for (pick, offer) in plan.download.iter().zip(downloads) {
-        if pick.file {
-            outgoing.push(check_file(paths[offer.id.as_str()], offer)?);
-        }
-        if !pick.audio_files.is_empty() {
-            let book_audio = audio_map.get(offer.id.as_str()).copied();
-            for rel_path in &pick.audio_files {
-                let expected_bytes = offer
-                    .audio_files
-                    .iter()
-                    .find(|f| &f.path == rel_path)
-                    .map(|f| f.bytes)
-                    .ok_or_else(|| io::Error::other("Audio file not in offer."))?;
-                let disk_path = book_audio.and_then(|m| m.get(rel_path)).ok_or_else(|| {
-                    io::Error::other("Offered audio file is no longer available.")
-                })?;
-                let file = File::open(disk_path)?;
-                if file.metadata()?.len() != expected_bytes {
-                    return Err(io::Error::other(
-                        "A selected local audio file changed. Start a new sync.",
-                    ));
-                }
-                outgoing.push((file, expected_bytes));
+    // Leave out what doesn't fit on this disk before it is sent.
+    if new {
+        leave_out_too_large(&mut plan, &proposal, &assets_dir, &mut errors);
+    }
+    let outgoing = working(stream, new, "preparing", || {
+        collect_outgoing(&mut plan, &offers, &local, &local_assets, new, &mut errors)
+    })??;
+    let uploads: Vec<Offer> = lan::select(&proposal.upload, &plan.upload)
+        .map_err(io::Error::other)?
+        .into_iter()
+        .cloned()
+        .collect();
+    let upload_assets: Vec<lan::AssetOffer> =
+        pick_assets(&proposal.upload_assets, &plan.upload_assets)?;
+    let stamp_of = |bytes: u64| bytes.to_string();
+    if new {
+        let mut have = BTreeMap::new();
+        let mut known = |key: String, stamp: &str| {
+            let n = transfer::have(&partial, &key, stamp);
+            if n > 0 {
+                have.insert(key, n);
+            }
+        };
+        for (pick, offer) in plan.upload.iter().zip(&uploads) {
+            if pick.file {
+                known(wire::book_key(&offer.id), &offer.id);
+            }
+            for a in offer
+                .audio_files
+                .iter()
+                .filter(|a| a.bytes > transfer::RESUME_FROM && pick.audio_files.contains(&a.path))
+            {
+                known(wire::audio_key(&offer.id, &a.path), &stamp_of(a.bytes));
             }
         }
-    }
-    let asset_paths: BTreeMap<String, &Path> = local_assets
-        .iter()
-        .map(|a| (a.offer.key(), a.path.as_path()))
-        .collect();
-    for asset in download_assets {
-        let disk_path = asset_paths
-            .get(&asset.key())
-            .copied()
-            .ok_or_else(|| io::Error::other("Offered binary asset is no longer available."))?;
-        let file = File::open(disk_path)?;
-        if file.metadata()?.len() != asset.bytes {
-            return Err(io::Error::other(
-                "A selected local asset changed. Start a new sync.",
-            ));
+        for a in &upload_assets {
+            known(a.key(), &wire::asset_stamp(a));
         }
-        outgoing.push((file, asset.bytes));
+        plan.have = have;
+        wire::write_parts(stream, plan.clone())?;
+    } else {
+        write_frame(stream, &plan)?;
+        stream.sock.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     }
-    write_frame(stream, &plan)?;
-    stream.sock.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     if plan.progress != 0 {
         if plan.progress & !proposal.progress != 0 {
             return Err(io::Error::other("Unselected progress transfer"));
@@ -585,11 +962,27 @@ pub fn exchange(
             crate::progress_history::request(v).map_err(io::Error::other)
         })?;
     }
-    for (mut file, bytes) in outgoing {
-        copy_exact(&mut file, stream, bytes)?;
-        stream.flush()?;
+
+    let total: u64 = outgoing.iter().map(|f| f.bytes).sum();
+    let mut done = 0;
+    for file in outgoing {
+        step(Step::Sending, &file.name, done, total);
+        if let Some(mut open) = file.open {
+            copy_exact(&mut open, stream, file.bytes)?;
+            stream.flush()?;
+        } else {
+            let offset = proposal.have.get(&file.key).copied().unwrap_or(0);
+            let mut sent = done;
+            send_file(stream, &file, offset, |n| {
+                sent += n;
+                if due() {
+                    step(Step::Sending, &file.name, sent, total);
+                }
+            })?;
+        }
+        done += file.bytes;
     }
-    let phone: Receipt = read_frame(stream)?;
+    let phone: Receipt = wire::read(stream)?;
     validate_receipt(
         &phone,
         &plan.download,
@@ -601,34 +994,85 @@ pub fn exchange(
         },
     )?;
 
+    let total: u64 = plan
+        .upload
+        .iter()
+        .zip(&uploads)
+        .map(|(pick, offer)| {
+            let file = offer.bytes.filter(|_| pick.file).unwrap_or(0);
+            let audio = offer
+                .audio_files
+                .iter()
+                .filter(|a| pick.audio_files.contains(&a.path))
+                .map(|a| a.bytes);
+            file + audio.sum::<u64>()
+        })
+        .chain(upload_assets.iter().map(|a| a.bytes))
+        .sum();
+    let mut done = 0u64;
     let staging = tempfile::tempdir()?;
-    let mut files = Vec::new();
-    let mut errors = Vec::new();
+    let incoming = assets_dir.join(".sync-tmp");
+    // One file from the phone, in the way it knows. Then it is moved into place.
+    let mut receive = |stream: &mut Tls,
+                       key: &str,
+                       stamp: &str,
+                       name: &str,
+                       bytes: u64|
+     -> io::Result<Result<PathBuf, String>> {
+        step(Step::Receiving, name, done, total);
+        let start = done;
+        done += bytes;
+        if new {
+            let mut got = start;
+            return receive_part(stream, &partial, key, stamp, |n| {
+                got += n;
+                if due() {
+                    step(Step::Receiving, name, got, total);
+                }
+            });
+        }
+        let path = incoming.join("file");
+        match receive_file(stream, &path, bytes) {
+            Ok(()) => Ok(Ok(path)),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(e),
+            Err(e) => Ok(Err(e.to_string())),
+        }
+    };
     let mut positions = BTreeMap::new();
     let mut options = BTreeMap::new();
     let mut shelf_meta = BTreeMap::new();
     let mut saved_items = BTreeMap::new();
     let mut audio_files_stored: u32 = 0;
-    for (pick, offer) in plan.upload.iter().zip(uploads) {
+    for (pick, offer) in plan.upload.iter().zip(&uploads) {
         if pick.file {
-            let path = staging.path().join(&offer.id);
-            std::fs::create_dir(&path)?;
-            let output = path.join(safe_filename(offer));
-            if let Some(book) = receive_book(stream, offer, &output, books_dir, &mut errors)? {
-                shelf.insert(book.id.clone(), book.path.clone());
-                files.push(book);
+            let key = wire::book_key(&offer.id);
+            let bytes = offer.bytes.unwrap_or(0);
+            match receive(stream, &key, &offer.id, &offer.title, bytes)? {
+                Ok(path) => {
+                    let book = working(stream, false, "saving", || {
+                        add_book(offer, &path, staging.path(), books_dir, &mut errors)
+                    })?;
+                    if let Some(book) = book {
+                        shelf.insert(book.id.clone(), book.path.clone());
+                        received.books.push(book);
+                    }
+                    transfer::clear(&partial, &key);
+                }
+                Err(e) => errors.push(format!("{}: {e}", offer.title)),
             }
         }
         for rel_path in &pick.audio_files {
-            let expected_bytes = offer
+            let bytes = offer
                 .audio_files
                 .iter()
                 .find(|f| &f.path == rel_path)
-                .map(|f| f.bytes)
-                .unwrap_or(0);
-            match receive_audio_file(stream, &offer.id, rel_path, expected_bytes, &audio_dir) {
-                Ok(true) => audio_files_stored = audio_files_stored.saturating_add(1),
-                Ok(false) => {}
+                .map_or(0, |f| f.bytes);
+            let key = wire::audio_key(&offer.id, rel_path);
+            let stored = receive(stream, &key, &stamp_of(bytes), &offer.title, bytes)?
+                .and_then(|path| place_audio(&path, &offer.id, rel_path, &audio_dir));
+            transfer_done(&partial, &key, &stored);
+            match stored {
+                Ok(()) => audio_files_stored = audio_files_stored.saturating_add(1),
                 Err(error) => errors.push(format!("{}: audio {rel_path}: {error}", offer.title)),
             }
         }
@@ -671,14 +1115,18 @@ pub fn exchange(
             }
         }
     }
-    let mut assets_stored: u32 = 0;
-    for asset in upload_assets {
-        match receive_asset_file(stream, asset, &assets_dir) {
-            Ok(true) => assets_stored = assets_stored.saturating_add(1),
+    for asset in &upload_assets {
+        let (key, name) = (asset.key(), asset_label(asset));
+        let stored = receive(stream, &key, &wire::asset_stamp(asset), &name, asset.bytes)?
+            .and_then(|path| asset_folders(&assets_dir).place(asset, &path));
+        transfer_done(&partial, &key, &stored);
+        match stored {
+            Ok(true) => received.assets.push(asset.clone()),
             Ok(false) => {}
-            Err(error) => errors.push(format!("Asset {}: {error}", asset.key())),
+            Err(error) => errors.push(format!("{name}: {error}")),
         }
     }
+    let _ = std::fs::remove_dir_all(&incoming);
     let incoming_settings = PortableSettings {
         direction: plan
             .upload_settings
@@ -836,6 +1284,9 @@ pub fn exchange(
     } else {
         Vec::new()
     };
+    let files = std::mem::take(&mut received.books);
+    let assets_stored = std::mem::take(&mut received.assets);
+    step(Step::Saving, "", 0, 0);
     report(Event::Applying(Box::new(AppliedTransfer {
         plan,
         files,
@@ -851,155 +1302,206 @@ pub fn exchange(
         audio_files_stored,
         assets_stored,
     })));
-    let desktop = applied
-        .recv_timeout(REVIEW_TIMEOUT)
-        .map_err(|_| io::Error::other("Desktop library update expired."))?;
+    let desktop = wait(stream, new, &applied, "saving")?;
     write_frame(stream, &desktop)?;
     stream.conn.send_close_notify();
     stream.flush()?;
     Ok(())
 }
 
-fn is_safe_bundle_filename(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 180
-        && !name.starts_with('.')
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains("..")
-        && !name.chars().any(char::is_control)
+/// What to call a file on screen.
+pub fn asset_label(a: &lan::AssetOffer) -> String {
+    match a.kind.as_str() {
+        _ if !a.title.is_empty() => a.title.clone(),
+        "goal_sound" => "Goal sound".into(),
+        "vn_bg" => "Reader background".into(),
+        "dict_bundle" => "Dictionary".into(),
+        _ => a.name.clone(),
+    }
 }
 
-/// Deterministic filename slug (`<16hex>.zip`) for a compiled dictionary bundle,
-/// derived from the trimmed dictionary title so Desktop and Android match by title.
-pub fn dict_bundle_slug(title: &str) -> String {
-    use sha2::Digest as _;
-    let sum = sha2::Sha256::digest(title.trim().as_bytes());
-    let mut out = String::with_capacity(20);
-    for b in &sum[..8] {
-        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+/// Clean up after a file that is in place. One that failed keeps what arrived.
+fn transfer_done<T>(partial: &Path, key: &str, stored: &Result<T, String>) {
+    if stored.is_ok() {
+        transfer::clear(partial, key);
     }
-    out.push_str(".zip");
-    out
 }
 
-/// Stream a compiled dictionary directory (`meta.json`, `gloss.bin`, …) into a
-/// single `.zip` archive on disk without loading Yomitan JSONs into memory.
-pub fn pack_dict_bundle_zip(dir: &Path, zip_path: &Path, max_bytes: u64) -> Result<u64, String> {
-    if let Some(parent) = zip_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = zip_path.with_extension("zip.tmp");
-    let res = (|| -> Result<u64, String> {
-        let f = File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut zw = zip::ZipWriter::new(f);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        let mut total = 0u64;
-        let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
-        for ent in rd.flatten() {
-            let p = ent.path();
-            if !p.is_file() {
-                continue;
-            }
-            let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !is_safe_bundle_filename(fname) {
-                continue;
-            }
-            let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
-            total = total.saturating_add(sz);
-            if total > max_bytes {
-                return Err("Dictionary bundle exceeds transfer size limit".to_owned());
-            }
-            zw.start_file(fname, opts).map_err(|e| e.to_string())?;
-            let mut src = File::open(&p).map_err(|e| e.to_string())?;
-            io::copy(&mut src, &mut zw).map_err(|e| e.to_string())?;
-        }
-        let mut f = zw.finish().map_err(|e| e.to_string())?;
-        f.flush().map_err(|e| e.to_string())?;
-        drop(f);
-        let zip_len = std::fs::metadata(&tmp).map_err(|e| e.to_string())?.len();
-        if zip_len == 0 || zip_len > max_bytes {
-            return Err("Dictionary bundle archive exceeds transfer size limit".to_owned());
-        }
-        if std::fs::rename(&tmp, zip_path).is_err() {
-            std::fs::copy(&tmp, zip_path).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(&tmp);
-        }
-        Ok(zip_len)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res
+fn pick_assets(offered: &[lan::AssetOffer], keys: &[String]) -> io::Result<Vec<lan::AssetOffer>> {
+    let mut seen = std::collections::BTreeSet::new();
+    keys.iter()
+        .map(|k| {
+            offered
+                .iter()
+                .find(|o| o.key() == *k && seen.insert(k))
+                .cloned()
+                .ok_or_else(|| io::Error::other("A file outside the offer was requested."))
+        })
+        .collect()
 }
 
-/// Unpack a pre-compiled dictionary bundle `.zip` into `dict_root` if its format
-/// version matches and no dictionary with the same title is already installed.
-pub fn install_dict_bundle_zip(
-    dict_root: &Path,
-    zip_path: &Path,
-    max_bytes: u64,
-) -> Result<bool, String> {
-    let file = File::open(zip_path).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let meta_bytes = {
-        let mut mf = archive
-            .by_name(crate::dict::format::META)
-            .map_err(|e| e.to_string())?;
-        let mut buf = Vec::new();
-        mf.by_ref()
-            .take(4 << 20)
-            .read_to_end(&mut buf)
-            .map_err(|e| e.to_string())?;
-        buf
-    };
-    let meta: crate::dict::format::Meta =
-        serde_json::from_slice(&meta_bytes).map_err(|e| e.to_string())?;
-    let clean_title = meta.title.trim();
-    if meta.version != crate::dict::format::VERSION || clean_title.is_empty() {
-        return Ok(false);
-    }
-    let title_lower = clean_title.to_lowercase();
-    let already_installed = crate::dict::manage::list(dict_root)
-        .into_iter()
-        .any(|(_, m)| {
-            m.is_some_and(|existing| existing.title.trim().to_lowercase() == title_lower)
-        });
-    if already_installed {
-        return Ok(false);
-    }
-    std::fs::create_dir_all(dict_root).map_err(|e| e.to_string())?;
-    let id = crate::dict::format::new_id();
-    let tmp_dir = crate::dict::manage::tmp_dir(dict_root, &id);
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-    let mut total_unpacked = 0u64;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Ok(name) = entry.name().map(|n| n.into_owned()) else {
+/// Take the files out of the plan that this disk has no room for, smallest
+/// first so that most of them arrive.
+fn leave_out_too_large(
+    plan: &mut TransferPlan,
+    proposal: &Proposal,
+    root: &Path,
+    errors: &mut Vec<String>,
+) {
+    let mut need = 0;
+    for pick in &mut plan.upload {
+        let Some(offer) = proposal.upload.iter().find(|o| o.id == pick.id) else {
             continue;
         };
-        if !is_safe_bundle_filename(&name) {
-            continue;
+        let bytes = offer.bytes.filter(|_| pick.file).unwrap_or(0);
+        if bytes > 0 && !transfer::fits(root, need + bytes) {
+            errors.push(format!("{}: not enough free space.", offer.title));
+            // The rest of it needs the book.
+            *pick = lan::Choice {
+                id: pick.id.clone(),
+                file: false,
+                place: false,
+                options: false,
+                shelf: false,
+                saved_items: pick.saved_items,
+                audio_files: Vec::new(),
+            };
+        } else {
+            need += bytes;
         }
-        let out_path = tmp_dir.join(&name);
-        let mut out_f = File::create(&out_path).map_err(|e| e.to_string())?;
-        let mut limited = entry
-            .by_ref()
-            .take(max_bytes.saturating_sub(total_unpacked));
-        let n = io::copy(&mut limited, &mut out_f).map_err(|e| e.to_string())?;
-        total_unpacked = total_unpacked.saturating_add(n);
+        for a in &offer.audio_files {
+            if pick.audio_files.contains(&a.path) {
+                need += a.bytes;
+            }
+        }
     }
-    if let Err(e) = crate::dict::manage::swap(dict_root, &id)
-        .and_then(|_| crate::dict::manage::add_to_manifest(dict_root, &id))
-    {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(e);
+    plan.upload.retain(lan::Choice::selected);
+    let mut assets: Vec<&lan::AssetOffer> = proposal
+        .upload_assets
+        .iter()
+        .filter(|a| plan.upload_assets.contains(&a.key()))
+        .collect();
+    assets.sort_by_key(|a| a.bytes);
+    let mut kept = Vec::new();
+    for a in assets {
+        if transfer::fits(root, need + a.bytes) {
+            need += a.bytes;
+            kept.push(a.key());
+        } else {
+            errors.push(format!("{}: not enough free space.", asset_label(a)));
+        }
     }
-    Ok(true)
+    plan.upload_assets = kept;
+}
+
+/// The files the phone gets. One that is gone or changed is taken out of the
+/// plan and reported.
+fn collect_outgoing(
+    plan: &mut TransferPlan,
+    offers: &[Offer],
+    local: &[LocalOffer],
+    local_assets: &[LocalAsset],
+    new: bool,
+    errors: &mut Vec<String>,
+) -> io::Result<Vec<Outgoing>> {
+    lan::select(offers, &plan.download).map_err(io::Error::other)?;
+    let by_id: BTreeMap<&str, (&Offer, &LocalOffer)> = local
+        .iter()
+        .filter_map(|b| {
+            let offer = offers.iter().find(|o| o.id == b.offer.id)?;
+            Some((offer.id.as_str(), (offer, b)))
+        })
+        .collect();
+    // An old phone counts on every byte that was offered, so look first.
+    let open = |path: &Path, bytes: u64| -> io::Result<Option<File>> {
+        let file = File::open(path)?;
+        if file.metadata()?.len() != bytes {
+            return Err(io::Error::other("The file changed. It is sent next time."));
+        }
+        Ok((!new).then_some(file))
+    };
+    let mut out = Vec::new();
+    for pick in &mut plan.download {
+        let Some(&(offer, book)) = by_id.get(pick.id.as_str()) else {
+            return Err(io::Error::other("The phone requested an unknown book."));
+        };
+        if pick.file {
+            let bytes = offer.bytes.unwrap_or(0);
+            let checked = if new {
+                open(&book.path, bytes)
+            } else {
+                check_file(&book.path, offer).map(|(file, _)| Some(file))
+            };
+            match checked {
+                Ok(open) => out.push(Outgoing {
+                    key: wire::book_key(&offer.id),
+                    name: offer.title.clone(),
+                    path: book.path.clone(),
+                    bytes,
+                    open,
+                }),
+                Err(e) => {
+                    errors.push(format!("{}: {e}", offer.title));
+                    pick.file = false;
+                }
+            }
+        }
+        pick.audio_files.retain(|rel| {
+            let bytes = offer
+                .audio_files
+                .iter()
+                .find(|f| &f.path == rel)
+                .map_or(0, |f| f.bytes);
+            let Some(path) = book.audio_paths.get(rel) else {
+                return false;
+            };
+            match open(path, bytes) {
+                Ok(open) => {
+                    out.push(Outgoing {
+                        key: wire::audio_key(&offer.id, rel),
+                        name: offer.title.clone(),
+                        path: path.clone(),
+                        bytes,
+                        open,
+                    });
+                    true
+                }
+                Err(e) => {
+                    errors.push(format!("{}: audio {rel}: {e}", offer.title));
+                    false
+                }
+            }
+        });
+    }
+    plan.download.retain(lan::Choice::selected);
+    let mut kept = Vec::new();
+    for key in &plan.download_assets {
+        let Some(asset) = local_assets.iter().find(|a| a.offer.key() == *key) else {
+            continue;
+        };
+        let name = asset_label(&asset.offer);
+        // A dictionary is a folder for a new phone.
+        let opened = if new {
+            asset.path.metadata().map(|_| None)
+        } else {
+            open(&asset.path, asset.offer.bytes)
+        };
+        match opened {
+            Ok(open) => {
+                kept.push(key.clone());
+                out.push(Outgoing {
+                    key: key.clone(),
+                    name,
+                    path: asset.path.clone(),
+                    bytes: asset.offer.bytes,
+                    open,
+                });
+            }
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    plan.download_assets = kept;
+    Ok(out)
 }
 
 /// Replace `dest` with `tmp` safely on both Unix and Windows (where `std::fs::rename`
@@ -1022,61 +1524,42 @@ pub fn atomic_replace_file(tmp: &Path, dest: &Path) -> io::Result<()> {
     }
 }
 
-fn receive_asset_file<R: Read>(
-    stream: &mut R,
-    asset: &lan::AssetOffer,
-    assets_dir: &Path,
-) -> io::Result<bool> {
-    if !lan::is_valid_asset_offer(asset) {
-        return Err(io::Error::other("Invalid LAN asset offer."));
-    }
-    if asset.kind == "dict_bundle" {
-        let dict_root = assets_dir.join("dictionaries");
-        std::fs::create_dir_all(&dict_root)?;
-        let tmp_zip = dict_root.join(format!(".lan-dict-{}", asset.name));
-        let copy_res = (|| -> io::Result<()> {
-            let mut out = File::create(&tmp_zip)?;
-            copy_exact(stream, &mut out, asset.bytes)?;
-            out.flush()?;
-            Ok(())
-        })();
-        if let Err(err) = copy_res {
-            let _ = std::fs::remove_file(&tmp_zip);
-            return Err(err);
+/// Read exactly `bytes` into a new file. If the file can't be written (a full
+/// disk), the rest is still read, so the next message starts where it should.
+fn receive_file(stream: &mut impl Read, path: &Path, bytes: u64) -> io::Result<()> {
+    let mut input = stream.take(bytes);
+    let written = (|| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
-        let install_res = install_dict_bundle_zip(&dict_root, &tmp_zip, lan::MAX_LAN_ASSET_BYTES)
-            .map_err(io::Error::other);
-        let _ = std::fs::remove_file(&tmp_zip);
-        return install_res;
-    }
-    let dest = match asset.kind.as_str() {
-        "font" => assets_dir.join("fonts").join(&asset.name),
-        "vn_bg" => assets_dir.join("vn-backgrounds").join(&asset.name),
-        "goal_sound" => assets_dir.join("goal-sound.opus"),
-        "voice" => assets_dir.join("voices").join(&asset.name),
-        _ => {
-            let mut sink = io::sink();
-            copy_exact(stream, &mut sink, asset.bytes)?;
-            return Ok(false);
-        }
-    };
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = dest.with_extension("lan-tmp");
-    let res = (|| -> io::Result<()> {
-        let mut out = File::create(&tmp)?;
-        copy_exact(stream, &mut out, asset.bytes)?;
-        out.flush()?;
-        drop(out);
-        atomic_replace_file(&tmp, &dest)?;
-        Ok(())
+        let mut out = File::create(path)?;
+        io::copy(&mut input, &mut out)?;
+        out.flush()
     })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return res.map(|_| false);
+    io::copy(&mut input, &mut io::sink())?;
+    if input.limit() > 0 {
+        let _ = std::fs::remove_file(path);
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "The transfer ended early.",
+        ));
     }
-    Ok(true)
+    written.inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
+}
+
+/// Folders of this app for received files, with everything under `root`.
+fn asset_folders(root: &Path) -> Folders<'static> {
+    Folders {
+        app: root.to_path_buf(),
+        fonts: root.join("fonts"),
+        sound: root.join(crate::dict::sync_files::GOAL_SOUND),
+        dicts: root.join("dictionaries"),
+        cache: root.join("cache"),
+        phone: false,
+        unload: &crate::dict::unload,
+    }
 }
 
 pub fn read_position(
@@ -1085,14 +1568,22 @@ pub fn read_position(
     place: &Place,
     received: Option<BookOptions>,
 ) -> Result<(usize, Passage), String> {
-    use hanstat_reading_core::{epub::Epub, tree};
-    let locator = place.locator;
     let input = received
         .map(|options| hanstat::extract::InputOptions {
             encoding: options.encoding,
             language: options.language,
         })
         .unwrap_or_else(|| hanstat::settings::Settings::load().inputs_for(path, Some(id)));
+    read_passage(path, place, input)
+}
+
+fn read_passage(
+    path: &Path,
+    place: &Place,
+    input: hanstat::extract::InputOptions,
+) -> Result<(usize, Passage), String> {
+    use hanstat_reading_core::{epub::Epub, tree};
+    let locator = place.locator;
     let epub = Epub::open_bounded(path, input.encoding, input.language)?;
     let chapter = epub
         .spine
@@ -1141,59 +1632,51 @@ fn check_file(path: &Path, offer: &Offer) -> io::Result<(File, u64)> {
     Ok((file, bytes))
 }
 
-fn receive_audio_file(
-    stream: &mut Tls,
-    book_id: &str,
-    rel_path: &str,
-    bytes: u64,
-    audio_dir: &Path,
-) -> io::Result<bool> {
-    if !lan::is_book_id(book_id) || !lan::is_valid_audio_rel_path(rel_path) {
-        let mut sink = io::sink();
-        copy_exact(stream, &mut sink, bytes)?;
-        return Err(io::Error::other("Invalid audio file path."));
+fn place_audio(received: &Path, id: &str, rel_path: &str, dir: &Path) -> Result<(), String> {
+    if !lan::is_book_id(id) || !lan::is_valid_audio_rel_path(rel_path) {
+        return Err("The name of the recording is not valid.".into());
     }
-    let target = audio_dir.join(book_id).join(rel_path);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let target = dir.join(id).join(rel_path);
     let tmp = target.with_extension("lan.tmp");
-    let mut file = File::create(&tmp)?;
-    copy_exact(stream, &mut file, bytes)?;
-    drop(file);
-    if std::fs::rename(&tmp, &target).is_err() {
-        std::fs::copy(&tmp, &target)?;
-        let _ = std::fs::remove_file(&tmp);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    Ok(true)
+    if std::fs::rename(received, &tmp).is_err() {
+        // Another disk.
+        std::fs::copy(received, &tmp).map_err(|e| e.to_string())?;
+    }
+    atomic_replace_file(&tmp, &target).map_err(|e| e.to_string())
 }
 
-fn receive_book(
-    stream: &mut Tls,
+/// Check a received book and copy it into the Library's folder.
+fn add_book(
     offer: &Offer,
-    output: &Path,
+    received: &Path,
+    staging: &Path,
     books_dir: &Path,
     errors: &mut Vec<String>,
-) -> io::Result<Option<crate::books::Imported>> {
-    let mut file = File::create(output)?;
-    copy_exact(stream, &mut file, offer.bytes.unwrap_or(0))?;
-    drop(file);
-    let validation = hanstat_reading_core::epub::Epub::open_bounded(
-        output,
-        Default::default(),
-        Default::default(),
-    );
-    if let Err(error) = validation {
-        errors.push(format!("{}: {error}", offer.title));
-        return Ok(None);
-    }
-    match crate::books::import(books_dir, output, Some(&offer.id)) {
-        Ok(book) => Ok(Some(book)),
-        Err(error) => {
-            errors.push(format!("{}: {error}", offer.title));
-            Ok(None)
-        }
-    }
+) -> Option<crate::books::Imported> {
+    let named = staging.join(&offer.id).join(safe_filename(offer));
+    let ready = std::fs::create_dir_all(staging.join(&offer.id))
+        .and_then(|()| match std::fs::rename(received, &named) {
+            Ok(()) => Ok(()),
+            // Another disk.
+            Err(_) => std::fs::copy(received, &named).map(|_| ()),
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            hanstat_reading_core::epub::Epub::open_bounded(
+                &named,
+                Default::default(),
+                Default::default(),
+            )
+            .map(|_| ())
+        })
+        .and_then(|()| crate::books::import(books_dir, &named, Some(&offer.id)));
+    let _ = std::fs::remove_dir_all(staging.join(&offer.id));
+    ready
+        .map_err(|e| errors.push(format!("{}: {e}", offer.title)))
+        .ok()
 }
 
 fn safe_filename(offer: &Offer) -> String {
@@ -1349,16 +1832,21 @@ fn progress_lan_retries_with_real_frames_and_independent_stores() {
     }
 }
 
+/// The next message. Skips the ones that only say that the phone is at work.
 pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
-    let mut size = [0; 4];
-    input.read_exact(&mut size)?;
-    let size = u32::from_be_bytes(size) as usize;
-    if size == 0 || size > lan::MAX_FRAME {
-        return Err(io::Error::other("Invalid sync message size."));
+    loop {
+        let mut size = [0; 4];
+        input.read_exact(&mut size)?;
+        let size = u32::from_be_bytes(size) as usize;
+        if size == 0 || size > lan::MAX_FRAME {
+            return Err(io::Error::other("Invalid sync message size."));
+        }
+        let mut bytes = vec![0; size];
+        input.read_exact(&mut bytes)?;
+        if !bytes.starts_with(b"{\"busy\":") {
+            return serde_json::from_slice(&bytes).map_err(io::Error::other);
+        }
     }
-    let mut bytes = vec![0; size];
-    input.read_exact(&mut bytes)?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
 pub fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -1381,6 +1869,9 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+pub(super) mod tests_v2;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use hanstat_reading_core::lan::{
@@ -1393,8 +1884,8 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[derive(Debug)]
-    struct PinVerifier {
-        fingerprint: String,
+    pub(super) struct PinVerifier {
+        pub(super) fingerprint: String,
     }
 
     impl ServerCertVerifier for PinVerifier {
@@ -1563,13 +2054,8 @@ mod tests {
             added_at: 0,
         };
 
-        let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
-        let pairing = Pairing::start(
-            Ipv4Addr::LOCALHOST,
-            &identity,
-            lan::DEFAULT_PERSISTENT_PORT,
-            true,
-            vec![LocalOffer {
+        let input = SessionInput {
+            offers: vec![LocalOffer {
                 offer,
                 path: desktop_book.clone(),
                 audio_paths: BTreeMap::from([(
@@ -1577,13 +2063,19 @@ mod tests {
                     desktop_audio_mp3.clone(),
                 )]),
             }],
-            desktop_settings.clone(),
-            desktop_sessions.clone(),
-            SyncTombstones::default(),
-            BTreeMap::from([(desktop_id.clone(), desktop_book)]),
-            books_dir.clone(),
-            audio_dir.clone(),
-            Vec::new(),
+            settings: desktop_settings.clone(),
+            sessions: desktop_sessions.clone(),
+            shelf: BTreeMap::from([(desktop_id.clone(), desktop_book)]),
+            audio_dir: audio_dir.clone(),
+            ..super::tests_v2::input(dir.path())
+        };
+        let mut input = Some(input);
+
+        let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
+        let pairing = Pairing::start(
+            Ipv4Addr::LOCALHOST,
+            &identity,
+            lan::DEFAULT_PERSISTENT_PORT,
             crate::noop_repaint(),
         )
         .unwrap();
@@ -1736,8 +2228,7 @@ mod tests {
                     end_progress_bps: None,
                 }],
                 tombstones: SyncTombstones::default(),
-                download_assets: Vec::new(),
-                upload_assets: Vec::new(),
+                ..Default::default()
             };
             write_frame(&mut stream, &proposal).unwrap();
 
@@ -1796,7 +2287,10 @@ mod tests {
         let mut got_paired = false;
         while let Ok(event) = pairing.events.recv_timeout(Duration::from_secs(10)) {
             match event {
-                Event::Connected => {}
+                Event::Connected { input: give, .. } => {
+                    assert!(give.send(Ok(input.take().unwrap())).is_ok());
+                }
+                Event::Progress(_) | Event::Partial { .. } => {}
                 Event::Paired(p) => {
                     assert_eq!(p.id, "pixel-test-0001");
                     assert_eq!(p.name, "Pixel 8 Pro");
@@ -1945,15 +2439,6 @@ mod tests {
             Ipv4Addr::LOCALHOST,
             &identity,
             lan::DEFAULT_PERSISTENT_PORT,
-            true,
-            Vec::new(),
-            PortableSettings::default(),
-            Vec::new(),
-            SyncTombstones::default(),
-            BTreeMap::new(),
-            books_dir.clone(),
-            dir.path().join("audio"),
-            Vec::new(),
             crate::noop_repaint(),
         )
         .unwrap();
@@ -2057,7 +2542,10 @@ mod tests {
         let mut got_paired = false;
         while let Ok(event) = pairing.events.recv_timeout(Duration::from_secs(10)) {
             match event {
-                Event::Connected => {}
+                Event::Connected { input: give, .. } => {
+                    assert!(give.send(Ok(super::tests_v2::input(dir.path()))).is_ok());
+                }
+                Event::Progress(_) | Event::Partial { .. } => {}
                 Event::Paired(p) => {
                     assert_eq!(p.id, "boox-ereader-0001");
                     assert_eq!(p.name, "Boox Leaf 2");
@@ -2075,45 +2563,5 @@ mod tests {
         }
         assert!(got_paired);
         client.join().unwrap();
-    }
-
-    #[test]
-    fn dict_bundle_pack_install_and_skip_existing_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let src_dir = dir.path().join("src_dict");
-        std::fs::create_dir_all(&src_dir).unwrap();
-        let meta = crate::dict::format::Meta {
-            version: crate::dict::format::VERSION,
-            title: "CC-CEDICT Test".to_owned(),
-            revision: "2026-01".to_owned(),
-            ..Default::default()
-        };
-        std::fs::write(
-            src_dir.join(crate::dict::format::META),
-            serde_json::to_vec(&meta).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(src_dir.join("gloss.bin"), b"compiled-gloss-bytes").unwrap();
-
-        let slug = dict_bundle_slug("CC-CEDICT Test");
-        assert!(slug.ends_with(".zip") && slug.len() == 20);
-
-        let zip_path = dir.path().join(&slug);
-        let zip_len = pack_dict_bundle_zip(&src_dir, &zip_path, lan::MAX_LAN_ASSET_BYTES).unwrap();
-        assert!(zip_len > 0);
-
-        let dest_root = dir.path().join("dictionaries");
-        let installed =
-            install_dict_bundle_zip(&dest_root, &zip_path, lan::MAX_LAN_ASSET_BYTES).unwrap();
-        assert!(installed, "first install should succeed");
-        let list = crate::dict::manage::list(&dest_root);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].1.as_ref().unwrap().title, "CC-CEDICT Test");
-
-        // Second install of the same dictionary title must skip cleanly.
-        let installed_again =
-            install_dict_bundle_zip(&dest_root, &zip_path, lan::MAX_LAN_ASSET_BYTES).unwrap();
-        assert!(!installed_again, "duplicate title should skip cleanly");
-        assert_eq!(crate::dict::manage::list(&dest_root).len(), 1);
     }
 }

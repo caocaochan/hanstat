@@ -393,8 +393,16 @@ class SyncHardeningTest {
         val parsed = wire.readSyncTombstones()
         assertEquals(5_000L, parsed.deletedAssets["font/custom.ttf"])
         assertEquals(7_000L, parsed.deletedAudio["a".repeat(64)]?.get("*"))
-        assertTrue(parsed.isAssetDeleted("font", "Custom.ttf", 4_999L))
-        assertFalse(parsed.isAssetDeleted("font", "Custom.ttf", 5_001L))
+        // The shared rule: only a file added before the deletion is gone.
+        fun deleted(addedAt: Long) = SyncFiles(InstrumentationRegistry.getInstrumentation().targetContext).wanted(
+            emptyList(),
+            listOf(LanAssetOffer("font", "Custom.ttf", 10L, addedAt = addedAt)),
+            LocalSyncTombstones(synced = parsed),
+            LanSyncTombstones(),
+        ).isEmpty()
+        assertTrue(deleted(4_999L))
+        assertFalse(deleted(5_001L))
+        assertTrue("an older app sends no time", deleted(0L))
 
         // V4 portable settings (`tts_prefs`, `app_appearance`, `book_style_ratings`) survive JSON round-trip.
         val payload = JSONObject()

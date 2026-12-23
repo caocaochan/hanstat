@@ -27,6 +27,8 @@ mod emblems;
 #[path = "desktop/fonts.rs"]
 mod fonts;
 use hanstat_dict::gloss;
+#[path = "desktop/dropbox_link.rs"]
+mod dropbox_link;
 #[path = "desktop/icons.rs"]
 mod icons;
 #[path = "desktop/lastingtales.rs"]
@@ -37,6 +39,8 @@ mod mascot;
 mod media_controls;
 #[path = "desktop/motion.rs"]
 mod motion;
+#[path = "desktop/popup_select.rs"]
+mod popup_select;
 #[path = "desktop/quote_export.rs"]
 mod quote_export;
 #[path = "desktop/reader_history.rs"]
@@ -55,6 +59,10 @@ mod stats_engine;
 mod store;
 #[path = "desktop/sync_backend.rs"]
 mod sync_backend;
+#[path = "desktop/sync_files.rs"]
+mod sync_files;
+#[path = "desktop/sync_status.rs"]
+mod sync_status;
 #[path = "desktop/text_input.rs"]
 mod text_input;
 #[path = "desktop/theme.rs"]

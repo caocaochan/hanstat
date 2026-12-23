@@ -1319,8 +1319,8 @@ impl YeduStore {
         let hist_path = History::path();
         let mut next = self.known.clone();
         let now = now_unix();
-        let mut tombstones = LocalSyncTombstones::load();
-        let mut tombstones_dirty = false;
+        let tombstones = LocalSyncTombstones::load();
+        let mut unmarked = Vec::new();
         let mut touched_langs: HashSet<Lang> = HashSet::new();
         for id in ids {
             let Some((started, finished)) = dates else {
@@ -1328,8 +1328,7 @@ impl YeduStore {
                 // has the book no longer in its Library) doesn't bring it back.
                 let removed_lang = next.read_book(id).map(known::ReadBook::lang);
                 if next.unset_read(id) {
-                    tombstones.record_read_unmarked(id, now_unix_ms());
-                    tombstones_dirty = true;
+                    unmarked.push(id);
                     let _ =
                         std::fs::remove_file(hanstat::profile::read_copy_path_in(&hist_path, id));
                     if let Some(lang) = removed_lang {
@@ -1400,9 +1399,11 @@ impl YeduStore {
             }
         }
         next.save()?;
-        if tombstones_dirty {
-            tombstones.save()?;
-        }
+        LocalSyncTombstones::update(|t| {
+            for id in unmarked {
+                t.record_read_unmarked(id, now_unix_ms());
+            }
+        })?;
         self.known = next;
         let day_start = rs::with(|st| st.settings.day_start_hour);
         for book in &mut self.books {

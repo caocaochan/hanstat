@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23.00] - 2026-12-23
 
 ### Added
 
@@ -8,9 +8,33 @@
   - **Your own files.** Add CBZ, CBR, CB7 and CBT files, comic EPUBs and folders of pictures. Volumes of a series are grouped, and Continue reading brings you back to your page. 夜读 reads the files where they are, or keeps a copy if you choose.
   - **Dictionary lookup in the picture.** 夜读 reads the text on the page on your device, in Chinese, Japanese and Korean, and opens the same dictionary popup as the Reader. Text files from Mokuro are used when a comic has one.
   - **A reader for comics.** Single pages, double pages or one long strip, in either direction. Click or tap a panel to zoom in on it.
+- **A new Sync window and new sync screens**, with the same names on the computer and the phone.
+  - **You see what happens.** The step, the file, how much is done, the time left and a Cancel button. Each phone, each computer and Dropbox keep their last result: when, what was synced, and what was left out with the reason. "Copy sync report" copies this for a bug report, without the titles of your books.
+  - **19 choices with an explanation** take the place of about 40 switches. The finer ones are under "More choices".
+  - **One set of choices per computer and phone.** Change them on either one. If the two differed before, the screen says so once and offers to turn on what was off.
+  - **A mark on Sync** if automatic syncs fail three times in a row, or if you have to do something. Long syncs on the phone show a notification.
+- **Select and copy any text in the dictionary popup**, on the computer and the phone: the word, its reading, definitions, examples, tags and dictionary names, also across several entries. On the phone press and hold. On the computer drag, double-click a word or triple-click a line, then press Ctrl+C or right-click. Ctrl+A selects everything.
+- **Choose the size of the dictionary popup on the phone.** Drag the mark at its edge. The size is kept; double-tap the mark to go back to the default.
+
+### Changed
+
+- **A more compact dictionary popup on the phone.** It takes up at most a third of the screen, unless you make it larger. The buttons are closer together, word history is one of them, and levels, rank and counts share one line.
+- **The reading stands above the word** in the dictionary popup, on the computer and the phone. Pinyin is written as one word (zhōngwénxué, xī'ān) and centred.
+- **Update the phone first.** An older 夜读 on the phone can still delete a dictionary that you deleted and added again.
+- **Deleting a dictionary, font, reader background or goal sound asks** whether to delete it on this device or on all devices, if it is synced.
+- **Dictionaries are synced over Wi-Fi by default** when you pair a phone. Pairs that you have keep their setting. For Dropbox they stay off, and 夜读 asks first if they need more than half of your free space there.
+- **The keys of paired phones are encrypted** on the computer, with a key from Windows Credential Manager, the Keychain or your keyring. You don't have to pair again. If you go back to an older version, you do.
 
 ### Fixed
 
+- **Read aloud turns the page within a sentence, on the computer and the phone.** When a sentence goes on to the next page, the page turns as the voice gets there, not after the sentence is finished. The computer also stayed on the first page of a long paragraph until all of it was read, and took you back there if you turned the page yourself. The moment is estimated from how far the voice is through the sentence, so it can be slightly early or late.
+- **Dictionaries that never arrived over Wi-Fi.** Above 120 MB or 24 files they were left out without a word. Now they all go, also in several GB, and a sync that breaks off continues where it stopped.
+- **First syncs that never ended.** The pairing code ran out during a long sync, the phone gave up while the computer was still preparing the list, and one damaged book stopped everything. More than 500 books, 5,000 reading sessions or 16 MB of lists failed too.
+- **Dictionaries that disappeared or could not be added again.** One deleted on one device was deleted everywhere, also where dictionaries were not synced, and came back only for a moment when you added it again. A newer edition now replaces the old one and keeps its place in the order.
+- **Wi-Fi and Dropbox used together.** They now wait for each other. A position conflict that both report is shown once, and your choice settles it for both. Before, a computer could report conflicts that were none. A device that still runs an older version can cause that question until it is updated.
+- **Dropbox on slow connections.** Large files go in parts and continue. One file or folder that fails no longer stops the rest, and disconnecting ends a running sync.
+- **Settings that went back to an older value** when neither device knew when they had changed, or when you changed them during a sync. If a device's clock is wrong, 夜读 says so.
+- **Switches on Android that are off** no longer look disabled: the knob and outline are clearly visible.
 - **Resizing the dictionary popup on desktop.** Dragging an edge did nothing when making the popup smaller and jumped when making it larger. All four edges and the corner now follow the pointer, the popup stays where it is, and the size is kept.
 
 ## [2026.12.22.01] - 2026-12-22

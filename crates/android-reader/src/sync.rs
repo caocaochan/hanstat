@@ -323,10 +323,20 @@ pub fn sync_merge_tombstones_json(
     Ok(SyncMergeJson { json, changed })
 }
 
+/// The names a file's marks go under: a dictionary is named by its title.
+fn asset_names(kind: &str, name: String) -> Vec<String> {
+    match kind {
+        "dict" => hanstat_reading_core::sync_assets::dict_mark_names(&name),
+        _ => vec![name],
+    }
+}
+
 /// Apply one mutation to a serialized `LocalSyncTombstones` JSON blob using the shared state machine.
 /// Supported actions: `"book_deleted_all"`, `"book_deleted_local"`, `"book_added_manual"`,
 /// `"book_synced_import"`, `"book_reset"`, `"stats_reset"`, `"saved_item_deleted"`,
-/// `"read_unmarked"`, `"voice_added_manual"`, `"voice_synced_import"`, `"voice_deleted"`.
+/// `"read_unmarked"`, `"voice_added_manual"`, `"voice_synced_import"`, `"voice_deleted"`,
+/// `"asset_added"`, `"asset_deleted_all"`, `"asset_deleted_local"`, `"asset_forget"` (kind and file
+/// name, or for `dict` the title), `"assets_received"` (offers), `"absorb"` (the state after a sync).
 #[uniffi::export]
 pub fn sync_local_tombstones_mutate_json(
     state_json: String,
@@ -359,7 +369,22 @@ pub fn sync_local_tombstones_mutate_json(
         "voice_deleted" => state.record_voice_deleted(&arg1, ts_ms),
         "session_deleted" => state.record_session_deleted(&arg1, ts_ms),
         "audio_deleted" => state.record_audio_deleted(&arg1, &arg2, ts_ms),
-        "asset_deleted" => state.record_asset_deleted(&arg1, &arg2, ts_ms),
+        "asset_added" => state.record_asset_added(&arg1, &asset_names(&arg1, arg2), ts_ms),
+        "asset_deleted_all" => {
+            state.record_asset_deleted_all(&arg1, &asset_names(&arg1, arg2), ts_ms);
+        }
+        "asset_deleted_local" => {
+            state.record_asset_deleted_local(&arg1, &asset_names(&arg1, arg2));
+        }
+        "asset_forget" => state.forget_asset(&arg1, &asset_names(&arg1, arg2)),
+        "assets_received" => {
+            let got: Vec<lan::AssetOffer> = serde_json::from_str(&arg1).map_err(json_err)?;
+            hanstat_dict::sync_files::note_received(&mut state, &got);
+        }
+        "absorb" => {
+            let synced: LocalSyncTombstones = serde_json::from_str(&arg1).map_err(json_err)?;
+            state.absorb(&synced);
+        }
         "book_rekeyed" => state.record_book_rekeyed(&arg1, &arg2, ts_ms),
         other => return Err(str_err(&format!("Unknown tombstone action: {other}"))),
     }

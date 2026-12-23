@@ -1305,15 +1305,29 @@ pub fn play_goal_met_voice(
         trimmed
     };
     let custom_key = goal_sound_voice.map(|v| format!("{v}\n{custom_text}"));
-    let use_file = goal_sound_voice == Some("file");
+    // No voice chosen here, yet a file: it came from another device.
+    let use_file = goal_sound_voice.is_none_or(|v| v == "file");
     let use_made =
         use_file || (custom_key.as_deref() == Some(goal_sound_made) && !goal_sound_made.is_empty());
     let custom_path = hanstat::models::app_dir().join("goal-sound.opus");
 
     if use_made && let Ok(bytes) = hanstat::saver::read(&custom_path) {
-        let secs = clip_secs(&bytes).clamp(1.5, 8.0);
-        let voice = play_sound.then(|| play_opus_bytes_voice(bytes));
-        return (custom_text.to_owned(), secs, voice);
+        if bytes.starts_with(b"OggS") {
+            let secs = clip_secs(&bytes).clamp(1.5, 8.0);
+            let voice = play_sound.then(|| play_opus_bytes_voice(bytes));
+            return (custom_text.to_owned(), secs, voice);
+        }
+        // The phone keeps a chosen sound as it is: MP3 or WAV.
+        let clip = if bytes.starts_with(b"RIFF") {
+            hanstat::tts_core::system::decode_wav_mono(&bytes).ok()
+        } else {
+            hanstat::tts_core::audio::decode_mp3(bytes).ok()
+        };
+        if let Some((samples, rate)) = clip.filter(|c| !c.0.is_empty() && c.1 > 0) {
+            let secs = (samples.len() as f64 / f64::from(rate)).clamp(1.5, 8.0);
+            let voice = play_sound.then(|| spawn_voice(move || Some((samples, rate))));
+            return (custom_text.to_owned(), secs, voice);
+        }
     }
 
     let secs = clip_secs(GOAL_MET_OPUS).clamp(2.5, 6.0);

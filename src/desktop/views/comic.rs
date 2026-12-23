@@ -510,7 +510,9 @@ fn render_stage(
                 }
                 return;
             }
-            if this.popup_resize_drag.is_none() && this.dict_engine.modifier.is_held(&ev.modifiers)
+            if this.popup_resize_drag.is_none()
+                && !this.popup_lookup_off()
+                && this.dict_engine.modifier.is_held(&ev.modifiers)
             {
                 this.comic_lookup(at, false, cx);
             } else if this.comic.as_ref().is_some_and(|c| c.text_at(at).is_some()) {

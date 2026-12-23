@@ -229,22 +229,6 @@ struct Clip {
     voiced: Range<usize>,
 }
 
-/// Quieter than this is silence (about -46 dBFS).
-const SILENCE: f32 = 0.005;
-
-/// The samples from the first to the last one louder than silence (all of
-/// them if none is).
-fn voiced(samples: &[f32]) -> Range<usize> {
-    let loud = |s: &f32| s.abs() > SILENCE;
-    match (
-        samples.iter().position(loud),
-        samples.iter().rposition(loud),
-    ) {
-        (Some(a), Some(z)) => a..z + 1,
-        _ => 0..samples.len(),
-    }
-}
-
 struct Queue {
     clips: VecDeque<Clip>,
     /// Finished or cut clips waiting to be dropped off the audio thread.
@@ -454,7 +438,7 @@ impl Output {
 
     /// Play `samples` from sample `pos` on (the rest of a clip heard partly).
     pub fn push_at(&self, id: u64, samples: Vec<f32>, pos: usize) {
-        let voiced = voiced(&samples);
+        let voiced = hanstat_reading_core::audio::voiced_range(&samples);
         let pos = pos.min(samples.len());
         let retired = {
             let mut q = self.queue.lock().unwrap();
@@ -737,17 +721,6 @@ mod tests {
             "{out:?}"
         );
         assert!(out[0] < 0.01 && out[45] == 1.0);
-    }
-
-    #[test]
-    fn voice_is_found_between_silences() {
-        let mut x = vec![0.0f32; 100];
-        x[20] = 0.3;
-        x[70] = -0.2;
-        x[90] = 0.001;
-        assert_eq!(voiced(&x), 20..71);
-        assert_eq!(voiced(&[0.0; 5]), 0..5);
-        assert_eq!(voiced(&[]), 0..0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1222.1"
+version = "2026.1223.0"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
 
 [workspace]
-members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/ocr", "crates/reading-core"]
+members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/ocr", "crates/reader-bindgen", "crates/reading-core"]
 # Vendored crates are dependencies, not members (their own tests are not run).
 exclude = ["third_party"]
 default-members = ["."]
@@ -63,6 +63,8 @@ regex = "1.13.1"
 rfd = "0.18.0"
 roxmltree = "0.21.2"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "collation"] }
+# The version that rustls uses.
+ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rustc-hash = "2.1.3"
 scraper = "0.29.0"
@@ -147,6 +149,13 @@ winresource = "0.1.34"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# Local checks before a push: optimised like `release`, without its ThinLTO, which
+# is two thirds of a release build. Shipped builds and CI use `release`.
+[profile.check-release]
+inherits = "release"
+lto = "off"
+codegen-units = 16
 
 [profile.dev]
 # Keep file:line panic backtraces without emitting full PDB debuginfo.

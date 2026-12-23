@@ -48,8 +48,8 @@ use crate::sync_backend::{
     LanSyncServer, SyncConflict, disconnect_dropbox, download_dropbox_book_blocking,
     is_dropbox_connected, list_dropbox_cloud_books_blocking, load_dropbox_config,
     merge_custom_columns_sync, merge_vocabulary_config, resolve_conflict_keep_desktop,
-    resolve_conflict_use_remote, save_dropbox_config, start_dropbox_pkce_oauth,
-    sync_dropbox_now_blocking, touch_sync_settings, upload_dropbox_book_blocking,
+    resolve_conflict_use_remote, start_dropbox_pkce_oauth, sync_dropbox_now_blocking,
+    touch_sync_settings, update_dropbox_config, upload_dropbox_book_blocking, wait_dropbox_turn,
 };
 use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, hex, with_alpha};
@@ -310,6 +310,7 @@ pub enum ActiveModal {
     ReadingDates,
     EditSeries,
     DeleteBooksConfirm,
+    DeleteFileConfirm,
     SetupWizard,
     SessionSummary,
     AnkiCardPreview,
@@ -341,9 +342,13 @@ pub struct AnkiCardPreviewState {
 }
 
 #[derive(Clone, Debug)]
-pub struct DictDeleteConfirm {
+/// A dictionary, font, background or goal sound about to be deleted.
+pub struct FileDelete {
+    /// As in [`crate::sync_files`].
+    pub kind: &'static str,
     pub id: String,
     pub title: String,
+    pub everywhere: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -962,10 +967,80 @@ enum BatchJob {
     },
 }
 
+/// The two choices of where to delete something.
+fn delete_scope(
+    all: bool,
+    local_note: &'static str,
+    set: fn(&mut YeduApp, bool),
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let choice = |id: &'static str, value: bool, title: &'static str, note: &'static str| {
+        let on = all == value;
+        let color = if value { th.red } else { th.mauve };
+        div()
+            .id(id)
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(if on { color } else { th.hairline })
+            .bg(if on {
+                with_alpha(color, 0.08)
+            } else {
+                th.surface0
+            })
+            .cursor(CursorStyle::PointingHand)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(th.sz(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if on && value { th.red_ink } else { th.text })
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(th.sz(11.5))
+                    .text_color(th.muted)
+                    .child(note),
+            )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            choice(
+                "del-scope-local",
+                false,
+                "Remove from this device only",
+                local_note,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                set(this, false);
+                cx.notify();
+            })),
+        )
+        .child(
+            choice(
+                "del-scope-all",
+                true,
+                "Delete on all devices",
+                "Removes from this PC, Dropbox, and synced devices.",
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                set(this, true);
+                cx.notify();
+            })),
+        )
+}
+
 fn record_manual_book_addition(id: &str) {
-    let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-    ts.record_book_added_manual(id, hanstat::android_lan_core::tombstones::now_unix_ms());
-    let _ = ts.save();
+    use hanstat::android_lan_core::tombstones::{LocalSyncTombstones, now_unix_ms};
+    let _ = LocalSyncTombstones::update(|ts| ts.record_book_added_manual(id, now_unix_ms()));
 }
 
 type ReaderPagesKey = (
@@ -1228,6 +1303,7 @@ pub struct YeduApp {
     pub last_vertical_para_pages: Vec<(usize, usize)>,
     pub last_vertical_para_byte_pages: Vec<(usize, std::ops::Range<usize>, usize)>,
     pub last_tts_scroll_para: Option<usize>,
+    pub last_spoken_page: Option<crate::reader_state::SpokenPage>,
     pub vn_auto: crate::vn_art::AutoPlay,
     pub vn_art: crate::vn_art::StageArt,
     pub vn_slides_cache_key: Option<(String, usize, crate::vn::VnGrouping, bool)>,
@@ -1249,7 +1325,7 @@ pub struct YeduApp {
     pub dict_updating_ids: HashSet<String>,
     pub dict_update_status: Option<String>,
     pub dict_expanded_id: Option<String>,
-    pub dict_delete_confirm: Option<DictDeleteConfirm>,
+    pub pending_file_delete: Option<FileDelete>,
     pub dict_rank_edit_id: Option<String>,
     pub dict_rank_input: Entity<TextInput>,
     pub dict_tone_slot: usize,
@@ -1327,6 +1403,7 @@ pub struct YeduApp {
     pub chart_hovered_cov: Option<(&'static str, usize)>,
     pub chart_hovered_running_book: Option<usize>,
     pub popup_resize_drag: Option<PopupResizeDrag>,
+    pub popup_select: crate::popup_select::PopupSelect,
     pub popup_placed: Option<PlacedPopup>,
     pub reader_fonts: Vec<crate::fonts::ReaderFontFamily>,
     pub reader_fonts_scanned: bool,
@@ -1424,10 +1501,14 @@ pub struct YeduApp {
     pub style_recompute_at: Instant,
     pub reader_prefs: crate::reader_state::ReaderPrefs,
     pub sync_tab: SyncTab,
+    /// What is unfolded in the Sync window.
+    pub sync_open: std::collections::HashSet<String>,
+    /// How many dictionaries are here, and their size.
+    pub sync_dictionaries: Option<(usize, u64)>,
     pub lan_server: Option<LanSyncServer>,
     pub lan_error: Option<String>,
     pub dropbox_status: Option<String>,
-    pub dropbox_warnings: Vec<String>,
+    pub dropbox_ask_space: Option<hanstat::dict::sync_files::AskSpace>,
     pub dropbox_syncing: bool,
     pub dropbox_config: DropboxDesktopConfig,
     pub dropbox_cloud_books: Vec<CloudBookEntry>,
@@ -2403,34 +2484,9 @@ impl YeduApp {
                                         }
                                     }
                                     ReaderLayoutMode::SinglePage
-                                    | ReaderLayoutMode::TwoPageSpread => {
-                                        if let Some(target_page) =
-                                            app.reader_pages_cache.iter().position(|p| {
-                                                p.items.iter().any(|it| {
-                                                    matches!(
-                                                        it,
-                                                        crate::reader_state::PageItem::Paragraph {
-                                                            para_idx,
-                                                            ..
-                                                        } if *para_idx == tts_idx
-                                                    )
-                                                })
-                                            })
-                                        {
-                                            let aligned = if app.reader_layout
-                                                == ReaderLayoutMode::TwoPageSpread
-                                            {
-                                                target_page - (target_page % 2)
-                                            } else {
-                                                target_page
-                                            };
-                                            if let Some(open) = &mut app.store.open_book
-                                                && open.current_page != aligned
-                                            {
-                                                open.current_page = aligned;
-                                                changed = true;
-                                            }
-                                        }
+                                    | ReaderLayoutMode::TwoPageSpread
+                                    | ReaderLayoutMode::Vertical => {
+                                        changed |= app.follow_spoken_page(tts_idx);
                                     }
                                     ReaderLayoutMode::ContinuousScroll => {
                                         if app.last_tts_scroll_para != Some(tts_idx)
@@ -2453,38 +2509,10 @@ impl YeduApp {
                                             changed = true;
                                         }
                                     }
-                                    ReaderLayoutMode::Vertical => {
-                                        let target_page = app
-                                            .tts
-                                            .current_sentence()
-                                            .filter(|(p, _)| *p == tts_idx)
-                                            .and_then(|(p, r)| {
-                                                app.last_vertical_para_byte_pages
-                                                    .iter()
-                                                    .find(|(bp, br, _)| {
-                                                        *bp == p
-                                                            && r.start < br.end
-                                                            && r.end > br.start
-                                                    })
-                                                    .map(|(_, _, pg)| *pg)
-                                            })
-                                            .or_else(|| {
-                                                app.last_vertical_para_pages
-                                                    .iter()
-                                                    .find(|(p, _)| *p == tts_idx)
-                                                    .map(|(_, pg)| *pg)
-                                            });
-                                        if let Some(target_page) = target_page
-                                            && let Some(open) = &mut app.store.open_book
-                                            && open.current_page != target_page
-                                        {
-                                            open.current_page = target_page;
-                                            changed = true;
-                                        }
-                                    }
                                 }
                             } else if !active {
                                 app.last_tts_scroll_para = None;
+                                app.last_spoken_page = None;
                             }
                         }
                         if app.store.settings.mascot
@@ -2503,6 +2531,18 @@ impl YeduApp {
                             changed = true;
                         }
                         if subtick.is_multiple_of(2) && app.poll_lan_sync(cx) {
+                            changed = true;
+                        }
+                        // How far a Dropbox sync is.
+                        if subtick.is_multiple_of(4)
+                            && app.active_modal == Some(ActiveModal::Sync)
+                            && (app.dropbox_syncing
+                                || app.dropbox_cloud_busy_id.is_some()
+                                || app
+                                    .lan_server
+                                    .as_ref()
+                                    .is_some_and(|s| s.pairing.is_some() || s.activity.is_some()))
+                        {
                             changed = true;
                         }
                         if subtick.is_multiple_of(2) && app.poll_lastingtales(cx) {
@@ -2855,6 +2895,7 @@ impl YeduApp {
             last_vertical_para_pages: Vec::new(),
             last_vertical_para_byte_pages: Vec::new(),
             last_tts_scroll_para: None,
+            last_spoken_page: None,
             vn_auto: Default::default(),
             vn_art: Default::default(),
             vn_slides_cache_key: None,
@@ -2876,7 +2917,7 @@ impl YeduApp {
             dict_updating_ids: HashSet::new(),
             dict_update_status: None,
             dict_expanded_id: None,
-            dict_delete_confirm: None,
+            pending_file_delete: None,
             dict_rank_edit_id: None,
             dict_rank_input,
             dict_tone_slot: 0,
@@ -2947,6 +2988,7 @@ impl YeduApp {
             chart_hovered_cov: None,
             chart_hovered_running_book: None,
             popup_resize_drag: None,
+            popup_select: Default::default(),
             popup_placed: None,
             reader_fonts,
             reader_fonts_scanned: false,
@@ -3042,10 +3084,12 @@ impl YeduApp {
             style_recompute_at: Instant::now() - Duration::from_secs(10),
             reader_prefs,
             sync_tab: SyncTab::AndroidLan,
+            sync_open: Default::default(),
+            sync_dictionaries: None,
             lan_server: None,
             lan_error: None,
             dropbox_status: None,
-            dropbox_warnings: Vec::new(),
+            dropbox_ask_space: None,
             dropbox_syncing: false,
             dropbox_config: load_dropbox_config(),
             dropbox_cloud_books: Vec::new(),
@@ -3724,16 +3768,6 @@ impl YeduApp {
         }
     }
 
-    fn lan_reader_state(&self) -> LanReaderState {
-        LanReaderState {
-            layout: self.reader_layout_main,
-            theme_id: self.reader_theme_id.clone(),
-            font_size: self.reader_font_size,
-            line_height: self.reader_line_height,
-            prefs: self.reader_prefs.clone(),
-        }
-    }
-
     #[allow(dead_code)]
     pub fn init_lan_sync_background(&mut self) {
         if self.lan_server.is_some() {
@@ -3754,7 +3788,8 @@ impl YeduApp {
         let Some(mut srv) = self.lan_server.take() else {
             return false;
         };
-        let layout = self.reader_layout;
+        // Not the open book's own layout.
+        let layout = self.reader_layout_main;
         let theme_id = &self.reader_theme_id;
         let font_size = self.reader_font_size;
         let line_height = self.reader_line_height;
@@ -3775,11 +3810,11 @@ impl YeduApp {
                 .retain(|c| !outcome.resolved_conflict_ids.contains(&c.book_id));
         }
         for c in outcome.new_conflicts {
-            if let Some(existing) = self
-                .sync_conflicts
-                .iter_mut()
-                .find(|x| x.book_id == c.book_id && x.source_device == c.source_device)
-            {
+            if let Some(existing) = self.sync_conflicts.iter_mut().find(|x| {
+                x.book_id == c.book_id
+                    && (x.source_device == c.source_device
+                        || x.remote_place.revision == c.remote_place.revision)
+            }) {
                 *existing = c;
             } else {
                 self.sync_conflicts.push(c);
@@ -5352,17 +5387,38 @@ impl YeduApp {
                 Err(e) => self.lan_error = Some(e),
             }
         }
-        if tab == SyncTab::AndroidLan {
-            let reader_state = self.lan_reader_state();
-            if let Some(srv) = self.lan_server.as_mut()
-                && srv.pairing.is_none()
-                && let Err(e) = srv.start_pairing(&self.store, &reader_state, None)
-            {
-                self.lan_error = Some(e);
-            }
+        if tab == SyncTab::AndroidLan
+            && let Some(srv) = self.lan_server.as_mut()
+            && srv.pairing.is_none()
+            && let Err(e) = srv.start_pairing(None)
+        {
+            self.lan_error = Some(e);
         }
+        cx.spawn(async move |this, cx| {
+            let sizes = cx
+                .background_executor()
+                .spawn(async { hanstat::dict::bundle::list(&hanstat::dict::root()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.sync_dictionaries = Some((sizes.len(), sizes.iter().map(|d| d.bytes).sum()));
+                cx.notify();
+            });
+        })
+        .detach();
         self.push_modal(ActiveModal::Sync);
         cx.notify();
+    }
+
+    /// A phone or Dropbox can't sync until the user does something, or it has
+    /// failed several times.
+    pub fn sync_needs_attention(&self) -> bool {
+        let phones = self.lan_server.as_ref().map(|s| s.paired_peers());
+        let phones = phones.unwrap_or_default();
+        let mut keys: Vec<&str> = phones.iter().map(|p| p.id.as_str()).collect();
+        if is_dropbox_connected() {
+            keys.push(crate::sync_status::DROPBOX);
+        }
+        crate::sync_status::needs_attention(keys.into_iter())
     }
 
     pub fn connect_dropbox_pkce(&mut self, cx: &mut Context<Self>) {
@@ -6339,8 +6395,9 @@ impl YeduApp {
     pub fn disconnect_dropbox_ui(&mut self, cx: &mut Context<Self>) {
         match disconnect_dropbox() {
             Ok(()) => {
-                self.dropbox_config.connected = false;
-                self.dropbox_config.account_label.clear();
+                self.dropbox_config = load_dropbox_config();
+                self.dropbox_ask_space = None;
+                self.sync_conflicts.retain(|c| !c.dropbox);
                 self.dropbox_cloud_books.clear();
                 self.dropbox_status = Some("Disconnected from Dropbox".to_owned());
                 self.push_toast("Dropbox disconnected", cx);
@@ -6376,7 +6433,10 @@ impl YeduApp {
                         }
                         let n = books.len();
                         app.dropbox_cloud_books = books;
-                        app.dropbox_status = Some(format!("Found {n} cloud book(s) in Dropbox"));
+                        app.dropbox_status = Some(format!(
+                            "{} in Dropbox",
+                            crate::sync_status::count(n, "book", "books")
+                        ));
                     }
                     Err(e) => {
                         app.dropbox_status = Some(e.clone());
@@ -6400,14 +6460,7 @@ impl YeduApp {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move {
-                    download_dropbox_book_blocking(
-                        &entry.book_id,
-                        &entry.remote_path,
-                        &entry.title,
-                        &entry.format,
-                    )
-                })
+                .spawn(async move { download_dropbox_book_blocking(&entry) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.dropbox_cloud_busy_id = None;
@@ -6448,19 +6501,19 @@ impl YeduApp {
         self.dropbox_cloud_busy_id = Some(book_id.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let bid_c = book_id.clone();
+            let (bid_c, title_c) = (book_id.clone(), title.clone());
             let res = cx
                 .background_executor()
-                .spawn(async move { upload_dropbox_book_blocking(&bid_c, &path) })
+                .spawn(async move { upload_dropbox_book_blocking(&bid_c, &title_c, &path) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.dropbox_cloud_busy_id = None;
                 match res {
-                    Ok(remote_path) => {
+                    Ok(file) => {
                         if !app.dropbox_cloud_books.iter().any(|c| c.book_id == book_id) {
                             app.dropbox_cloud_books.push(CloudBookEntry {
                                 book_id,
-                                remote_path,
+                                file,
                                 title: title.clone(),
                                 format: fmt,
                                 size_bytes,
@@ -6481,34 +6534,32 @@ impl YeduApp {
     }
 
     pub fn refresh_lan_qr(&mut self, cx: &mut Context<Self>) {
-        let reader_state = self.lan_reader_state();
         if let Some(srv) = &mut self.lan_server {
-            match srv.start_pairing(&self.store, &reader_state, None) {
+            match srv.start_pairing(None) {
                 Ok(()) => {
                     self.lan_error = None;
-                    self.push_toast("Generated fresh LAN pairing QR code", cx);
+                    self.push_toast("New code", cx);
                     cx.notify();
                 }
                 Err(e) => {
                     self.lan_error = Some(e.clone());
-                    self.push_toast(format!("Refresh failed: {e}"), cx);
+                    self.push_toast(format!("No new code: {e}"), cx);
                 }
             }
         }
     }
 
     pub fn select_lan_ip(&mut self, ip: std::net::Ipv4Addr, cx: &mut Context<Self>) {
-        let reader_state = self.lan_reader_state();
         if let Some(srv) = &mut self.lan_server {
-            match srv.start_pairing(&self.store, &reader_state, Some(ip)) {
+            match srv.start_pairing(Some(ip)) {
                 Ok(()) => {
                     self.lan_error = None;
-                    self.push_toast(format!("Switched LAN QR to {ip}"), cx);
+                    self.push_toast(format!("The code now uses {ip}"), cx);
                     cx.notify();
                 }
                 Err(e) => {
                     self.lan_error = Some(e.clone());
-                    self.push_toast(format!("Switch interface failed: {e}"), cx);
+                    self.push_toast(format!("Couldn’t use this network: {e}"), cx);
                 }
             }
         }
@@ -6518,10 +6569,10 @@ impl YeduApp {
         if let Some(srv) = &mut self.lan_server {
             match srv.forget_peer(&peer_id) {
                 Ok(()) => {
-                    self.push_toast("Removed paired Android device", cx);
+                    self.push_toast("Unpaired", cx);
                     cx.notify();
                 }
-                Err(e) => self.push_toast(format!("Forget failed: {e}"), cx),
+                Err(e) => self.push_toast(format!("Couldn’t unpair: {e}"), cx),
             }
         }
     }
@@ -7248,12 +7299,20 @@ impl YeduApp {
         }
     }
 
-    pub fn set_dropbox_auto_sync(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.dropbox_config.auto_sync = enabled;
-        if let Err(e) = save_dropbox_config(&self.dropbox_config) {
-            self.push_toast(format!("Could not save Dropbox setting: {e}"), cx);
+    fn change_dropbox_config(
+        &mut self,
+        change: impl FnOnce(&mut DropboxDesktopConfig),
+        cx: &mut Context<Self>,
+    ) {
+        match update_dropbox_config(change) {
+            Ok(cfg) => self.dropbox_config = cfg,
+            Err(e) => self.push_toast(format!("Could not save the Dropbox settings: {e}"), cx),
         }
         cx.notify();
+    }
+
+    pub fn set_dropbox_auto_sync(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.change_dropbox_config(|cfg| cfg.auto_sync = enabled, cx);
     }
 
     pub fn update_dropbox_prefs(
@@ -7261,11 +7320,26 @@ impl YeduApp {
         prefs: hanstat_reading_core::lan::PeerSyncPrefs,
         cx: &mut Context<Self>,
     ) {
-        self.dropbox_config.prefs = prefs;
-        if let Err(e) = save_dropbox_config(&self.dropbox_config) {
-            self.push_toast(format!("Could not save Dropbox preferences: {e}"), cx);
-        }
-        cx.notify();
+        self.change_dropbox_config(|cfg| cfg.prefs = prefs, cx);
+    }
+
+    /// The answer to [`Self::dropbox_ask_space`].
+    pub fn answer_dropbox_space(&mut self, upload: bool, cx: &mut Context<Self>) {
+        let Some(ask) = self.dropbox_ask_space.take() else {
+            return;
+        };
+        self.change_dropbox_config(
+            |cfg| {
+                if upload {
+                    // Some room for what is added before the next sync.
+                    cfg.dict_bytes_allowed = ask.need + ask.need / 10;
+                } else {
+                    cfg.prefs.dict_bundles = false;
+                }
+            },
+            cx,
+        );
+        self.sync_dropbox_internal(true, cx);
     }
 
     pub fn maybe_auto_sync_dropbox(&mut self, cx: &mut Context<Self>) {
@@ -7300,14 +7374,73 @@ impl YeduApp {
             return;
         }
         self.dropbox_syncing = true;
-        if manual {
-            self.dropbox_status = Some("Syncing with Dropbox…".to_owned());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // What to sync is taken once no other sync can change it, and the
+            // next one starts after this one's result is in the window.
+            let turn = cx
+                .background_executor()
+                .spawn(async { wait_dropbox_turn() })
+                .await;
+            let (turn, res) = match turn {
+                Ok(turn) => {
+                    let Ok(input) = this.update(cx, |app, _| app.dropbox_input(manual)) else {
+                        return;
+                    };
+                    cx.background_executor()
+                        .spawn(async move {
+                            let res = sync_dropbox_now_blocking(input, &turn);
+                            (Some(turn), res)
+                        })
+                        .await
+                }
+                Err(e) => (None, Err(e.into())),
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.dropbox_syncing = false;
+                match res {
+                    Ok(outcome) => app.apply_dropbox_outcome(outcome, manual, cx),
+                    Err(e) => app.note_dropbox_failure(e, manual, cx),
+                }
+                cx.notify();
+            });
+            drop(turn);
+        })
+        .detach();
+    }
+
+    fn note_dropbox_failure(
+        &mut self,
+        e: crate::sync_backend::SyncFailure,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use hanstat::dict::dropbox_client::End;
+        if e.end != Some(End::Cancelled) && is_dropbox_connected() {
+            // A computer that is just offline needs no attention.
+            let quiet = !manual && e.end == Some(End::Offline);
+            crate::sync_status::failed(
+                crate::sync_status::DROPBOX,
+                e.text.clone(),
+                e.end == Some(End::SignIn),
+                quiet,
+            );
         }
+        self.dropbox_status = None;
+        if manual {
+            self.push_toast(e.text, cx);
+        }
+    }
+
+    fn dropbox_input(&mut self, manual: bool) -> DropboxSyncInput {
         let books: Vec<(String, String, std::path::PathBuf)> = self
             .store
             .books
             .iter()
             .map(|b| (b.id.clone(), b.title.clone(), b.path.clone()))
+            .chain(crate::sync_backend::arriving_books(|id| {
+                self.store.history.find(id).is_some()
+            }))
             .collect();
         let expected_places: std::collections::BTreeMap<
             String,
@@ -7330,7 +7463,7 @@ impl YeduApp {
         let active_reader_book_id = (self.route == Route::Reader)
             .then(|| self.store.open_book.as_ref().map(|b| b.id.clone()))
             .flatten();
-        let input = DropboxSyncInput {
+        DropboxSyncInput {
             books,
             reader: LanReaderState {
                 layout: self.reader_layout_main,
@@ -7347,61 +7480,45 @@ impl YeduApp {
             active_reader_book_id,
             expected_places,
             pending_delete_ids,
-        };
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { sync_dropbox_now_blocking(input) })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                app.dropbox_syncing = false;
-                match res {
-                    Ok(outcome) => {
-                        app.apply_dropbox_outcome(outcome, manual, cx);
-                    }
-                    Err(e) => {
-                        app.dropbox_status = Some(e.clone());
-                        if manual {
-                            app.push_toast(e, cx);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        }
     }
 
     fn apply_dropbox_outcome(
         &mut self,
-        outcome: DropboxSyncOutcome,
+        mut outcome: DropboxSyncOutcome,
         manual: bool,
         cx: &mut Context<Self>,
     ) {
+        outcome.keep_newer_settings(&crate::sync_backend::SettingsSyncTimestamps::load());
         self.dropbox_config = load_dropbox_config();
-        let status_with_warn = if outcome.warnings.is_empty() {
-            outcome.summary.clone()
-        } else {
-            format!(
-                "{} ({} warning(s): {})",
-                outcome.summary,
-                outcome.warnings.len(),
-                outcome.warnings[0]
-            )
-        };
-        self.dropbox_warnings = outcome.warnings.clone();
-        self.dropbox_status = Some(status_with_warn);
-        if manual && !outcome.warnings.is_empty() {
-            self.push_toast(outcome.warnings[0].clone(), cx);
+        self.dropbox_status = None;
+        self.dropbox_ask_space = outcome.ask_space;
+        crate::sync_status::good(
+            crate::sync_status::DROPBOX,
+            outcome.summary.clone(),
+            outcome.warnings.clone(),
+            outcome.ask_space.is_some(),
+        );
+        if manual {
+            let toast = match outcome.warnings.as_slice() {
+                [] => outcome.summary.clone(),
+                [one] => one.clone(),
+                [one, more @ ..] => format!("{one} And {} more, see Sync.", more.len()),
+            };
+            self.push_toast(toast, cx);
         }
         for (old_id, new_id) in outcome.rekeyed_books {
             self.store.rekey_book(&old_id, &new_id, &[]);
         }
+        // The whole list. One that a phone also reported over LAN is kept once.
+        self.sync_conflicts.retain(|c| !c.dropbox);
         for conf in outcome.conflicts {
-            self.sync_conflicts
-                .retain(|c| !(c.book_id == conf.book_id && c.source_device == conf.source_device));
-            self.sync_conflicts.push(conf);
+            let same = |c: &SyncConflict| {
+                c.book_id == conf.book_id && c.remote_place.revision == conf.remote_place.revision
+            };
+            if !self.sync_conflicts.iter().any(same) {
+                self.sync_conflicts.push(conf);
+            }
         }
 
         let mut settings_dirty = false;
@@ -7516,7 +7633,9 @@ impl YeduApp {
                     .book_series
                     .get(&id)
                     .map_or(0, |s| s.updated_at);
-                if hanstat_reading_core::lan::should_apply_scalar_setting(
+                let missing = !self.store.settings.book_series.contains_key(&id);
+                if hanstat_reading_core::lan::should_apply_book_setting(
+                    missing,
                     local_ser_ts,
                     meta.series_at,
                 ) {
@@ -7677,9 +7796,6 @@ impl YeduApp {
             self.trigger_read_rule_reconcile(rule_changed, 0, true, cx);
         }
         self.backfill_place_progress_async(cx);
-        if manual {
-            self.push_toast(outcome.summary, cx);
-        }
     }
 
     pub fn resolve_sync_conflict(
@@ -7694,13 +7810,14 @@ impl YeduApp {
         }) else {
             return;
         };
-        let conflict = self.sync_conflicts.remove(pos);
+        let conflict = self.sync_conflicts[pos].clone();
         let book_path = self
             .store
             .books
             .iter()
             .find(|b| b.id == conflict.book_id)
             .map(|b| b.path.clone());
+        let settled = conflict.remote_place.revision.clone();
         let res = if use_remote {
             resolve_conflict_use_remote(
                 &conflict.book_id,
@@ -7712,6 +7829,10 @@ impl YeduApp {
         };
         match res {
             Ok(()) => {
+                self.sync_conflicts.retain(|c| {
+                    c.book_id != conflict.book_id
+                        || !use_remote && c.remote_place.revision != settled
+                });
                 self.store.refresh_reading_summary();
                 if use_remote {
                     self.backfill_place_progress_async(cx);
@@ -7721,14 +7842,20 @@ impl YeduApp {
                 }
                 self.push_toast(
                     if use_remote {
-                        format!("Applied phone/cloud position for “{}”", conflict.title)
+                        format!(
+                            "“{}” is now at the position from {}",
+                            conflict.title, conflict.source_device
+                        )
                     } else {
-                        format!("Kept desktop position for “{}”", conflict.title)
+                        format!(
+                            "Kept the position on this computer for “{}”",
+                            conflict.title
+                        )
                     },
                     cx,
                 );
             }
-            Err(e) => self.push_toast(format!("Resolve failed: {e}"), cx),
+            Err(e) => self.push_toast(format!("The position was not changed: {e}"), cx),
         }
     }
 
@@ -7808,6 +7935,55 @@ impl YeduApp {
             from_stats_delete,
         });
         self.push_modal(ActiveModal::ResetBookConfirm);
+        cx.notify();
+    }
+
+    /// Delete a dictionary, font, background or goal sound, after asking where
+    /// if that kind of file is synced.
+    pub fn ask_delete_file(
+        &mut self,
+        kind: &'static str,
+        id: String,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_file_delete = Some(FileDelete {
+            kind,
+            id,
+            title,
+            everywhere: false,
+        });
+        if kind == "dict" || crate::sync_files::is_synced(kind) {
+            self.push_modal(ActiveModal::DeleteFileConfirm);
+            cx.notify();
+        } else {
+            self.confirm_delete_file(cx);
+        }
+    }
+
+    pub fn confirm_delete_file(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.pending_file_delete.take() else {
+            return;
+        };
+        if self.active_modal == Some(ActiveModal::DeleteFileConfirm) {
+            self.active_modal = self.modal_return.take();
+        }
+        let done = match f.kind {
+            "dict" => self
+                .dict_engine
+                .delete_dict(&f.id, f.everywhere)
+                .map(|()| format!("Deleted dictionary “{}”", f.title)),
+            "font" => self.remove_user_font(&f.id, f.everywhere, cx),
+            "vn_bg" => self.remove_vn_background(&f.id, f.everywhere, cx),
+            _ => {
+                self.reset_custom_goal_sound(f.everywhere, cx);
+                Ok("Reset daily-goal sound to built-in cheer".to_owned())
+            }
+        };
+        if f.everywhere && done.is_ok() {
+            self.trigger_dropbox_sync_soon(cx);
+        }
+        self.push_toast(done.unwrap_or_else(|e| e), cx);
         cx.notify();
     }
 
@@ -7935,13 +8111,10 @@ impl YeduApp {
             .max(rs::max_book_timestamp_ms(&info.id));
         rs::reset_book(&info.id);
         let _ = rs::save();
-        let mut revs = hanstat::android_lan_core::revisions::Revisions::load();
-        if revs.forget(&info.id) {
-            let _ = revs.save();
-        }
-        let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-        ts.record_book_reset(&info.id, reset_ts_ms);
-        let _ = ts.save();
+        let _ = hanstat::android_lan_core::revisions::Revisions::update(|r| r.forget(&info.id));
+        let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+            ts.record_book_reset(&info.id, reset_ts_ms)
+        });
         // Clear any legacy position saved in `reader.json`.
         if let Some(pos_map) = self
             .reader_prefs
@@ -8725,6 +8898,7 @@ impl YeduApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(()) => {
+                    crate::sync_files::note_added("goal_sound", &[crate::sync_files::GOAL_SOUND]);
                     rs::update_meta(|st| {
                         st.settings.goal_sound = true;
                         st.settings.goal_sound_voice = Some("file".to_owned());
@@ -8765,6 +8939,10 @@ impl YeduApp {
                 app.goal_sound_synth_busy = false;
                 match res {
                     Ok(voice_id) => {
+                        crate::sync_files::note_added(
+                            "goal_sound",
+                            &[crate::sync_files::GOAL_SOUND],
+                        );
                         let made = format!("{voice_id}\n{text}");
                         rs::update_meta(|st| {
                             st.settings.goal_sound = true;
@@ -8798,8 +8976,9 @@ impl YeduApp {
         self.push_toast("Playing daily-goal sound preview…", cx);
     }
 
-    pub fn reset_custom_goal_sound(&mut self, cx: &mut Context<Self>) {
+    pub fn reset_custom_goal_sound(&mut self, everywhere: bool, cx: &mut Context<Self>) {
         crate::mascot::clear_custom_goal_sound();
+        crate::sync_files::note_deleted("goal_sound", &[crate::sync_files::GOAL_SOUND], everywhere);
         rs::update_meta(|st| {
             st.settings.goal_sound_voice = None;
             st.settings.goal_sound_text.clear();
@@ -8807,7 +8986,6 @@ impl YeduApp {
         });
         let _ = rs::save();
         crate::sync_backend::touch_sync_settings(&["mascot_sound", "tracker"]);
-        self.push_toast("Reset daily-goal sound to built-in cheer", cx);
         cx.notify();
     }
 
@@ -10542,6 +10720,7 @@ impl YeduApp {
         self.finish_history_lookup();
         let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
         self.popup_children.clear();
+        self.popup_select = Default::default();
         self.popup_placed = None;
         self.popup_open_folds.clear();
         self.popup_show_all_groups = false;
@@ -10649,6 +10828,7 @@ impl YeduApp {
             || self.active_lookup.is_none()
             || self.popup_hovered()
             || self.popup_resize_drag.is_some()
+            || self.popup_select_busy()
         {
             return;
         }
@@ -10676,6 +10856,7 @@ impl YeduApp {
                     && app.dict_engine.config.auto_hide
                     && !app.popup_hovered()
                     && app.popup_resize_drag.is_none()
+                    && !app.popup_select_busy()
                     && app.active_lookup.is_some()
                 {
                     app.close_all_popups();
@@ -10954,7 +11135,7 @@ impl YeduApp {
         anchor: Option<crate::views::reader::LookupAnchor>,
         cx: &mut Context<Self>,
     ) {
-        if self.popup_resize_drag.is_some() {
+        if self.popup_resize_drag.is_some() || self.popup_lookup_off() {
             return;
         }
         if let Some(cur) = &self.active_lookup
@@ -12175,7 +12356,7 @@ impl YeduApp {
     fn data_dir_busy_reason(&self) -> Option<&'static str> {
         if self.model_downloading.is_some() {
             Some("Wait for the model download to finish before moving the data folder.")
-        } else if self.dropbox_syncing {
+        } else if self.dropbox_syncing || self.dropbox_cloud_busy_id.is_some() {
             Some("Wait for Dropbox sync to finish before moving the data folder.")
         } else if self.book_analyzing || self.batch_status.is_some() {
             Some("Wait for book analysis to finish before moving the data folder.")
@@ -12338,6 +12519,13 @@ impl YeduApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    // A LAN sync that was cut off just now may still be ending.
+                    let _turn = loop {
+                        match hanstat::android_lan_core::transport::Turn::try_take() {
+                            Some(turn) => break turn,
+                            None => std::thread::sleep(Duration::from_millis(100)),
+                        }
+                    };
                     hanstat::saver::flush();
                     hanstat::reading_stats::close_connection();
                     hanstat::tts_core::local::shutdown();
@@ -12368,6 +12556,7 @@ impl YeduApp {
                         app.custom_themes = crate::theme::load_custom_themes();
                         app.mascot_custom_lines = load_custom_lines();
                         app.dropbox_config = load_dropbox_config();
+                        crate::sync_status::reload();
                         app.reader_fonts_scanned = false;
                         app.scan_reader_fonts_async(cx);
                         #[cfg(feature = "lastingtales")]
@@ -14700,12 +14889,10 @@ impl YeduApp {
         match crate::tts_engine::save_designed_voice_blocking(&final_name, &desc, &text, seed, &wav)
         {
             Ok(id) => {
-                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                ts.record_voice_added_manual(
-                    &id,
-                    hanstat::android_lan_core::tombstones::now_unix_ms(),
-                );
-                let _ = ts.save();
+                let now = hanstat::android_lan_core::tombstones::now_unix_ms();
+                let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+                    ts.record_voice_added_manual(&id, now)
+                });
                 self.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
                 self.tts.config.source = crate::tts_engine::TtsSource::Local;
                 self.tts.config.local_designed = Some(id);
@@ -14726,9 +14913,6 @@ impl YeduApp {
     pub fn delete_saved_local_voice(&mut self, id: String, cx: &mut Context<Self>) {
         match crate::tts_engine::delete_designed_voice_blocking(&id) {
             Ok(()) => {
-                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                ts.record_voice_deleted(&id, hanstat::android_lan_core::tombstones::now_unix_ms());
-                let _ = ts.save();
                 if self.tts.config.local_designed.as_deref() == Some(id.as_str()) {
                     self.tts.config.local_designed = None;
                     self.tts.config.save();
@@ -14907,16 +15091,11 @@ impl YeduApp {
         }
         let n = ids.len();
         let now_ms = hanstat::android_lan_core::tombstones::now_unix_ms();
-        let mut revs = hanstat::android_lan_core::revisions::Revisions::load();
-        let mut revs_dirty = false;
-        let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
+        let mut resets = Vec::new();
         for id in &ids {
             let reset_ts_ms = now_ms.max(rs::max_book_timestamp_ms(id));
             rs::reset_book(id);
-            if revs.forget(id) {
-                revs_dirty = true;
-            }
-            ts.record_book_reset(id, reset_ts_ms);
+            resets.push((id, reset_ts_ms));
             if let Some(b) = self.store.books.iter_mut().find(|b| b.id == *id) {
                 b.progress = 0.0;
                 b.read_secs = 0.0;
@@ -14934,10 +15113,16 @@ impl YeduApp {
             }
         }
         let _ = rs::save();
-        if revs_dirty {
-            let _ = revs.save();
-        }
-        let _ = ts.save();
+        let _ = hanstat::android_lan_core::revisions::Revisions::update(|revs| {
+            for (id, _) in &resets {
+                revs.forget(id);
+            }
+        });
+        let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
+            for (id, at) in &resets {
+                ts.record_book_reset(id, *at);
+            }
+        });
         self.lib_selected_ids.clear();
         self.store.books_rev = self.store.books_rev.wrapping_add(1);
         self.store.refresh_reading_summary();
@@ -15229,6 +15414,7 @@ impl YeduApp {
         self.anki_marker_picker_idx = None;
         self.audiobook_export = None;
         self.pending_delete_books = None;
+        self.pending_file_delete = None;
         self.vocab_clear_armed = false;
         self.names_clear_armed = false;
         self.forget_peer_armed = None;
@@ -16027,6 +16213,7 @@ impl YeduApp {
                     .and_then(|s| s.to_str())
                     .unwrap_or("font")
                     .to_owned();
+                crate::sync_files::note_added("font", &[&name]);
                 self.push_toast(format!("Imported font {name} — rescanning…"), cx);
                 self.scan_reader_fonts_async(cx);
             }
@@ -16037,22 +16224,22 @@ impl YeduApp {
     }
 
     /// Remove a user-imported font family from `%LOCALAPPDATA%\hanstat\fonts`.
-    pub fn remove_user_font(&mut self, family_name: &str, cx: &mut Context<Self>) {
-        let Some(fam) = self
+    pub fn remove_user_font(
+        &mut self,
+        family_name: &str,
+        everywhere: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let fam = self
             .reader_fonts
             .iter()
             .find(|f| f.name.eq_ignore_ascii_case(family_name))
             .cloned()
-        else {
-            return;
-        };
-        match crate::fonts::remove_user_font_family(&fam) {
-            Ok(_) => {
-                self.push_toast(format!("Removed font “{}”", fam.name), cx);
-                self.scan_reader_fonts_async(cx);
-            }
-            Err(e) => self.push_toast(e, cx),
-        }
+            .ok_or("This font is no longer here.")?;
+        let removed = crate::fonts::remove_user_font_family(&fam)?;
+        crate::sync_files::note_deleted("font", &removed, everywhere);
+        self.scan_reader_fonts_async(cx);
+        Ok(format!("Removed font “{}”", fam.name))
     }
 
     /// Effective font size for the currently open book (per-book override if set, else global).
@@ -17134,6 +17321,75 @@ impl YeduApp {
         self.resolve_pending_search_jump_for_pages();
     }
 
+    /// Turn to the page the voice of Read Aloud is on, within a sentence
+    /// too. `para_idx` is the paragraph read. `true` if the page turned.
+    fn follow_spoken_page(&mut self, para_idx: usize) -> bool {
+        use crate::reader_state::{SpokenPage, page_of_spoken_byte};
+        let Some(open) = &mut self.store.open_book else {
+            return false;
+        };
+        let chapter = open.current_chapter;
+        // Narration without timings has no sentence: its paragraph's start.
+        let (sentence, byte) = self
+            .tts
+            .voice_at()
+            .filter(|(p, ..)| *p == para_idx)
+            .and_then(|(_, r, fraction)| {
+                let text = open.chapters.get(chapter)?.paragraphs.get(para_idx)?;
+                let text = text.get(r.clone())?;
+                let read = hanstat_reading_core::audio::spoken_byte(text, fraction);
+                Some((r.start, r.start + read))
+            })
+            .unwrap_or((0, 0));
+        let spread = self.reader_layout == ReaderLayoutMode::TwoPageSpread;
+        // Pages of another chapter are still there until the next frame.
+        let (page, pages) = if self.reader_layout == ReaderLayoutMode::Vertical {
+            if !matches!(&self.last_vertical_key, Some((id, c)) if *id == open.id && *c == chapter)
+            {
+                return false;
+            }
+            let page = self
+                .last_vertical_para_byte_pages
+                .iter()
+                .rfind(|(p, r, _)| *p == para_idx && r.start <= byte)
+                .map(|(_, _, page)| *page)
+                .or_else(|| {
+                    self.last_vertical_para_pages
+                        .iter()
+                        .find(|(p, _)| *p == para_idx)
+                        .map(|(_, page)| *page)
+                });
+            (page, self.last_vertical_total_pages)
+        } else {
+            if !self
+                .reader_pages_cache_key
+                .as_ref()
+                .is_some_and(|k| k.0 == open.id && k.1 == chapter && k.2 == self.reader_layout)
+            {
+                return false;
+            }
+            let page = page_of_spoken_byte(&self.reader_pages_cache, para_idx, byte);
+            (page, self.reader_pages_cache.len())
+        };
+        let Some(page) = page else {
+            return false;
+        };
+        let left = |page: usize| if spread { page - page % 2 } else { page };
+        let now = SpokenPage {
+            chapter,
+            para_idx,
+            sentence,
+            pages,
+            page: left(page),
+        };
+        let turn = now.turn_from(self.last_spoken_page, left(open.current_page));
+        self.last_spoken_page = Some(now);
+        if let Some(page) = turn {
+            open.current_page = page;
+        }
+        turn.is_some()
+    }
+
     fn resolve_pending_layout_para(&mut self) {
         let Some(para) = self.pending_layout_para.take() else {
             return;
@@ -18114,6 +18370,8 @@ impl YeduApp {
             } else if self.reader_translation.is_some() {
                 self.dismiss_reader_translation();
                 cx.notify();
+            } else if self.clear_popup_selection(cx) {
+                cx.notify();
             } else if self.reader_selection.is_some() {
                 self.reader_selection = None;
                 cx.notify();
@@ -18159,6 +18417,18 @@ impl YeduApp {
                 }
             }
             return;
+        }
+
+        if cmd && self.active_modal.is_none() && self.is_reading() {
+            if key == "c" && self.copy_popup_selection(cx) {
+                return;
+            }
+            if key == "a"
+                && self.focus_handle.is_focused(window)
+                && self.select_all_popup_text(None, cx)
+            {
+                return;
+            }
         }
 
         if cmd && key == "c" && self.route == Route::Reader && self.active_modal.is_none() {
@@ -18953,13 +19223,10 @@ impl YeduApp {
                     "btn-sync-devices",
                     Icon::ArrowClockwise,
                     self.active_modal == Some(ActiveModal::Sync),
-                    None,
+                    self.sync_needs_attention().then_some(th.yellow),
                     &th,
                 )
-                .tooltip(tip(
-                    "Sync with Android over local Wi-Fi (QR) or Dropbox Cloud",
-                    th.dark,
-                ))
+                .tooltip(tip("Sync with a phone or Dropbox", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.active_modal == Some(ActiveModal::Sync) {
                         this.modal_return = None;
@@ -20233,82 +20500,13 @@ impl YeduApp {
                     .child(if sync_active { body } else { simple_body }),
             )
             .when(sync_active, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("del-scope-all")
-                                .px(px(12.0))
-                                .py(px(10.0))
-                                .rounded(px(10.0))
-                                .border_1()
-                                .border_color(if delete_all { th.red } else { th.hairline })
-                                .bg(if delete_all {
-                                    with_alpha(th.red, 0.08)
-                                } else {
-                                    th.surface0
-                                })
-                                .cursor(CursorStyle::PointingHand)
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending_delete_all_devices = true;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if delete_all { th.red_ink } else { th.text })
-                                        .child("Delete on all devices"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(th.sz(11.5))
-                                        .text_color(th.muted)
-                                        .child("Removes from this PC, Dropbox, and synced devices."),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("del-scope-local")
-                                .px(px(12.0))
-                                .py(px(10.0))
-                                .rounded(px(10.0))
-                                .border_1()
-                                .border_color(if !delete_all { th.mauve } else { th.hairline })
-                                .bg(if !delete_all {
-                                    with_alpha(th.mauve, 0.08)
-                                } else {
-                                    th.surface0
-                                })
-                                .cursor(CursorStyle::PointingHand)
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending_delete_all_devices = false;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(th.text)
-                                        .child("Remove from this device only"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(th.sz(11.5))
-                                        .text_color(th.muted)
-                                        .child("Keeps copies on other devices and Dropbox; won’t auto-download here again."),
-                                ),
-                        ),
-                )
+                d.child(delete_scope(
+                    delete_all,
+                    "Keeps copies on other devices and Dropbox; won’t auto-download here again.",
+                    |this, all| this.pending_delete_all_devices = all,
+                    &th,
+                    cx,
+                ))
             });
 
         let footer = div()
@@ -20354,6 +20552,101 @@ impl YeduApp {
             heading,
             None,
             close_btn,
+            content.into_any_element(),
+            Some(footer.into_any_element()),
+            &th,
+        )
+    }
+
+    pub fn render_delete_file_dialog(&self, cx: &mut Context<Self>) -> Div {
+        let th = self.theme();
+        let Some(f) = self.pending_file_delete.as_ref() else {
+            return div();
+        };
+        let (heading, what) = match f.kind {
+            "dict" => (
+                "Delete dictionary?",
+                format!("the dictionary “{}”", f.title),
+            ),
+            "font" => ("Delete font?", format!("the font “{}”", f.title)),
+            "vn_bg" => ("Delete background?", "this background".to_owned()),
+            _ => ("Reset goal sound?", "your goal sound".to_owned()),
+        };
+        let synced = crate::sync_files::is_synced(f.kind);
+        let body = if synced {
+            format!("Where should {what} be deleted?")
+        } else {
+            format!("Delete {what}? This cannot be undone.")
+        };
+        let content = div()
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .when_some(self.chinese_ui_font_family(), |d, f| d.font_family(f))
+                    .text_size(th.sz(13.0))
+                    .line_height(th.sz(19.0))
+                    .text_color(th.subtext1)
+                    .child(body),
+            )
+            .when(synced, |d| {
+                d.child(delete_scope(
+                    f.everywhere,
+                    "Stays on your other devices and in Dropbox. Sync won’t bring it back here until you add it again.",
+                    |this, all| {
+                        if let Some(f) = this.pending_file_delete.as_mut() {
+                            f.everywhere = all;
+                        }
+                    },
+                    &th,
+                    cx,
+                ))
+            });
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                button(
+                    "fdel-cancel",
+                    "Cancel",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_active_modal(Some(window), cx);
+                })),
+            )
+            .child(
+                button(
+                    "fdel-ok",
+                    match (synced, f.everywhere) {
+                        (true, true) => "Delete on all devices",
+                        (true, false) => "Delete from this device",
+                        _ => "Delete",
+                    },
+                    Some(Icon::Trash),
+                    ButtonVariant::Danger,
+                    false,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.confirm_delete_file(cx))),
+            );
+        let close = icon_button("fdel-x", Icon::X, false, None, &th)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_active_modal(Some(window), cx);
+            }))
+            .into_any_element();
+        crate::components::modal_frame(
+            450.0,
+            None,
+            heading.to_owned(),
+            None,
+            close,
             content.into_any_element(),
             Some(footer.into_any_element()),
             &th,
@@ -20592,6 +20885,7 @@ impl YeduApp {
         if !self.is_reading()
             || self.active_modal.is_some()
             || self.popup_resize_drag.is_some()
+            || self.popup_lookup_off()
             || self.reader_selecting
             || !self.focus_handle.is_focused(window)
         {

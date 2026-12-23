@@ -276,7 +276,7 @@ private enum class Destination(val title: String, val glyph: Glyph) {
 }
 
 private enum class DetailScreen(val title: String) {
-    Book("Book"), Reader("Reader"), Sync("Sync with desktop"), Dropbox("Sync with Dropbox"),
+    Book("Book"), Reader("Reader"), Sync("Sync with a computer"), Dropbox("Sync with Dropbox"),
     LastingTales("LastingTales"), Comic("Comic"), ComicSeries("Volumes"), ComicDetails("Comic details"),
     Updates("About & updates"), Analysis("Book analysis"), ShelfTools("Library tools"), SettingsDetail("Settings"),
 }
@@ -1483,6 +1483,9 @@ private fun YeduApp(
                                     )
                                 }
                             }
+                            val syncAttention = (offlineLibrary.lan.pairedDesktops.map { it.desktopId } +
+                                listOfNotNull(SyncJob.DropboxKey.takeIf { offlineLibrary.dropbox.config.connected }))
+                                .any { SyncResults.all[it]?.needsAttention == true }
                             if (effectiveDetail == null && tab == Destination.Home) {
                                 val syncConnected = offlineLibrary.isSyncActive
                                 val pillShape = CircleShape
@@ -1497,14 +1500,18 @@ private fun YeduApp(
                                             if (surface.eink) p.border else p.border.copy(alpha = 0.7f),
                                             pillShape,
                                         )
-                                        .clickable { detail = if (offlineLibrary.dropbox.config.connected) DetailScreen.Dropbox else DetailScreen.Sync }
+                                        .clickable {
+                                            val dropbox = offlineLibrary.dropbox.config.connected
+                                            val needsIt = SyncResults.all[SyncJob.DropboxKey]?.needsAttention == true
+                                            detail = if (dropbox && (needsIt || !syncAttention)) DetailScreen.Dropbox else DetailScreen.Sync
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (syncConnected) {
-                                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (surface.eink) p.text else p.green))
-                                        Text("Synced", style = MaterialTheme.typography.labelMedium, color = p.text)
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (surface.eink) p.text else if (syncAttention) p.yellow else p.green))
+                                        Text(if (syncAttention) "Sync: look" else "Synced", style = MaterialTheme.typography.labelMedium, color = p.text)
                                     } else {
                                         Symbol(Glyph.Sync, p.text, 16)
                                         Text("Sync", style = MaterialTheme.typography.labelMedium, color = p.text)
@@ -1512,7 +1519,14 @@ private fun YeduApp(
                                 }
                             }
                             if (effectiveDetail == null && tab == Destination.Library) {
-                                GlyphButton(Glyph.Sync, "Sync with desktop") { detail = DetailScreen.Sync }
+                                Box {
+                                    GlyphButton(Glyph.Sync, if (syncAttention) "Sync: needs you" else "Sync with a computer") {
+                                        detail = DetailScreen.Sync
+                                    }
+                                    if (syncAttention) {
+                                        Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp).clip(CircleShape).background(p.yellow))
+                                    }
+                                }
                                 GlyphButton(Glyph.More, "Library tools") {
                                     shelfFromSettings = false
                                     shelfTool = LibraryTool.Tools
@@ -1657,10 +1671,10 @@ private fun YeduApp(
                                 }
                             }
                             DetailScreen.Sync -> LanSyncScreen(
-                                offlineLibrary.lan, offlineLibrary.books, offlineLibrary.places, fixtureLibrary,
+                                offlineLibrary.lan, offlineLibrary.books, offlineLibrary.places, fixtureLibrary, offlineLibrary.dictionaries.size,
                             )
                             DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") {
-                                DropboxSyncScreen(offlineLibrary.dropbox, offlineLibrary.books)
+                                DropboxSyncScreen(offlineLibrary.dropbox, offlineLibrary.books, offlineLibrary.dictionaries.size)
                             }
                             DetailScreen.LastingTales -> screenState.SaveableStateProvider("lastingtales") {
                                 LastingTalesSettingsScreen(

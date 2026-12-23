@@ -526,7 +526,7 @@ internal fun AdaptiveDeleteBooksDialog(
 }
 
 @Composable
-private fun DeleteScopeOptionCard(
+internal fun DeleteScopeOptionCard(
     title: String,
     subtitle: String,
     selected: Boolean,

@@ -76,6 +76,7 @@ internal fun importVnScene(context: Context, uri: Uri): String {
         try {
             copy.outputStream().use { check(image.compress(Bitmap.CompressFormat.JPEG, 94, it)) }
             check(copy.renameTo(File(folder, "$id.jpg")))
+            SyncFiles(context).noteAdded("vn_bg", "$id.jpg")
         } finally {
             image.recycle()
             copy.delete()
@@ -116,6 +117,32 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
         if (!busy) imports = withContext(Dispatchers.IO) {
             context.artFolder().listFiles().orEmpty().filter { it.extension == "jpg" && io.github.caocaochan.hanstat.readerbridge.vnIsValidLocalSceneId(it.nameWithoutExtension) }
                 .map { it.nameWithoutExtension }.sorted()
+        }
+    }
+    var confirmDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
+    confirmDelete?.let { (id, label) ->
+        val synced by produceState<Boolean?>(null, id) {
+            value = withContext(Dispatchers.IO) { SyncFiles(context).isSynced("vn_bg") }
+        }
+        synced?.let {
+            DeleteSyncedFileDialog(
+                title = "Delete $label?",
+                question = "Books that use this image go back to the first background.",
+                synced = it,
+                onDismiss = { confirmDelete = null },
+                onConfirm = { everywhere ->
+                    confirmDelete = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            if (File(context.artFolder(), "$id.jpg").delete()) {
+                                SyncFiles(context).noteDeleted("vn_bg", "$id.jpg", everywhere)
+                            }
+                        }
+                        imports = imports - id
+                        if (latest.background == id) onChange(latest.copy(background = VnSettings().background))
+                    }
+                },
+            )
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -185,6 +212,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
                         }
                         Text(label, color = if (selected) palette.accentText else palette.text,
                             style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(vertical = 3.dp))
+                        if (id in imports) GlyphButton(Glyph.Trash, "Delete $label", onClick = { confirmDelete = id to label })
                     }
                 }
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }

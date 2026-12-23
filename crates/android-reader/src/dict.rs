@@ -290,6 +290,16 @@ pub struct DictionaryEngine {
     loaded: Mutex<Loaded>,
 }
 
+impl DictionaryEngine {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn unload(&self, id: &str) {
+        self.loaded.lock().unwrap().engine.unload(&[id.to_owned()]);
+    }
+}
+
 #[uniffi::export]
 impl DictionaryEngine {
     #[uniffi::constructor]
@@ -713,7 +723,7 @@ impl DictionaryEngine {
         f(&self.loaded.lock().unwrap().engine)
     }
 
-    fn reload(&self) {
+    pub(crate) fn reload(&self) {
         let mut l = self.loaded.lock().unwrap();
         let lang = l.book_lang;
         let freq_sort = l.freq_sort.clone();

@@ -1,5 +1,14 @@
 package io.github.caocaochan.hanstat
 
+import android.os.SystemClock
+import io.github.caocaochan.hanstat.readerbridge.DictException
+import io.github.caocaochan.hanstat.readerbridge.SyncFilePart
+import io.github.caocaochan.hanstat.readerbridge.SyncSink
+import io.github.caocaochan.hanstat.readerbridge.SyncSource
+import io.github.caocaochan.hanstat.readerbridge.syncJoinManifest
+import io.github.caocaochan.hanstat.readerbridge.syncJoinPlan
+import io.github.caocaochan.hanstat.readerbridge.syncSplitProposal
+import io.github.caocaochan.hanstat.readerbridge.syncWire
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -18,7 +27,33 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
+import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONObject
+
+/** The computer refused this phone, and why. */
+internal class LanRejected(val reason: String, private val sentAt: Long) : IOException("The computer refused the sync ($reason).") {
+    /** For the user, about the computer called [name]. */
+    fun text(name: String): String = when (reason) {
+        "clock" -> {
+            val minutes = kotlin.math.abs(System.currentTimeMillis() - sentAt) / 60_000L
+            val by = if (sentAt > 0L && minutes > 0L) "by $minutes minutes" else "too much"
+            "The clocks of this phone and $name differ $by. Set the time automatically on both, then sync again."
+        }
+        "version" -> "The versions of 夜读 on this phone and $name don't fit together. Update both."
+        "busy" -> "$name is still busy with another sync. Try again later."
+        else -> "$name doesn't know this phone any more. Pair it again."
+    }
+
+    /** Trying again doesn't help before the user does something. */
+    val needsUser: Boolean get() = reason != "busy"
+}
+
+/** Nothing answers at the address: the computer is off, 夜读 is closed there, or it is another network. */
+internal class LanUnreachable(cause: IOException) : IOException(cause.message, cause)
+
+/** One file could not be sent or received. The sync goes on. */
+internal class SyncFileException(message: String) : IOException(message)
 
 /** One TLS 1.3 connection (pinned cert or PAKE-bound cert capture). Closing the raw socket interrupts reads. */
 internal class LanClient(
@@ -31,6 +66,17 @@ internal class LanClient(
     constructor(code: LanCode) : this(code.host, code.port, code.pin, code.token, "QR code")
 
     companion object {
+        /** The computer first collects what it has to offer. A new one says meanwhile that it is at work. */
+        private const val ListTimeoutMs = 240_000
+
+        /** A new computer is never silent for this long. */
+        private const val SilenceMs = 60_000
+        private const val BusyEveryMs = 5_000L
+
+        /** How long the user may take to choose, and one step to save. */
+        private const val BusyLimitMs = 1_200_000L
+        private const val NewMaxFrame = 64 * 1024 * 1024
+
         fun forManualCode(host: String, port: Int): LanClient =
             LanClient(host, port, pin = null, token = "", pinLabel = "pairing code")
     }
@@ -39,12 +85,30 @@ internal class LanClient(
     private lateinit var connection: SSLSocket
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
+
     @Volatile
     private var capturedCertFpHex: String? = null
 
+    /** The messages the computer knows. 0 for an older app. */
+    var wire = 0
+        private set
+    val isNew: Boolean get() = wire >= syncWire().toInt()
+
+    @Volatile
+    private var closed = false
+
+    /** Until when this phone says that it is at work (elapsed time). */
+    @Volatile
+    private var busyUntil = 0L
+
     private fun openTls(connectTimeoutMs: Int) {
-        raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
-        raw.soTimeout = connectTimeoutMs
+        try {
+            raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
+        } catch (failure: IOException) {
+            throw LanUnreachable(failure)
+        }
+        // For the handshake too. The first list may take longer.
+        raw.soTimeout = maxOf(connectTimeoutMs, 8_000)
         val trust: X509TrustManager = if (pin != null) {
             PinnedPeer(pin, pinLabel)
         } else {
@@ -57,6 +121,47 @@ internal class LanClient(
         connection.startHandshake()
         input = DataInputStream(BufferedInputStream(connection.inputStream))
         output = DataOutputStream(BufferedOutputStream(connection.outputStream))
+    }
+
+    private fun hello(deviceId: String?, deviceName: String?): JSONObject = JSONObject()
+        .put("version", LanVersion)
+        .put("wire", syncWire().toInt())
+        .put("sent_at", System.currentTimeMillis())
+        .put("app", BuildConfig.VERSION_NAME)
+        .apply {
+            if (!deviceId.isNullOrBlank()) put("device_id", deviceId)
+            if (!deviceName.isNullOrBlank()) put("device_name", deviceName)
+        }
+
+    private fun readManifest(): LanManifest {
+        connection.soTimeout = ListTimeoutMs
+        val parts = mutableListOf(readText())
+        while (JSONObject(parts.last()).optBoolean("more")) parts.add(readText())
+        val manifest = JSONObject(bridge { syncJoinManifest(parts) }).manifest()
+        wire = manifest.wire
+        manifest.rejected?.let { throw LanRejected(it, manifest.sentAt) }
+        if (isNew && !manifest.revoked) {
+            connection.soTimeout = SilenceMs
+            keepBusy()
+        }
+        return manifest
+    }
+
+    /** From now until the receipt: the computer hears that this phone is still there. */
+    private fun keepBusy() {
+        busyUntil = SystemClock.elapsedRealtime() + BusyLimitMs
+        thread(name = "yedu-sync-busy", isDaemon = true) {
+            val message = JSONObject().put("busy", "phone").toString()
+            while (!closed && busyUntil != 0L) {
+                Thread.sleep(BusyEveryMs)
+                val failed = runCatching {
+                    synchronized(output) {
+                        if (!closed && SystemClock.elapsedRealtime() < busyUntil) writeText(message)
+                    }
+                }.isFailure
+                if (failed) break
+            }
+        }
     }
 
     /**
@@ -73,22 +178,20 @@ internal class LanClient(
         val hs = LanPake.startClient(canonicalCode)
         openTls(8_000)
         val seenFp = capturedCertFpHex
-            ?: throw javax.net.ssl.SSLException("The desktop did not present a certificate.")
-        val hello = JSONObject()
-            .put("version", LanVersion)
-            .put("token", "")
-            .put("pake_pub", hs.clientPubHex)
-            .put("want_persistent", wantPersistent)
-        if (!deviceId.isNullOrBlank()) hello.put("device_id", deviceId)
-        if (!deviceName.isNullOrBlank()) hello.put("device_name", deviceName)
-        write(hello)
+            ?: throw javax.net.ssl.SSLException("The computer did not present a certificate.")
+        write(
+            hello(deviceId, deviceName)
+                .put("token", "")
+                .put("pake_pub", hs.clientPubHex)
+                .put("want_persistent", wantPersistent),
+        )
 
         val serverHello = read()
         val serverPub = serverHello.optString("pake_pub", "")
         val (clientMac, expectedServerMac) = try {
             hs.finish(seenFp, serverPub)
         } catch (e: IllegalArgumentException) {
-            throw javax.net.ssl.SSLException(e.message ?: "Invalid pairing response from desktop.")
+            throw javax.net.ssl.SSLException(e.message ?: "Invalid pairing response from the computer.")
         }
         write(JSONObject().put("mac", clientMac))
 
@@ -96,23 +199,22 @@ internal class LanClient(
         if (!verify.optBoolean("ok", false)) {
             val remaining = verify.optInt("remaining", -1)
             if (remaining == 0) {
-                throw IOException("Too many wrong pairing codes. Click Refresh on desktop for a new code.")
+                throw IOException("Too many wrong codes. Click “New code” on the computer and use that one.")
             }
-            throw IOException("Wrong pairing code. Check the 3 words on desktop and try again.")
+            throw IOException("Wrong code. Check the 3 words on the computer and try again.")
         }
         val serverMac = verify.optString("mac", "")
         if (!LanPake.constantTimeEqualsHex(serverMac, expectedServerMac)) {
             throw javax.net.ssl.SSLException(
-                "Could not verify the desktop pairing code. Show a new code on desktop and try again.",
+                "Could not verify the computer. Click “New code” there and try again.",
             )
         }
 
-        val manifest = read().manifest()
+        val manifest = readManifest()
         val grant = manifest.persistent
         if (grant != null && !grant.certPin.equals(seenFp, ignoreCase = true)) {
-            throw javax.net.ssl.SSLException("The desktop certificate did not match the verified connection.")
+            throw javax.net.ssl.SSLException("The computer’s certificate did not match the verified connection.")
         }
-        connection.soTimeout = 240_000
         return manifest
     }
 
@@ -123,16 +225,8 @@ internal class LanClient(
     ): LanManifest {
         openTls(7_000)
         // The token is sent only after the handshake proved possession of the pinned key.
-        val hello = JSONObject()
-            .put("version", LanVersion)
-            .put("token", token)
-            .put("want_persistent", wantPersistent)
-        if (!deviceId.isNullOrBlank()) hello.put("device_id", deviceId)
-        if (!deviceName.isNullOrBlank()) hello.put("device_name", deviceName)
-        write(hello)
-        val manifest = read().manifest()
-        connection.soTimeout = 240_000
-        return manifest
+        write(hello(deviceId, deviceName).put("token", token).put("want_persistent", wantPersistent))
+        return readManifest()
     }
 
     fun connectPersistent(
@@ -143,6 +237,8 @@ internal class LanClient(
         autoSync: Boolean = true,
         forget: Boolean = false,
         connectTimeoutMs: Int = 5_000,
+        prefs: LanPeerSyncPrefs? = null,
+        prefsAt: Long = 0L,
     ): LanManifest {
         openTls(connectTimeoutMs)
         val nonceBytes = ByteArray(16)
@@ -150,27 +246,30 @@ internal class LanClient(
         val nonce = nonceBytes.toHexString()
         val timestamp = System.currentTimeMillis() / 1000L
         val message = lanPersistentAuthMessage(action, peerId, desktopId, timestamp, nonce)
-        val mac = hmacSha256Hex(secret, message)
-        val hello = JSONObject()
-            .put("version", LanVersion)
+        val hello = hello(null, null)
             .put("token", "")
             .put("peer_id", peerId)
             .put("timestamp", timestamp)
             .put("nonce", nonce)
-            .put("auth_mac", mac)
+            .put("auth_mac", hmacSha256Hex(secret, message))
             .put("auto_sync", autoSync)
             .put("forget", forget)
+        if (prefs != null) hello.put("prefs", prefs.json()).put("prefs_at", prefsAt)
         write(hello)
-        val manifest = read().manifest()
-        connection.soTimeout = 120_000
-        return manifest
+        return readManifest()
     }
 
     fun confirm(proposal: LanProposal): LanPlan {
-        write(proposal.json())
-        val plan = read().confirmedPlan(proposal)
-        connection.soTimeout = 90_000
-        return plan
+        if (!isNew) {
+            write(proposal.json())
+            return read().confirmedPlan(proposal)
+        }
+        for (part in bridge { syncSplitProposal(proposal.json().toString()) }) {
+            synchronized(output) { writeText(part) }
+        }
+        val parts = mutableListOf(readText())
+        while (JSONObject(parts.last()).optBoolean("more")) parts.add(readText())
+        return JSONObject(bridge { syncJoinPlan(parts) }).confirmedPlan(proposal)
     }
 
     fun exchangeProgress(mask: Int, store: ProgressHistory) {
@@ -192,37 +291,134 @@ internal class LanClient(
         }
     }
 
-    fun incoming(bytes: Long): IncomingBook = IncomingBook(input, bytes)
+    /**
+     * Receive the next file, or the folder of a dictionary, into [root]. A [SyncFileException] is about
+     * this file only; what comes after it can still be read.
+     */
+    fun receive(root: File, key: String, stamp: String, bytes: Long, onBytes: (Long) -> Unit): File {
+        busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
+        if (!isNew) return receiveOld(root, bytes, onBytes)
+        val head = read()
+        if (head.optString("key") != key) throw IOException("The computer sent another file than agreed.")
+        head.optString("error").takeIf { it.isNotEmpty() }?.let { throw SyncFileException(it) }
+        val files = head.optJSONArray("files") ?: JSONArray()
+        val parts = List(files.length()) { i ->
+            files.getJSONObject(i).let { SyncFilePart(it.getString("name"), it.getLong("bytes").toULong()) }
+        }
+        val offset = head.optLong("offset")
+        return SyncSink.open(root.path, key, stamp, parts, offset.toULong()).use { sink ->
+            onBytes(offset)
+            while (true) {
+                val size = input.readInt()
+                if (size == 0) break
+                if (size !in 1..(4 shl 20)) throw IOException("Invalid sync message size.")
+                val piece = ByteArray(size)
+                input.readFully(piece)
+                sink.write(piece)
+                onBytes(size.toLong())
+            }
+            val end = read()
+            end.optString("error").takeIf { it.isNotEmpty() }?.let { throw SyncFileException(it) }
+            try {
+                File(sink.finish(end.optString("sha256")))
+            } catch (failure: Exception) {
+                throw SyncFileException(failure.message ?: "The file did not arrive whole.")
+            }
+        }
+    }
 
-    fun downloaded(receipt: LanReceipt) = write(receipt.json())
+    private fun receiveOld(root: File, bytes: Long, onBytes: (Long) -> Unit): File {
+        val file = File(root.apply { mkdirs() }, "received")
+        var failed: IOException? = null
+        val out = try {
+            file.outputStream()
+        } catch (failure: IOException) {
+            failed = failure
+            null
+        }
+        val source = IncomingBook(input, bytes)
+        val buffer = ByteArray(64 * 1024)
+        out.use {
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                // All of it has to be read, also if this phone has no room for it.
+                if (failed == null) {
+                    try {
+                        out?.write(buffer, 0, count)
+                    } catch (failure: IOException) {
+                        failed = failure
+                    }
+                }
+                onBytes(count.toLong())
+            }
+        }
+        failed?.let {
+            file.delete()
+            throw SyncFileException(bookError(it))
+        }
+        return file
+    }
 
-    fun upload(offer: LanOffer, file: File) {
-        val bytes = offer.bytes ?: throw IOException("The book file was not offered.")
-        file.inputStream().use { source ->
-            val digest = MessageDigest.getInstance("SHA-256")
+    fun downloaded(receipt: LanReceipt) {
+        busyUntil = 0L
+        write(receipt.json())
+    }
+
+    /** Send a file or a dictionary's folder from [offset], which is what the computer has of it. */
+    fun send(key: String, path: File, bytes: Long, offset: Long, onBytes: (Long) -> Unit) {
+        if (!isNew) {
+            sendOld(path, bytes, onBytes)
+            return
+        }
+        val source = try {
+            SyncSource.open(path.path)
+        } catch (failure: Exception) {
+            write(JSONObject().put("key", key).put("error", failure.message ?: "The file could not be read."))
+            throw SyncFileException(failure.message ?: "The file could not be read.")
+        }
+        source.use {
+            val from = if (offset < source.bytes().toLong()) offset else 0L
+            bridge { source.skip(from.toULong()) }
+            val files = JSONArray(source.parts().map { JSONObject().put("name", it.name).put("bytes", it.bytes.toLong()) })
+            write(JSONObject().put("key", key).put("offset", from).put("files", files))
+            onBytes(from)
+            var failed: Exception? = null
+            while (true) {
+                val piece = try {
+                    source.read()
+                } catch (failure: Exception) {
+                    failed = failure
+                    ByteArray(0)
+                }
+                synchronized(output) {
+                    output.writeInt(piece.size)
+                    output.write(piece)
+                }
+                if (piece.isEmpty()) break
+                onBytes(piece.size.toLong())
+            }
+            write(
+                JSONObject()
+                    .put("sha256", if (failed == null) bridge { source.finish() } else "")
+                    .put("error", failed?.let { it.message ?: "The file could not be read." }.orEmpty()),
+            )
+            failed?.let { throw SyncFileException(it.message ?: "The file could not be read.") }
+        }
+    }
+
+    /** An older computer counts on exactly the bytes that were offered. */
+    private fun sendOld(file: File, bytes: Long, onBytes: (Long) -> Unit) {
+        if (!file.isFile || file.length() != bytes) throw IOException("${file.name} changed during the sync. Sync again.")
+        file.inputStream().use { input ->
+            val source = IncomingBook(input, bytes)
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 val count = source.read(buffer)
                 if (count < 0) break
-                digest.update(buffer, 0, count)
+                output.write(buffer, 0, count)
+                onBytes(count.toLong())
             }
-            if (source.channel.size() != bytes || digest.digest().toHexString() != offer.id) {
-                throw IOException("A selected local book changed. Pair again.")
-            }
-            source.channel.position(0)
-            val bounded = IncomingBook(source, bytes)
-            bounded.copyTo(output, 64 * 1024)
-        }
-        output.flush()
-    }
-
-    fun uploadAudio(file: File, expectedBytes: Long) {
-        if (!file.isFile || file.length() != expectedBytes) {
-            throw IOException("A selected local audio file changed. Sync again.")
-        }
-        file.inputStream().use { source ->
-            val bounded = IncomingBook(source, expectedBytes)
-            bounded.copyTo(output, 64 * 1024)
         }
         output.flush()
     }
@@ -230,23 +426,40 @@ internal class LanClient(
     fun finish(plan: LanPlan, uploadedSessions: Int = 0): LanReceipt =
         read().receipt(plan.upload, plan.uploadSettings, if (plan.uploadSessions) uploadedSessions else 0)
 
-    private fun read(): JSONObject {
-        val bytes = input.readInt()
-        if (bytes !in 1..MaxLanFrame) throw IOException("Invalid sync message size.")
-        val frame = ByteArray(bytes)
-        input.readFully(frame)
-        return JSONObject(frame.decodeToString(throwOnInvalidSequence = true))
+    private fun read(): JSONObject = JSONObject(readText())
+
+    /** The next message. Skips the ones that only say that the computer is at work. */
+    private fun readText(): String {
+        while (true) {
+            val bytes = input.readInt()
+            if (bytes !in 1..NewMaxFrame) throw IOException("Invalid sync message size.")
+            val frame = ByteArray(bytes)
+            input.readFully(frame)
+            val text = frame.decodeToString(throwOnInvalidSequence = true)
+            if (!text.startsWith("{\"busy\":")) return text
+        }
     }
 
-    private fun write(message: JSONObject) {
-        val bytes = message.toString().encodeToByteArray()
-        if (bytes.size > MaxLanFrame) throw IOException("Too many books in this transfer.")
+    private fun write(message: JSONObject) = synchronized(output) { writeText(message.toString()) }
+
+    private fun writeText(message: String) {
+        val bytes = message.encodeToByteArray()
+        if (bytes.size > if (isNew) NewMaxFrame else MaxLanFrame) throw IOException("Too much for one sync message.")
         output.writeInt(bytes.size)
         output.write(bytes)
         output.flush()
     }
 
-    override fun close() = raw.close()
+    private inline fun <T> bridge(block: () -> T): T = try {
+        block()
+    } catch (failure: DictException) {
+        throw IOException(failure.message ?: "The sync message could not be read.")
+    }
+
+    override fun close() {
+        closed = true
+        raw.close()
+    }
 }
 
 /** Read exactly one file from the wire without consuming the next frame. */
@@ -280,10 +493,10 @@ private class PinnedPeer(
     }
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-        val leaf = chain?.firstOrNull() ?: throw CertificateException("The desktop did not present a certificate.")
+        val leaf = chain?.firstOrNull() ?: throw CertificateException("The computer did not present a certificate.")
         leaf.checkValidity()
         val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
-        if (!MessageDigest.isEqual(pin, digest)) throw CertificateException("The desktop certificate did not match the $label.")
+        if (!MessageDigest.isEqual(pin, digest)) throw CertificateException("The computer’s certificate did not match the $label.")
     }
 }
 
@@ -301,7 +514,7 @@ private class CapturingPeer(
     }
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-        val leaf = chain?.firstOrNull() ?: throw CertificateException("The desktop did not present a certificate.")
+        val leaf = chain?.firstOrNull() ?: throw CertificateException("The computer did not present a certificate.")
         leaf.checkValidity()
         val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
         onFingerprint(digest.toHexString())

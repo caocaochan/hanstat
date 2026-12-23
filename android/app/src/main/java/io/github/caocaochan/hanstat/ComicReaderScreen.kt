@@ -64,7 +64,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -838,7 +837,7 @@ private fun ViewSheet(reading: ComicReading, eink: EInkSettings, onEInk: ((EInkS
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("First page alone", Modifier.weight(1f), color = p.text)
-                Switch(comic.shift, onCheckedChange = null)
+                YeduSwitch(comic.shift, onCheckedChange = null)
             }
         }
         if (!reading.isStrip) {

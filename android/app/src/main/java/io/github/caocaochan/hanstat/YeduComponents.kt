@@ -95,7 +95,7 @@ internal enum class Glyph(val code: String) {
     Play("\ue3d0"), Pause("\ue39e"), SkipForward("\ue5a6"), Bookmark("\ue0e4"), Today("\ue10a"),
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
-    Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"),
+    Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"), History("\ue1a0"),
     Fire("\ue242"), Hourglass("\ue2b2"), Palette("\ue6c8"), Medal("\ue320"),
 }
 

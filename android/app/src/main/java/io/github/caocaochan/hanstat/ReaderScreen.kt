@@ -68,6 +68,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,12 +102,14 @@ import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.spokenFraction
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -1857,7 +1860,7 @@ internal fun ReaderScreen(
                         }
                     }
                 }
-                LaunchedEffect(liveAudioActive, liveAudio.spine, liveAudio.utf16Start, liveAudio.utf16End) {
+                LaunchedEffect(liveAudioActive, liveAudio.spine, liveAudio.utf16Start, liveAudio.utf16End, liveAudio.playId) {
                     if (!liveAudioActive) return@LaunchedEffect
                     val targetSpine = liveAudio.spine.coerceIn(0, book.chapters.lastIndex)
                     val targetOffset = liveAudio.utf16Start
@@ -1872,12 +1875,32 @@ internal fun ReaderScreen(
                         val currentPage = hud.page
                         val pageEnd = currentPage?.next ?: Int.MAX_VALUE
                         if (currentPage != null && (targetOffset < currentPage.start || targetOffset >= pageEnd)) {
+                            // Pages turned in place leave the position behind, so turn the view itself too.
+                            if (peek == null) viewportController.turnImmediate(targetOffset)
                             move(ReaderPosition(targetSpine, targetOffset))
                         }
                     } else {
                         if (targetOffset < liveScroll.topOffset || liveAudio.utf16End > liveScroll.bottomOffset) {
                             move(ReaderPosition(targetSpine, targetOffset))
                         }
+                    }
+                }
+                // A sentence that goes on past the page: turn when the voice gets to the next one.
+                val followWithin = liveAudioActive && liveAudio.playing && !liveAudio.loading && peek == null &&
+                    !layout.visualNovel && !isContinuous && liveAudio.spine == visible.chapter
+                LaunchedEffect(followWithin, liveAudio.spine, liveAudio.utf16Start, liveAudio.utf16End, liveAudio.playId) {
+                    if (!followWithin) return@LaunchedEffect
+                    val heard = liveAudio
+                    val start = heard.utf16Start
+                    // The last page turned to: going back by hand to the one before it stays.
+                    var turnedTo = start
+                    snapshotFlow { hud.page?.next }.collectLatest { next ->
+                        if (next == null || next <= turnedTo || next >= heard.utf16End) return@collectLatest
+                        val reached = spokenFraction(heard.sentenceText, (next - start).toUInt())
+                        while ((ReadAloudEngine.voiceFraction() ?: 0f) < reached) delay(50L)
+                        turnedTo = next
+                        viewportController.turnImmediate(next)
+                        move(ReaderPosition(heard.spine, next))
                     }
                 }
                 val spokenHighlightRange = when {

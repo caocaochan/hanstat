@@ -1,5 +1,8 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.LinearProgressIndicator
+import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
@@ -35,7 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +61,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import io.github.caocaochan.hanstat.readerbridge.syncChoicesMissing
+import io.github.caocaochan.hanstat.readerbridge.syncWire
+import org.json.JSONObject
 
 @Composable
 internal fun LanSyncScreen(
@@ -66,6 +71,7 @@ internal fun LanSyncScreen(
     books: List<ImportedBook>,
     places: Map<String, ImportedPlace>,
     previewBooks: List<LibraryBook>,
+    dictionaries: Int,
 ) {
     var preview by rememberSaveable { mutableStateOf(false) }
     val state = model.state
@@ -77,10 +83,10 @@ internal fun LanSyncScreen(
         return
     }
     when (state) {
-        LanState.Scan -> SyncHomeScreen(model) { preview = true }
+        LanState.Scan -> SyncHomeScreen(model, books.size, installedDictionaries(dictionaries)) { preview = true }
         LanState.Connecting -> PreviewPanel {
             CircularProgressIndicator()
-            Text("Connecting to desktop…")
+            Text("Connecting with the computer…")
             TextButton(onClick = model::reset) { Text("Cancel") }
         }
         is LanState.Review -> ReviewTransfer(
@@ -91,13 +97,14 @@ internal fun LanSyncScreen(
             onCancel = model::reset,
         )
         is LanState.Transferring -> PreviewPanel {
-            CircularProgressIndicator()
-            Text(state.message)
+            val job = SyncJobs.of("")
+            SyncProgressBar(job)
+            Text(job?.text ?: "Preparing…", textAlign = TextAlign.Center)
             TextButton(onClick = model::reset) { Text("Cancel") }
         }
         is LanState.Finished -> SyncFinishedScreen(state, onDone = model::reset)
         is LanState.Failed -> PreviewPanel {
-            SectionHeading("Sync interrupted")
+            SectionHeading("Sync stopped")
             OperationStatus(state.message, failed = true)
             Button(onClick = model::reset) { Text("Back to Sync") }
         }
@@ -107,6 +114,8 @@ internal fun LanSyncScreen(
 @Composable
 private fun SyncHomeScreen(
     model: LanSyncModel,
+    books: Int,
+    dictionaries: String?,
     onPreview: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -120,15 +129,15 @@ private fun SyncHomeScreen(
     forgetTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { forgetTarget = null },
-            title = { Text("Forget ${target.desktopName}?") },
+            title = { Text("Unpair ${target.desktopName}?") },
             text = {
-                Text("Automatic sync with this computer will stop. Your local books and reading history stay untouched, and you can pair again anytime.")
+                Text("It no longer syncs with this phone. Nothing is deleted on either, and you can pair them again at any time.")
             },
             confirmButton = {
                 Button(onClick = {
                     model.forgetDesktop(target)
                     forgetTarget = null
-                }) { Text("Forget") }
+                }) { Text("Unpair") }
             },
             dismissButton = {
                 TextButton(onClick = { forgetTarget = null }) { Text("Cancel") }
@@ -162,7 +171,7 @@ private fun SyncHomeScreen(
 
         if (conflicts.isNotEmpty()) {
             item(key = "conflicts-heading") {
-                SectionHeading("Reading position conflicts")
+                SectionHeading("Read on both devices: where do you want to continue?")
             }
             items(conflicts, key = { "conflict/${it.bookId}" }) { conflict ->
                 ConflictCard(
@@ -179,12 +188,12 @@ private fun SyncHomeScreen(
             }
             items(paired, key = { "peer/${it.desktopId}" }) { desktop ->
                 val live = discovered[desktop.desktopId]
-                val syncing = desktop.desktopId in model.syncingDesktopIds
                 PairedDesktopCard(
                     desktop = desktop,
                     online = live != null,
-                    syncing = syncing,
-                    status = model.peerStatus[desktop.desktopId],
+                    job = SyncJobs.of(desktop.desktopId),
+                    last = SyncResults.all[desktop.desktopId],
+                    dictionaries = dictionaries,
                     error = model.peerErrors[desktop.desktopId],
                     onSyncNow = { model.syncNow(desktop, appDark) },
                     onToggleAuto = { model.setPeerAutoSync(desktop.desktopId, it) },
@@ -205,16 +214,17 @@ private fun SyncHomeScreen(
                 onPreview = onPreview,
             )
         }
+        item(key = "report") { CopySyncReport(books) }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairedDesktopCard(
     desktop: PairedDesktop,
     online: Boolean,
-    syncing: Boolean,
-    status: String?,
+    job: SyncJob?,
+    last: SyncResult?,
+    dictionaries: String?,
     error: String?,
     onSyncNow: () -> Unit,
     onToggleAuto: (Boolean) -> Unit,
@@ -222,8 +232,6 @@ private fun PairedDesktopCard(
     onForget: () -> Unit,
 ) {
     val p = LocalYedu.current
-    var showOptions by rememberSaveable(desktop.desktopId) { mutableStateOf(false) }
-
     SyncCard {
         Row(
             Modifier.fillMaxWidth(),
@@ -238,29 +246,35 @@ private fun PairedDesktopCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = buildString {
-                    if (desktop.lastSyncMs > 0L) {
-                        append("Last synced ")
-                        append(formatRelativeSyncAge(desktop.lastSyncMs))
-                    } else {
-                        append("Paired")
-                    }
-                    if (!status.isNullOrBlank()) {
-                        append(" · ")
-                        append(status)
-                    }
-                }
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = p.muted)
             }
             Spacer(Modifier.width(8.dp))
             StatusBadge(
-                label = if (online) "On Wi-Fi" else "Offline",
+                label = if (online) "Found on Wi-Fi" else "Not found",
                 active = online,
             )
         }
 
-        if (!error.isNullOrBlank()) {
-            OperationStatus(error, failed = true)
+        if (job != null) SyncRunning(job) else SyncLast(last)
+        if (!error.isNullOrBlank()) OperationStatus(error, failed = true)
+        desktop.differed?.let { other ->
+            val missing = remember(desktop.prefs, other) {
+                syncChoicesMissing(desktop.prefs.json().toString(), other.json().toString())
+            }
+            SyncAsk("Only one of the two devices had this on, so it didn’t sync: ${missing.names.joinToString(", ")}. Turn it on for both?") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onUpdatePrefs { LanPeerSyncPrefs.fromJson(JSONObject(missing.both)) } }) { Text("Turn on") }
+                    OutlinedButton(onClick = { onUpdatePrefs { it } }) { Text("Leave off") }
+                }
+            }
+        }
+        if (desktop.lastSyncMs > 0L && desktop.wire < syncWire().toInt()) {
+            Text(
+                "${desktop.desktopName} has an older 夜读. Update it. " +
+                    if (desktop.prefs.dictBundles) "Also turn on Dictionaries for this phone there, or they won’t sync."
+                    else "What you change here has to be changed there too.",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.muted,
+            )
         }
 
         Row(
@@ -270,138 +284,22 @@ private fun PairedDesktopCard(
         ) {
             Button(
                 onClick = onSyncNow,
-                enabled = !syncing,
+                enabled = job == null,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                if (syncing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Syncing…")
-                } else {
-                    Text("Sync now")
-                }
-            }
+            ) { Text(if (job == null) "Sync now" else "Syncing…") }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Auto-sync", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                Text("Sync by itself", style = MaterialTheme.typography.bodySmall, color = p.muted)
                 Spacer(Modifier.width(8.dp))
-                Switch(checked = desktop.autoSync, onCheckedChange = onToggleAuto)
+                YeduSwitch(checked = desktop.autoSync, onCheckedChange = onToggleAuto)
             }
         }
 
         HorizontalDivider(color = p.border.copy(alpha = 0.45f))
-
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            TextButton(
-                onClick = { showOptions = !showOptions },
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text(if (showOptions) "Hide sync options" else "Sync options")
-            }
-            TextButton(
-                onClick = onForget,
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text("Forget", color = p.muted)
-            }
-        }
-
-        if (showOptions) {
-            val prefs = desktop.prefs
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Reading", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SyncOptionChip("Positions", prefs.places) { onUpdatePrefs { it.copy(places = !it.places) } }
-                    SyncOptionChip("Sessions", prefs.sessions) { onUpdatePrefs { it.copy(sessions = !it.sessions) } }
-                    SyncOptionChip("Saved notes", prefs.savedItems) { onUpdatePrefs { it.copy(savedItems = !it.savedItems) } }
-                    SyncOptionChip("Shelf metadata", prefs.shelf) { onUpdatePrefs { it.copy(shelf = !it.shelf) } }
-                    SyncOptionChip("Hidden recent", prefs.hiddenRecent) { onUpdatePrefs { it.copy(hiddenRecent = !it.hiddenRecent) } }
-                    SyncOptionChip("Catalogues", prefs.catalogues) { onUpdatePrefs { it.copy(catalogues = !it.catalogues) } }
-                }
-
-                Text("Study & settings", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SyncOptionChip("Vocabulary", prefs.vocabulary) { onUpdatePrefs { it.copy(vocabulary = !it.vocabulary) } }
-                    SyncOptionChip("Saved words", prefs.savedWords) { onUpdatePrefs { it.copy(savedWords = !it.savedWords) } }
-                    SyncOptionChip("Reading plan", prefs.readingPlan) { onUpdatePrefs { it.copy(readingPlan = !it.readingPlan) } }
-                    SyncOptionChip("Analysis overrides", prefs.analysisOverrides) { onUpdatePrefs { it.copy(analysisOverrides = !it.analysisOverrides) } }
-                    SyncOptionChip("Languages", prefs.studiedLanguages) { onUpdatePrefs { it.copy(studiedLanguages = !it.studiedLanguages) } }
-                    SyncOptionChip("Reader layout", prefs.direction || prefs.typography) {
-                        onUpdatePrefs {
-                            val next = !(it.direction || it.typography)
-                            it.copy(direction = next, typography = next)
-                        }
-                    }
-                    SyncOptionChip("Reader prefs", prefs.readerPrefs) { onUpdatePrefs { it.copy(readerPrefs = !it.readerPrefs) } }
-                    SyncOptionChip("Dictionary order", prefs.dictOrder) { onUpdatePrefs { it.copy(dictOrder = !it.dictOrder) } }
-                    SyncOptionChip("Dict enabled", prefs.dictEnabled) { onUpdatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }
-                    SyncOptionChip("Popup settings", prefs.popupSettings) { onUpdatePrefs { it.copy(popupSettings = !it.popupSettings) } }
-                    SyncOptionChip("Anki config", prefs.ankiSettings) { onUpdatePrefs { it.copy(ankiSettings = !it.ankiSettings) } }
-                    SyncOptionChip("Goals & timer", prefs.tracker) { onUpdatePrefs { it.copy(tracker = !it.tracker) } }
-                    listOf(1 to "Progress goals", 2 to "Reading history", 4 to "Word history", 8 to "Anki history").forEach { (bit, title) ->
-                        SyncOptionChip(title, (prefs.progress and bit) != 0) { onUpdatePrefs { it.copy(progress = it.progress xor bit) } }
-                    }
-                    Text("History can be large and reveal reading positions, lookups or Anki words. Reading needs Sessions. Word history needs Sessions, Vocabulary and Saved words. Anki history needs Vocabulary.", style = MaterialTheme.typography.bodySmall)
-                    SyncOptionChip("Goal history", prefs.goalHistory) { onUpdatePrefs { it.copy(goalHistory = !it.goalHistory) } }
-                    SyncOptionChip("Reading speeds", prefs.readingSpeeds) { onUpdatePrefs { it.copy(readingSpeeds = !it.readingSpeeds) } }
-                    SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }
-                    SyncOptionChip("Skip hapax", prefs.skipHapax) { onUpdatePrefs { it.copy(skipHapax = !it.skipHapax) } }
-                    SyncOptionChip("TTS prefs", prefs.ttsPrefs) { onUpdatePrefs { it.copy(ttsPrefs = !it.ttsPrefs) } }
-                    SyncOptionChip("Style ratings", prefs.bookStyleRatings) { onUpdatePrefs { it.copy(bookStyleRatings = !it.bookStyleRatings) } }
-                    SyncOptionChip("User dict", prefs.userDictOverrides) { onUpdatePrefs { it.copy(userDictOverrides = !it.userDictOverrides) } }
-                    SyncOptionChip("LastingTales", prefs.lastingtales) { onUpdatePrefs { it.copy(lastingtales = !it.lastingtales) } }
-                    if (!BuildConfig.EREADER_BUILD) {
-                        SyncOptionChip("Reader theme", prefs.theme) { onUpdatePrefs { it.copy(theme = !it.theme) } }
-                        SyncOptionChip("Custom themes", prefs.customThemes) { onUpdatePrefs { it.copy(customThemes = !it.customThemes) } }
-                    }
-                }
-
-                Text("Optional (opt-in)", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SyncOptionChip("Layout across devices", prefs.syncLayoutAcrossFormFactors) {
-                        onUpdatePrefs { it.copy(syncLayoutAcrossFormFactors = !it.syncLayoutAcrossFormFactors) }
-                    }
-                    if (!BuildConfig.EREADER_BUILD) {
-                        SyncOptionChip("App theme", prefs.appAppearance) { onUpdatePrefs { it.copy(appAppearance = !it.appAppearance) } }
-                    }
-                    SyncOptionChip("Mascot & sound", prefs.mascotSound) { onUpdatePrefs { it.copy(mascotSound = !it.mascotSound) } }
-                    SyncOptionChip("Column layout", prefs.columnLayout) { onUpdatePrefs { it.copy(columnLayout = !it.columnLayout) } }
-                    SyncOptionChip("Shortcuts", prefs.shortcuts) { onUpdatePrefs { it.copy(shortcuts = !it.shortcuts) } }
-                    SyncOptionChip("Custom fonts", prefs.customFonts) { onUpdatePrefs { it.copy(customFonts = !it.customFonts) } }
-                    SyncOptionChip("VN backgrounds", prefs.vnBackgrounds) { onUpdatePrefs { it.copy(vnBackgrounds = !it.vnBackgrounds) } }
-                    SyncOptionChip("Dict bundles", prefs.dictBundles) { onUpdatePrefs { it.copy(dictBundles = !it.dictBundles) } }
-                }
-
-                Text("Files & audio", style = MaterialTheme.typography.labelMedium, color = p.muted)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SyncOptionChip("Book files", prefs.bookFiles) {
-                        onUpdatePrefs { it.copy(bookFiles = !it.bookFiles) }
-                    }
-                    SyncOptionChip("Book audio", prefs.audio) {
-                        onUpdatePrefs { it.copy(audio = !it.audio) }
-                    }
-                }
-            }
-        }
+        SyncChoices(desktop.prefs, onUpdatePrefs, dictionaries)
+        TextButton(
+            onClick = onForget,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+        ) { Text("Unpair", color = p.muted) }
     }
 }
 
@@ -428,7 +326,7 @@ private fun ConflictCard(
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            "Both devices moved · Phone Ch ${conflict.phoneChapter} · ${conflict.desktopName} Ch ${conflict.desktopChapter}",
+            "This phone: chapter ${conflict.phoneChapter} · ${conflict.desktopName}: chapter ${conflict.desktopChapter}",
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
         )
@@ -446,10 +344,10 @@ private fun ConflictCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(onClick = onKeepPhone, modifier = Modifier.weight(1f)) {
-                Text("Keep phone")
+                Text("This phone")
             }
             Button(onClick = onUseDesktop, modifier = Modifier.weight(1f)) {
-                Text("Use desktop")
+                Text("The computer")
             }
         }
     }
@@ -484,7 +382,7 @@ private fun PairComputerCard(
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         camera = allowed
         if (!allowed) {
-            cameraMessage = "Camera access was denied. Allow it in Android Settings or enter the 3-word pairing code."
+            cameraMessage = "Camera access was denied. Allow it in Android Settings or enter the three-word code."
             manual = true
         }
     }
@@ -508,7 +406,7 @@ private fun PairComputerCard(
         }
         if (manualHost.isBlank() && chosenDesktop == null) {
             showIpField = true
-            ipHintMessage = "Desktop not found automatically on Wi-Fi. Enter the IP address shown next to the pairing code on desktop."
+            ipHintMessage = "The computer was not found on this Wi-Fi. Enter the address shown under the three words on the computer."
             return
         }
         onManualConnect(trimmedCode, manualHost.trim().ifEmpty { null }, chosenDesktop)
@@ -516,18 +414,18 @@ private fun PairComputerCard(
 
     SyncCard {
         Text(
-            if (compact) "Pair another computer" else "Pair with desktop",
+            if (compact) "Pair another computer" else "Pair with a computer",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
             when {
                 !hasCamera ->
-                    "Open Sync → Android LAN on desktop, then type the 3-word pairing code below. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
+                    "On the computer, open Sync → Phones on Wi-Fi, and type the three words shown there. After that, both sync by themselves while 夜读 is open on the same Wi-Fi."
                 compact ->
-                    "Scan the QR code from desktop Sync → Android LAN, or enter the 3-word pairing code to add another computer."
+                    "On the other computer, open Sync → Phones on Wi-Fi. Scan the code there, or type its three words."
                 else ->
-                    "Open Sync → Android LAN on desktop, then scan the QR code or enter the 3-word pairing code. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
+                    "On the computer, open Sync → Phones on Wi-Fi. Scan the code there, or type its three words. After that, both sync by themselves while 夜读 is open on the same Wi-Fi."
             },
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
@@ -591,7 +489,7 @@ private fun PairComputerCard(
                     pairingDesktops.size > 1 -> {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "Choose desktop on Wi-Fi",
+                                "Choose the computer",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.muted,
                             )
@@ -611,7 +509,7 @@ private fun PairComputerCard(
                     }
                     !showIpField -> {
                         Text(
-                            "Looking for desktop on Wi-Fi…",
+                            "Looking for the computer on Wi-Fi…",
                             style = MaterialTheme.typography.bodySmall,
                             color = p.muted,
                         )
@@ -638,7 +536,7 @@ private fun PairComputerCard(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("3-word pairing code") },
+                label = { Text("The three words") },
                 placeholder = { Text("e.g. jade lotus shizun") },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Ascii,
@@ -694,7 +592,7 @@ private fun PairComputerCard(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Desktop IP address") },
+                    label = { Text("Address of the computer") },
                     placeholder = { Text("e.g. 192.168.1.42") },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Ascii,
@@ -723,7 +621,7 @@ private fun PairComputerCard(
                 ) { Text("Connect") }
                 if (!isUriInput) {
                     TextButton(onClick = { showIpField = !showIpField; ipHintMessage = null }) {
-                        Text(if (showIpField) "Hide IP" else "Enter IP")
+                        Text(if (showIpField) "Hide address" else "Enter address")
                     }
                 }
             }
@@ -740,7 +638,7 @@ private fun ReviewTransfer(
     review: LanState.Review,
     local: List<ImportedBook>,
     places: Map<String, ImportedPlace>,
-    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean, Boolean, Boolean, Boolean, LanPeerSyncPrefs?) -> Unit,
+    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean, Boolean, Boolean, Boolean, LanPeerSyncPrefs) -> Unit,
     onCancel: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -750,34 +648,28 @@ private fun ReviewTransfer(
     val installedIds = remember(local) { local.mapTo(hashSetOf()) { it.id } }
     val remoteById = remember(remote) { remote.associateBy { it.id } }
 
-    // Smart default category switches (everything enabled by default so devices stay completely in sync).
+    // Starts with what this pair syncs already, or with the defaults for a new one.
+    val start = review.prefs
     var rememberDesktop by rememberSaveable(review.grant) { mutableStateOf(review.grant != null) }
-    var syncPlaces by rememberSaveable { mutableStateOf(true) }
-    var syncSessions by rememberSaveable { mutableStateOf(review.sessions.isNotEmpty() || review.localSessionsCount > 0) }
-    var syncSavedNotes by rememberSaveable { mutableStateOf(true) }
-    var syncShelf by rememberSaveable { mutableStateOf(true) }
-    var syncVocab by rememberSaveable { mutableStateOf(true) }
-    var syncLayout by rememberSaveable { mutableStateOf(remoteSettings.direction != null || remoteSettings.typography != null) }
-    var syncDicts by rememberSaveable { mutableStateOf(remoteSettings.dictionaries != null) }
-    var syncTracker by rememberSaveable { mutableStateOf(remoteSettings.tracker != null) }
-    var syncColumns by rememberSaveable { mutableStateOf(true) }
-    var syncTheme by rememberSaveable { mutableStateOf(!BuildConfig.EREADER_BUILD && remoteSettings.theme != null) }
-    var syncAudio by rememberSaveable { mutableStateOf(true) }
-    var syncLastingTales by rememberSaveable { mutableStateOf(true) }
+    var prefsJson by rememberSaveable { mutableStateOf(start.json().toString()) }
+    val prefs = remember(prefsJson) { LanPeerSyncPrefs.fromJson(JSONObject(prefsJson)) }
 
     // File transfers: default to syncing ALL missing books in both directions!
-    var downloadFiles by remember(remote, installedIds) {
+    var chosenDownloads by remember(remote, installedIds) {
         mutableStateOf(
             remote.filter { it.bytes != null && it.id !in installedIds }
                 .mapTo(linkedSetOf()) { it.id } as Set<String>,
         )
     }
-    var uploadFiles by remember(local, remoteById) {
+    var chosenUploads by remember(local, remoteById) {
         mutableStateOf(
             local.filter { remoteById[it.id]?.bytes == null }
                 .mapTo(linkedSetOf()) { it.id } as Set<String>,
         )
     }
+
+    val downloadFiles = if (prefs.bookFiles) chosenDownloads else emptySet()
+    val uploadFiles = if (prefs.bookFiles) chosenUploads else emptySet()
 
     // Reading position conflicts: explicit per-book choice (false = keep phone, true = use desktop).
     val conflictOffers = remember(remote, places, installedIds) {
@@ -806,15 +698,15 @@ private fun ReviewTransfer(
             val hasBook = file || offer.id in installedIds
             val localPos = places[offer.id]?.portable
             val comparison = offer.place?.let { comparePlaces(localPos, it) }
-            val place = syncPlaces && hasBook && offer.place != null && when (comparison) {
+            val place = prefs.places && hasBook && offer.place != null && when (comparison) {
                 LanPlaceChange.Apply, LanPlaceChange.Same -> true
                 LanPlaceChange.Conflict -> useDesktopOnConflict[offer.id] == true
                 LanPlaceChange.Older, null -> false
             }
-            val shelf = syncShelf && hasBook && offer.shelf != null
-            val options = syncShelf && hasBook && offer.options != null
-            val savedItems = syncSavedNotes && !offer.savedItems.isNullOrEmpty()
-            val dlAudio = if (syncAudio && hasBook && offer.audioFiles.isNotEmpty()) {
+            val shelf = prefs.shelf && hasBook && offer.shelf != null
+            val options = prefs.shelf && hasBook && offer.options != null
+            val savedItems = prefs.savedItems && !offer.savedItems.isNullOrEmpty()
+            val dlAudio = if (prefs.audio && hasBook && offer.audioFiles.isNotEmpty()) {
                 val existing = review.localAudioFiles[offer.id].orEmpty()
                 offer.audioFiles.filter { af -> existing[af.path] != af.bytes }.map(LanAudioFileOffer::path)
             } else emptyList()
@@ -830,15 +722,15 @@ private fun ReviewTransfer(
             val remoteOffer = remoteById[book.id]
             val localPos = places[book.id]?.portable
             val comparison = remoteOffer?.place?.let { comparePlaces(localPos, it) }
-            val sendPlace = syncPlaces && localPos != null && dl?.place != true && when (comparison) {
+            val sendPlace = prefs.places && localPos != null && dl?.place != true && when (comparison) {
                 null, LanPlaceChange.Older -> true
                 LanPlaceChange.Conflict -> useDesktopOnConflict[book.id] == false
                 LanPlaceChange.Apply, LanPlaceChange.Same -> false
             }
-            val sendShelf = syncShelf && dl?.shelf != true
-            val sendOptions = syncShelf && dl?.options != true && book.options != ImportOptions()
-            val sendSaved = syncSavedNotes && (review.localSavedCounts[book.id] ?: 0) > 0
-            val ulAudio = if (syncAudio) {
+            val sendShelf = prefs.shelf && dl?.shelf != true
+            val sendOptions = prefs.shelf && dl?.options != true && book.options != ImportOptions()
+            val sendSaved = prefs.savedItems && (review.localSavedCounts[book.id] ?: 0) > 0
+            val ulAudio = if (prefs.audio) {
                 val remoteAudio = remoteOffer?.audioFiles?.associate { it.path to it.bytes }.orEmpty()
                 review.localAudioFiles[book.id].orEmpty()
                     .filter { (rel, sz) -> remoteAudio[rel] != sz }
@@ -850,27 +742,41 @@ private fun ReviewTransfer(
         }
     }
     val incomingSettings = LanSettingsChoice(
-        direction = syncLayout && remoteSettings.direction != null,
-        typography = syncLayout && remoteSettings.typography != null,
-        theme = syncTheme && remoteSettings.theme != null,
-        dictOrder = syncDicts && remoteSettings.dictionaries != null,
-        dictEnabled = syncDicts && remoteSettings.dictionaries != null,
-        vocabulary = syncVocab && remoteSettings.vocabulary != null,
-        tracker = syncTracker && remoteSettings.tracker != null,
-        customColumns = syncColumns && remoteSettings.customColumns != null,
-        skipHapax = syncVocab && remoteSettings.skipHapax != null,
-        lastingtales = syncLastingTales && remoteSettings.lastingtales != null,
-        studiedLanguages = syncVocab && !remoteSettings.studiedLanguages.isNullOrEmpty(),
+        direction = prefs.direction && remoteSettings.direction != null,
+        typography = prefs.typography && remoteSettings.typography != null,
+        theme = !BuildConfig.EREADER_BUILD && prefs.theme && remoteSettings.theme != null,
+        dictOrder = prefs.dictOrder && remoteSettings.dictionaries != null,
+        dictEnabled = prefs.dictEnabled && remoteSettings.dictionaries != null,
+        vocabulary = prefs.vocabulary && remoteSettings.vocabulary != null,
+        tracker = prefs.tracker && remoteSettings.tracker != null,
+        customColumns = prefs.customColumns && remoteSettings.customColumns != null,
+        skipHapax = prefs.skipHapax && remoteSettings.skipHapax != null,
+        lastingtales = prefs.lastingtales && remoteSettings.lastingtales != null,
+        studiedLanguages = prefs.studiedLanguages && !remoteSettings.studiedLanguages.isNullOrEmpty(),
     )
     val outgoingSettings = LanSettingsChoice(
-        vocabulary = syncVocab,
-        customColumns = syncColumns,
-        lastingtales = syncLastingTales,
-        studiedLanguages = syncVocab,
+        vocabulary = prefs.vocabulary,
+        customColumns = prefs.customColumns,
+        lastingtales = prefs.lastingtales,
+        studiedLanguages = prefs.studiedLanguages,
     )
-    val dlSessions = syncSessions && review.sessions.isNotEmpty()
-    val ulSessions = syncSessions && review.localSessionsCount > 0
-    val hasSelection = downloads.isNotEmpty() || uploads.isNotEmpty() ||
+    val dlSessions = prefs.sessions && review.sessions.isNotEmpty()
+    val ulSessions = prefs.sessions && review.localSessionsCount > 0
+    val dictBytes = review.dictionaries.sumOf { it.bytes }
+    val sendsDictionaries = prefs.dictBundles && review.dictionaries.isNotEmpty()
+    val totalBytes = (if (sendsDictionaries) dictBytes else 0L) +
+        downloads.sumOf { c ->
+            val offer = remoteById.getValue(c.id)
+            (if (c.file) offer.bytes ?: 0L else 0L) + offer.audioFiles.filter { it.path in c.audioFiles }.sumOf { it.bytes }
+        } +
+        uploads.sumOf { c ->
+            val audio = review.localAudioFiles[c.id].orEmpty()
+            (if (c.file) review.localBookBytes[c.id] ?: 0L else 0L) + c.audioFiles.sumOf { audio[it] ?: 0L }
+        }
+    val context = LocalContext.current
+    // Only for the progress of a long sync. It runs without it too.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val hasSelection = sendsDictionaries || downloads.isNotEmpty() || uploads.isNotEmpty() ||
         incomingSettings.any || outgoingSettings.any || dlSessions || ulSessions
 
     Column {
@@ -883,7 +789,7 @@ private fun ReviewTransfer(
             item(key = "summary") {
                 SyncCard {
                     Text(
-                        review.grant?.desktopName ?: "Desktop sync",
+                        review.grant?.desktopName ?: "Your computer",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -892,16 +798,23 @@ private fun ReviewTransfer(
                         if (fileCount > 0) add("$fileCount ${if (fileCount == 1) "book file" else "book files"}")
                         val placeCount = downloads.count { it.place } + uploads.count { it.place }
                         if (placeCount > 0) add("$placeCount ${if (placeCount == 1) "position" else "positions"}")
-                        if (dlSessions || ulSessions) add("reading sessions")
-                        if (syncVocab) add("vocabulary")
+                        if (dlSessions || ulSessions) add("reading time")
+                        if (sendsDictionaries) {
+                            add(review.dictionaries.size.let { "$it ${if (it == 1) "dictionary" else "dictionaries"}" })
+                        }
+                        if (prefs.vocabulary) add("known words")
                         if (incomingSettings.count > 0) add("settings")
                     }
                     Text(
-                        if (summaryBits.isEmpty()) "Select at least one category or book below."
-                        else "Ready to sync: " + summaryBits.joinToString(" · "),
+                        if (summaryBits.isEmpty()) "Choose at least one thing below."
+                        else "Ready to sync: " + summaryBits.joinToString(" · ") +
+                            if (totalBytes > 0L) ". ${syncSize(totalBytes)} in total." else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.muted,
                     )
+                    for (note in review.notes) {
+                        Text(note, style = MaterialTheme.typography.bodySmall, color = p.muted)
+                    }
                     if (review.grant != null) {
                         HorizontalDivider(color = p.border.copy(alpha = 0.45f))
                         Row(
@@ -918,7 +831,7 @@ private fun ReviewTransfer(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            Switch(checked = rememberDesktop, onCheckedChange = { rememberDesktop = it })
+                            YeduSwitch(checked = rememberDesktop, onCheckedChange = { rememberDesktop = it })
                         }
                     }
                 }
@@ -927,7 +840,7 @@ private fun ReviewTransfer(
             // 2. Prominent Conflict Resolution (only when conflicts exist)
             if (conflictOffers.isNotEmpty()) {
                 item(key = "conflicts-header") {
-                    SectionHeading("Resolve reading conflicts (${conflictOffers.size})")
+                    SectionHeading("Read on both devices (${conflictOffers.size}): where do you want to continue?")
                 }
                 items(conflictOffers, key = { "review-conflict/${it.id}" }) { offer ->
                     val localPos = places[offer.id]?.portable
@@ -944,7 +857,7 @@ private fun ReviewTransfer(
                     ) {
                         Text(offer.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Phone Ch ${(localPos?.position?.spine ?: 0u) + 1u} · Desktop Ch ${(offer.place?.position?.spine ?: 0u) + 1u}",
+                            "This phone: chapter ${(localPos?.position?.spine ?: 0u) + 1u} · The computer: chapter ${(offer.place?.position?.spine ?: 0u) + 1u}",
                             style = MaterialTheme.typography.bodySmall,
                             color = p.muted,
                         )
@@ -952,10 +865,10 @@ private fun ReviewTransfer(
                             Text("“${it.take(80)}”", style = MaterialTheme.typography.bodySmall, color = p.muted)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SyncOptionChip("Keep phone", pickDesktop == false) {
+                            SyncOptionChip("This phone", pickDesktop == false) {
                                 useDesktopOnConflict = useDesktopOnConflict + (offer.id to false)
                             }
-                            SyncOptionChip("Use desktop", pickDesktop == true) {
+                            SyncOptionChip("The computer", pickDesktop == true) {
                                 useDesktopOnConflict = useDesktopOnConflict + (offer.id to true)
                             }
                         }
@@ -963,42 +876,27 @@ private fun ReviewTransfer(
                 }
             }
 
-            // 3. Compact Grouped Categories
+            // 3. The same choices as later, in Sync
             item(key = "categories") {
                 SyncCard {
-                    Text("What to sync", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        SyncOptionChip("Positions", syncPlaces) { syncPlaces = !syncPlaces }
-                        if (review.sessions.isNotEmpty() || review.localSessionsCount > 0) {
-                            SyncOptionChip("Sessions", syncSessions) { syncSessions = !syncSessions }
-                        }
-                        SyncOptionChip("Saved notes", syncSavedNotes) { syncSavedNotes = !syncSavedNotes }
-                        SyncOptionChip("Shelf info", syncShelf) { syncShelf = !syncShelf }
-                        SyncOptionChip("Vocabulary", syncVocab) { syncVocab = !syncVocab }
-                        if (remoteSettings.direction != null || remoteSettings.typography != null) {
-                            SyncOptionChip("Reader layout", syncLayout) { syncLayout = !syncLayout }
-                        }
-                        if (remoteSettings.dictionaries != null) {
-                            SyncOptionChip("Dictionary order", syncDicts) { syncDicts = !syncDicts }
-                        }
-                        if (remoteSettings.tracker != null) {
-                            SyncOptionChip("Goals & timer", syncTracker) { syncTracker = !syncTracker }
-                        }
-                        SyncOptionChip("Custom columns", syncColumns) { syncColumns = !syncColumns }
-                        SyncOptionChip("Book audio", syncAudio) { syncAudio = !syncAudio }
-                        SyncOptionChip("LastingTales", syncLastingTales) { syncLastingTales = !syncLastingTales }
-                        if (!BuildConfig.EREADER_BUILD && remoteSettings.theme != null) {
-                            SyncOptionChip("Reader theme", syncTheme) { syncTheme = !syncTheme }
-                        }
+                    val names = review.dictionaries.size
+                    SyncChoices(
+                        prefs,
+                        onChange = { change -> prefsJson = change(prefs).json().toString() },
+                        dictionaries = if (names > 0) "$names, ${syncSize(dictBytes)}" else null,
+                    )
+                    if (review.wire == 0 && prefs.dictBundles) {
+                        Text(
+                            "This computer has an older 夜读. Also turn on Dictionaries for this phone there.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.muted,
+                        )
                     }
                 }
             }
 
             // 4. Collapsible Book File Picker (compact 1-line rows)
-            if (downloadableBooks.isNotEmpty() || uploadableBooks.isNotEmpty()) {
+            if (prefs.bookFiles && (downloadableBooks.isNotEmpty() || uploadableBooks.isNotEmpty())) {
                 item(key = "books-picker") {
                     SyncCard {
                         Row(
@@ -1015,7 +913,7 @@ private fun ReviewTransfer(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    "${downloadFiles.size} from desktop · ${uploadFiles.size} from phone",
+                                    "${downloadFiles.size} from the computer · ${uploadFiles.size} from this phone",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = p.muted,
                                 )
@@ -1054,14 +952,14 @@ private fun ReviewTransfer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("From desktop (${filteredDownloads.size})", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                    Text("From the computer (${filteredDownloads.size})", style = MaterialTheme.typography.labelMedium, color = p.muted)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(
-                                            onClick = { downloadFiles = downloadFiles + filteredDownloads.map { it.id } },
+                                            onClick = { chosenDownloads = downloadFiles + filteredDownloads.map { it.id } },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                         ) { Text("All") }
                                         TextButton(
-                                            onClick = { downloadFiles = downloadFiles - filteredDownloads.mapTo(hashSetOf()) { it.id } },
+                                            onClick = { chosenDownloads = downloadFiles - filteredDownloads.mapTo(hashSetOf()) { it.id } },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                         ) { Text("None") }
                                     }
@@ -1069,10 +967,10 @@ private fun ReviewTransfer(
                                 for (offer in filteredDownloads) {
                                     CompactBookPickRow(
                                         title = offer.title,
-                                        meta = "${offer.format.extension.uppercase()} · ${formatFileSize(offer.bytes ?: 0L)}",
+                                        meta = "${offer.format.extension.uppercase()} · ${syncSize(offer.bytes ?: 0L)}",
                                         checked = offer.id in downloadFiles,
                                         onToggle = { checked ->
-                                            downloadFiles = if (checked) downloadFiles + offer.id else downloadFiles - offer.id
+                                            chosenDownloads = if (checked) downloadFiles + offer.id else downloadFiles - offer.id
                                         },
                                     )
                                 }
@@ -1085,14 +983,14 @@ private fun ReviewTransfer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("Send from phone (${filteredUploads.size})", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                    Text("From this phone (${filteredUploads.size})", style = MaterialTheme.typography.labelMedium, color = p.muted)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(
-                                            onClick = { uploadFiles = uploadFiles + filteredUploads.map { it.id } },
+                                            onClick = { chosenUploads = uploadFiles + filteredUploads.map { it.id } },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                         ) { Text("All") }
                                         TextButton(
-                                            onClick = { uploadFiles = uploadFiles - filteredUploads.mapTo(hashSetOf()) { it.id } },
+                                            onClick = { chosenUploads = uploadFiles - filteredUploads.mapTo(hashSetOf()) { it.id } },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                         ) { Text("None") }
                                     }
@@ -1103,7 +1001,7 @@ private fun ReviewTransfer(
                                         meta = book.format.extension.uppercase(),
                                         checked = book.id in uploadFiles,
                                         onToggle = { checked ->
-                                            uploadFiles = if (checked) uploadFiles + book.id else uploadFiles - book.id
+                                            chosenUploads = if (checked) uploadFiles + book.id else uploadFiles - book.id
                                         },
                                     )
                                 }
@@ -1125,35 +1023,23 @@ private fun ReviewTransfer(
         ) {
             TextButton(onClick = onCancel) { Text("Cancel") }
             Button(
-                enabled = hasSelection && uploads.size <= MaxLanBooks,
+                enabled = hasSelection,
                 onClick = {
-                    val hasSessionsOption = review.sessions.isNotEmpty() || review.localSessionsCount > 0
-                    val chosenPeerPrefs = LanPeerSyncPrefs(
-                        bookFiles = (downloadableBooks.isEmpty() && uploadableBooks.isEmpty()) ||
-                            downloadFiles.isNotEmpty() || uploadFiles.isNotEmpty(),
-                        audio = syncAudio,
-                        places = syncPlaces,
-                        shelf = syncShelf,
-                        savedItems = syncSavedNotes,
-                        sessions = if (hasSessionsOption) syncSessions else true,
-                        vocabulary = syncVocab,
-                        direction = syncLayout || remoteSettings.direction == null,
-                        typography = syncLayout || remoteSettings.typography == null,
-                        theme = !BuildConfig.EREADER_BUILD && (syncTheme || remoteSettings.theme == null),
-                        dictOrder = syncDicts || remoteSettings.dictionaries == null,
-                        dictEnabled = syncDicts || remoteSettings.dictionaries == null,
-                        tracker = syncTracker || remoteSettings.tracker == null,
-                        customColumns = syncColumns,
-                        skipHapax = syncVocab || remoteSettings.skipHapax == null,
-                        lastingtales = syncLastingTales,
-                        studiedLanguages = syncVocab || remoteSettings.studiedLanguages == null,
+                    val chosenPeerPrefs = prefs.copy(
+                        bookFiles = prefs.bookFiles && ((downloadableBooks.isEmpty() && uploadableBooks.isEmpty()) ||
+                            downloadFiles.isNotEmpty() || uploadFiles.isNotEmpty()),
                     )
+                    if (Build.VERSION.SDK_INT >= 33 && totalBytes >= 20_000_000L &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                     onConfirm(
                         downloads, uploads, incomingSettings, outgoingSettings,
                         dlSessions, ulSessions, appDark, rememberDesktop, chosenPeerPrefs,
                     )
                 },
-            ) { Text("Review on desktop") }
+            ) { Text("Sync") }
         }
     }
 }
@@ -1184,7 +1070,7 @@ private fun SyncFinishedScreen(
                         )
                         if (state.pairedPersistently) {
                             Text(
-                                "${state.desktopName ?: "Desktop"} remembered — changes will sync automatically when both apps are open on Wi-Fi.",
+                                "${state.desktopName ?: "The computer"} is paired. From now on they sync by themselves while 夜读 is open on both.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.muted,
                             )
@@ -1194,31 +1080,25 @@ private fun SyncFinishedScreen(
                 HorizontalDivider(color = p.border.copy(alpha = 0.45f))
                 val summary = summarizeReceipts(state.phone, state.desktop)
                 Text(summary, style = MaterialTheme.typography.bodyMedium)
-                val details = buildList {
-                    if (state.phone.stored.isNotEmpty()) add("Received ${state.phone.stored.size} book file(s)")
-                    if (state.desktop.stored.isNotEmpty()) add("Sent ${state.desktop.stored.size} book file(s)")
-                    val audioCount = state.phone.audioFiles + state.desktop.audioFiles
-                    if (audioCount > 0) add("Synced $audioCount audio file(s)")
-                    if (state.phone.places.isNotEmpty() || state.desktop.places.isNotEmpty()) {
-                        add("Updated ${state.phone.places.size + state.desktop.places.size} reading position(s)")
-                    }
-                    val sessionsCount = state.phone.sessions + state.desktop.sessions
-                    if (sessionsCount > 0) add("Merged $sessionsCount reading session(s)")
-                    val savedCount = state.phone.savedItems.size + state.desktop.savedItems.size
-                    if (savedCount > 0) add("Synced notes for $savedCount book(s)")
-                    val settingsCount = state.phone.settings.count + state.desktop.settings.count
-                    if (settingsCount > 0) add("Synced $settingsCount settings group(s)")
-                }
-                for (line in details) {
-                    Text("• $line", style = MaterialTheme.typography.bodySmall, color = p.muted)
-                }
-                (state.phone.errors + state.desktop.errors).take(10).forEach {
-                    OperationStatus(it, failed = true)
-                }
+                SyncProblems((state.phone.errors + state.desktop.errors).distinct())
                 Spacer(Modifier.height(4.dp))
                 Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
             }
         }
+    }
+}
+
+/** Filled where the size is known, else moving. */
+@Composable
+internal fun SyncProgressBar(job: SyncJob?) {
+    val progress = job?.progress
+    if (progress != null && progress.total > 0L) {
+        LinearProgressIndicator(
+            progress = { (progress.done.toFloat() / progress.total).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    } else {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 
@@ -1337,20 +1217,4 @@ private fun CompactBookPickRow(
             Text(meta, style = MaterialTheme.typography.labelSmall, color = p.muted)
         }
     }
-}
-
-private fun formatRelativeSyncAge(timestampMs: Long): String {
-    val secs = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
-    return when {
-        secs < 45L -> "just now"
-        secs < 3600L -> "${secs / 60L}m ago"
-        secs < 86_400L -> "${secs / 3600L}h ago"
-        else -> "${secs / 86_400L}d ago"
-    }
-}
-
-private fun formatFileSize(bytes: Long): String = when {
-    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024L -> "${bytes / 1024L} KB"
-    else -> "$bytes B"
 }

@@ -868,17 +868,18 @@ pub fn import_user_font_file(src: &Path) -> Result<PathBuf, String> {
 
 /// Remove all files of a user-imported font family from `user_fonts_dir()`.
 /// Refuses to delete system fonts outside `user_fonts_dir()`.
-pub fn remove_user_font_family(fam: &ReaderFontFamily) -> Result<usize, String> {
+/// Returns the names of the removed files.
+pub fn remove_user_font_family(fam: &ReaderFontFamily) -> Result<Vec<String>, String> {
     let dir = user_fonts_dir();
-    let mut removed = 0usize;
+    let mut removed = Vec::new();
     for p in &fam.paths {
         if p.starts_with(&dir) && p.exists() {
             std::fs::remove_file(p)
                 .map_err(|e| format!("Failed to remove {}: {e}", p.display()))?;
-            removed += 1;
+            removed.extend(p.file_name().and_then(|n| n.to_str()).map(str::to_owned));
         }
     }
-    if removed == 0 {
+    if removed.is_empty() {
         return Err("Only user-imported fonts can be removed.".to_owned());
     }
     Ok(removed)

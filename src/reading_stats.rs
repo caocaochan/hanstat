@@ -1183,6 +1183,7 @@ fn clamp_session_audio_ms(secs: f64) -> u64 {
 /// UTF-8 byte-bounded titles, and clamped totals. Returns `(sessions, dirty_book_ids)`.
 pub fn export_sync_sessions_from(
     stats: &mut ReadingStats,
+    max: usize,
 ) -> (Vec<hanstat_reading_core::lan::SyncSession>, Vec<String>) {
     let day_start = stats.settings.day_start_hour;
     let mut dirty_books = Vec::new();
@@ -1240,7 +1241,7 @@ pub fn export_sync_sessions_from(
         }
     }
     out.sort_by_key(|sess| std::cmp::Reverse(sess.started_secs));
-    out.truncate(hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
+    out.truncate(max);
     out.reverse();
     (out, dirty_books)
 }
@@ -1249,9 +1250,14 @@ pub fn export_sync_sessions_from(
 /// Legacy desktop sessions without a stored ID (or with duplicate/invalid IDs)
 /// are assigned a deterministic unique ID derived from `(book_id, start, end, seq)`.
 pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
+    export_newest_sessions(hanstat_reading_core::lan::MAX_SYNC_SESSIONS)
+}
+
+/// The newest `max` of them.
+pub fn export_newest_sessions(max: usize) -> Vec<hanstat_reading_core::lan::SyncSession> {
     let (out, has_dirty) = {
         let mut s = store();
-        let (out, dirty_books) = export_sync_sessions_from(&mut s.stats);
+        let (out, dirty_books) = export_sync_sessions_from(&mut s.stats, max);
         let has_dirty = !dirty_books.is_empty();
         for id in dirty_books {
             s.dirty.insert(id);
@@ -4292,7 +4298,8 @@ mod tests {
             },
         );
 
-        let (exported, dirty) = export_sync_sessions_from(&mut stats);
+        let (exported, dirty) =
+            export_sync_sessions_from(&mut stats, hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
         assert_eq!(exported.len(), 6);
         assert!(dirty.contains(&book_a));
         assert!(dirty.contains(&book_b));
@@ -4319,7 +4326,8 @@ mod tests {
         assert_eq!(first.audio_chars, 50_000_000);
 
         // Re-exporting after repair must be stable with zero dirty books.
-        let (exported_again, dirty_again) = export_sync_sessions_from(&mut stats);
+        let (exported_again, dirty_again) =
+            export_sync_sessions_from(&mut stats, hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
         assert!(dirty_again.is_empty());
         assert_eq!(exported, exported_again);
     }

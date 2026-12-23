@@ -54,7 +54,7 @@ pub fn render_modal_overlay(
         ActiveModal::QuoteCard => {
             crate::views::extra_modals::render_quote_modal(app, &th, window, cx)
         }
-        ActiveModal::Sync => crate::views::extra_modals::render_sync_modal(app, &th, cx),
+        ActiveModal::Sync => crate::views::sync::render_sync_modal(app, &th, cx),
         ActiveModal::Catalogues => {
             crate::views::extra_modals::render_catalogues_modal(app, &th, window, cx)
         }
@@ -173,6 +173,7 @@ pub fn render_modal_overlay(
         }
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
+        ActiveModal::DeleteFileConfirm => app.render_delete_file_dialog(cx),
         ActiveModal::SetupWizard => crate::views::wizard::render_wizard_modal(app, &th, cx),
         ActiveModal::SessionSummary => {
             crate::views::session_summary::render_session_summary_modal(app, &th, cx)
@@ -2602,7 +2603,12 @@ fn render_settings_reading(
                                                 .h(th.sz(26.0))
                                                 .px(px(8.0))
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.reset_custom_goal_sound(cx);
+                                                    this.ask_delete_file(
+                                                        "goal_sound",
+                                                        String::new(),
+                                                        String::new(),
+                                                        cx,
+                                                    );
                                                 })),
                                             )
                                         }),
@@ -2771,11 +2777,10 @@ fn render_settings_reading(
                         this.reset_stats_armed = false;
                         match rs::reset_all() {
                             Ok(_) => {
-                                let mut ts = hanstat::android_lan_core::tombstones::LocalSyncTombstones::load();
-                                ts.record_stats_reset(
-                                    hanstat::android_lan_core::tombstones::now_unix_ms(),
+                                let now = hanstat::android_lan_core::tombstones::now_unix_ms();
+                                let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(
+                                    |ts| ts.record_stats_reset(now),
                                 );
-                                let _ = ts.save();
                                 this.store.refresh_reading_summary();
                                 this.trigger_dropbox_sync_soon(cx);
                                 this.push_toast("Reading statistics reset (backup saved)", cx);
@@ -3465,82 +3470,6 @@ fn render_settings_dictionary(
                 ),
         );
 
-    if let Some(del_c) = &app.dict_delete_confirm {
-        let id_yes = del_c.id.clone();
-        let title_yes = del_c.title.clone();
-        list_card = list_card.child(
-            div()
-                .px(px(12.0))
-                .py(px(10.0))
-                .rounded(px(8.0))
-                .bg(with_alpha(th.red, 0.14))
-                .border_1()
-                .border_color(with_alpha(th.red, 0.45))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(th.sz(12.0))
-                        .text_color(th.text)
-                        .child(format!(
-                            "Remove dictionary “{}” from disk? This cannot be undone.",
-                            del_c.title
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            button(
-                                "d-del-cancel",
-                                "Cancel",
-                                None,
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dict_delete_confirm = None;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            button(
-                                "d-del-confirm",
-                                "Delete",
-                                None,
-                                ButtonVariant::Danger,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(26.0))
-                            .px(px(10.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.dict_delete_confirm = None;
-                                    match this.dict_engine.delete_dict(&id_yes) {
-                                        Ok(()) => this.push_toast(
-                                            format!("Deleted dictionary “{title_yes}”"),
-                                            cx,
-                                        ),
-                                        Err(e) => this.push_toast(e, cx),
-                                    }
-                                },
-                            )),
-                        ),
-                ),
-        );
-    }
-
     if let Some(status) = &app.dict_update_status {
         list_card = list_card.child(
             div()
@@ -4198,12 +4127,12 @@ fn render_settings_dictionary(
                                                 th.dark,
                                             ))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.dict_delete_confirm =
-                                                    Some(crate::app::DictDeleteConfirm {
-                                                        id: id_del.clone(),
-                                                        title: title_del.clone(),
-                                                    });
-                                                cx.notify();
+                                                this.ask_delete_file(
+                                                    "dict",
+                                                    id_del.clone(),
+                                                    title_del.clone(),
+                                                    cx,
+                                                );
                                             })),
                                         ),
                                 ),
@@ -10074,15 +10003,15 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 .flex()
                 .flex_col()
                 .child(setting_row(
-                    "Android LAN Sync",
+                    "Phones on Wi-Fi",
                     format!(
-                        "{} paired {} · Encrypted sync with 夜读 on Android over Wi-Fi",
+                        "{} paired {} · Syncs with 夜读 on Android over Wi-Fi",
                         lan_peers,
-                        if lan_peers == 1 { "device" } else { "devices" }
+                        if lan_peers == 1 { "phone" } else { "phones" }
                     ),
                     button(
                         "sys-open-lan",
-                        "Open Android LAN…",
+                        "Sync with a phone…",
                         None,
                         ButtonVariant::Secondary,
                         false,
@@ -10096,11 +10025,11 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     th,
                 ))
                 .child(setting_row(
-                    "Dropbox Cloud Sync",
+                    "Dropbox",
                     if db_conn {
-                        "Connected to your Dropbox App Folder"
+                        "Connected"
                     } else {
-                        "Not connected — sync reading progress & books across devices"
+                        "Syncs all your devices, also when this computer is off"
                     },
                     button(
                         "sys-open-db",

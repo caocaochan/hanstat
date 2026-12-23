@@ -86,6 +86,10 @@ pub struct Imported {
     pub copied: bool,
 }
 
+/// The folder in the app's where syncs put files for a moment. A book there is
+/// not one of its own yet.
+pub const SYNC_STAGING: &str = ".sync-tmp";
+
 /// Copy the book at `path` into `books`, unless it is there already or is
 /// one of hanstat's own files (then used where it is). The file is read
 /// once: hashed while it is written under a temporary name, synced, then
@@ -94,7 +98,7 @@ pub struct Imported {
 pub fn import(books: &Path, path: &Path, expect: Option<&str>) -> Result<Imported, String> {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let app = books.parent().unwrap_or(books);
-    if is_own_in(app, &abs) {
+    if is_own_in(app, &abs) && !is_own_in(&app.join(SYNC_STAGING), &abs) {
         let id = crate::history::file_id(&abs)
             .map_err(|e| format!("Cannot read {}: {e}", abs.display()))?;
         return Ok(Imported {

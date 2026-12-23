@@ -168,6 +168,7 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
             repoDir.file("Cargo.lock"),
             repoDir.dir("crates/android-reader"), repoDir.dir("crates/reading-core"), repoDir.dir("crates/analysis"),
             repoDir.dir("crates/dict"), repoDir.dir("crates/hanconv"), repoDir.dir("crates/comics"), repoDir.dir("crates/ocr"),
+            repoDir.dir("crates/reader-bindgen"),
             repoDir.file("data/CEDICT-words.txt"), repoDir.file("data/chengyu.txt"), repoDir.file("data/extra-words.txt"),
             repoDir.file("data/normative-words.txt"), repoDir.file("data/Korean-curriculum-grammar.tsv"),
             repoDir.file("data/TSCharacters.txt"), repoDir.file("data/STCharacters.txt"), repoDir.file("data/STPhrases.txt"),

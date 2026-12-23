@@ -92,6 +92,8 @@ internal data class ReadAloudState(
     val sleepTimerPreset: SleepTimerPreset = SleepTimerPreset.Off,
     val sleepTimerBadge: String? = null,
     val error: String? = null,
+    /** Goes up each time a sentence is started, the same one again included. */
+    val playId: Int = 0,
 ) {
     val range: IntRange get() = utf16Start until utf16End
 }
@@ -360,6 +362,9 @@ internal object ReadAloudEngine {
     private var nativeClips: List<NativeAudioClip> = emptyList()
     private var nativeSourceLabel: String = ""
     private var nativeCurrentAudioPath: String? = null
+    private var sentenceFile: File? = null
+    /** Where the voice is in the clip last asked about by [voiceFraction]. */
+    private var voiced: Pair<Pair<String, Long>, LongRange?>? = null
     private var nativeStopAtMs: Long? = null
     private var nativeTickerJob: Job? = null
     private var activeConfig: ReadAloudConfig = ReadAloudConfig()
@@ -585,6 +590,7 @@ internal object ReadAloudEngine {
             utf16Start = clip.utf16Start.toInt(),
             utf16End = clip.utf16End.toInt(),
             sentenceText = clip.text,
+            playId = _state.value.playId + 1,
             speed = speedNow,
             sourceLabel = nativeSourceLabel,
             sleepTimerPreset = sleepTimerPreset,
@@ -691,6 +697,31 @@ internal object ReadAloudEngine {
         }
     }
 
+    /**
+     * How far through the current sentence (0 to 1) the voice is, leaving out the silence around
+     * it. Null while there is nothing to hear yet. Call on the main thread.
+     */
+    suspend fun voiceFraction(): Float? {
+        val cur = _state.value
+        val exo = player ?: return null
+        if (!cur.active || cur.loading) return null
+        val clip = nativeClips.getOrNull(cur.sentenceIndex)
+        val file = if (clip != null) File(clip.audioPath) else sentenceFile ?: return null
+        val begin = clip?.beginMs?.toLong() ?: 0L
+        val end = clip?.endMs?.toLong()
+            ?: nativeClips.getOrNull(cur.sentenceIndex + 1)
+                ?.takeIf { it.audioPath == clip?.audioPath }?.beginMs?.toLong()
+            ?: exo.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: return null
+        val key = file.path to begin
+        val known = voiced?.takeIf { it.first == key }
+            ?: (key to withContext(Dispatchers.IO) { voicedRangeMs(file, begin, end) }).also { voiced = it }
+        // Another sentence may have started while this one was measured.
+        if (_state.value.playId != cur.playId || _state.value.sentenceIndex != cur.sentenceIndex) return null
+        val voice = known.second ?: begin..end
+        return ((exo.currentPosition - voice.first).toFloat() / (voice.last - voice.first).coerceAtLeast(1L)).coerceIn(0f, 1f)
+    }
+
     private fun finishChapter() {
         val current = _state.value
         if (sleepTimerPreset == SleepTimerPreset.EndOfChapter) {
@@ -790,6 +821,7 @@ internal object ReadAloudEngine {
             utf16Start = sentence.utf16Start.toInt(),
             utf16End = sentence.utf16End.toInt(),
             sentenceText = sentence.text,
+            playId = _state.value.playId + 1,
             speed = speedNow,
             sourceLabel = _state.value.sourceLabel.ifBlank { "Preparing…" },
             sleepTimerPreset = sleepTimerPreset,
@@ -816,6 +848,7 @@ internal object ReadAloudEngine {
                     return@launch
                 }
                 val (file, sourceLabel) = resolved
+                sentenceFile = file
                 val metadata = MediaMetadata.Builder()
                     .setTitle(book.title)
                     .setSubtitle(book.chapterTitle(spine))

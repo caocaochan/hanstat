@@ -23,6 +23,8 @@ internal data class DropboxSyncConfig(
     val autoSync: Boolean = true,
     val prefs: LanPeerSyncPrefs = LanPeerSyncPrefs(),
     val uploadedBookIds: Set<String> = emptySet(),
+    /** So much may be uploaded in dictionaries without asking about the space. */
+    val dictBytesAllowed: Long = 0L,
 )
 
 internal data class PendingDropboxOAuth(
@@ -72,6 +74,7 @@ internal class DropboxSyncStore(
                 autoSync = root.optBoolean("auto_sync", true),
                 prefs = prefs,
                 uploadedBookIds = uploaded,
+                dictBytesAllowed = root.optLong("dict_bytes_allowed", 0L).coerceAtLeast(0L),
             )
             if (needsMigration) {
                 runCatching { save(loaded) }
@@ -91,6 +94,7 @@ internal class DropboxSyncStore(
             .put("auto_sync", config.autoSync)
             .put("prefs", config.prefs.json())
             .put("uploaded_books", JSONArray(config.uploadedBookIds.sorted()))
+            .put("dict_bytes_allowed", config.dictBytesAllowed)
             .toString()
             .toByteArray(Charsets.UTF_8)
         file.baseFile.parentFile?.mkdirs()
@@ -103,6 +107,9 @@ internal class DropboxSyncStore(
             throw e
         }
     }
+
+    /** Change only some of the settings. */
+    fun update(change: (DropboxSyncConfig) -> DropboxSyncConfig) = synchronized(lock) { save(change(load())) }
 
     fun clear() = synchronized(lock) {
         clearPendingOAuth()
@@ -159,7 +166,7 @@ internal class DropboxSyncStore(
     }
 
     private fun decodeToken(stored: String): String? = when {
-        stored.startsWith("enc:") -> runCatching {
+        stored.startsWith("enc:") -> fromKeystore {
             val blob = Base64.decode(stored.removePrefix("enc:"), Base64.NO_WRAP)
             val ivLen = blob[0].toInt() and 0xFF
             val iv = blob.copyOfRange(1, 1 + ivLen)
@@ -167,7 +174,7 @@ internal class DropboxSyncStore(
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(ct), Charsets.UTF_8)
-        }.getOrNull()
+        }
         stored.startsWith("plain:") -> stored.removePrefix("plain:")
         else -> null
     }

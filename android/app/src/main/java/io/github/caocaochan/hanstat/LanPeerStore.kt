@@ -33,8 +33,19 @@ internal data class PairedDesktop(
     val lastPort: Int = LanDefaultPersistentPort,
     val lastSyncMs: Long = 0L,
     val autoSync: Boolean = true,
+    /** What this pair syncs. The computer has the same choices; the later change counts. */
     val prefs: LanPeerSyncPrefs = LanPeerSyncPrefs(),
-)
+    /** When they were last changed on either device, Unix ms. 0: they were never shared. */
+    val prefsAt: Long = 0L,
+    /** The messages and app version of the computer, as last seen. */
+    val wire: Int = 0,
+    val app: String = "",
+    /** What was on at only one end when the choices became shared, to offer turning it on. */
+    val differed: LanPeerSyncPrefs? = null,
+) {
+    fun withPrefs(next: LanPeerSyncPrefs): PairedDesktop =
+        copy(prefs = next, prefsAt = maxOf(System.currentTimeMillis(), prefsAt + 1), differed = null)
+}
 
 internal data class DiscoveredDesktop(
     val desktopId: String,
@@ -122,6 +133,10 @@ internal class LanPeerStore(context: Context) {
                             lastSyncMs = obj.optLong("last_sync_ms", 0L).coerceAtLeast(0L),
                             autoSync = obj.optBoolean("auto_sync", true),
                             prefs = prefs,
+                            prefsAt = obj.optLong("prefs_at", 0L).coerceAtLeast(0L),
+                            wire = obj.optInt("wire", 0),
+                            app = obj.optString("app"),
+                            differed = obj.optJSONObject("differed")?.let(LanPeerSyncPrefs::fromJson),
                         ),
                     )
                 }
@@ -146,7 +161,11 @@ internal class LanPeerStore(context: Context) {
                     .put("last_port", peer.lastPort)
                     .put("last_sync_ms", peer.lastSyncMs)
                     .put("auto_sync", peer.autoSync)
-                    .put("prefs", peer.prefs.json()),
+                    .put("prefs", peer.prefs.json())
+                    .put("prefs_at", peer.prefsAt)
+                    .put("wire", peer.wire)
+                    .put("app", peer.app)
+                    .apply { peer.differed?.let { put("differed", it.json()) } },
             )
         }
         val payload = JSONObject()
@@ -193,13 +212,13 @@ internal class LanPeerStore(context: Context) {
     }
 
     private fun decodeSecret(stored: String): String? = when {
-        stored.startsWith("enc:") -> runCatching {
+        stored.startsWith("enc:") -> fromKeystore {
             val blob = Base64.decode(stored.removePrefix("enc:"), Base64.NO_WRAP)
             val ivLen = blob[0].toInt() and 0xFF
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, blob, 1, ivLen))
             String(cipher.doFinal(blob, 1 + ivLen, blob.size - 1 - ivLen), Charsets.UTF_8)
-        }.getOrNull()
+        }
         stored.startsWith("plain:") -> stored.removePrefix("plain:")
         else -> null
     }
@@ -208,6 +227,15 @@ internal class LanPeerStore(context: Context) {
         const val LanPeersConfigVersion = 4
         const val KeyAlias = "yedu-lan-peer-secret"
     }
+}
+
+/** The keystore is another process, which may fail for a moment. Without its answer a sign-in or pairing would be lost. */
+internal fun <T> fromKeystore(read: () -> T): T? {
+    repeat(3) {
+        if (it > 0) Thread.sleep(150L)
+        runCatching(read).onSuccess { value -> return value }
+    }
+    return null
 }
 
 internal fun isPrivateIpv4(address: String): Boolean =

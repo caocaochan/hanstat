@@ -5,64 +5,10 @@ use hanstat::progress_history as history;
 use serde_json::{Value, json};
 use std::process::Command;
 
-fn listing(paths: &[String], fail_twice: bool) -> Result<Vec<String>, String> {
-    let mut step = 0;
-    let result = dropbox_list_pages("/progress-v1", false, |url, body| {
-        let payload: Value = serde_json::from_str(&body).unwrap();
-        step += 1;
-        if step == 1 || step == 3 {
-            assert!(url.ends_with("/list_folder"));
-            assert_eq!(payload["path"], "/progress-v1");
-        } else {
-            assert!(url.ends_with("/continue"));
-            assert_eq!(
-                payload["cursor"],
-                if step == 2 { "expired" } else { "fresh" }
-            );
-        }
-        let file = |path: &str| json!({".tag":"file","path_lower":path,"size":123});
-        let response = match step {
-            1 => {
-                json!({"entries":[file("/progress-v1/stale.json")],"has_more":true,"cursor":"expired"})
-            }
-            2 | 4 if step == 2 || fail_twice => {
-                return Ok((409, r#"{"error":{".tag":"reset"}}"#.into()));
-            }
-            3 => {
-                json!({"entries":[file("/progress-v1/legacy.json")],"has_more":true,"cursor":"fresh"})
-            }
-            4 => {
-                json!({"entries":paths.iter().map(|p|file(p)).collect::<Vec<_>>(),"has_more":false})
-            }
-            _ => panic!("unbounded relist"),
-        };
-        Ok((200, response.to_string()))
-    });
-    assert_eq!(step, 4);
-    result.map(|rows| rows.into_iter().map(|r| r.0).collect())
-}
-
-#[test]
-fn progress_dropbox_cursor_reset() {
-    let page = "/progress-v1/current.json".to_owned();
-    assert_eq!(
-        listing(std::slice::from_ref(&page), false).unwrap(),
-        ["/progress-v1/legacy.json", page.as_str()]
-    );
-    assert!(listing(&[], true).is_err());
-    assert!(
-        dropbox_list_pages("/progress-v1", false, |_, _| Ok((
-            200,
-            r#"{"entries":[],"has_more":true}"#.into()
-        )))
-        .is_err()
-    );
-}
-
 type Files = BTreeMap<String, String>;
 fn cloud(files: &mut Files, db: &std::path::Path) {
     let snapshot = files.clone();
-    let paths = listing(&files.keys().cloned().collect::<Vec<_>>(), false).unwrap();
+    let paths = files.keys().cloned().collect();
     let mut store = hanstat_reading_core::progress::history::Store::open(db).unwrap();
     sync_progress_pages(
         4,
@@ -96,7 +42,7 @@ fn adb(args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-struct Forward(String);
+pub(super) struct Forward(String);
 impl Drop for Forward {
     fn drop(&mut self) {
         let _ = Command::new(std::env::var_os("HANSTAT_TEST_ADB").unwrap())
@@ -178,7 +124,7 @@ fn progress_backup_fixture() {
         line_height: 1.8,
         prefs: Default::default(),
     };
-    let profile = super::backup_snapshot(&store, &reader);
+    let profile = super::backup_snapshot(&store, &reader).unwrap();
     let books = store
         .books
         .iter()
@@ -338,7 +284,7 @@ fn progress_profile_step() {
         prefs: Default::default(),
     };
     if first {
-        let profile = super::backup_snapshot(&store, &reader);
+        let profile = super::backup_snapshot(&store, &reader).unwrap();
         assert_eq!(profile.books.len(), 1);
         let books = store
             .books
@@ -695,7 +641,7 @@ fn progress_isolated_peer() {
         }
     }
     let ident = DesktopIdentity::load_or_create_in(&root).unwrap();
-    let store = YeduStore::load();
+    let shelf = super::collect_shelf(super::shelf_rows(&YeduStore::load()));
     let mut revisions = Revisions::load();
     let mut peers = vec![];
     let mut forwards = vec![];
@@ -707,15 +653,6 @@ fn progress_isolated_peer() {
             std::net::Ipv4Addr::LOCALHOST,
             &ident,
             0,
-            false,
-            vec![],
-            PortableSettings::default(),
-            reading_stats::export_sync_sessions(),
-            Default::default(),
-            Default::default(),
-            root.join("books"),
-            root.join("audio"),
-            vec![],
             hanstat::noop_repaint(),
         )
         .unwrap();
@@ -768,7 +705,25 @@ fn progress_isolated_peer() {
                 ),
             };
             match event {
-                PairingEvent::Connected => (),
+                PairingEvent::Connected { input, .. } => {
+                    input
+                        .send(Ok(hanstat::android_lan_core::transport::SessionInput {
+                            offers: vec![],
+                            settings: PortableSettings::default(),
+                            sessions: reading_stats::export_sync_sessions(),
+                            tombstones: Default::default(),
+                            shelf: Default::default(),
+                            books_dir: root.join("books"),
+                            audio_dir: root.join("audio"),
+                            assets: vec![],
+                            assets_dir: root.join("files"),
+                            notes: vec![],
+                        }))
+                        .unwrap();
+                }
+                PairingEvent::Paired(_)
+                | PairingEvent::Progress(_)
+                | PairingEvent::Partial { .. } => (),
                 PairingEvent::Review { proposal, .. } => {
                     assert_eq!(proposal.progress, [0, 12, 12, 1, 1, 1, 1, 8][i]);
                     let prefs = PeerSyncPrefs {
@@ -782,7 +737,7 @@ fn progress_isolated_peer() {
                         ..Default::default()
                     };
                     let (plan, ..) =
-                        build_transfer_plan(&store, &mut revisions, &proposal, prefs, "fixture");
+                        build_transfer_plan(&shelf, &mut revisions, &proposal, prefs, "fixture");
                     assert_eq!(plan.progress, [0, 4, 4, 1, 1, 1, 1, 8][i]);
                     if i == 0 {
                         assert!(
@@ -801,7 +756,6 @@ fn progress_isolated_peer() {
                 }
                 PairingEvent::Done => break,
                 PairingEvent::Error(e) => panic!("{e}: {}", instrument.join().unwrap()),
-                PairingEvent::Paired(_) => panic!("unexpected persistent pairing"),
             }
         }
         check(&db, if i == 0 { 1 } else { 2 });
@@ -881,5 +835,271 @@ fn progress_isolated_peer() {
         cloud(&mut files, &cloud_db);
         check(&cloud_db, 2);
     }
+    std::fs::write(root.join("passed"), []).unwrap();
+}
+
+#[test]
+#[ignore = "Requires a phone with the scratch app and LanPhoneTest installed"]
+fn lan_phone_sync() {
+    with_scratch_profile("lan_phone_peer", |_| ());
+}
+
+/// `HANSTAT_TEST_DICTS`: a folder with installed dictionaries, which is copied.
+#[test]
+#[ignore = "Like lan_phone_sync, with gigabytes of real dictionaries"]
+fn lan_phone_real_dictionaries() {
+    let from = std::path::PathBuf::from(std::env::var_os("HANSTAT_TEST_DICTS").unwrap());
+    with_scratch_profile("lan_phone_real_dictionaries_peer", |root| {
+        let to = root.join("dictionaries");
+        for dir in std::fs::read_dir(&from).unwrap().flatten() {
+            if !dir.path().join("meta.json").is_file() {
+                continue;
+            }
+            let new = to.join(dir.file_name());
+            std::fs::create_dir_all(&new).unwrap();
+            for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                assert!(file.path().is_file(), "{:?}", file.path());
+                std::fs::copy(file.path(), new.join(file.file_name())).unwrap();
+            }
+        }
+        std::fs::copy(from.join("dictionaries.json"), to.join("dictionaries.json")).unwrap();
+    });
+}
+
+#[test]
+#[ignore = "Child process of lan_phone_real_dictionaries only"]
+fn lan_phone_real_dictionaries_peer() {
+    use std::time::{Duration, Instant};
+    let root = std::path::PathBuf::from(std::env::var_os("HANSTAT_PAIR_TEST").unwrap());
+    assert_eq!(hanstat::models::app_dir(), root);
+    let (mut n, mut bytes) = (0, 0);
+    for dir in std::fs::read_dir(root.join("dictionaries"))
+        .unwrap()
+        .flatten()
+    {
+        if dir.path().is_dir() {
+            n += 1;
+            let files = std::fs::read_dir(dir.path()).unwrap().flatten();
+            bytes += files.map(|f| f.metadata().unwrap().len()).sum::<u64>();
+        }
+    }
+    eprintln!("{n} dictionaries, {bytes} bytes");
+    let mut store = YeduStore::load();
+    let (mut srv, mut forwards, code) = phone_server();
+    let port = srv.persistent_port();
+    let mut args = code.to_vec();
+    args.extend([
+        ("dictionaries", n.to_string()),
+        ("bytes", bytes.to_string()),
+    ]);
+    let instrument =
+        std::thread::spawn(move || run_on_phone("LanPhoneTest#realDictionaries", &args));
+    let started = Instant::now();
+    let (mut slowest, mut said, mut syncs, mut gone) = (Duration::ZERO, Instant::now(), 0, false);
+    let mut away: Option<Instant> = None;
+    let mut busy = false;
+    while !instrument.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(1_500));
+        let at = Instant::now();
+        srv.poll(&mut store, || super::LanReaderState {
+            layout: super::ReaderLayoutMode::SinglePage,
+            theme_id: "light".into(),
+            font_size: 20.0,
+            line_height: 1.6,
+            prefs: Default::default(),
+        });
+        slowest = slowest.max(at.elapsed());
+        let part = srv.activity.as_ref().and_then(|a| a.live.part());
+        if srv.activity.is_some() != busy {
+            busy = !busy;
+            syncs += usize::from(busy);
+        }
+        if said.elapsed() > Duration::from_secs(5) {
+            said = Instant::now();
+            eprintln!(
+                "{:>4} s  {}",
+                started.elapsed().as_secs(),
+                srv.status_text()
+            );
+        }
+        // In the second sync this computer goes away once, for some seconds.
+        if !gone && syncs == 2 && part.is_some_and(|p| p > 0.3) {
+            eprintln!("{:>4} s  gone", started.elapsed().as_secs());
+            gone = true;
+            srv.persistent = None;
+            away = Some(Instant::now());
+        }
+        if away.is_some_and(|t| t.elapsed() > Duration::from_secs(12)) {
+            away = None;
+            srv.ensure_persistent();
+            let now = srv.persistent_port();
+            if now != port {
+                forwards.pop();
+                let (from, to) = (format!("tcp:{port}"), format!("tcp:{now}"));
+                adb(&["reverse", &from, &to]);
+                forwards.push(Forward(port.to_string()));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let output = instrument.join().unwrap();
+    assert!(output.contains("OK (1 test)"), "{output}");
+    assert!(gone);
+    eprintln!("longest step on the window's thread: {slowest:?}");
+    std::fs::write(root.join("passed"), []).unwrap();
+}
+
+fn with_scratch_profile(test: &str, prepare: impl FnOnce(&std::path::Path)) {
+    let scratch = tempfile::tempdir().unwrap();
+    prepare(scratch.path());
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            &format!("sync_backend::progress_sync_tests::{test}"),
+            "--nocapture",
+        ])
+        .env("HANSTAT_NO_SYNC", "1")
+        .env("HANSTAT_DATA_DIR", scratch.path())
+        .env("LOCALAPPDATA", scratch.path())
+        .env("APPDATA", scratch.path())
+        .env("HANSTAT_PAIR_TEST", scratch.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(scratch.path().join("passed").exists());
+}
+
+/// A server that a phone can pair with over USB, and what the phone has to know.
+pub(super) fn phone_server() -> (
+    super::LanSyncServer,
+    Vec<Forward>,
+    [(&'static str, String); 3],
+) {
+    let mut srv = super::LanSyncServer::start_background().unwrap();
+    srv.persistent = Some(
+        super::PersistentServer::start(
+            srv.identity.clone(),
+            std::sync::Arc::clone(&srv.peers),
+            hanstat::noop_repaint(),
+        )
+        .unwrap(),
+    );
+    let pairing = Pairing::start(
+        std::net::Ipv4Addr::LOCALHOST,
+        &srv.identity,
+        srv.persistent_port(),
+        hanstat::noop_repaint(),
+    )
+    .unwrap();
+    let forwards = vec![forward(pairing.port), forward(srv.persistent_port())];
+    let token = pairing.code.split("token=").nth(1).unwrap();
+    let token = token.split('&').next().unwrap().to_owned();
+    let code = [
+        ("port", pairing.port.to_string()),
+        ("pin", srv.identity.fingerprint.clone()),
+        ("token", token),
+    ];
+    srv.pairing = Some(pairing);
+    (srv, forwards, code)
+}
+
+/// The phone reaches a port of this computer over USB.
+pub(super) fn forward(port: u16) -> Forward {
+    let endpoint = format!("tcp:{port}");
+    adb(&["reverse", "--no-rebind", &endpoint, &endpoint]);
+    Forward(port.to_string())
+}
+
+/// Run a test class of the scratch app on the phone.
+pub(super) fn run_on_phone(class: &str, args: &[(&str, String)]) -> String {
+    let class = format!("io.github.caocaochan.hanstat.{class}");
+    let mut all = vec!["shell", "am", "instrument", "-w", "-e", "class", &class];
+    for (name, value) in args {
+        all.extend(["-e", name, value]);
+    }
+    all.push("io.github.caocaochan.hanstat.scratch.test/androidx.test.runner.AndroidJUnitRunner");
+    adb(&all)
+}
+
+/// The server of this computer with a profile of its own, and the phone app at the other end:
+/// pairing with two books and a large dictionary, then ordinary syncs.
+#[test]
+#[ignore = "Child process of lan_phone_sync only"]
+fn lan_phone_peer() {
+    use std::time::{Duration, Instant};
+    const BYTES: usize = 60_000_000;
+    let root = std::path::PathBuf::from(std::env::var_os("HANSTAT_PAIR_TEST").unwrap());
+    assert_eq!(std::env::var("HANSTAT_NO_SYNC").unwrap(), "1");
+    assert_eq!(hanstat::models::app_dir(), root);
+    let run = format!("run{}", hanstat::android_lan_core::transport::now_ms());
+    let (mut shelf, _) = hanstat::history::History::load();
+    for n in 0..2 {
+        let title = format!("{run} {n}");
+        let txt = root.join(format!("{title}.txt"));
+        std::fs::write(&txt, format!("第一章\n灯塔旧事，{title}。\n").repeat(2000)).unwrap();
+        let kept = hanstat::books::import(&root.join("books"), &txt, None).unwrap();
+        shelf
+            .record_uncounted(hanstat::history::Entry {
+                id: kept.id,
+                title,
+                path: kept.path,
+                stats: hanstat::history::Stats::uncounted(
+                    hanstat_reading_core::lang::Lang::Zh,
+                    "TXT",
+                ),
+                analysed: 0,
+                sections: None,
+                inputs: String::new(),
+            })
+            .unwrap();
+    }
+    let dictionary = |id: &str, title: String, bytes: usize| {
+        super::dropbox_tests::add_dictionary(&root, id, &title, bytes);
+    };
+    dictionary("d1", format!("{run} big"), BYTES);
+
+    let mut store = YeduStore::load();
+    let (mut srv, _forwards, code) = phone_server();
+    let mut args = code.to_vec();
+    args.extend([("run", run.clone()), ("bytes", BYTES.to_string())]);
+    let instrument = std::thread::spawn(move || run_on_phone("LanPhoneTest#pairsAndSyncs", &args));
+    let started = Instant::now();
+    let (mut said, mut known, mut slowest) = (String::new(), None, Duration::ZERO);
+    while !instrument.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(300), "{said}");
+        let at = Instant::now();
+        srv.poll(&mut store, || super::LanReaderState {
+            layout: super::ReaderLayoutMode::SinglePage,
+            theme_id: "light".into(),
+            font_size: 20.0,
+            line_height: 1.6,
+            prefs: Default::default(),
+        });
+        slowest = slowest.max(at.elapsed());
+        let text = srv.status_text();
+        if text != said {
+            eprintln!("{:>6} ms  {text}", started.elapsed().as_millis());
+            said = text;
+        }
+        match (&known, srv.paired_peers().into_iter().next()) {
+            (None, Some(peer)) if srv.pairing.is_none() => {
+                assert!(peer.wire == 2 && peer.prefs.dict_bundles);
+                known = Some(peer.prefs.custom_fonts);
+                dictionary("d2", format!("{run} later"), 9_000_000);
+            }
+            (Some(_), Some(peer)) if known != Some(peer.prefs.custom_fonts) => {
+                known = Some(peer.prefs.custom_fonts);
+                std::fs::write(root.join("shared"), []).unwrap();
+            }
+            _ => (),
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let output = instrument.join().unwrap();
+    assert!(output.contains("OK (1 test)"), "{output}");
+    assert!(root.join("shared").exists(), "the choice made on the phone");
+    assert!(srv.paired_peers().is_empty(), "unpaired on the phone");
+    eprintln!("longest step on the window's thread: {slowest:?}");
     std::fs::write(root.join("passed"), []).unwrap();
 }

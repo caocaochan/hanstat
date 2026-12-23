@@ -1,0 +1,13 @@
+[package]
+name = "hanstat-reader-bindgen"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Writes the Kotlin bindings of hanstat-android-reader (android/build-native-reader.ps1)"
+
+# Reads the finished library, so it needs none of our crates: with them, every
+# Android build compiled all of them a second time for the PC. The same version
+# as in crates/android-reader.
+[dependencies]
+uniffi = { version = "=0.32.2", features = ["cli"] }

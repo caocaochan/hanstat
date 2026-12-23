@@ -3606,15 +3606,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun removeDictionary(id: String) {
+    /** [everywhere]: on all synced devices, not only here. */
+    fun removeDictionary(id: String, everywhere: Boolean = false) {
         viewModelScope.launch {
             dictionaries = withContext(Dispatchers.IO) {
                 val targetTitle = dictStore.list().firstOrNull { it.id == id }?.title?.trim().orEmpty()
                 dictStore.remove(id)
-                if (targetTitle.isNotEmpty()) {
-                    val slug = DictBundleSyncHelper.dictBundleSlug(targetTitle)
-                    tombstonesStore.recordAssetDeleted("dict", slug)
-                }
+                SyncFiles(appContext).noteDeleted("dict", targetTitle, everywhere)
                 dictStore.list()
             }
             touchSyncSettingTs("dict_order", "dict_enabled", "dict_manifest")
@@ -4925,7 +4923,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
      * Merge incoming cross-device tombstones and apply book deletions, book/global reading-stats
      * resets, and saved-item deletions locally.
      */
-    suspend fun applyRemoteTombstones(incoming: LanSyncTombstones): RemoteTombstoneOutcome {
+    suspend fun applyRemoteTombstones(
+        incoming: LanSyncTombstones,
+        /** What is synced with the device the marks came from; null leaves fonts and other files alone. */
+        prefs: LanPeerSyncPrefs? = null,
+    ): RemoteTombstoneOutcome {
         val mergeRes = withContext(Dispatchers.IO) { tombstonesStore.mergeRemote(incoming) }
         val prev = mergeRes.previous
         val merged = mergeRes.merged
@@ -5059,11 +5061,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         // Read marks taken away on another device (also of books no longer in the library).
         pruneUnmarkedReadBooks(merged.synced)
-        // Prune local synced assets deleted on another device.
-        if (merged.synced.deletedAssets.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                pruneDeletedAssetsLocally(merged.synced)
+        // Fonts, backgrounds, the goal sound and dictionaries deleted on all devices.
+        if (prefs != null && merged.synced.deletedAssets.isNotEmpty()) {
+            val dictionaryGone = withContext(Dispatchers.IO) {
+                SyncFiles(appContext).applyMarks(dictStore.openEngine(), prefs)
             }
+            if (dictionaryGone) reloadDictionariesFromDisk()
         }
         return RemoteTombstoneOutcome(
             tombstones = merged,
@@ -5145,7 +5148,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 exportSavedItems(book), addedAt = tombstonesStore.load().addedAt(book.id), optionsUpdatedAt = getBookMetaTs("options", book.id)).json())
         }
         return JSONObject().put("settings", exportPortableSettings(prefs.settingsChoice(), false).json())
-            .put("books", offers).put("sessions", JSONArray(exportSyncSessions().map { it.json() }))
+            .put("books", offers).put("sessions", JSONArray(exportSyncSessions(MaxSyncSessions).map { it.json() }))
             .put("tombstones", tombstonesStore.load().synced.json()).toString()
     }
 
@@ -6914,37 +6917,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .apply { if (updatedAt > 0L) put("updated_at", updatedAt) }
     }
 
-    private fun pruneDeletedAssetsLocally(tombstones: LanSyncTombstones) {
-        if (tombstones.deletedAssets.isEmpty()) return
-        for ((key, ts) in tombstones.deletedAssets) {
-            if (ts <= 0L) continue
-            val slash = key.indexOf('/')
-            if (slash <= 0 || slash >= key.length - 1) continue
-            val kind = key.substring(0, slash)
-            val nameLower = key.substring(slash + 1)
-            when (kind) {
-                "font" -> {
-                    File(appContext.filesDir, "fonts").listFiles()?.forEach { f ->
-                        if (f.isFile && f.name.equals(nameLower, ignoreCase = true)) f.delete()
-                    }
-                }
-                "vn_bg" -> {
-                    File(appContext.filesDir, "vn-backgrounds").listFiles()?.forEach { f ->
-                        if (f.isFile && f.name.equals(nameLower, ignoreCase = true)) f.delete()
-                    }
-                }
-                "goal_sound" -> {
-                    if (nameLower == "goal-sound.opus") GoalClipStore(appContext).file.delete()
-                }
-                "dict" -> {
-                    val dictRoot = File(appContext.filesDir, "dictionaries")
-                    val localBundles = DictBundleSyncHelper.collectLocalBundles(dictRoot)
-                    localBundles[nameLower]?.let { dir -> dir.deleteRecursively() }
-                }
-            }
-        }
-    }
-
     private fun exportTtsPrefsSyncJson(updatedAt: Long): JSONObject {
         val cfg = readAloudConfig
         fun slot(voice: String, speed: Float, rate: Int): JSONObject = JSONObject()
@@ -7156,11 +7128,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return ReaderSavedItems.mergeBookSavedItems(appContext, key, mapped, deleted)
     }
 
-    suspend fun exportSyncSessions(): List<LanSyncSession> = withContext(Dispatchers.IO) {
+    /** The newest [max] of them. */
+    suspend fun exportSyncSessions(max: Int = MaxLanSessions): List<LanSyncSession> = withContext(Dispatchers.IO) {
         val seenIds = hashSetOf<String>()
         stats.allSessions()
             .filter { it.bookId.length == 64 && it.bookId.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-            .takeLast(MaxLanSessions)
+            .takeLast(max)
             .mapIndexed { idx, it ->
                 val startedSecs = (it.startedMs / 1000L).coerceAtLeast(0L)
                 val endedSecs = (it.endedMs / 1000L).coerceAtLeast(startedSecs)
@@ -7492,6 +7465,25 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /**
+     * The user's choice between two positions: that of another device ([offer]) or the one here. It
+     * settles what other syncs reported about it too. Returns why it was not possible.
+     */
+    suspend fun settlePlace(offer: LanOffer, useOther: Boolean): String? {
+        val revision = offer.place?.revision ?: return "There is no position."
+        if (useOther) {
+            val expected = currentPlace(offer.id)
+            val applied = withContext(Dispatchers.IO) { runCatching { receivePlace(offer, expected) } }
+            applied.exceptionOrNull()?.let { return it.told ?: "The book could not be opened." }
+            if (applied.getOrNull() != true) return "This copy of the book doesn’t have that place."
+        } else {
+            adoptBaseRevision(offer.id, revision)
+        }
+        lan.settled(offer.id, revision.takeUnless { useOther })
+        dropbox.settled(offer.id, revision.takeUnless { useOther })
+        return null
+    }
+
     fun acknowledge(offer: LanOffer) {
         val book = books.firstOrNull { it.id == offer.id } ?: return
         val current = places[offer.id] ?: return
@@ -7685,6 +7677,7 @@ internal val Throwable.told: String?
     get() = when (this) {
         is ReaderException.Open -> detail
         is DictException.Failed -> detail
+        is io.github.caocaochan.hanstat.readerbridge.SyncCloudException.Failed -> detail
         else -> message
     }
 

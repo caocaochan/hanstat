@@ -299,87 +299,28 @@ private fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
         } finally {
             afd.close()
         }
-        var trackIdx = -1
-        var format: android.media.MediaFormat? = null
-        for (i in 0 until extractor.trackCount) {
-            val f = extractor.getTrackFormat(i)
-            val mime = f.getString(android.media.MediaFormat.KEY_MIME) ?: continue
-            if (mime.startsWith("audio/")) {
-                trackIdx = i
-                format = f
-                break
-            }
-        }
-        if (trackIdx < 0 || format == null) {
-            extractor.release()
-            return@runCatching null
-        }
-        extractor.selectTrack(trackIdx)
-        val mime = format.getString(android.media.MediaFormat.KEY_MIME)!!
-        val sampleRate = if (format.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) {
-            format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-        } else 24000
-        val channels = if (format.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) {
-            format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-        } else 1
-        val samplesPerBucket = (sampleRate / 50).coerceAtLeast(160) * channels
-        val codec = android.media.MediaCodec.createDecoderByType(mime)
         val rmsList = ArrayList<Float>(128)
         var sumSq = 0.0
         var count = 0
         try {
-            codec.configure(format, null, null, 0)
-            codec.start()
-            val info = android.media.MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            var loops = 0
-            while (!outputDone && loops < 4000) {
-                loops++
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(5_000L)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx)
-                        val read = if (buf != null) extractor.readSampleData(buf, 0) else -1
-                        if (read < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, read, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
+            decodePcm16(extractor) { samples, _, rate, channels ->
+                val samplesPerBucket = (rate / 50).coerceAtLeast(160) * channels
+                while (samples.hasRemaining()) {
+                    val s = samples.get() / 32768.0
+                    sumSq += s * s
+                    count++
+                    if (count >= samplesPerBucket) {
+                        rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
+                        sumSq = 0.0
+                        count = 0
                     }
                 }
-                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
-                if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0) {
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        val shortBuf = outBuf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        while (shortBuf.hasRemaining()) {
-                            val s = shortBuf.get() / 32768.0
-                            sumSq += s * s
-                            count++
-                            if (count >= samplesPerBucket) {
-                                rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
-                                sumSq = 0.0
-                                count = 0
-                            }
-                        }
-                    }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        outputDone = true
-                    }
-                }
+                true
             }
-            if (count > 0) rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
         } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            runCatching { extractor.release() }
+            extractor.release()
         }
+        if (count > 0) rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
         if (rmsList.isEmpty()) null else FloatArray(rmsList.size) { rmsList[it] }
     }.getOrNull()
     if (buckets != null) mascotRmsCache[resId] = buckets

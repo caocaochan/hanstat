@@ -10,7 +10,11 @@
 
 pub mod anki_sources;
 mod bloom;
+pub mod bundle;
+pub mod cloud;
 pub mod defaults;
+pub mod dropbox_client;
+mod fake_dropbox;
 pub mod format;
 pub mod forms;
 pub mod gloss;
@@ -22,11 +26,14 @@ pub mod revision;
 pub mod sc;
 pub mod store;
 pub mod study_list;
+pub mod sync_files;
+pub mod transfer;
 pub use hanstat_reading_core::{hangul, ko, split, xxh64};
 
 /// Helpers for the tests of this crate and of the apps that use it.
 #[doc(hidden)]
 pub mod testing {
+    pub use crate::fake_dropbox::FakeDropbox;
     use std::io::Write;
     use std::path::Path;
 
