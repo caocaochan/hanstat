@@ -83,7 +83,10 @@ pub const ANKI_MARKERS: &[(&str, &str)] = &[
         "{sentence-audio}",
         "The sentence, from downloaded DuChinese/book audio or the Read Aloud voice",
     ),
-    ("{screenshot}", "Empty placeholder (Yomitan compatibility)"),
+    (
+        "{screenshot}",
+        "Picture of the comic panel (empty in books)",
+    ),
     (
         "{popup-selection-text}",
         "Empty placeholder (Yomitan compatibility)",
@@ -602,11 +605,18 @@ pub struct AnkiCardData {
     pub book_title: String,
 }
 
-/// `[sound:...]` tags resolved for `{audio}` and `{sentence-audio}`.
+/// Tags for files in Anki's media folder: `[sound:...]` for `{audio}` and
+/// `{sentence-audio}`, `<img ...>` for `{screenshot}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AnkiCardAudio {
+pub struct AnkiCardMedia {
     pub word: String,
     pub sentence: String,
+    pub picture: String,
+}
+
+/// What `{screenshot}` stands for once the picture is in Anki's media folder.
+pub fn picture_tag(file: &str) -> String {
+    format!("<img src=\"{}\">", escape_anki_html(file))
 }
 
 pub fn escape_anki_html(s: &str) -> String {
@@ -776,7 +786,7 @@ pub fn format_anki_glossary(data: &AnkiCardData, first_only: bool) -> String {
 pub fn resolve_anki_marker(
     name: &str,
     data: &AnkiCardData,
-    audio: &AnkiCardAudio,
+    media: &AnkiCardMedia,
 ) -> Option<String> {
     let headword = if !data.headword.is_empty() {
         data.headword.as_str()
@@ -934,9 +944,10 @@ pub fn resolve_anki_marker(
         "frequency-harmonic-rank" => harmonic_rank_for_entries(&data.freqs)
             .unwrap_or(9_999_999)
             .to_string(),
-        "audio" => audio.word.clone(),
-        "sentence-audio" => audio.sentence.clone(),
-        "screenshot" | "popup-selection-text" => String::new(),
+        "audio" => media.word.clone(),
+        "sentence-audio" => media.sentence.clone(),
+        "screenshot" => media.picture.clone(),
+        "popup-selection-text" => String::new(),
         other => {
             let slug = other.strip_prefix("single-frequency-")?;
             let slug_low = slug.to_lowercase();
@@ -956,7 +967,7 @@ pub fn resolve_anki_marker(
 
 /// Single-pass Yomitan template expander: unknown non-`single-frequency` markers
 /// stay literal, and values containing `{...}` are never re-expanded.
-pub fn expand_template_for_card(tpl: &str, data: &AnkiCardData, audio: &AnkiCardAudio) -> String {
+pub fn expand_template_for_card(tpl: &str, data: &AnkiCardData, media: &AnkiCardMedia) -> String {
     let mut out = String::with_capacity(tpl.len());
     let mut rest = tpl;
     while let Some(i) = rest.find('{') {
@@ -964,7 +975,7 @@ pub fn expand_template_for_card(tpl: &str, data: &AnkiCardData, audio: &AnkiCard
         let after = &rest[i + 1..];
         match after.find('}') {
             Some(j) if !after[..j].contains('{') => {
-                match resolve_anki_marker(&after[..j], data, audio) {
+                match resolve_anki_marker(&after[..j], data, media) {
                     Some(v) => out.push_str(&v),
                     None => out.push_str(&rest[i..i + j + 2]),
                 }
@@ -1057,7 +1068,7 @@ mod tests {
             cloze,
             ..Default::default()
         };
-        let audio = AnkiCardAudio::default();
+        let audio = AnkiCardMedia::default();
         assert_eq!(
             expand_template_for_card(
                 "{furigana-plain}|{pitch-accent-positions}|{pitch-accent-categories}|{frequency-harmonic-rank}|{single-frequency-missing}|{unknown}",
@@ -1097,7 +1108,7 @@ mod tests {
             cloze,
             ..Default::default()
         };
-        let audio = AnkiCardAudio::default();
+        let audio = AnkiCardMedia::default();
         assert_eq!(
             expand_template_for_card(
                 "{article}|{gender}|{lemma}|{inflection-trace}|{sentence}",

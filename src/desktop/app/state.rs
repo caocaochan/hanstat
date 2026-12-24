@@ -261,6 +261,9 @@ pub struct AnkiCardPreviewState {
     pub data: AnkiCardData,
     pub chapter_idx: Option<usize>,
     pub para_idx: Option<usize>,
+    pub picture: Option<crate::dict_popup::CardPicture>,
+    /// The same, once it is made.
+    pub picture_shown: Option<Arc<gpui::Image>>,
     pub fields: Vec<(String, Entity<TextInput>)>,
     pub tags_input: Entity<TextInput>,
     pub show_empty: bool,

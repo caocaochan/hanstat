@@ -57,10 +57,12 @@ class ComicReadingTest {
         val shelf = ComicShelf(File(context.filesDir.path).path, File(context.cacheDir, "comics").path)
         val comic = shelf.add(fd(), "read.cbz", "content://test/read.cbz", quiet).comic
         val began = SystemClock.elapsedRealtime()
+        val library = withContext(Dispatchers.Main) { OfflineLibraryModel(context.applicationContext as android.app.Application) }
+        val highlight = ComicHighlighter(library, context)
         val reading = withContext(Dispatchers.IO) {
             ComicReading(
                 comic, null, shelf.open(comic.id, fd(), quiet), ComicStore(context), ComicOcrStore(context), ComicReaderSettingsStore(context),
-                context, CoroutineScope(SupervisorJob()), 2.6f, highlight = { _, _ -> emptyList() },
+                context, CoroutineScope(SupervisorJob()), 2.6f, highlight,
             )
         }
         suspend fun until(what: String, done: () -> Boolean) = withTimeout(20_000) {

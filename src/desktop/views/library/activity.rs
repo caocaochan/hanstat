@@ -21,6 +21,7 @@ pub(in crate::views) struct Activity {
     pub summary: rs::Summary,
     pub settings: rs::TrackerSettings,
     pub marks: HashMap<String, Mark>,
+    /// What the clock measured in books, for reading speed.
     pub timed_days: BTreeMap<i32, rs::Day>,
     pub day_books: BTreeMap<i32, Vec<(String, f64, u64)>>,
 }
@@ -32,7 +33,7 @@ impl Activity {
         read: impl Iterator<Item = &'a ReadBook>,
         library: &[BookRow],
     ) -> Self {
-        let timed_days = summary.days.clone();
+        let timed_days = summary.prose.clone();
         let mut marks = HashMap::new();
         let mut indices: HashMap<_, _> = summary
             .books
@@ -157,6 +158,7 @@ mod tests {
         let summary = rs::Summary {
             today: 10,
             days: days.clone(),
+            prose: days.clone(),
             totals: d,
             books: vec![(
                 "a".into(),

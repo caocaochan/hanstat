@@ -162,7 +162,7 @@ pub(super) fn show(
         }
         let label = format!(
             "{}\n{} without a start time",
-            title(s, id).unwrap_or("Removed book"),
+            title(x, s, id).unwrap_or_else(|| "Removed book".into()),
             duration(left)
         );
         rows.push(match s.find(id) {

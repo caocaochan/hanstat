@@ -4,12 +4,14 @@
 
 use crate::app::{ActiveModal, Route, YeduApp};
 use crate::text_input::TextInput;
+use crate::web_tab::Section;
 use gpui::{
     AppContext, Context, Entity, ListAlignment, ListOffset, ListState, Pixels, Point, RenderImage,
     px,
 };
 use hanstat::comics::{self, Comic, shelf};
 use hanstat_comics::cards::{self, Card, Sort};
+use hanstat_comics::home::{From, Going};
 use hanstat_comics::picture;
 use hanstat_reading_core::{lang::Lang, series};
 use image::Frame;
@@ -59,6 +61,12 @@ pub struct Removing {
 
 pub struct ComicsTab {
     pub comics: Vec<Comic>,
+    /// Only on other devices: their file was not added here.
+    pub elsewhere: Vec<Comic>,
+    pub elsewhere_open: bool,
+    /// What Home offers to go on with, and whether that is to be read again.
+    pub home: Vec<Going>,
+    pub home_is_old: bool,
     pub loaded: bool,
     pub cards: Vec<Card>,
     /// What to go on reading, indexes into `comics`.
@@ -111,6 +119,10 @@ impl ComicsTab {
         });
         Self {
             comics: Vec::new(),
+            elsewhere: Vec::new(),
+            elsewhere_open: false,
+            home: Vec::new(),
+            home_is_old: true,
             loaded: false,
             cards: Vec::new(),
             going: Vec::new(),
@@ -183,9 +195,17 @@ fn read_cover(id: &str, width: u32) -> Option<Arc<RenderImage>> {
 }
 
 impl YeduApp {
-    /// Pages fill the window, and words in them can be looked up.
+    /// Words on the screen can be looked up.
     pub fn is_reading(&self) -> bool {
-        self.route == Route::Reader || self.comic_shown().is_some()
+        self.route == Route::Reader || self.no_book_shown()
+    }
+
+    /// Whether pages fill the window, without the app's own bars.
+    pub fn fills_window(&self) -> bool {
+        match self.web_shown() {
+            Some(page) => self.web.full || page.chapter().is_some(),
+            None => self.is_reading() && !self.bili_text_shown(),
+        }
     }
 
     /// Settings > Comics.
@@ -195,6 +215,7 @@ impl YeduApp {
             self.navigate(Route::Home, cx);
         }
         self.store.settings.comics = on;
+        self.comics.home_is_old = true;
         let _ = self.store.settings.save();
         cx.notify();
     }
@@ -202,9 +223,67 @@ impl YeduApp {
     /// Going to Comics: back to the comic that was open, else to the shelf.
     pub fn enter_comics(&mut self, cx: &mut Context<Self>) {
         self.reload_comics(None, cx);
+        self.enter_web(cx);
         if let Some(id) = self.comics.left.clone() {
             self.comics.returning = true;
             self.open_comic(&id, cx);
+        }
+    }
+
+    /// A sync brought something.
+    pub fn comics_synced(&mut self, cx: &mut Context<Self>) {
+        self.comics.home_is_old = true;
+        if self.route == Route::Comics {
+            self.reload_comics(None, cx);
+            self.reload_web_places(cx);
+            self.reload_bili_history(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads what Home offers to go on with, if that may have changed.
+    pub fn refresh_home_comics(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.comics.home_is_old) {
+            return;
+        }
+        if !self.store.settings.comics {
+            self.comics.home.clear();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let task = cx.background_executor().spawn(async { comics::going(8) });
+            // The Comics tab says what is wrong with the list.
+            let going = task.await.unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                app.comics.home = going;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// From Home: the comic opens in the Comics tab.
+    pub fn go_on_from_home(
+        &mut self,
+        going: &Going,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Not back to what was open there before.
+        self.comics.left = None;
+        self.navigate(Route::Comics, cx);
+        match &going.from {
+            From::File(comic) => {
+                self.choose_section(Section::Mine, window, cx);
+                self.open_comic(&comic.id, cx);
+            }
+            From::Bilibili(of) => {
+                self.choose_section(Section::Bilibili, window, cx);
+                // The user has not read yet what this is.
+                if self.store.settings.comics_bilibili_noted {
+                    self.go_on_with(of, cx);
+                }
+            }
         }
     }
 
@@ -217,13 +296,14 @@ impl YeduApp {
     /// Leaving Comics for another tab.
     pub fn leave_comics(&mut self, cx: &mut Context<Self>) {
         let tab = &mut self.comics;
-        if let Some(c) = &self.comic {
+        if let Some(c) = self.comic.as_ref().filter(|c| !c.is_website()) {
             tab.left = Some(c.comic.id.clone());
         }
         // One that is still being opened does not follow the user.
         (tab.opening, tab.returning) = (false, false);
         self.comic_opening = self.comic_opening.wrapping_add(1);
         self.comics.menu = None;
+        self.leave_web(cx);
         self.leave_comic(cx);
         for (_, cover) in self.comics.covers.drain() {
             self.comic_retired.extend(cover.image);
@@ -248,9 +328,10 @@ impl YeduApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match list {
-                    Ok((list, set_aside)) => {
-                        app.comics.comics = list;
-                        if let Some(kept) = set_aside {
+                    Ok(list) => {
+                        app.comics.comics = list.comics;
+                        app.comics.elsewhere = list.elsewhere;
+                        if let Some(kept) = list.set_aside {
                             app.push_toast(
                                 format!("The list of comics was damaged. It is kept as {kept}."),
                                 cx,

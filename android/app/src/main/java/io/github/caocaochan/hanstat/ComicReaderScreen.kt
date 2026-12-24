@@ -121,6 +121,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import io.github.caocaochan.hanstat.readerbridge.ComicBubble
+import io.github.caocaochan.hanstat.readerbridge.ComicOpen
 import io.github.caocaochan.hanstat.readerbridge.ComicRect
 import kotlin.math.abs
 import kotlin.math.max
@@ -156,7 +157,6 @@ internal fun ComicReaderScreen(
     var waiting by remember(id) { mutableStateOf(false) }
     val display = remember(model.settingsVersion) { ReaderDefaultsStore(context).get() }
     val palette = if (BuildConfig.EREADER_BUILD) app else display.theme.palette(app, display.paper, display.ink, display.customColors)
-    val prefs = remember(context) { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
     val began = remember(id) { SystemClock.elapsedRealtime() }
     LaunchedEffect(id) {
         val slow = launch {
@@ -170,13 +170,7 @@ internal fun ComicReaderScreen(
                 ComicReading(
                     comic, store.after(comic), store.open(comic), store, model.comicOcrStore, ComicReaderSettingsStore(context),
                     context.applicationContext, model.viewModelScope, density,
-                    highlight = { text, language ->
-                        val mode = loadVocabHighlightMode(prefs).takeIf { it != VocabularyHighlightMode.Off } ?: VocabularyHighlightMode.Unknown
-                        val shown = loadVocabAnkiMarks(prefs)
-                        model.highlightComic(text, language, mode).filter {
-                            mode != VocabularyHighlightMode.Anki || VocabularyMark.entries.getOrNull(it.status.toInt()) in shown
-                        }
-                    },
+                    highlight = ComicHighlighter(model, context),
                 )
             }
         }
@@ -251,6 +245,13 @@ private fun OpenedComic(
         if (!asked && !spoken && sheet == null) bars = false
     }
     LaunchedEffect(reading) { model.refreshComicOcr() }
+    ReadsComic(model.comicTime) {
+        ComicOpen(
+            comic = reading.comic.id, title = reading.comic.title, place = "${reading.place()} ${lookup.place()}",
+            texts = reading.shown.flatMap { comicTexts("$it", reading.words[it]) },
+            language = reading.language.dictCode, away = false,
+        )
+    }
     val ocr = model.comicOcrState
     LaunchedEffect(reading, ocr) { if (ocr == LtpModelState.Ready) reading.engineReady() }
     LaunchedEffect(reading, model.vocabVersion, reading.settings.words) { reading.markAll() }
@@ -371,7 +372,7 @@ private fun OpenedComic(
                     }) }
                 }
             }
-            ComicLookupPopup(lookup, reading.comic, reading.language, model, app)
+            ComicLookupPopup(lookup, reading.comic.id, reading.comic.title, reading.language, model, app, picture = reading::cardPicture)
             EInkFullRefreshOverlay(refresh.flashNonce)
         }
         if (wide && sheet == ComicSheet.Text) {
@@ -385,7 +386,7 @@ private fun OpenedComic(
         // Never half open: Back does nothing in a sheet that became lower than half the screen.
         val state = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
         ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = state, containerColor = p.mantle, scrimColor = Color.Transparent) {
-            ViewSheet(reading, eink, model::updateEInkSettings)
+            ViewSheet(reading, eink, model.comicTime, model::updateEInkSettings)
         }
     }
     if (sheet == ComicSheet.Text && !wide) {
@@ -397,7 +398,7 @@ private fun OpenedComic(
 }
 
 @Composable
-private fun rememberTouchExploration(): Boolean {
+internal fun rememberTouchExploration(): Boolean {
     val manager = LocalContext.current.getSystemService(AccessibilityManager::class.java)
     var on by remember { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
     DisposableEffect(manager) {
@@ -554,9 +555,9 @@ private fun ComicStage(
                             }
                             if (zoomed && tappedAgain(config.doubleTapTimeoutMillis)) return@awaitEachGesture reset()
                             val side = if (reading.zoomed) null else side(at, Size(size.width.toFloat(), size.height.toFloat()), zones, reading)
-                            // The outermost taps turn pages, and those at the top and the bottom are for the bars.
-                            val inside = at.x in size.width * 0.15f..size.width * 0.85f && at.y in size.height * 0.08f..size.height * 0.92f
-                            val panel = if (inside && (side == null || !zones.tapZonesEnabled)) reading.panelAt(at) else null
+                            // Taps at the top and the bottom are for the bars.
+                            val inside = at.y in size.height * 0.08f..size.height * 0.92f
+                            val panel = if (inside && side == null) reading.panelAt(at) else null
                             if (panel != null) {
                                 moved()
                                 scope.launch { reading.approach(panel, animate) }
@@ -585,19 +586,15 @@ private suspend fun AwaitPointerEventScope.tappedAgain(within: Long): Boolean {
     return true
 }
 
-/** The side that was tapped to turn: `true` for right. */
+/** The side that was tapped to turn, `true` for right: only with tap zones, or a tap for a word could turn the page. */
 private fun side(at: Offset, size: Size, eink: EInkSettings, reading: ComicReading): Boolean? {
-    if (BuildConfig.EREADER_BUILD || eink.tapZonesEnabled) {
-        if (!eink.tapZonesEnabled) return null
-        val forward = !reading.rightToLeft
-        return when (resolveEInkTapZone(at.x, at.y, size.width, size.height, reading.rightToLeft, eink.tapZonePreset)) {
-            EInkTapAction.Previous -> !forward
-            EInkTapAction.Next -> forward
-            EInkTapAction.ToggleControls -> null
-        }
+    if (!eink.tapZonesEnabled) return null
+    val forward = !reading.rightToLeft
+    return when (resolveEInkTapZone(at.x, at.y, size.width, size.height, reading.rightToLeft, eink.tapZonePreset)) {
+        EInkTapAction.Previous -> !forward
+        EInkTapAction.Next -> forward
+        EInkTapAction.ToggleControls -> null
     }
-    if (reading.isStrip) return null
-    return if (at.x < size.width * 0.28f) false else if (at.x > size.width * 0.72f) true else null
 }
 
 private fun greyLevels(contrast: Int): ColorMatrixColorFilter {
@@ -644,18 +641,29 @@ private fun DrawScope.drawPage(
             drawRoundRect(p.accent, r.topLeft, r.size, round, style = Stroke(2.dp.toPx()))
         }
     }
-    for (rect in lookup.rects(place.page, words)) {
-        val r = onScreen(place, scale, rect).inflate(1.5.dp.toPx())
+    val at = { r: ComicRect -> onScreen(place, scale, r) }
+    drawLookedUp(lookup.rects(place.page, words), p, at)
+    if (reading.settings.words) drawMarks(words.marks, p, decoration, onPaper = !p.dark, at)
+}
+
+/** The word whose entry is open. */
+internal fun DrawScope.drawLookedUp(rects: List<ComicRect>, p: YeduPalette, place: (ComicRect) -> Rect) {
+    for (rect in rects) {
+        val r = place(rect).inflate(1.5.dp.toPx())
         drawRoundRect(p.accent.copy(alpha = if (BuildConfig.EREADER_BUILD) 0.22f else 0.36f), r.topLeft, r.size, CornerRadius(4.dp.toPx()))
     }
-    if (!reading.settings.words) return
-    for (mark in words.marks) {
+}
+
+internal fun DrawScope.drawMarks(
+    marks: List<ComicMark>, p: YeduPalette, decoration: VocabularyDecoration, onPaper: Boolean, place: (ComicRect) -> Rect,
+) {
+    for (mark in marks) {
         val color = if (BuildConfig.EREADER_BUILD) Color.Black else p.wordColors[mark.mark.ordinal]
         for (rect in mark.rects) {
-            val r = onScreen(place, scale, rect)
+            val r = place(rect)
             if (r.bottom < 0f || r.top > size.height) continue
             if (decoration == VocabularyDecoration.Background && !BuildConfig.EREADER_BUILD) {
-                drawRect(color.copy(alpha = if (p.dark) 0.34f else 0.28f), r.topLeft, r.size)
+                drawRect(color.copy(alpha = if (onPaper) 0.28f else 0.34f), r.topLeft, r.size)
                 continue
             }
             // Beside a column of text, under a row.
@@ -701,7 +709,7 @@ private fun pageLabel(reading: ComicReading): String {
 }
 
 @Composable
-private fun Bars(shown: Boolean, animate: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+internal fun Bars(shown: Boolean, animate: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     if (!animate) {
         if (shown) Box(modifier) { content() }
         return
@@ -709,7 +717,7 @@ private fun Bars(shown: Boolean, animate: Boolean, modifier: Modifier, content: 
     AnimatedVisibility(shown, modifier, enter = fadeIn(tween(BARS_MS)), exit = fadeOut(tween(BARS_MS))) { content() }
 }
 
-private fun barColor(p: YeduPalette) = if (BuildConfig.EREADER_BUILD) p.base else p.mantle.copy(alpha = 0.97f)
+internal fun barColor(p: YeduPalette) = if (BuildConfig.EREADER_BUILD) p.base else p.mantle.copy(alpha = 0.97f)
 
 @Composable
 private fun TopBar(reading: ComicReading, sheet: ComicSheet?, onBack: () -> Unit, onSheet: (ComicSheet) -> Unit) {
@@ -738,7 +746,7 @@ private fun TopBar(reading: ComicReading, sheet: ComicSheet?, onBack: () -> Unit
 }
 
 @Composable
-private fun BarEdge(p: YeduPalette) = Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
+internal fun BarEdge(p: YeduPalette) = Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -778,7 +786,9 @@ private fun BottomBar(reading: ComicReading, onOpen: (String) -> Unit, onJump: (
 }
 
 @Composable
-private fun EngineCard(state: LtpModelState, size: String, onDownload: () -> Unit, onLater: () -> Unit) {
+internal fun EngineCard(
+    state: LtpModelState, size: String, onDownload: () -> Unit, onLater: () -> Unit, title: String = "Look up words in this comic",
+) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -786,7 +796,7 @@ private fun EngineCard(state: LtpModelState, size: String, onDownload: () -> Uni
             .border(1.dp, p.border, shape).pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Look up words in this comic", color = p.text, style = MaterialTheme.typography.titleMedium)
+        Text(title, color = p.text, style = MaterialTheme.typography.titleMedium)
         Text(
             (state as? LtpModelState.Failed)?.message
                 ?: "Download the text reader ($size). It works offline and nothing leaves your phone.",
@@ -818,7 +828,7 @@ private fun <T> Choice(label: String, options: List<Pair<T, String>>, chosen: T,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ViewSheet(reading: ComicReading, eink: EInkSettings, onEInk: ((EInkSettings) -> EInkSettings) -> Unit) {
+private fun ViewSheet(reading: ComicReading, eink: EInkSettings, time: ComicTime, onEInk: ((EInkSettings) -> EInkSettings) -> Unit) {
     val p = LocalYedu.current
     val comic = reading.comic
     Column(
@@ -868,6 +878,7 @@ private fun ViewSheet(reading: ComicReading, eink: EInkSettings, onEInk: ((EInkS
                 onEInk { it.copy(fullRefreshCadence = n) }
             }
         }
+        ComicTimeRow(time)
     }
 }
 
@@ -890,7 +901,7 @@ private fun ColumnScope.TextPanel(reading: ComicReading, onClose: (() -> Unit)?)
     Text(
         when {
             pages.any { it.second.bubbles.isNotEmpty() } ->
-                (if (reading.hasGivenText) "From this comic’s Mokuro file." else "Read with PP-OCRv6.") +
+                (if (reading.hasGivenText) "From this comic’s Mokuro file." else if (reading.language == BookLanguage.Japanese) "Read with PP-OCRv6 Manga." else "Read with PP-OCRv6.") +
                     " Tap a line to find it in the picture. Edits are kept for this page."
             pages.size == shown.size -> "There is no text on this page."
             reading.needsEngine -> "The text reader is not downloaded."

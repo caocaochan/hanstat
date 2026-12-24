@@ -47,6 +47,11 @@ impl Shelf {
         self.cache.join("covers").join(format!("{id}.jpg"))
     }
 
+    /// The last lists of a website, for [`crate::bilibili::Browse`].
+    pub fn site_lists(&self) -> PathBuf {
+        self.cache.join("site-lists")
+    }
+
     /// Where a comic's file or text is. 夜读's own copies are saved relative to
     /// the data folder, which the user can move.
     pub fn path(&self, saved: &str) -> PathBuf {

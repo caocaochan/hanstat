@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1223.0"
+version = "2026.1224.0"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
@@ -3630,6 +3630,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "webkit6",
+ "webview2-com",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "winit",
@@ -3705,12 +3706,14 @@ dependencies = [
  "avif-parse",
  "flate2",
  "hanstat-reading-core",
+ "hanstat-stats",
  "image",
  "jxl-oxide",
  "rars",
  "rav1d",
  "roxmltree 0.21.2",
  "rusqlite",
+ "scraper",
  "serde",
  "serde_json",
  "sevenz-rust2",

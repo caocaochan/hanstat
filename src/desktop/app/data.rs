@@ -223,6 +223,9 @@ impl YeduApp {
         if self.comic.is_some() {
             self.exit_comic(cx);
         }
+        // The browser holds files of the folder open.
+        self.web.page = None;
+        self.bili.close_finder();
         let reopen_book_id = self.store.open_book.as_ref().map(|b| b.id.clone());
         self.store.open_book = None;
         self.lan_server = None;
@@ -705,6 +708,7 @@ impl YeduApp {
         if let Some(save) = self.comic_place() {
             save();
         }
+        self.save_comic_clock();
         self.flush_reading_session();
         hanstat::reading_stats::flush();
         hanstat::saver::flush();

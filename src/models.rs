@@ -621,6 +621,7 @@ mod ocr_bin {
 
 pub const PP_OCR: Model = Model(core_models::PP_OCR);
 pub const PP_OCR_KOREAN: Model = Model(core_models::PP_OCR_KOREAN);
+pub const PP_OCR_MANGA: Model = Model(core_models::PP_OCR_MANGA);
 
 /// No files: not available on this platform.
 pub const ONNX_RUNTIME: Model = Model(core_models::Model {
@@ -645,9 +646,15 @@ pub const SCREEN_AI: Model = Model(core_models::Model {
 
 /// Whether the comics' helper process has `model`'s files open.
 pub fn is_ocr(model: &Model) -> bool {
-    [&PP_OCR, &PP_OCR_KOREAN, &ONNX_RUNTIME, &SCREEN_AI]
-        .iter()
-        .any(|m| m.id == model.id)
+    [
+        &PP_OCR,
+        &PP_OCR_MANGA,
+        &PP_OCR_KOREAN,
+        &ONNX_RUNTIME,
+        &SCREEN_AI,
+    ]
+    .iter()
+    .any(|m| m.id == model.id)
 }
 
 /// Every downloadable model supported on this platform, in display order.
@@ -694,9 +701,15 @@ pub fn all() -> Vec<&'static Model> {
         &QWEN_TTS_DESIGN,
     ]);
     models.extend(
-        [&PP_OCR, &PP_OCR_KOREAN, &ONNX_RUNTIME, &SCREEN_AI]
-            .into_iter()
-            .filter(|m| !m.files.is_empty()),
+        [
+            &PP_OCR,
+            &PP_OCR_MANGA,
+            &PP_OCR_KOREAN,
+            &ONNX_RUNTIME,
+            &SCREEN_AI,
+        ]
+        .into_iter()
+        .filter(|m| !m.files.is_empty()),
     );
     models
 }

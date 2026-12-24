@@ -1269,9 +1269,12 @@ impl Window {
     }
 }
 
+/// What became of an event given to [`Window::dispatch_event`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DispatchEventResult {
+pub struct DispatchEventResult {
+    /// Whether no handler stopped the event.
     pub propagate: bool,
+    /// Whether a handler prevented the default action.
     pub default_prevented: bool,
 }
 

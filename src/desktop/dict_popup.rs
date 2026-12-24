@@ -588,7 +588,7 @@ pub struct PopupGroupMeta {
 #[cfg(test)]
 use hanstat_reading_core::anki_template::harmonic_rank;
 pub use hanstat_reading_core::anki_template::{
-    AnkiCardAudio, AnkiFreqEntry, AnkiSentenceCloze, extract_surrounding_cloze_for_lang,
+    AnkiCardMedia, AnkiFreqEntry, AnkiSentenceCloze, extract_surrounding_cloze_for_lang,
     resolve_anki_marker,
 };
 
@@ -1861,7 +1861,7 @@ pub fn anki_card_data_for_duplicate_check(
 }
 
 /// Single-pass Yomitan template expander (delegates to `hanstat_reading_core::anki_template`).
-pub fn expand_template_for_card(tpl: &str, data: &AnkiCardData, audio: &AnkiCardAudio) -> String {
+pub fn expand_template_for_card(tpl: &str, data: &AnkiCardData, audio: &AnkiCardMedia) -> String {
     if data.furigana_plain.is_none()
         && tpl.contains("{furigana")
         && !data.reading.is_empty()
@@ -1889,7 +1889,7 @@ fn build_note_from_profile(
     profile: &AnkiCardProfile,
     client: &AnkiClient,
     data: &AnkiCardData,
-    audio: &AnkiCardAudio,
+    audio: &AnkiCardMedia,
 ) -> Result<Note, String> {
     let deck = if !profile.deck.trim().is_empty() {
         profile.deck.clone()
@@ -1968,17 +1968,70 @@ fn build_note_from_profile(
     })
 }
 
+/// What the place a word was found in gives its card.
+#[derive(Clone)]
+pub struct CardPlace {
+    /// The book or comic, for Progress. Empty when there is none.
+    pub book: String,
+    pub audio: crate::tts_engine::CardAudioContext,
+    pub picture: Option<CardPicture>,
+}
+
+type MakePicture = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+
+/// The panel of a comic for `{screenshot}`, a JPEG. Made by the first who
+/// needs it, off the UI thread.
+#[derive(Clone)]
+pub struct CardPicture(std::sync::Arc<std::sync::LazyLock<Result<Vec<u8>, String>, MakePicture>>);
+
+impl CardPicture {
+    pub fn new(make: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static) -> Self {
+        Self(std::sync::Arc::new(std::sync::LazyLock::new(Box::new(
+            make,
+        ))))
+    }
+
+    pub fn jpeg(&self) -> Result<&[u8], String> {
+        (**self.0).as_deref().map_err(String::clone)
+    }
+}
+
+impl std::fmt::Debug for CardPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CardPicture")
+    }
+}
+
+pub fn profile_wants_picture(profile: &AnkiCardProfile) -> bool {
+    profile
+        .fields
+        .iter()
+        .any(|(_, t)| t.contains("{screenshot}"))
+}
+
+fn store_to_anki(client: &AnkiClient, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let dir = std::env::temp_dir().join("hanstat-anki-media");
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join(format!("{}_{name}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Could not prepare it for Anki: {e}"))?;
+    let res = client.store_media(name, &tmp);
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
 fn store_audio_clip_to_anki(
     client: &AnkiClient,
     clip: &crate::tts_engine::CardAudioClip,
 ) -> Result<String, String> {
-    let dir = std::env::temp_dir().join("hanstat-anki-audio");
-    let _ = std::fs::create_dir_all(&dir);
-    let tmp = dir.join(format!("{}_{}", std::process::id(), clip.media_name));
-    std::fs::write(&tmp, &clip.bytes).map_err(|e| format!("Could not stage audio clip: {e}"))?;
-    let res = client.store_media(&clip.media_name, &tmp);
-    let _ = std::fs::remove_file(&tmp);
-    res
+    store_to_anki(client, &clip.media_name, &clip.bytes)
+}
+
+/// Gives Anki the picture: its tag for the card's field.
+fn store_picture_to_anki(client: &AnkiClient, picture: &CardPicture) -> Result<String, String> {
+    let jpeg = picture.jpeg()?;
+    let name = hanstat_reading_core::xxh64::xxh64(jpeg, 0);
+    let stored = store_to_anki(client, &format!("yedu_panel_{name:016x}.jpg"), jpeg)?;
+    Ok(hanstat_reading_core::anki_template::picture_tag(&stored))
 }
 
 pub fn check_anki_duplicates_blocking(
@@ -2041,7 +2094,7 @@ pub fn check_anki_duplicates_blocking(
             t
         }
     };
-    let no_audio = AnkiCardAudio::default();
+    let no_audio = AnkiCardMedia::default();
 
     let mut notes = Vec::with_capacity(items.len());
     for item in items {
@@ -2123,15 +2176,8 @@ pub fn gui_browse_query_blocking(query: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Add a looked-up word to Anki via AnkiConnect using the configured card template,
-/// attaching DuChinese / native chapter narration or Read Aloud TTS audio when
-/// `{audio}` / `{sentence-audio}` are used in the profile's templates.
 /// What became of a card, with the book and dictionary it came from.
-fn record_card(
-    data: &AnkiCardData,
-    ctx: Option<&crate::tts_engine::CardAudioContext>,
-    made: &Result<i64, String>,
-) {
+fn record_card(data: &AnkiCardData, book: &str, made: &Result<i64, String>) {
     let mut extra = serde_json::json!({});
     if let Some(g) = data.glossaries.first().filter(|_| !data.unlisted) {
         extra["dict"] = g.dict_title.clone().into()
@@ -2147,30 +2193,29 @@ fn record_card(
             "attempt"
         }
     };
-    hanstat::progress_history::event(
-        kind,
-        data.lang.tag(),
-        &data.book_word,
-        ctx.map_or("", |c| &c.book_id),
-        "",
-        extra,
-    )
+    hanstat::progress_history::event(kind, data.lang.tag(), &data.book_word, book, "", extra)
 }
+
+/// Add a looked-up word to Anki via AnkiConnect using the configured card template,
+/// attaching DuChinese / native chapter narration or Read Aloud TTS audio when
+/// `{audio}` / `{sentence-audio}` are used in the profile's templates, and a
+/// comic's panel for `{screenshot}`.
 pub fn add_to_anki_blocking(
     data: &AnkiCardData,
-    audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+    place: &CardPlace,
     force_duplicate: bool,
 ) -> Result<String, String> {
     let cfg = PopupConfig::load().anki;
-    add_to_anki_with_settings(&cfg, data, audio_ctx, force_duplicate)
+    add_to_anki_with_settings(&cfg, data, place, force_duplicate)
 }
 
 fn add_to_anki_with_settings(
     cfg: &AnkiCardSettings,
     data: &AnkiCardData,
-    audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+    place: &CardPlace,
     force_duplicate: bool,
 ) -> Result<String, String> {
+    let ctx = &place.audio;
     let client = AnkiClient::new(
         if cfg.url.trim().is_empty() {
             DEFAULT_URL
@@ -2185,7 +2230,7 @@ fn add_to_anki_with_settings(
     );
     let profile = cfg.profile(data.lang);
     let (want_word, want_sentence) = profile_wants_audio(profile);
-    let mut audio = AnkiCardAudio::default();
+    let mut media = AnkiCardMedia::default();
     let mut missing: Vec<String> = Vec::new();
     let mut word_no_voice = false;
     let mut sentence_no_voice = false;
@@ -2196,51 +2241,54 @@ fn add_to_anki_with_settings(
         data.book_word.as_str()
     };
     if want_word && !speak_word.trim().is_empty() {
-        if let Some(ctx) = audio_ctx {
-            match crate::tts_engine::resolve_card_tts_audio(ctx, speak_word, false) {
-                Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
-                    Ok(stored) => audio.word = format!("[sound:{stored}]"),
-                    Err(e) => missing.push(format!("word audio: {e}")),
-                },
-                Ok(None) => word_no_voice = true,
+        match crate::tts_engine::resolve_card_tts_audio(ctx, speak_word, false) {
+            Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                Ok(stored) => media.word = format!("[sound:{stored}]"),
                 Err(e) => missing.push(format!("word audio: {e}")),
-            }
-        } else {
-            word_no_voice = true;
+            },
+            Ok(None) => word_no_voice = true,
+            Err(e) => missing.push(format!("word audio: {e}")),
         }
     }
 
     let sentence_full = data.cloze.full();
     let sentence_clean = sentence_full.trim();
     if want_sentence && !sentence_clean.is_empty() {
-        if let Some(ctx) = audio_ctx {
-            let mut native_failed = false;
-            match crate::tts_engine::resolve_card_native_sentence_audio(ctx, sentence_clean) {
-                Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
-                    Ok(stored) => audio.sentence = format!("[sound:{stored}]"),
-                    Err(e) => {
-                        missing.push(format!("sentence audio: {e}"));
-                        native_failed = true;
-                    }
-                },
-                Ok(None) => {}
+        let mut native_failed = false;
+        match crate::tts_engine::resolve_card_native_sentence_audio(ctx, sentence_clean) {
+            Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                Ok(stored) => media.sentence = format!("[sound:{stored}]"),
                 Err(e) => {
                     missing.push(format!("sentence audio: {e}"));
                     native_failed = true;
                 }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                missing.push(format!("sentence audio: {e}"));
+                native_failed = true;
             }
-            if audio.sentence.is_empty() && !native_failed {
-                match crate::tts_engine::resolve_card_tts_audio(ctx, sentence_clean, true) {
-                    Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
-                        Ok(stored) => audio.sentence = format!("[sound:{stored}]"),
-                        Err(e) => missing.push(format!("sentence audio: {e}")),
-                    },
-                    Ok(None) => sentence_no_voice = true,
+        }
+        if media.sentence.is_empty() && !native_failed {
+            match crate::tts_engine::resolve_card_tts_audio(ctx, sentence_clean, true) {
+                Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
+                    Ok(stored) => media.sentence = format!("[sound:{stored}]"),
                     Err(e) => missing.push(format!("sentence audio: {e}")),
-                }
+                },
+                Ok(None) => sentence_no_voice = true,
+                Err(e) => missing.push(format!("sentence audio: {e}")),
             }
-        } else {
-            sentence_no_voice = true;
+        }
+    }
+
+    if let Some(picture) = place
+        .picture
+        .as_ref()
+        .filter(|_| profile_wants_picture(profile))
+    {
+        match store_picture_to_anki(&client, picture) {
+            Ok(tag) => media.picture = tag,
+            Err(e) => missing.push(format!("no picture: {e}")),
         }
     }
 
@@ -2252,11 +2300,11 @@ fn add_to_anki_with_settings(
         missing.push("no sentence audio (no read-aloud voice set up)".to_owned());
     }
 
-    let note = build_note_from_profile(profile, &client, data, &audio)
-        .inspect_err(|e| record_card(data, audio_ctx, &Err(e.clone())))?;
+    let note = build_note_from_profile(profile, &client, data, &media)
+        .inspect_err(|e| record_card(data, &place.book, &Err(e.clone())))?;
     let deck = note.deck.clone();
     let made = client.add_note(&note, force_duplicate || profile.allow_duplicates);
-    record_card(data, audio_ctx, &made);
+    record_card(data, &place.book, &made);
     made?;
     let display_word = if !data.headword.is_empty() {
         data.headword.as_str()
@@ -2279,10 +2327,12 @@ fn add_to_anki_with_settings(
 pub fn preview_anki_fields(
     profile: &AnkiCardProfile,
     data: &AnkiCardData,
+    picture: bool,
 ) -> Vec<(String, String)> {
-    let placeholder_audio = AnkiCardAudio {
+    let placeholder_audio = AnkiCardMedia {
         word: "[word-audio]".to_owned(),
         sentence: "[sentence-audio]".to_owned(),
+        picture: if picture { "[picture]" } else { "" }.to_owned(),
     };
     if !profile.fields.is_empty() {
         profile
@@ -2315,9 +2365,10 @@ pub fn add_edited_fields_to_anki_blocking(
     data: &AnkiCardData,
     mut edited_fields: Vec<(String, String)>,
     tags: &str,
-    audio_ctx: Option<&crate::tts_engine::CardAudioContext>,
+    place: &CardPlace,
     force_duplicate: bool,
 ) -> Result<String, String> {
+    let ctx = &place.audio;
     let client = AnkiClient::new(
         if cfg.url.trim().is_empty() {
             DEFAULT_URL
@@ -2346,7 +2397,7 @@ pub fn add_edited_fields_to_anki_blocking(
     } else {
         data.book_word.as_str()
     };
-    if want_word && let Some(ctx) = audio_ctx {
+    if want_word {
         match crate::tts_engine::resolve_card_tts_audio(ctx, speak_word, false) {
             Ok(Some(clip)) => match store_audio_clip_to_anki(&client, &clip) {
                 Ok(stored) => word_tag = format!("[sound:{stored}]"),
@@ -2356,7 +2407,7 @@ pub fn add_edited_fields_to_anki_blocking(
             Err(e) => missing.push(format!("word audio failed ({e})")),
         }
     }
-    if want_sentence && let Some(ctx) = audio_ctx {
+    if want_sentence {
         let sentence_full = data.cloze.full();
         let sentence_clean = sentence_full.trim();
         let mut native_failed = false;
@@ -2385,18 +2436,27 @@ pub fn add_edited_fields_to_anki_blocking(
             }
         }
     }
+    let mut picture_tag = String::new();
+    let shown = |(_, v): &(String, String)| v.contains("[picture]");
+    if let Some(picture) = &place.picture
+        && edited_fields.iter().any(shown)
+    {
+        match store_picture_to_anki(&client, picture) {
+            Ok(tag) => picture_tag = tag,
+            Err(e) => missing.push(format!("no picture ({e})")),
+        }
+    }
     for (_, val) in &mut edited_fields {
-        if val.contains("[word-audio]") {
-            *val = val.replace("[word-audio]", &word_tag);
+        for (name, tag) in [
+            ("[word-audio]", &word_tag),
+            ("{audio}", &word_tag),
+            ("[sentence-audio]", &sentence_tag),
+            ("{sentence-audio}", &sentence_tag),
+        ] {
+            *val = val.replace(name, tag);
         }
-        if val.contains("{audio}") {
-            *val = val.replace("{audio}", &word_tag);
-        }
-        if val.contains("[sentence-audio]") {
-            *val = val.replace("[sentence-audio]", &sentence_tag);
-        }
-        if val.contains("{sentence-audio}") {
-            *val = val.replace("{sentence-audio}", &sentence_tag);
+        if place.picture.is_some() {
+            *val = val.replace("[picture]", &picture_tag);
         }
     }
 
@@ -2434,7 +2494,7 @@ pub fn add_edited_fields_to_anki_blocking(
         check_all_models: profile.check_all_models,
     };
     let made = client.add_note(&note, force_duplicate || profile.allow_duplicates);
-    record_card(data, audio_ctx, &made);
+    record_card(data, &place.book, &made);
     made?;
     let display_word = if !data.headword.is_empty() {
         data.headword.as_str()
@@ -3440,7 +3500,7 @@ mod lookup_key_close_tests {
             };
             let profile = restored.anki.profile(data.lang);
             assert!(profile.configured());
-            let note = build_note_from_profile(profile, &client, &data, &AnkiCardAudio::default())
+            let note = build_note_from_profile(profile, &client, &data, &AnkiCardMedia::default())
                 .unwrap();
             assert_eq!(note.deck, deck);
         }
@@ -3576,9 +3636,10 @@ mod lookup_key_close_tests {
             },
             book_title: "Book & <Title>".into(),
         };
-        let audio = AnkiCardAudio {
+        let audio = AnkiCardMedia {
             word: "[sound:hanstat_word.mp3]".into(),
             sentence: "[sound:hanstat_du_sent.opus]".into(),
+            picture: "<img src=\"p.jpg\">".to_owned(),
         };
 
         assert_eq!(
@@ -3633,7 +3694,10 @@ mod lookup_key_close_tests {
             expand_template_for_card("{sentence-audio}", &data, &audio),
             "[sound:hanstat_du_sent.opus]"
         );
-        assert_eq!(expand_template_for_card("{screenshot}", &data, &audio), "");
+        assert_eq!(
+            expand_template_for_card("{screenshot}", &data, &audio),
+            "<img src=\"p.jpg\">"
+        );
         assert_eq!(
             expand_template_for_card("{popup-selection-text}", &data, &audio),
             ""
@@ -3702,7 +3766,7 @@ mod lookup_key_close_tests {
             pitch: vec![2, 0],
             ..Default::default()
         };
-        let audio = AnkiCardAudio::default();
+        let audio = AnkiCardMedia::default();
         assert_eq!(
             expand_template_for_card("{pitch-accent-positions}", &data, &audio),
             "2, 0"

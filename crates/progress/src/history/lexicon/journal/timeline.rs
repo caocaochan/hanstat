@@ -115,7 +115,7 @@ fn named(v: &[String]) -> String {
     t
 }
 /// The reading and the words of one day.
-fn ordinary(f: &Facts, s: &Shelf, day: i32) -> Vec<Entry> {
+fn ordinary(x: &Ctx, f: &Facts, s: &Shelf, day: i32) -> Vec<Entry> {
     let mut out = vec![];
     let r = f.read(day);
     if r.any() {
@@ -136,7 +136,7 @@ fn ordinary(f: &Facts, s: &Shelf, day: i32) -> Vec<Entry> {
         }
         let names = ids
             .iter()
-            .filter_map(|id| title(s, id))
+            .filter_map(|id| title(x, s, id))
             .collect::<Vec<_>>()
             .join("\n");
         if !names.is_empty() {
@@ -283,7 +283,7 @@ pub(super) fn show(
         .filter_map(Value::as_str)
         .collect::<Vec<_>>();
     let build = |d: i32, by: &mut Map<i32, Vec<Entry>>| {
-        let mut v = ordinary(f, s, d)
+        let mut v = ordinary(x, f, s, d)
             .into_iter()
             .filter(|e| wanted(e))
             .collect::<Vec<_>>();

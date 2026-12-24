@@ -40,14 +40,19 @@ struct Sheet {
     tiles: Vec<Arc<RenderImage>>,
     /// The picture's own size, for [`TILE`] rows.
     rows: u32,
-    marks: Arc<Marks>,
     /// Size of a picture pixel in the window.
     scale: f32,
-    looked_up: Vec<Rect>,
-    selected: Option<Rect>,
+    words: Words,
 }
 
-struct Look {
+/// What is drawn over the text of a picture, in its own pixels.
+pub struct Words {
+    pub marks: Arc<Marks>,
+    pub looked_up: Vec<Rect>,
+    pub selected: Option<Rect>,
+}
+
+pub struct Look {
     desk: Hsla,
     empty: Hsla,
     line: Hsla,
@@ -55,6 +60,20 @@ struct Look {
     words: [Hsla; 5],
     underline: bool,
     dark: bool,
+}
+
+impl Look {
+    pub fn new(app: &YeduApp, rth: &ReaderTheme) -> Self {
+        Self {
+            desk: rth.desk(),
+            empty: rth.page(),
+            line: with_alpha(gpui::black(), 0.35),
+            accent: rth.accent(),
+            words: rth.words.map(hex),
+            underline: app.reader_prefs.highlight_underline,
+            dark: rth.dark,
+        }
+    }
 }
 
 pub fn render_comic(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>) -> Div {
@@ -178,7 +197,12 @@ pub fn render_comic(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Yed
         return div().flex_1().child(root);
     };
     if c.reading.is_some_and(|page| c.shown().contains(&page)) {
-        root = root.child(progress_line(app.reduce_motion, bar, stage.width, &rth));
+        root = root.child(progress_line(
+            app.reduce_motion,
+            bar,
+            stage.width.into(),
+            &rth,
+        ));
     }
     if c.panel {
         root = root.child(
@@ -305,10 +329,12 @@ fn sheet(app: &YeduApp, c: &ComicReader, page: usize, place: Rect) -> Sheet {
         height,
         tiles: drawn.map(|d| d.tiles.clone()).unwrap_or_default(),
         rows: drawn.map_or(1, |d| d.height),
-        marks: words.map(|w| w.marks.clone()).unwrap_or_default(),
         scale: place.width() / c.sizes[page].map_or(1000, |s| s.0).max(1) as f32,
-        looked_up,
-        selected,
+        words: Words {
+            marks: words.map(|w| w.marks.clone()).unwrap_or_default(),
+            looked_up,
+            selected,
+        },
     }
 }
 
@@ -360,72 +386,83 @@ fn paint(sheets: &[Sheet], look: &Look, screen: f32, bounds: Bounds<Pixels>, win
     }
     for s in sheets {
         let corner = point(px(s.left as f32 / screen), px(s.top as f32 / screen));
-        let scale = s.scale;
-        let on_page = |r: &Rect, grow: f32| {
-            Bounds::new(
-                point(
-                    corner.x + px(r.x0 * scale - grow),
-                    corner.y + px(r.y0 * scale - grow),
-                ),
-                size(
-                    px(r.width() * scale + grow * 2.0),
-                    px(r.height() * scale + grow * 2.0),
-                ),
-            )
+        paint_words(&s.words, look, corner, s.scale, bounds, window);
+    }
+}
+
+/// `corner` is the picture's, and `scale` the size of one of its pixels.
+pub fn paint_words(
+    s: &Words,
+    look: &Look,
+    corner: gpui::Point<Pixels>,
+    scale: f32,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let on_page = |r: &Rect, grow: f32| {
+        Bounds::new(
+            point(
+                corner.x + px(r.x0 * scale - grow),
+                corner.y + px(r.y0 * scale - grow),
+            ),
+            size(
+                px(r.width() * scale + grow * 2.0),
+                px(r.height() * scale + grow * 2.0),
+            ),
+        )
+    };
+    if let Some(r) = &s.selected {
+        let mut quad = fill(on_page(r, 5.0), with_alpha(look.accent, 0.16));
+        quad.corner_radii = px(8.0).into();
+        quad.border_widths = px(2.0).into();
+        quad.border_color = look.accent;
+        window.paint_quad(quad);
+    }
+    for r in &s.looked_up {
+        let mut quad = fill(on_page(r, 1.5), with_alpha(look.accent, 0.36));
+        quad.corner_radii = px(4.0).into();
+        window.paint_quad(quad);
+    }
+    for (status, vertical, rects) in s.marks.iter() {
+        let n = match status {
+            Status::NotInAnki => 0,
+            Status::New => 1,
+            Status::Learning => 2,
+            Status::Young => 3,
+            Status::Mature | Status::Listed => 4,
         };
-        if let Some(r) = &s.selected {
-            let mut quad = fill(on_page(r, 5.0), with_alpha(look.accent, 0.16));
-            quad.corner_radii = px(8.0).into();
-            quad.border_widths = px(2.0).into();
-            quad.border_color = look.accent;
-            window.paint_quad(quad);
-        }
-        for r in &s.looked_up {
-            let mut quad = fill(on_page(r, 1.5), with_alpha(look.accent, 0.36));
-            quad.corner_radii = px(4.0).into();
-            window.paint_quad(quad);
-        }
-        for (status, vertical, rects) in s.marks.iter() {
-            let n = match status {
-                Status::NotInAnki => 0,
-                Status::New => 1,
-                Status::Learning => 2,
-                Status::Young => 3,
-                Status::Mature | Status::Listed => 4,
-            };
-            for r in rects {
-                let place = on_page(r, 0.0);
-                if !place.intersects(&bounds) {
-                    continue;
-                }
-                let quad = if look.underline {
-                    // Beside a column of text, under a row.
-                    let across = if *vertical {
-                        place.size.width
-                    } else {
-                        place.size.height
-                    };
-                    let thick = (across * 0.14).clamp(px(2.0), px(5.0));
-                    let line = if *vertical {
-                        Bounds::new(
-                            point(place.right() - thick * 0.25, place.top()),
-                            size(thick, place.size.height),
-                        )
-                    } else {
-                        Bounds::new(
-                            point(place.left(), place.bottom() - thick * 0.25),
-                            size(place.size.width, thick),
-                        )
-                    };
-                    let mut quad = fill(line, with_alpha(look.words[n], 0.95));
-                    quad.corner_radii = (thick / 2.0).into();
-                    quad
-                } else {
-                    let alpha = if look.dark { 0.34 } else { 0.28 };
-                    fill(place, with_alpha(look.words[n], alpha))
-                };
-                window.paint_quad(quad);
+        for r in rects {
+            let place = on_page(r, 0.0);
+            if !place.intersects(&bounds) {
+                continue;
             }
+            let quad = if look.underline {
+                // Beside a column of text, under a row.
+                let across = if *vertical {
+                    place.size.width
+                } else {
+                    place.size.height
+                };
+                let thick = (across * 0.14).clamp(px(2.0), px(5.0));
+                let line = if *vertical {
+                    Bounds::new(
+                        point(place.right() - thick * 0.25, place.top()),
+                        size(thick, place.size.height),
+                    )
+                } else {
+                    Bounds::new(
+                        point(place.left(), place.bottom() - thick * 0.25),
+                        size(place.size.width, thick),
+                    )
+                };
+                let mut quad = fill(line, with_alpha(look.words[n], 0.95));
+                quad.corner_radii = (thick / 2.0).into();
+                quad
+            } else {
+                let alpha = if look.dark { 0.34 } else { 0.28 };
+                fill(place, with_alpha(look.words[n], alpha))
+            };
+            window.paint_quad(quad);
         }
     }
 }
@@ -449,15 +486,7 @@ fn render_stage(
     if ahead.is_some() {
         window.request_animation_frame();
     }
-    let look = Look {
-        desk: rth.desk(),
-        empty: rth.page(),
-        line: with_alpha(gpui::black(), 0.35),
-        accent: rth.accent(),
-        words: rth.words.map(hex),
-        underline: app.reader_prefs.highlight_underline,
-        dark: rth.dark,
-    };
+    let look = Look::new(app, rth);
     let screen = window.scale_factor();
     let targets = app.reader_hover_targets.clone();
     let grabbing = app
@@ -569,7 +598,12 @@ fn slide(app: &mut YeduApp, x: Pixels, cx: &mut Context<YeduApp>) -> bool {
     true
 }
 
-fn progress_line(reduce: bool, top: f32, width: Pixels, rth: &ReaderTheme) -> AnyElement {
+pub fn progress_line(
+    reduce: bool,
+    top: f32,
+    width: gpui::DefiniteLength,
+    rth: &ReaderTheme,
+) -> AnyElement {
     let line = div().absolute().h(px(2.0)).bg(rth.accent());
     let holder = div()
         .absolute()
@@ -585,12 +619,11 @@ fn progress_line(reduce: bool, top: f32, width: Pixels, rth: &ReaderTheme) -> An
     }
     let sweep = Animation::new(Duration::from_millis(1100)).repeat();
     holder
-        .child(
-            line.w(width * 0.25)
-                .with_animation("comic-reading", sweep, move |line, t| {
-                    line.left(width * (t * 1.25 - 0.25))
-                }),
-        )
+        .child(line.w(gpui::relative(0.25)).with_animation(
+            "comic-reading",
+            sweep,
+            move |line, t| line.left(gpui::relative(t * 1.25 - 0.25)),
+        ))
         .into_any_element()
 }
 
@@ -876,7 +909,7 @@ fn render_bottom(
 
 // ------------------------------------------------------------------ menus
 
-fn menu_place(right: f32, th: &YeduTheme, window: &Window) -> Div {
+pub fn menu_place(right: f32, th: &YeduTheme, window: &Window) -> Div {
     let caption = if window.is_fullscreen() {
         0.0
     } else if cfg!(windows) || cfg!(target_os = "linux") {
@@ -919,7 +952,7 @@ fn render_languages(
     menu
 }
 
-fn setting(label: &str, control: impl IntoElement, th: &YeduTheme) -> Div {
+pub fn setting(label: &str, control: impl IntoElement, th: &YeduTheme) -> Div {
     div()
         .flex()
         .items_center()
@@ -1009,6 +1042,7 @@ fn render_view_menu(
         })
         .when(!c.is_strip(), |d| d.child(setting("Fit", fits, th)))
         .child(setting("Size", zoom, th))
+        .child(crate::comic_clock::clock_row(&app.comic_clock, th, cx))
         .child(
             menu_row(
                 "comic-settings",
@@ -1028,9 +1062,9 @@ fn render_view_menu(
 
 // ------------------------------------------------------------------- text
 
-fn engine_name(app: &YeduApp) -> &'static str {
-    let lang = app.comic.as_ref().map_or(Lang::Zh, |c| c.lang);
+fn engine_name(app: &YeduApp, lang: Lang) -> &'static str {
     match hanstat::ocr::engine_for(app.store.settings.comics_ocr, lang) {
+        hanstat::ocr::Engine::PpOcr if lang.is_ja() => "PP-OCRv6 Manga",
         hanstat::ocr::Engine::PpOcr => "PP-OCRv6",
         hanstat::ocr::Engine::ScreenAi => "Chrome Screen AI",
     }
@@ -1047,19 +1081,40 @@ fn render_offer(
     if app.comic_later {
         return None;
     }
-    let (title, text, download) = match c.problem.as_ref()? {
+    offer_card(app, c.problem.as_ref()?, c.lang, "this comic", rth, th, cx)
+}
+
+/// `place` is what can't be read yet.
+pub fn offer_card(
+    app: &YeduApp,
+    problem: &OcrError,
+    lang: Lang,
+    place: &str,
+    rth: &ReaderTheme,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Option<Div> {
+    let (title, text, download) = match problem {
         OcrError::NotInstalled => {
-            let engine = hanstat::ocr::engine_for(app.store.settings.comics_ocr, c.lang);
-            let missing = hanstat::ocr::missing(engine, c.lang);
+            let engine = hanstat::ocr::engine_for(app.store.settings.comics_ocr, lang);
+            let missing = hanstat::ocr::missing(engine, lang);
             let size: u64 = missing.iter().map(|m| m.total_size()).sum();
             let size = format!("{} MB", size.div_ceil(1_000_000));
-            let name = engine_name(app);
+            let name = engine_name(app, lang);
             let text = format!(
                 "Download the {name} text reader ({size}). It works offline and nothing leaves your computer."
             );
-            ("Look up words in this comic", text, Some((size, missing)))
+            (
+                format!("Look up words in {place}"),
+                text,
+                Some((size, missing)),
+            )
         }
-        e @ OcrError::Unavailable(_) => ("Words can’t be looked up here", e.to_string(), None),
+        e @ OcrError::Unavailable(_) => (
+            "Words can’t be looked up here".to_owned(),
+            e.to_string(),
+            None,
+        ),
         // In the panel: the next page may be read again.
         OcrError::Failed(_) => return None,
     };
@@ -1264,7 +1319,7 @@ fn render_panel(
     } else {
         format!(
             "Read with {}. Select a line to find it in the picture. Edits are kept for this page.",
-            engine_name(app)
+            engine_name(app, app.comic.as_ref().map_or(Lang::Zh, |c| c.lang))
         )
     };
     div()

@@ -387,6 +387,10 @@ fn native(c: &Connection, v: &Value) -> Result<()> {
         return Ok(());
     }
     c.execute("DELETE FROM native WHERE book=?", [book])?;
+    // Comics are not in the Library, which knows the books' titles.
+    if let Some(title) = v["title"].as_str() {
+        set(c, &format!("title:{book}"), title)?;
+    }
     let mut insert = c.prepare("INSERT INTO native VALUES(?,?,?,?,?,?,?,?,?,?)")?;
     for row in v["rows"].as_array().ok_or("Missing rows")? {
         let r: Native = serde_json::from_value(row.clone())?;
@@ -444,7 +448,10 @@ fn run(c: &Connection, v: Value, shelf: Option<&shelf::Shelf>) -> Result<Value> 
             for b in books {
                 if !keep.contains(&b) {
                     c.execute("DELETE FROM native WHERE book=?", [&b])?;
-                    c.execute("DELETE FROM meta WHERE key=?", [format!("native:{b}")])?;
+                    c.execute(
+                        "DELETE FROM meta WHERE key IN (?,?)",
+                        [format!("native:{b}"), format!("title:{b}")],
+                    )?;
                 }
             }
         }

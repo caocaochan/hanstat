@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.ComicEntry
+import io.github.caocaochan.hanstat.readerbridge.ComicGoing
 import io.github.caocaochan.hanstat.readerbridge.ComicList
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,12 @@ internal data class ComicDetails(
 /** The Comics tab: the shelf as it is shown, and what is done with its comics (docs/comics-plan.md §4.2). */
 internal class ComicsTab(private val context: Context, private val store: ComicStore, private val scope: CoroutineScope) {
     private val prefs = context.getSharedPreferences("comic_shelf", Context.MODE_PRIVATE)
+
+    /** *Read on the web*. */
+    val web = ComicWebTab(context, { store.shelf }, scope)
+
+    /** Bilibili Manga in 夜读's own screens. */
+    val bili by lazy { BiliTab(context, web, scope) }
 
     /** `null` until it was read once. */
     var list by mutableStateOf<ComicList?>(null)
@@ -95,6 +102,26 @@ internal class ComicsTab(private val context: Context, private val store: ComicS
                 }
                 .onFailure { if (it is Exception) error = bookError(it) }
         }
+    }
+
+    /** What Home offers to go on with. */
+    var home by mutableStateOf(emptyList<ComicGoing>())
+        private set
+
+    fun reloadHome() {
+        scope.launch {
+            // The Comics tab says what is wrong with the list.
+            home = if (!enabled) emptyList()
+            else withContext(Dispatchers.IO) { runCatching { store.shelf.going(8u) }.getOrDefault(emptyList()) }
+        }
+    }
+
+    /** A sync brought something. */
+    fun synced() {
+        reload()
+        reloadHome()
+        web.reload()
+        if (bili.noted) bili.reload()
     }
 
     fun find(text: String) {

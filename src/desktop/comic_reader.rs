@@ -2,6 +2,7 @@
 //! (docs/comics-plan.md §5). Drawing is in `views/comic.rs`.
 
 use crate::app::{Route, YeduApp};
+use crate::dict_popup::CardPicture;
 use crate::motion::ease_out_cubic;
 use crate::reader_state::{WordHighlightMode, highlight_status_visible, word_mark_cache_rev};
 use crate::text_input::TextInput;
@@ -13,6 +14,7 @@ use hanstat::anki::{Knowledge, Status};
 use hanstat::comics::{Book, Comic, shelf};
 use hanstat::ocr::{self, OcrError};
 use hanstat_analysis::reader_words::ChineseCutter;
+use hanstat_comics::book::Input;
 use hanstat_comics::bubbles::{Direction, korean_space_always};
 use hanstat_comics::mokuro::Volume;
 use hanstat_comics::pages::{self, Fit, Size, Strip, View};
@@ -25,6 +27,7 @@ use image::{Frame, RgbaImage};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -44,18 +47,27 @@ pub const TURN: Duration = Duration::from_millis(160);
 /// The way to a panel and back.
 const FLIGHT: Duration = Duration::from_millis(200);
 /// A panel that would not grow by this much is not worth the way.
-const GROWN: f32 = 1.1;
+pub const GROWN: f32 = 1.1;
 /// The largest a panel is made: this many screen pixels for one of the
 /// picture's, or it is only a blur.
 const SHARP: f32 = 2.0;
 /// But this much next to the page at least, and at most.
 const CLOSER: (f32, f32) = (1.5, 2.5);
+
+/// How large a panel gets at most: `native` where the picture's pixels are the
+/// screen's, `page` where the whole page fits.
+pub fn panel_zoom(native: f32, page: f32) -> f32 {
+    (native * SHARP).clamp(page * CLOSER.0, page * CLOSER.1)
+}
+
 pub const FADE: Duration = Duration::from_millis(120);
 const BARS: Duration = Duration::from_secs(2);
 /// How far one notch of a wheel scrolls.
 const NOTCH_LINE: f32 = 40.0;
 /// The panel with the page's text.
 pub const PANEL: f32 = 340.0;
+/// Before the site's name, in place of a comic's id.
+const WEBSITE: &str = "web:";
 
 // ---------------------------------------------------------------- threads
 
@@ -364,7 +376,7 @@ impl Work {
             &Wanted {
                 hash: &picture_hash(&bytes),
                 size,
-                engine: ask.engine.id(),
+                engine: ask.engine.id(ask.lang),
                 lang: ask.lang,
                 direction: ask.direction,
                 given,
@@ -401,11 +413,11 @@ pub type Marks = Vec<(Status, bool, Vec<Rect>)>;
 pub struct PageWords {
     pub bubbles: Arc<Vec<PageBubble>>,
     pub marks: Arc<Marks>,
-    marked: Option<MarkKey>,
+    pub marked: Option<MarkKey>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct MarkKey {
+pub struct MarkKey {
     /// Counts changes of known words and names.
     rev: u64,
     known: (usize, usize),
@@ -557,7 +569,52 @@ fn load(id: &str) -> Result<Loaded, String> {
     })
 }
 
+/// A picture of a website, as a comic of one page that is in no list.
+fn load_picture(url: &str, title: String, picture: &Path) -> Result<Loaded, String> {
+    let dir = picture.parent().ok_or("There is no picture.")?;
+    let book = Book::open(Input::at(dir)?, dir, &mut |_, _| true)?;
+    let site = hanstat_comics::web::site(url).unwrap_or_default();
+    let lang = shelf().store().and_then(|s| s.site_language(url));
+    let lang = lang.ok().flatten();
+    let comic = Comic {
+        id: format!("{WEBSITE}{site}"),
+        title: if title.trim().is_empty() { site } else { title },
+        series: String::new(),
+        series_key: String::new(),
+        volume: Vec::new(),
+        right_to_left: lang.as_deref() == Some(Lang::Ja.tag()),
+        lang,
+        mode: Mode::Single,
+        shift: false,
+        pages: 1,
+        kind: "folder".into(),
+        location: dir.to_string_lossy().into_owned(),
+        copied: true,
+        text: None,
+        volume_uuid: None,
+        added: 0,
+        opened: None,
+        finished: None,
+        page: 0,
+        offset: 0.0,
+        placed: 0,
+        changed: 0,
+    };
+    Ok(Loaded {
+        comic,
+        next: None,
+        sizes: vec![None; book.len()],
+        book,
+        given: None,
+    })
+}
+
 impl ComicReader {
+    /// A picture from the browser window, gone once it is left.
+    pub fn is_website(&self) -> bool {
+        self.comic.id.starts_with(WEBSITE)
+    }
+
     fn new(loaded: Loaded, app: &YeduApp, cx: &mut Context<YeduApp>) -> Self {
         let Loaded {
             comic,
@@ -838,6 +895,17 @@ impl ComicReader {
         Some((page, bubble, byte))
     }
 
+    /// The panel a bubble is in, for a card.
+    pub fn card_picture(&self, page: usize, bubble: usize) -> Option<CardPicture> {
+        let text = self.words.get(&page)?.bubbles.get(bubble)?.bubble.rect;
+        let frames = self.frames.get(&page).cloned();
+        let work = Arc::clone(&self.work);
+        Some(CardPicture::new(move || {
+            let image = work.decoded(page, None)?;
+            hanstat_comics::card::of_page(&image, frames.as_deref(), &text)
+        }))
+    }
+
     /// Where a page's picture pixels are in the window: the corner of the
     /// page, and the size of one.
     pub fn on_screen(&self, page: usize) -> Option<(Point<Pixels>, f32)> {
@@ -1029,8 +1097,12 @@ impl ComicReader {
             let (_, _, start) = self.group(self.group_now());
             start.scale / self.zoom
         };
-        let most = (native * SHARP).clamp(page * CLOSER.0, page * CLOSER.1);
-        View::on(part, self.content(), self.area_size(), most)
+        View::on(
+            part,
+            self.content(),
+            self.area_size(),
+            panel_zoom(native, page),
+        )
     }
 
     /// Goes to a panel, if it is any larger there. The pictures for the way's
@@ -1247,7 +1319,7 @@ impl ComicReader {
     }
 
     /// What is saved as the place: a strip that ends counts as read.
-    fn place(&self) -> (u32, f32) {
+    pub fn place(&self) -> (u32, f32) {
         if self.is_strip() {
             let last = self.sizes.len().saturating_sub(1);
             let end = f64::from(self.area_size().1) + self.strip_y() + 2.0;
@@ -1320,18 +1392,18 @@ fn direction(comic: &Comic) -> Direction {
 }
 
 /// Marks for all bubbles of a page.
-struct Marking {
-    bubbles: Arc<Vec<PageBubble>>,
-    lang: Lang,
-    known: Arc<Knowledge>,
-    names: HashSet<String>,
-    key: MarkKey,
-    cutter: Option<Arc<ChineseCutter>>,
-    segmenter: hanstat::segment::SegmenterKind,
+pub struct Marking {
+    pub bubbles: Arc<Vec<PageBubble>>,
+    pub lang: Lang,
+    pub known: Arc<Knowledge>,
+    pub names: HashSet<String>,
+    pub key: MarkKey,
+    pub cutter: Option<Arc<ChineseCutter>>,
+    pub segmenter: hanstat::segment::SegmenterKind,
 }
 
 impl Marking {
-    fn run(self) -> (Arc<Marks>, Option<Arc<ChineseCutter>>) {
+    pub fn run(self) -> (Arc<Marks>, Option<Arc<ChineseCutter>>) {
         let cutter = self
             .cutter
             .clone()
@@ -1436,6 +1508,37 @@ impl YeduApp {
     }
 
     /// Ends the threads and saves the place.
+    /// *Look up this page* in the browser window.
+    pub fn open_page_picture(
+        &mut self,
+        url: String,
+        title: String,
+        picture: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.comic_opening = self.comic_opening.wrapping_add(1);
+        let opening = self.comic_opening;
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { load_picture(&url, title, &picture) })
+                .await;
+            let _ = this.update(cx, |app, cx| match loaded {
+                Ok(loaded) if app.comic_opening == opening => {
+                    app.leave_comic(cx);
+                    app.comics_opened();
+                    app.navigate(Route::Comics, cx);
+                    app.comic = Some(ComicReader::new(loaded, app, cx));
+                    app.show_comic_bars(cx);
+                    cx.activate(true);
+                }
+                Ok(_) => {}
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn leave_comic(&mut self, cx: &mut Context<Self>) {
         self.save_comic_place(cx);
         self.drop_comic();
@@ -1445,6 +1548,9 @@ impl YeduApp {
         if let Some(mut comic) = self.comic.take() {
             self.close_all_popups();
             self.comic_full_screen |= comic.full_screen;
+            if comic.is_website() {
+                let _ = std::fs::remove_dir_all(&comic.comic.location);
+            }
             for drawn in std::mem::take(&mut comic.drawn).into_values() {
                 self.comic_retired.extend(drawn.tiles);
             }
@@ -1469,7 +1575,7 @@ impl YeduApp {
 
     /// Saves where the comic is, when called.
     pub fn comic_place(&self) -> Option<impl FnOnce() + Send + 'static> {
-        let c = self.comic.as_ref()?;
+        let c = self.comic.as_ref().filter(|c| !c.is_website())?;
         let (id, (page, offset), end) = (c.comic.id.clone(), c.place(), c.at_end());
         Some(move || {
             let saved = shelf().store().and_then(|s| {
@@ -1579,6 +1685,7 @@ impl YeduApp {
     /// After a download, or another engine was chosen.
     pub fn comic_engine_changed(&mut self) {
         let choice = self.store.settings.comics_ocr;
+        self.web_engine_changed();
         let Some(c) = self.comic.as_mut() else {
             return;
         };
@@ -1589,11 +1696,8 @@ impl YeduApp {
         }
     }
 
-    /// Colours the words of pages whose marks are missing or old.
-    pub fn mark_comic_words(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self.comic.as_ref() else {
-            return;
-        };
+    /// What the colours of words in pictures depend on.
+    pub fn mark_key(&self, lang: Lang) -> MarkKey {
         let mode = match (
             self.store.settings.comics_reader.words,
             self.reader_word_highlights,
@@ -1602,15 +1706,23 @@ impl YeduApp {
             (true, WordHighlightMode::Off) => WordHighlightMode::UnknownOnly,
             (true, mode) => mode,
         };
-        let lang = c.lang;
         let known = self.knowledge_of(lang);
-        let key = MarkKey {
+        MarkKey {
             rev: word_mark_cache_rev(),
             known: known.map_or((0, 0), |k| (Arc::as_ptr(k) as usize, k.words.len())),
             mode,
             forms: self.store.known.match_word_forms,
             mask: self.reader_prefs.highlight_statuses,
+        }
+    }
+
+    /// Colours the words of pages whose marks are missing or old.
+    pub fn mark_comic_words(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.comic.as_ref() else {
+            return;
         };
+        let lang = c.lang;
+        let key = self.mark_key(lang);
         if !c
             .words
             .values()
@@ -1618,7 +1730,8 @@ impl YeduApp {
         {
             return;
         }
-        let known = known
+        let known = self
+            .knowledge_of(lang)
             .cloned()
             .unwrap_or_else(|| Arc::new(Knowledge::empty(lang.is_zh())));
         let names = self.reader_names(lang);

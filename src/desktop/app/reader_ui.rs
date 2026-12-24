@@ -1017,7 +1017,7 @@ impl YeduApp {
             book_title,
             ..Default::default()
         };
-        self.anki_connect_add_lookup(data, chapter_idx, para_idx, false, cx);
+        self.anki_connect_add_lookup(data, chapter_idx, para_idx, None, false, cx);
     }
 
     /// Import a `.ttf`/`.otf`/`.ttc`/`.otc` font file via file picker into `%LOCALAPPDATA%\hanstat\fonts`.

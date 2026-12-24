@@ -330,7 +330,7 @@ pub(super) fn day(
             sub += &format!(" · Chapter {}", p.0 + 1)
         }
         let mut facts = vec![];
-        if v.units > 0 && v.ms > 0 {
+        if v.paced() {
             facts.push(fact(
                 "Reading speed",
                 format!(
@@ -1017,7 +1017,7 @@ fn event(x: &Ctx, s: &Shelf, f: &Facts, e: &Event, b: &mut Board) {
             if a.points > 0 {
                 facts.push(fact("Points", a.points))
             }
-            if let Some(t) = title_book(s, &a.book) {
+            if let Some(t) = title_book(x, s, &a.book) {
                 facts.push(fact("With", t))
             }
             b.side(
@@ -1044,8 +1044,8 @@ fn event(x: &Ctx, s: &Shelf, f: &Facts, e: &Event, b: &mut Board) {
         }
     }
 }
-fn title_book<'a>(s: &'a Shelf, id: &str) -> Option<&'a str> {
-    super::title(s, id).filter(|_| !id.is_empty())
+fn title_book(x: &Ctx, s: &Shelf, id: &str) -> Option<String> {
+    super::title(x, s, id).filter(|_| !id.is_empty())
 }
 
 fn id_of(k: &bests::Kind) -> String {
@@ -1177,19 +1177,17 @@ pub(super) fn records(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, kinds: &[bests
         .filter(|s| (best.from..=best.to).contains(&s.day))
         .collect::<Vec<_>>();
     let books = mine.iter().map(|s| &s.book).collect::<Set<_>>().len();
-    let sub = title_book(s, &best.book)
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if mine.is_empty() {
-                title_of(f, k)
-            } else {
-                format!(
-                    "{} across {}",
-                    plural(mine.len(), "session"),
-                    plural(books, "book")
-                )
-            }
-        });
+    let sub = title_book(x, s, &best.book).unwrap_or_else(|| {
+        if mine.is_empty() {
+            title_of(f, k)
+        } else {
+            format!(
+                "{} across {}",
+                plural(mine.len(), "session"),
+                plural(books, "book")
+            )
+        }
+    });
     let mut facts = vec![];
     if at == last {
         facts.push(fact("Current best", short_of(k, best)));
@@ -1254,7 +1252,7 @@ pub(super) fn records(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, kinds: &[bests
     let rows = rest.iter().take(LONG).map(|k| {
         let v = k.list.last().unwrap();
         let icon = match k.group { "Most books finished" | "Books" => "books", "Sessions" => "hourglass", "Vocabulary growth" => "cards", "Streaks" => "fire", "Reading volume" => "words", _ => "book" };
-        let book = title_book(s, &v.book).map_or(String::new(), |t| format!("{t} · "));
+        let book = title_book(x, s, &v.book).map_or(String::new(), |t| format!("{t} · "));
         json!({"icon":icon,"plain":true,"title":title_of(f,k),"sub":format!("{book}{}",when(v,x.today)),"value":short_of(k,v),"tone":"lavender","button":button("",json!({"rec":id_of(k),"rec_at":null}),false)})
     }).collect();
     b.shelf("Other records", below("See all", json!({})), rows, 3);
@@ -1711,7 +1709,7 @@ pub(super) fn recap(
     );
     let mut high = vec![];
     if let Some((id, ms)) = r.books.first() {
-        high.push(json!({"cover":id,"plain":true,"title":"Most time reading","sub":super::title(s,id).unwrap_or_default(),"value":hm(*ms),"tone":"lavender","button":open(id)}))
+        high.push(json!({"cover":id,"plain":true,"title":"Most time reading","sub":super::title(x,s,id).unwrap_or_default(),"value":hm(*ms),"tone":"lavender","button":s.find(id).map(|_| open(id))}))
     }
     let row = |icon: &str, title: &str, sub: String, value: String, b: Value| json!({"icon":icon,"plain":true,"title":title,"sub":sub,"value":value,"tone":"lavender","button":b});
     if let Some((d, ms)) = f

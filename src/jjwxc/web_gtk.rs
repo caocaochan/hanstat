@@ -255,12 +255,17 @@ fn avoid_nvidia_dmabuf() {
     }
 }
 
-/// The helper process's `main`.
-pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+/// Before anything of GTK or WebKit, and before any other thread.
+pub(crate) fn prepare() {
     ensure_utf8_locale();
     avoid_nvidia_dmabuf();
-    let _ = std::fs::create_dir_all(&data_dir);
     gtk::glib::set_prgname(Some(APP_ID));
+}
+
+/// The helper process's `main`.
+pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+    prepare();
+    let _ = std::fs::create_dir_all(&data_dir);
     if let Err(e) = gtk::init() {
         emit(&json!({ "ev": "failed", "error": e.to_string() }));
         return std::process::ExitCode::FAILURE;

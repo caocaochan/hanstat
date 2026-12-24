@@ -395,8 +395,15 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
     let root = app.active_lookup.as_ref()?;
     // The book's own text (the 简/繁 switch may show it converted).
     let paragraph = app.popup_source_text(root.chapter_idx, root.para_idx)?;
-    let comic = app.comic_shown().is_some();
-    let label = if comic {
+    let comic = app.no_book_shown();
+    let label = if let Some(page) = app.web_shown() {
+        page.chapter().map_or_else(
+            || hanstat_comics::web::site(&page.url).unwrap_or_default(),
+            |c| c.place(),
+        )
+    } else if app.bili_text_shown() {
+        "Bilibili Manga".to_owned()
+    } else if comic {
         format!("Page {}", root.chapter_idx + 1)
     } else {
         let open = app.store.open_book.as_ref()?;

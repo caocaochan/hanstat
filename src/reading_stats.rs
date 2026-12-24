@@ -409,6 +409,59 @@ impl ReadingStats {
         out
     }
 
+    fn put_comic_session(&mut self, new: &hanstat_comics::sitting::Session) {
+        let (start, end) = (new.started / 1000, new.ended / 1000);
+        let day = day_of(start, &self.settings);
+        let b = self.books.entry(new.book.clone()).or_default();
+        b.title.clone_from(&new.title);
+        b.lang = new.lang;
+        let is = Day {
+            read_secs: new.ms as f64 / 1000.0,
+            read_chars: new.chars,
+            ..Default::default()
+        };
+        let at = b
+            .sessions
+            .iter()
+            .position(|s| s.id.as_ref() == Some(&new.id));
+        let was = at.map_or_else(Day::default, |i| b.sessions[i].totals);
+        let total = b.days.entry(day).or_default();
+        total.read_secs = (total.read_secs - was.read_secs + is.read_secs).max(0.0);
+        total.read_chars = (total.read_chars + is.read_chars).saturating_sub(was.read_chars);
+        if total.is_empty() {
+            b.days.remove(&day);
+        }
+        match at {
+            Some(i) if is.is_empty() => {
+                b.sessions.remove(i);
+            }
+            Some(i) => {
+                b.sessions[i].end = end;
+                b.sessions[i].totals = is;
+            }
+            None if is.is_empty() => {}
+            None => {
+                b.first_read.get_or_insert(start);
+                b.sessions.push(Session {
+                    id: Some(new.id.clone()),
+                    start,
+                    end,
+                    totals: is,
+                    start_progress: None,
+                    end_progress: None,
+                });
+            }
+        }
+    }
+
+    /// What reading speed is measured in: books, not comics.
+    fn prose(&self, lang: Lang) -> impl Iterator<Item = &BookStats> {
+        self.books
+            .iter()
+            .filter(move |(id, b)| b.lang == lang && !hanstat_stats::stats::is_comic(id))
+            .map(|(_, b)| b)
+    }
+
     /// Chinese characters per minute over the last [`SPEED_DAYS`] days up
     /// to `today` (read aloud included only with
     /// [`TrackerSettings::speed_audio`]), once there is enough reading.
@@ -420,7 +473,7 @@ impl ReadingStats {
     /// a minute (syllables for Korean).
     pub fn measured_speed_of(&self, today: i32, lang: Lang) -> Option<f64> {
         let (mut chars, mut secs) = (0u64, 0.0);
-        for b in self.books.values().filter(|b| b.lang == lang) {
+        for b in self.prose(lang) {
             for (_, d) in b.days.range(today - SPEED_DAYS + 1..=today) {
                 let (c, t) = d.speed_parts(self.settings.speed_audio);
                 chars += c;
@@ -475,6 +528,8 @@ pub struct Summary {
     pub today: i32,
     pub days: BTreeMap<i32, Day>,
     pub totals: Day,
+    /// The days without comics, for reading speed.
+    pub prose: BTreeMap<i32, Day>,
     pub books_finished: usize,
     /// Days with timed reading (and listening when it counts), including days
     /// below the streak threshold.
@@ -569,6 +624,12 @@ impl ReadingStats {
                 };
             }
         }
+        let mut prose: BTreeMap<i32, Day> = BTreeMap::new();
+        for b in self.prose(main) {
+            for (d, v) in &b.days {
+                prose.entry(*d).or_default().add(v);
+            }
+        }
         // The streak counts a day read in any language.
         let mut all = days.clone();
         for (_, l) in langs.iter() {
@@ -627,6 +688,7 @@ impl ReadingStats {
             goal_listening: self.settings.goal_listening,
             speed_audio: self.settings.speed_audio,
             speed: self.measured_speed_of(today, main),
+            prose,
             days,
             books,
             langs,
@@ -739,6 +801,12 @@ pub fn with<R>(f: impl FnOnce(&ReadingStats) -> R) -> R {
 /// reader's tracker, once a frame, says with [`book_changed`] when it did.
 pub fn edit<R>(f: impl FnOnce(&mut ReadingStats) -> R) -> R {
     f(&mut store().stats)
+}
+
+/// Stores a comic's session as it is now, in place of what was stored of it.
+pub fn put_comic_session(new: &hanstat_comics::sitting::Session) {
+    edit(|st| st.put_comic_session(new));
+    book_changed(&new.book);
 }
 
 /// Book `id`'s stats changed; [`save`] writes them.
@@ -4468,6 +4536,49 @@ mod tests {
 
         reset_book(&book_a);
         reset_book(&book_b);
+    }
+
+    #[test]
+    fn a_comic_counts_for_the_day_but_not_for_speed() {
+        let mut s = ReadingStats::default();
+        let start = 1_800_000_000;
+        let day = day_of(start, &s.settings);
+        let days = BTreeMap::from([(
+            day,
+            Day {
+                read_secs: 1200.0,
+                read_chars: 6000,
+                ..Default::default()
+            },
+        )]);
+        s.books.entry("book".into()).or_default().days = days;
+        let mut comic = hanstat_comics::sitting::Session {
+            id: "comic-1".into(),
+            book: hanstat_comics::sitting::book_id("bilibili:1"),
+            title: "柯南".into(),
+            lang: Lang::Zh,
+            started: start * 1000,
+            ended: start * 1000 + 700_000,
+            ms: 600_000,
+            chars: 100,
+        };
+        s.put_comic_session(&comic);
+        comic.ms = 900_000;
+        comic.chars = 150;
+        s.put_comic_session(&comic);
+        let sum = s.summary_for(day, Some(Lang::Zh));
+        assert_eq!(sum.totals.read_secs, 2100.0);
+        assert_eq!(sum.totals.read_chars, 6150);
+        assert_eq!(sum.prose[&day].read_secs, 1200.0);
+        assert_eq!(sum.speed, Some(300.0));
+        let b = &s.books[&comic.book];
+        assert_eq!((b.sessions.len(), b.title.as_str()), (1, "柯南"));
+        // The minutes before the reader walked away are taken back.
+        comic.ms = 0;
+        comic.chars = 0;
+        s.put_comic_session(&comic);
+        assert!(s.books[&comic.book].days.is_empty());
+        assert!(s.books[&comic.book].sessions.is_empty());
     }
 
     #[test]

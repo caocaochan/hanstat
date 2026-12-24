@@ -313,7 +313,7 @@ pub(super) fn show(
                 .map(|(id, ms)| {
                     book(
                         id,
-                        format!("{}\n{}", title(s, id).unwrap_or_default(), duration(*ms)),
+                        format!("{}\n{}", title(x, s, id).unwrap_or_default(), duration(*ms)),
                         vec![open(id)],
                     )
                 })

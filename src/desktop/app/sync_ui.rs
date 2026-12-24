@@ -853,6 +853,9 @@ impl YeduApp {
         if outcome.need_custom_themes_reload {
             self.custom_themes = crate::theme::load_custom_themes();
         }
+        if outcome.need_comics_reload {
+            self.comics_synced(cx);
+        }
         if outcome.need_saved_words_reload {
             self.saved_words = crate::saved_words::words().unwrap_or_default();
         }

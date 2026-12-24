@@ -272,6 +272,7 @@ pub struct YeduApp {
     pub comic: Option<crate::comic_reader::ComicReader>,
     /// Counts up with every comic opened: only the last one is shown.
     pub comic_opening: u64,
+    pub comic_clock: hanstat_comics::sitting::Clock,
     pub comics: crate::comics_tab::ComicsTab,
     /// Pictures to take off the graphics card.
     pub comic_retired: Vec<Arc<gpui::RenderImage>>,
@@ -279,6 +280,8 @@ pub struct YeduApp {
     pub comic_full_screen: bool,
     /// Text recognition was asked for before it was downloaded.
     pub comic_waits: bool,
+    pub web: crate::web_tab::WebTab,
+    pub bili: crate::bilibili_tab::BiliTab,
     /// "Not now" for that download, until the app is closed.
     pub comic_later: bool,
     pub reader_note_input: Entity<TextInput>,
@@ -1035,6 +1038,10 @@ impl YeduApp {
             route => route,
         };
         let comics = crate::comics_tab::ComicsTab::new(&store.settings.comics_sort, cx);
+        let web = crate::web_tab::WebTab::new(
+            crate::web_tab::Section::from_tag(&store.settings.comics_section),
+            cx,
+        );
         let parent_for_lib = cx.entity().downgrade();
         let lib_search = cx.new(|cx| {
             TextInput::new("Filter books by title…", Some(Icon::MagnifyingGlass), cx).on_change(
@@ -1567,6 +1574,7 @@ impl YeduApp {
                                 changed = true;
                             }
                             app.maybe_auto_sync_dropbox(cx);
+                            changed |= app.tick_comic_clock() && app.comic_menu_open();
                             if app.route == Route::Reader {
                                 for sentence in app.tts.drain_completed_sentences() {
                                     app.record_audio(sentence);
@@ -1868,10 +1876,13 @@ impl YeduApp {
             reader_note_editor: None,
             comic: None,
             comic_opening: 0,
+            comic_clock: Default::default(),
             comics,
             comic_retired: Vec::new(),
             comic_full_screen: false,
             comic_waits: false,
+            web,
+            bili: crate::bilibili_tab::BiliTab::new(cx),
             comic_later: false,
             reader_note_input,
             reader_delete_confirm: None,
@@ -2229,6 +2240,9 @@ impl Render for YeduApp {
             self.history_foreground = Some(window.is_window_active());
             cx.observe_window_activation(window, |app, w, _| {
                 app.history_foreground = Some(w.is_window_active());
+                if w.is_window_active() {
+                    app.web_activated();
+                }
             })
             .detach();
         }
@@ -2241,6 +2255,7 @@ impl Render for YeduApp {
             self.report_dialog = None;
         }
         window.set_rem_size(px(16.0 * th.ui_scale));
+        self.web.above.borrow_mut().clear();
         if self.comic_shown().is_none()
             && std::mem::take(&mut self.comic_full_screen)
             && window.is_fullscreen()
@@ -2250,7 +2265,8 @@ impl Render for YeduApp {
         for image in self.comic_retired.drain(..) {
             let _ = window.drop_image(image);
         }
-        let in_reader = self.is_reading();
+        let on_web = self.web_shown().is_some();
+        let in_reader = self.fills_window();
         self.reader_hover_targets.clear_reader();
         let reader_has_text_input = self.active_modal.is_some()
             || self.comic.as_ref().is_some_and(|c| c.editing.is_some())
@@ -2261,7 +2277,7 @@ impl Render for YeduApp {
                 .last()
                 .or(self.active_lookup.as_ref())
                 .is_some_and(|l| l.groups.iter().any(|g| g.unlisted));
-        if in_reader && !reader_has_text_input && !self.focus_handle.is_focused(window) {
+        if in_reader && !on_web && !reader_has_text_input && !self.focus_handle.is_focused(window) {
             self.focus_handle.focus(window);
         }
 
@@ -2276,6 +2292,12 @@ impl Render for YeduApp {
             Route::Reader => reader::render_reader(self, window, cx).into_any_element(),
             Route::Comics if self.comic.is_some() => {
                 crate::views::comic::render_comic(self, window, cx).into_any_element()
+            }
+            Route::Comics if self.web.section == crate::web_tab::Section::Bilibili => {
+                crate::views::bilibili::render(self, window, cx).into_any_element()
+            }
+            Route::Comics if self.web.section == crate::web_tab::Section::Web => {
+                crate::views::web::render_web(self, window, cx).into_any_element()
             }
             Route::Comics => {
                 crate::views::comics::render_comics(self, window, cx).into_any_element()
@@ -2336,7 +2358,8 @@ impl Render for YeduApp {
                 el
             })
             .text_size(th.sz(14.0))
-            .bg(th.mantle)
+            // A website is under the window, and seen where nothing is painted.
+            .when(!on_web, |d| d.bg(th.mantle))
             .text_color(th.text)
             .child(
                 // Zero-size off-screen anchor keeps `self.focus_handle` in the dispatch
@@ -2356,10 +2379,13 @@ impl Render for YeduApp {
 
         shell = shell.child(body);
 
-        if !in_reader {
+        if !in_reader && !on_web {
             shell = shell.child(self.render_status_bar(cx));
         }
 
+        // Over a website and Bilibili's lists, but under windows like the card preview.
+        let popup = ((on_web || self.bili_text_shown()) && self.active_lookup.is_some())
+            .then(|| self.dict_popup_view.clone());
         let mascot_above_settings = self.active_modal == Some(ActiveModal::Settings);
         let mascot_el = if self.active_modal.is_none() || mascot_above_settings {
             Some(self.mascot_view.clone())
@@ -2372,6 +2398,9 @@ impl Render for YeduApp {
             // so users can judge size & design live and drag/click without closing Settings.
             if let Some(dropdown) = self.render_open_dropdown(window, cx) {
                 shell = shell.child(dropdown);
+            }
+            if let Some(popup) = popup {
+                shell = shell.child(popup);
             }
             if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
                 shell = shell.child(modal);
@@ -2392,9 +2421,16 @@ impl Render for YeduApp {
             if let Some(stats_menu) = self.render_stats_book_menu(window, cx) {
                 shell = shell.child(stats_menu);
             }
+            if let Some(popup) = popup {
+                shell = shell.child(popup);
+            }
             if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
                 shell = shell.child(modal);
             }
+        }
+
+        if self.web.page.is_some() {
+            shell = shell.child(crate::views::web::place_page(cx));
         }
 
         if let Some(notifs) = self.render_floating_notifications(in_reader, cx) {

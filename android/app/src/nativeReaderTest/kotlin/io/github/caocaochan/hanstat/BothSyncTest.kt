@@ -218,7 +218,33 @@ class BothSyncTest {
                 lanSync()
                 assertEquals(0, lan.pendingConflicts.size)
 
-                // 6. All at once: one after the other.
+                // 6. Places and bookmarks of comics, whose files stay where they are.
+                val shelf = library.comicStore.shelf
+                val comic = System.currentTimeMillis().toString(16).padStart(64, '0')
+                val page = "https://a.example/$name"
+                suspend fun place() = withContext(Dispatchers.IO) { shelf.view("", null, "recent").elsewhere.singleOrNull { it.id == comic }?.place }
+                fun JSONObject.bookmarked() = page in getJSONObject("comics").getJSONArray("bookmarks").let { a -> List(a.length(), a::getString) }
+                pc("comic", comic, 4)
+                lanSync()
+                assertEquals("Page 5 of 20", place())
+                pc("comic", comic, 7)
+                withContext(Dispatchers.IO) { shelf.webBookmark(page, "One") }
+                pcDropbox()
+                dropboxSync()
+                assertEquals("Page 8 of 20", place())
+                assertTrue(pcDropbox().bookmarked())
+                withContext(Dispatchers.IO) { shelf.webBookmark(page, null) }
+                lanSync()
+                assertFalse(pc("look").bookmarked())
+                dropboxSync()
+                assertFalse(pcDropbox().bookmarked())
+                lan.updatePeerPrefs(lan.pairedDesktops.single().desktopId) { it.copy(comics = false) }
+                pc("comic", comic, 9)
+                lanSync()
+                assertEquals("Page 8 of 20", place())
+                withContext(Dispatchers.IO) { shelf.remove(comic) }
+
+                // 7. All at once: one after the other.
                 pc("book", "three")
                 val peer = lan.pairedDesktops.single()
                 val before = System.currentTimeMillis()

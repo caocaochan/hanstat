@@ -151,6 +151,11 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     })
 }
 
+/// Pixels that something else has decoded.
+pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Result<RgbaImage, String> {
+    RgbaImage::from_raw(width, height, rgba).ok_or_else(|| damaged("size"))
+}
+
 /// A decoded page on white, as it is printed.
 pub fn on_white(mut image: RgbaImage) -> RgbaImage {
     for px in image.pixels_mut() {

@@ -2,6 +2,7 @@
 //! descriptors; everything else is `hanstat_comics::shelf`, as on the desktop.
 
 use crate::ReaderError;
+use crate::bilibili::BiliGoing;
 use crate::comic_view::ComicSize;
 use crate::comics::{ComicReader, ComicRect, ComicText, direction, korean_spacing, lang};
 use hanstat_comics::book::{Book, Folder, Input, Source};
@@ -11,7 +12,8 @@ use hanstat_comics::pages::Size;
 use hanstat_comics::reading::{TextCache, Wanted, page_text, picture_hash};
 use hanstat_comics::shelf::Shelf;
 use hanstat_comics::store::{Added, Comic, Mode};
-use hanstat_comics::{library, mokuro, panels, picture};
+use hanstat_comics::text::Rect;
+use hanstat_comics::{card, home, library, mokuro, panels, picture};
 use hanstat_ocr::{Engine, Page};
 use hanstat_reading_core::series;
 use hanstat_sync::backup;
@@ -81,6 +83,21 @@ pub struct ComicList {
     /// What to go on reading, the last one first.
     pub going: Vec<u32>,
     pub languages: Vec<String>,
+    /// Only on other devices: their file was not added here.
+    pub elsewhere: Vec<ComicEntry>,
+}
+
+/// A comic Home offers to go on with: from a file, or from Bilibili.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ComicGoing {
+    /// Milliseconds since 1970.
+    pub read: i64,
+    pub title: String,
+    /// `File · Volume 2 · 40%` or `Bilibili · Ch. 12 · 60%`.
+    pub note: String,
+    pub progress: f32,
+    pub file: Option<ComicEntry>,
+    pub bilibili: Option<BiliGoing>,
 }
 
 /// Told how many bytes of how many are done; `false` cancels.
@@ -131,7 +148,7 @@ fn folder(files: Vec<ComicDocument>, documents: Arc<dyn ComicDocuments>) -> Inpu
 }
 
 #[derive(uniffi::Object)]
-pub struct ComicShelf(Arc<Shelf>);
+pub struct ComicShelf(pub(crate) Arc<Shelf>);
 
 impl ComicShelf {
     fn entry(&self, c: Comic) -> ComicEntry {
@@ -204,6 +221,31 @@ impl ComicShelf {
         Ok(comics.into_iter().map(|c| self.entry(c)).collect())
     }
 
+    /// What Home offers to go on with, the last one first.
+    pub fn going(&self, most: u32) -> Result<Vec<ComicGoing>, ReaderError> {
+        if !self.0.has_store() {
+            return Ok(Vec::new());
+        }
+        let store = self.0.store().map_err(failed)?;
+        let going = home::going(&store, most as usize).map_err(failed)?;
+        drop(store);
+        let tell = |g: home::Going| {
+            let (file, bilibili) = match g.from {
+                home::From::File(c) => (Some(self.entry(*c)), None),
+                home::From::Bilibili(of) => (None, Some((*of).into())),
+            };
+            ComicGoing {
+                read: g.at,
+                title: g.title,
+                note: g.note,
+                progress: g.progress,
+                file,
+                bilibili,
+            }
+        };
+        Ok(going.into_iter().map(tell).collect())
+    }
+
     /// The shelf as the user searches, filters and sorts it. `sort` is
     /// `recent`, `title` or `added`.
     pub fn view(
@@ -212,10 +254,12 @@ impl ComicShelf {
         language: Option<String>,
         sort: String,
     ) -> Result<ComicList, ReaderError> {
-        let comics = if self.0.has_store() {
-            self.0.store().and_then(|s| s.list()).map_err(failed)?
+        let (comics, elsewhere) = if self.0.has_store() {
+            let store = self.0.store().map_err(failed)?;
+            let list = || Ok::<_, String>((store.list()?, store.elsewhere()?));
+            list().map_err(failed)?
         } else {
-            Vec::new()
+            Default::default()
         };
         let languages = cards::languages(&comics);
         // The last comic in it is gone.
@@ -240,6 +284,7 @@ impl ComicShelf {
                 .collect(),
             comics: comics.into_iter().map(|c| self.entry(c)).collect(),
             languages,
+            elsewhere: elsewhere.into_iter().map(|c| self.entry(c)).collect(),
         })
     }
 
@@ -472,13 +517,30 @@ impl ComicShelf {
         Ok(OpenComic::new(id, book, &self.0))
     }
 
-    /// The list for a backup, without the files; `None` without comics.
+    /// The list for a backup, without the files, and the bookmarks; `None`
+    /// without either.
     pub fn backup(&self) -> Result<Option<String>, ReaderError> {
-        if self.list()?.is_empty() {
+        let store = self.0.store().map_err(failed)?;
+        if store.is_empty().map_err(failed)? {
             return Ok(None);
         }
-        let store = self.0.store().map_err(failed)?;
         store.save().map(Some).map_err(failed)
+    }
+
+    /// What other devices are to know, without files.
+    pub fn sync_out(&self) -> Result<Option<String>, ReaderError> {
+        if !self.0.has_store() {
+            return Ok(None);
+        }
+        let ours = self.0.store().and_then(|s| s.sync_out()).map_err(failed)?;
+        Ok(ours.map(|v| v.to_string()))
+    }
+
+    /// Takes in what another device said. `true` when something is new.
+    pub fn sync_in(&self, theirs: String) -> Result<bool, ReaderError> {
+        let theirs = serde_json::from_str(&theirs).map_err(|e| failed(e.to_string()))?;
+        let mut store = self.0.store().map_err(failed)?;
+        store.sync_in(&theirs).map_err(failed)
     }
 
     pub fn restore(&self, saved: String, replace: bool) -> Result<(), ReaderError> {
@@ -533,6 +595,10 @@ impl OpenComic {
             texts: Mutex::new(texts),
             given: OnceLock::new(),
         })
+    }
+
+    fn kept_frames(&self, hash: &str) -> Option<Vec<Rect>> {
+        locked(&self.texts).as_ref()?.frames(hash)
     }
 
     fn given(&self) -> &Given {
@@ -664,7 +730,7 @@ impl OpenComic {
             &Wanted {
                 hash: &picture_hash(&bytes),
                 size,
-                engine: Engine::PpOcr.id(),
+                engine: Engine::PpOcr.id(lang),
                 lang,
                 direction,
                 given,
@@ -684,11 +750,19 @@ impl OpenComic {
         }
     }
 
+    /// The panel around a text on a page, for an Anki card: a JPEG.
+    pub fn card_picture(&self, index: u32, text: ComicRect) -> Result<Vec<u8>, ReaderError> {
+        let bytes = self.page(index)?;
+        let kept = self.kept_frames(&picture_hash(&bytes));
+        let image = picture::on_white(picture::decode(&bytes).map_err(failed)?);
+        card::of_page(&image, kept.as_deref(), &text.into()).map_err(failed)
+    }
+
     /// The panels of a page, in picture pixels: kept, or found in a moment.
     pub fn frames(&self, index: u32) -> Result<Vec<ComicRect>, ReaderError> {
         let bytes = self.page(index)?;
         let hash = picture_hash(&bytes);
-        let kept = locked(&self.texts).as_ref().and_then(|t| t.frames(&hash));
+        let kept = self.kept_frames(&hash);
         let found = match kept {
             Some(kept) => kept,
             None => {

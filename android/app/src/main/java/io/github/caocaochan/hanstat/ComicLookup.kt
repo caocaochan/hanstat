@@ -1,5 +1,10 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -10,8 +15,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import io.github.caocaochan.hanstat.readerbridge.ComicEntry
+import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.ComicRect
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -43,12 +49,14 @@ internal class ComicLookup(private val model: OfflineLibraryModel, private val s
         }
     }
 
-    /** [place] is the bubble on the screen, which the popup leaves free. */
-    fun open(page: Int, number: Int, text: String, tapped: Int, language: BookLanguage, place: Rect) {
+    /** [place] is the bubble on the screen, which the popup leaves free. [heading] is where a saved word is from. */
+    fun open(
+        page: Int, number: Int, text: String, tapped: Int, language: BookLanguage, place: Rect, heading: String = "Page ${page + 1}",
+    ) {
         val offset = wordStart(text, tapped) ?: return close()
         state.pendingJob?.cancel()
         bubble = page to number
-        chapter = ReaderChapter("Page ${page + 1}", listOf(text))
+        chapter = ReaderChapter(heading, listOf(text))
         val end = minOf(text.length, offset + 16)
         val query = text.substring(offset, end)
         fun show(results: List<DictionaryLookupGroup>, start: Int = offset, stop: Int = end, ranges: List<IntRange> = emptyList()) =
@@ -107,20 +115,24 @@ internal class ComicLookup(private val model: OfflineLibraryModel, private val s
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ComicLookupPopup(lookup: ComicLookup, comic: ComicEntry, language: BookLanguage, model: OfflineLibraryModel, appPalette: YeduPalette) {
+internal fun ComicLookupPopup(
+    lookup: ComicLookup, id: String, title: String, language: BookLanguage, model: OfflineLibraryModel, appPalette: YeduPalette,
+    onLookedUp: () -> Unit = {}, picture: (page: Int, bubble: Int) -> CardPicture? = { _, _ -> null },
+) {
     val state = lookup.state
-    val book = remember(comic.id, comic.title, language) {
-        LibraryBook(comic.id, comic.title, "", language, "Comic", "", appPalette.accent, "", 0, "", emptyList())
+    val panel = { lookup.bubble?.let { (page, number) -> picture(page, number) } }
+    val book = remember(id, title, language) {
+        LibraryBook(id, title, "", language, "Comic", "", appPalette.accent, "", 0, "", emptyList())
     }
     fun cloze(length: Int, word: String): AnkiSentenceCloze =
         state.selectionPosition?.let { extractSurroundingCloze(lookup.chapter, it.offset, length, word, language) }
             ?: AnkiSentenceCloze(body = word)
     fun card(word: String, length: Int, group: DictionaryLookupGroup?, reading: String, definition: String, meaning: String) {
         lookup.card = AnkiCardContext(
-            word = word, language = language, bookTitle = comic.title, cloze = cloze(length, word), group = group,
+            word = word, language = language, bookTitle = title, cloze = cloze(length, word), group = group,
             typedReading = reading, typedDefinition = definition, plainMeaningFallback = meaning,
             frequencyDictTitles = model.dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
-            bookId = comic.id, chapterSpine = state.selectionPosition?.chapter ?: 0,
+            bookId = id, chapterSpine = state.selectionPosition?.chapter ?: 0, picture = panel(),
         )
         lookup.close()
         model.refreshAnkiConnection()
@@ -144,15 +156,15 @@ internal fun ComicLookupPopup(lookup: ComicLookup, comic: ComicEntry, language: 
             val term = group.vocabWord.trim()
             val saved = listOf(term, group.term.trim()).distinct().filter(model::isWordSaved)
             if (saved.isNotEmpty()) {
-                saved.forEach { model.deleteSavedWord(it, lang.dictCode, comic.id) }
+                saved.forEach { model.deleteSavedWord(it, lang.dictCode, id) }
             } else {
-                val fields = model.notebookFields(group, lang, comic.id, comic.title)
+                val fields = model.notebookFields(group, lang, id, title)
                 fields["chapter"] = lookup.chapter.title
                 fields["chapter_number"] = ((state.selectionPosition?.chapter ?: 0) + 1).toString()
                 val sentence = cloze(group.matchedLength.coerceAtLeast(1), group.term).full
                 if (sentence.isNotBlank()) fields["sentence"] = sentence
                 lookup.chapter.paragraphs.firstOrNull()?.let { fields["paragraph"] = it }
-                model.saveWordToNotebook(comic.id, term, fields)
+                model.saveWordToNotebook(id, term, fields)
             }
         },
         wordInfo = { word, lang -> model.wordInfoLine(word, lang, null) },
@@ -160,12 +172,15 @@ internal fun ComicLookupPopup(lookup: ComicLookup, comic: ComicEntry, language: 
         onKnownWord = { _, _ -> },
         history = model.history,
         historySession = lookup.session,
-        onLookedUp = { word, lang -> model.recordLookup(word, lang, comic.id) },
+        onLookedUp = { word, lang ->
+            onLookedUp()
+            model.recordLookup(word, lang, id)
+        },
         cachedLookup = { model.cachedLookup(it, language) },
         lookupWord = { model.lookupWord(it, language) },
         lookupInPopup = { request, lang -> model.lookupInPopup(request, lang) },
         ankiState = model.anki,
-        onQuickAddAnkiCard = model::quickAddAnkiCard,
+        onQuickAddAnkiCard = { context, lang -> model.quickAddAnkiCard(context.copy(picture = panel()), lang) },
         onCheckAnkiDuplicate = { word, lang -> model.hasAnkiDuplicate(word, lang) },
         lookupPerformance = lookup.performance,
         popupSettings = model.popupSettings,
@@ -194,14 +209,19 @@ internal fun ComicLookupPopup(lookup: ComicLookup, comic: ComicEntry, language: 
             sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
             containerColor = LocalYedu.current.mantle,
         ) {
-            AnkiDroidCardSheet(
-                cardContext = context,
-                anki = model.anki,
-                onRefreshAnki = model::refreshAnkiConnection,
-                onCheckDuplicate = { word, lang -> model.hasAnkiDuplicate(word, lang) },
-                onAddNoteFields = { lang, fields, headword, ctx, force -> model.addAnkiNoteFields(lang, fields, headword, ctx, force) },
-                onBack = back,
-            )
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AnkiDroidCardSheet(
+                    cardContext = context,
+                    anki = model.anki,
+                    onRefreshAnki = model::refreshAnkiConnection,
+                    onCheckDuplicate = { word, lang -> model.hasAnkiDuplicate(word, lang) },
+                    onAddNoteFields = { lang, fields, headword, ctx, force -> model.addAnkiNoteFields(lang, fields, headword, ctx, force) },
+                    onBack = back,
+                )
+            }
         }
     }
 }

@@ -12,6 +12,10 @@ import java.time.LocalDate
 import kotlin.math.roundToLong
 import org.json.JSONArray
 
+/** What of the time and the characters was read in comics, whose ids begin like this in reading time. */
+private const val COMIC_SUMS =
+    "SUM(CASE WHEN book_id LIKE 'comic:%' THEN seconds ELSE 0 END), SUM(CASE WHEN book_id LIKE 'comic:%' THEN chars ELSE 0 END)"
+
 internal data class ReadingSessionRecord(
     val id: String,
     val bookId: String,
@@ -41,6 +45,9 @@ internal data class TodayReadingSummary(
     val listenCharsToday: Int = 0,
     val audioSecondsToday: Double = 0.0,
     val audioCharsToday: Int = 0,
+    /** Of [secondsToday] and [charsToday], what was read in comics. Speed is about books. */
+    val comicSecondsToday: Int = 0,
+    val comicCharsToday: Int = 0,
 ) {
     val minutesToday: Int get() = secondsToday / 60
 
@@ -51,9 +58,9 @@ internal data class TodayReadingSummary(
         if (goalListening) charsToday + listenCharsToday else charsToday
 
     fun speedCpm(speedAudio: Boolean): Int? = if (speedAudio) {
-        computeSpeedCpm(charsToday + audioCharsToday, secondsToday.toDouble() + audioSecondsToday)
+        computeSpeedCpm(charsToday - comicCharsToday + audioCharsToday, secondsToday - comicSecondsToday + audioSecondsToday)
     } else {
-        computeSpeedCpm(charsToday, secondsToday.toDouble())
+        computeSpeedCpm(charsToday - comicCharsToday, (secondsToday - comicSecondsToday).toDouble())
     }
 }
 
@@ -129,6 +136,9 @@ internal data class LanguageReadingTotals(
     val audioSeconds: Double = 0.0,
     val audioChars: Int = 0,
     val measuredCpm30d: Int? = null,
+    /** Of [seconds] and [chars], what was read in comics. Speed is about books. */
+    val comicSeconds: Int = 0,
+    val comicChars: Int = 0,
 ) {
     fun effectiveSeconds(goalListening: Boolean): Int =
         if (goalListening) seconds + listenSeconds else seconds
@@ -137,9 +147,9 @@ internal data class LanguageReadingTotals(
         if (goalListening) chars + listenChars else chars
 
     fun speedCpm(speedAudio: Boolean): Int? = if (speedAudio) {
-        computeSpeedCpm(chars + audioChars, seconds.toDouble() + audioSeconds)
+        computeSpeedCpm(chars - comicChars + audioChars, seconds - comicSeconds + audioSeconds)
     } else {
-        computeSpeedCpm(chars, seconds.toDouble())
+        computeSpeedCpm(chars - comicChars, (seconds - comicSeconds).toDouble())
     }
 }
 
@@ -805,6 +815,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         var listenCharsToday = 0
         var audioSecondsToday = 0.0
         var audioCharsToday = 0
+        var comicSecondsToday = 0
+        var comicCharsToday = 0
         val daySeconds = HashMap<Long, Int>()
         val (whereClause, args) = if (langCode == null) {
             "" to null
@@ -813,7 +825,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             "WHERE $clause " to a
         }
         readableDatabase.rawQuery(
-            "SELECT day_epoch, SUM(seconds), SUM(chars), SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars) FROM sessions ${whereClause}GROUP BY day_epoch",
+            "SELECT day_epoch, SUM(seconds), SUM(chars), SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars), $COMIC_SUMS FROM sessions ${whereClause}GROUP BY day_epoch",
             args,
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -832,6 +844,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                     listenCharsToday = lChars
                     audioSecondsToday = aSecs
                     audioCharsToday = aChars
+                    comicSecondsToday = cursor.getInt(7)
+                    comicCharsToday = cursor.getInt(8)
                 }
             }
         }
@@ -845,6 +859,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             listenCharsToday = listenCharsToday,
             audioSecondsToday = audioSecondsToday,
             audioCharsToday = audioCharsToday,
+            comicSecondsToday = comicSecondsToday,
+            comicCharsToday = comicCharsToday,
         )
     }
 
@@ -865,7 +881,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         val cutoff = todayEpoch - 29L
         val (langWhere, langArgs) = sessionLangClause(langCode)
         readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE $langWhere AND day_epoch >= ?",
+            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE $langWhere AND day_epoch >= ? AND book_id NOT LIKE 'comic:%'",
             langArgs + cutoff.toString(),
         ).use { c ->
             if (!c.moveToFirst()) return null
@@ -883,7 +899,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         val measured = measuredSpeedCpm(langCode, speedAudio, todayEpoch)
         val (langWhere, langArgs) = sessionLangClause(langCode)
         readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(listen_secs), 0), COALESCE(SUM(listen_chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE $langWhere",
+            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(listen_secs), 0), COALESCE(SUM(listen_chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0), $COMIC_SUMS FROM sessions WHERE $langWhere",
             langArgs,
         ).use { c ->
             if (!c.moveToFirst()) return LanguageReadingTotals(measuredCpm30d = measured)
@@ -895,6 +911,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 audioSeconds = c.getDouble(4),
                 audioChars = c.getInt(5),
                 measuredCpm30d = measured,
+                comicSeconds = c.getInt(6),
+                comicChars = c.getInt(7),
             )
         }
     }

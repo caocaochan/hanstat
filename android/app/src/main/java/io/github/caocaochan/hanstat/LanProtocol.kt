@@ -807,6 +807,7 @@ internal data class LanPeerSyncPrefs(
     val readerPrefs: Boolean = true,
     val readingSpeeds: Boolean = true,
     val savedWords: Boolean = true,
+    val comics: Boolean = true,
     // --- New v4 Default-ON categories ---
     val ttsPrefs: Boolean = true,
     val bookStyleRatings: Boolean = true,
@@ -841,6 +842,7 @@ internal data class LanPeerSyncPrefs(
                 readerPrefs = true,
                 readingSpeeds = true,
                 savedWords = true,
+                comics = true,
             )
         }
         if (fromVersion < 4) {
@@ -876,6 +878,7 @@ internal data class LanPeerSyncPrefs(
         readerPrefs = readerPrefs,
         readingSpeeds = readingSpeeds,
         savedWords = savedWords,
+        comics = comics,
         mascotSound = mascotSound,
         columnLayout = columnLayout,
         shortcuts = shortcuts,
@@ -916,6 +919,7 @@ internal data class LanPeerSyncPrefs(
         .put("reader_prefs", readerPrefs)
         .put("reading_speeds", readingSpeeds)
         .put("saved_words", savedWords)
+        .put("comics", comics)
         .put("tts_prefs", ttsPrefs)
         .put("book_style_ratings", bookStyleRatings)
         .put("user_dict_overrides", userDictOverrides)
@@ -961,6 +965,7 @@ internal data class LanPeerSyncPrefs(
                 readerPrefs = obj.optBoolean("reader_prefs", true),
                 readingSpeeds = obj.optBoolean("reading_speeds", true),
                 savedWords = obj.optBoolean("saved_words", true),
+                comics = obj.optBoolean("comics", true),
                 ttsPrefs = obj.optBoolean("tts_prefs", true),
                 bookStyleRatings = obj.optBoolean("book_style_ratings", true),
                 userDictOverrides = obj.optBoolean("user_dict_overrides", true),
@@ -1013,6 +1018,8 @@ internal data class LanPortableSettings(
     val readerPrefsJson: JSONObject? = null,
     val readingSpeedsJson: JSONObject? = null,
     val savedWordsJson: JSONObject? = null,
+    /** Places, bookmarks and corrections in Comics, as [ComicShelf] writes and reads them. */
+    val comicsJson: JSONObject? = null,
     val mascotSoundJson: JSONObject? = null,
     val columnLayoutJson: JSONObject? = null,
     val shortcutsJson: JSONObject? = null,
@@ -1031,7 +1038,7 @@ internal data class LanPortableSettings(
             readingPlanJson != null || analysisOverridesJson != null || hiddenRecentJson != null ||
             goalHistoryJson != null || customThemesJson != null || cataloguesJson != null ||
             ankiConfigJson != null || popupSettingsJson != null || readerPrefsJson != null ||
-            readingSpeedsJson != null || savedWordsJson != null || mascotSoundJson != null ||
+            readingSpeedsJson != null || savedWordsJson != null || comicsJson != null || mascotSoundJson != null ||
             columnLayoutJson != null || shortcutsJson != null || dictManifestJson != null ||
             ttsPrefsJson != null || bookStyleRatingsJson != null || userDictOverridesJson != null ||
             appAppearanceJson != null
@@ -1060,6 +1067,7 @@ internal data class LanPortableSettings(
             readerPrefs = readerPrefsJson != null,
             readingSpeeds = readingSpeedsJson != null,
             savedWords = savedWordsJson != null,
+            comics = comicsJson != null,
             mascotSound = mascotSoundJson != null,
             columnLayout = columnLayoutJson != null,
             shortcuts = shortcutsJson != null,
@@ -1104,6 +1112,7 @@ internal data class LanPortableSettings(
             readerPrefsJson?.let { put("reader_prefs", it) }
             readingSpeedsJson?.let { put("reading_speeds", it) }
             savedWordsJson?.let { put("saved_words", it) }
+            comicsJson?.let { put("comics", it) }
             mascotSoundJson?.let { put("mascot_sound", it) }
             columnLayoutJson?.let { put("column_layout", it) }
             shortcutsJson?.let { put("shortcuts", it) }
@@ -1138,6 +1147,7 @@ internal data class LanSettingsChoice(
     val readerPrefs: Boolean = false,
     val readingSpeeds: Boolean = false,
     val savedWords: Boolean = false,
+    val comics: Boolean = false,
     val mascotSound: Boolean = false,
     val columnLayout: Boolean = false,
     val shortcuts: Boolean = false,
@@ -1152,7 +1162,7 @@ internal data class LanSettingsChoice(
             vocabulary || tracker || customColumns || skipHapax || lastingtales || studiedLanguages ||
             readingPlan || analysisOverrides || hiddenRecent || goalHistory || customThemes ||
             catalogues || ankiSettings || popupSettings || readerPrefs || readingSpeeds ||
-            savedWords || mascotSound || columnLayout || shortcuts || dictManifest ||
+            savedWords || comics || mascotSound || columnLayout || shortcuts || dictManifest ||
             ttsPrefs || bookStyleRatings || userDictOverrides || appAppearance
     val count
         get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
@@ -1163,6 +1173,7 @@ internal data class LanSettingsChoice(
             (if (hiddenRecent) 1 else 0) + (if (goalHistory) 1 else 0) + (if (customThemes) 1 else 0) +
             (if (catalogues) 1 else 0) + (if (ankiSettings) 1 else 0) + (if (popupSettings) 1 else 0) +
             (if (readerPrefs) 1 else 0) + (if (readingSpeeds) 1 else 0) + (if (savedWords) 1 else 0) +
+            (if (comics) 1 else 0) +
             (if (mascotSound) 1 else 0) + (if (columnLayout) 1 else 0) + (if (shortcuts) 1 else 0) +
             (if (dictManifest) 1 else 0) + (if (ttsPrefs) 1 else 0) + (if (bookStyleRatings) 1 else 0) +
             (if (userDictOverrides) 1 else 0) + (if (appAppearance) 1 else 0)
@@ -1171,7 +1182,7 @@ internal data class LanSettingsChoice(
     /** Whether a newer setting took the place of an older one. Lists are put together every time. */
     val replaces: Boolean get() = copy(
         vocabulary = false, customColumns = false, lastingtales = false, readingPlan = false, analysisOverrides = false,
-        hiddenRecent = false, goalHistory = false, customThemes = false, catalogues = false, savedWords = false,
+        hiddenRecent = false, goalHistory = false, customThemes = false, catalogues = false, savedWords = false, comics = false,
         dictManifest = false, bookStyleRatings = false, userDictOverrides = false,
     ).any
 
@@ -1198,6 +1209,7 @@ internal data class LanSettingsChoice(
         readerPrefs = readerPrefs && other.readerPrefs,
         readingSpeeds = readingSpeeds && other.readingSpeeds,
         savedWords = savedWords && other.savedWords,
+        comics = comics && other.comics,
         mascotSound = mascotSound && other.mascotSound,
         columnLayout = columnLayout && other.columnLayout,
         shortcuts = shortcuts && other.shortcuts,
@@ -1232,6 +1244,7 @@ internal data class LanSettingsChoice(
         readerPrefs = readerPrefs || other.readerPrefs,
         readingSpeeds = readingSpeeds || other.readingSpeeds,
         savedWords = savedWords || other.savedWords,
+        comics = comics || other.comics,
         mascotSound = mascotSound || other.mascotSound,
         columnLayout = columnLayout || other.columnLayout,
         shortcuts = shortcuts || other.shortcuts,
@@ -1253,7 +1266,7 @@ internal data class LanSettingsChoice(
             (!customThemes || allowed.customThemes) && (!catalogues || allowed.catalogues) &&
             (!ankiSettings || allowed.ankiSettings) && (!popupSettings || allowed.popupSettings) &&
             (!readerPrefs || allowed.readerPrefs) && (!readingSpeeds || allowed.readingSpeeds) &&
-            (!savedWords || allowed.savedWords) && (!mascotSound || allowed.mascotSound) &&
+            (!savedWords || allowed.savedWords) && (!comics || allowed.comics) && (!mascotSound || allowed.mascotSound) &&
             (!columnLayout || allowed.columnLayout) && (!shortcuts || allowed.shortcuts) &&
             (!dictManifest || allowed.dictManifest) && (!ttsPrefs || allowed.ttsPrefs) &&
             (!bookStyleRatings || allowed.bookStyleRatings) &&
@@ -1283,6 +1296,7 @@ internal data class LanSettingsChoice(
         .put("reader_prefs", readerPrefs)
         .put("reading_speeds", readingSpeeds)
         .put("saved_words", savedWords)
+        .put("comics", comics)
         .put("mascot_sound", mascotSound)
         .put("column_layout", columnLayout)
         .put("shortcuts", shortcuts)
@@ -1889,6 +1903,7 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     readerPrefs = optBoolean("reader_prefs"),
     readingSpeeds = optBoolean("reading_speeds"),
     savedWords = optBoolean("saved_words"),
+    comics = optBoolean("comics"),
     mascotSound = optBoolean("mascot_sound"),
     columnLayout = optBoolean("column_layout"),
     shortcuts = optBoolean("shortcuts"),
@@ -2220,6 +2235,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         readerPrefsJson = optJSONObject("reader_prefs"),
         readingSpeedsJson = optJSONObject("reading_speeds"),
         savedWordsJson = optJSONObject("saved_words"),
+        comicsJson = optJSONObject("comics"),
         mascotSoundJson = optJSONObject("mascot_sound"),
         columnLayoutJson = optJSONObject("column_layout"),
         shortcutsJson = optJSONObject("shortcuts"),

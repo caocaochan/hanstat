@@ -79,7 +79,8 @@ pub fn describe(book: &mut Book, name: &str, text: Option<&mokuro::Volume>) -> C
         kind: book.kind().tag().to_owned(),
         volume_uuid: text.and_then(|t| known(&t.volume_uuid)),
         added: at,
-        changed: at,
+        // What the user sets on another device is to count.
+        changed: 0,
         title,
         ..Comic::default()
     }

@@ -32,6 +32,8 @@ pub fn shelf() -> Shelf {
             .ok()
             .and_then(|p| Some(p.file_stem()?.to_str()?.rsplit_once('-')?.1.to_owned()))
             .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            // Those of the sync have a scratch profile of their own.
+            && std::env::var_os("HANSTAT_PAIR_TEST").is_none()
     });
     if test {
         let root = std::env::temp_dir().join(format!("hanstat-tests-{}", std::process::id()));
@@ -131,14 +133,36 @@ pub fn add(path: &Path, progress: Progress) -> Result<(Comic, Added), String> {
     )
 }
 
-/// The list, last read first, and the name a damaged one was kept under.
-pub fn list() -> Result<(Vec<Comic>, Option<String>), String> {
+#[derive(Default)]
+pub struct List {
+    /// Last read first.
+    pub comics: Vec<Comic>,
+    /// Only on other devices: their file was not added here.
+    pub elsewhere: Vec<Comic>,
+    /// The name a damaged list was kept under.
+    pub set_aside: Option<String>,
+}
+
+/// What Home offers to go on with.
+pub fn going(most: usize) -> Result<Vec<hanstat_comics::home::Going>, String> {
+    let shelf = shelf();
+    if !shelf.has_store() {
+        return Ok(Vec::new());
+    }
+    hanstat_comics::home::going(&shelf.store()?, most)
+}
+
+pub fn list() -> Result<List, String> {
     let shelf = shelf();
     if !shelf.has_store() {
         return Ok(Default::default());
     }
     let store = shelf.store()?;
-    Ok((store.list()?, store.set_aside.clone()))
+    Ok(List {
+        comics: store.list()?,
+        elsewhere: store.elsewhere()?,
+        set_aside: store.set_aside.clone(),
+    })
 }
 
 /// "CBZ · 87 MB · 223 pages"
@@ -253,10 +277,24 @@ pub fn backup() -> Result<Option<String>, String> {
         return Ok(None);
     }
     let store = shelf.store()?;
-    if store.list()?.is_empty() {
+    if store.is_empty()? {
         return Ok(None);
     }
     store.save().map(Some)
+}
+
+/// What other devices are to know, without files.
+pub fn sync_out() -> Result<Option<serde_json::Value>, String> {
+    let shelf = shelf();
+    if !shelf.has_store() {
+        return Ok(None);
+    }
+    shelf.store()?.sync_out()
+}
+
+/// Takes in what another device said. `true` when something is new.
+pub fn sync_in(theirs: &serde_json::Value) -> Result<bool, String> {
+    shelf().store()?.sync_in(theirs)
 }
 
 pub fn restore(saved: &str, replace: bool) -> Result<(), String> {

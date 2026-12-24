@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import io.github.caocaochan.hanstat.readerbridge.isComicId
 import io.github.caocaochan.hanstat.readerbridge.progressHistory
 import org.json.JSONArray
 import org.json.JSONObject
@@ -254,7 +255,10 @@ internal class ProgressHistory(
                 .put("ms", s.seconds * 1000L).put("listening", s.listenSeconds * 1000L)
                 .put("units", s.chars.toLong()).put("heard", s.listenChars.toLong()))
         }
-        request(JSONObject().put("op", "native").put("book", id)
-            .put("lang", records.firstOrNull()?.lang ?: "zh").put("rows", rows))
+        val native = JSONObject().put("op", "native").put("book", id)
+            .put("lang", records.firstOrNull()?.lang ?: "zh").put("rows", rows)
+        // The Library has the titles of books, not of comics.
+        if (isComicId(id)) native.put("title", records.lastOrNull()?.bookTitle.orEmpty())
+        request(native)
     }
 }

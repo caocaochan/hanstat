@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * PP-OCRv6 on the device, through the packed ONNX Runtime. Downloads the models (45 MB) the
+ * PP-OCRv6 on the device, through the packed ONNX Runtime. Downloads the models (68 MB) the
  * first time and leaves them. Times and memory go to logcat `YeduComicOcr`.
  */
 @RunWith(AndroidJUnit4::class)
@@ -45,9 +45,9 @@ class ComicOcrTest {
     @Test
     fun readsThreeLanguagesInPanelOrder() = runBlocking {
         val store = ComicOcrStore(InstrumentationRegistry.getInstrumentation().targetContext)
-        store.download(korean = true) {}
-        assertTrue(store.isDownloaded(korean = true))
-        assertEquals(0L, store.downloadBytes(korean = true))
+        store.download {}
+        assertTrue(store.isDownloaded())
+        assertEquals(0L, store.downloadBytes())
         val pages = listOf(
             "zh" to listOf("今天天气真好啊！", "我们一起去公园吧。", "你在说什么？"),
             "ja" to listOf("今日はいい天気ですね", "一緒に行きましょう", "何を言っているの"),

@@ -73,7 +73,9 @@ pub fn render_comics(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     let header = render_header(app, rows, empty, &th, window, cx);
     let root = root.child(header);
     if empty {
-        return root.child(render_empty(app, &th, cx));
+        return root
+            .child(render_empty(app, &th, cx))
+            .children(render_elsewhere(app, &th, cx).map(|d| d.px(px(SIDE)).pb(px(24.0))));
     }
     let tiles = match app.comics.open_series() {
         Some(series) => series.comics.len(),
@@ -131,6 +133,9 @@ fn render_header(
             )
         })
         .child(heading)
+        .when(series.is_none(), |d| {
+            d.child(crate::views::web::sections(app, th, cx))
+        })
         .when_some(tab.adding, |d, (n, of)| {
             d.child(
                 div()
@@ -330,7 +335,72 @@ fn render_item(
         };
         tiles = tiles.child(tile);
     }
+    let shown = series
+        .as_ref()
+        .map_or(app.comics.cards.len(), |s| s.comics.len());
+    if series.is_none() && from >= shown {
+        return row
+            .children(render_elsewhere(app, &th, cx).map(|d| d.pb(px(40.0))))
+            .into_any_element();
+    }
     row.child(tiles).into_any_element()
+}
+
+/// Comics on the user's other devices, with the place that waits for the file.
+fn render_elsewhere(
+    app: &YeduApp,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Option<Stateful<Div>> {
+    let comics = &app.comics.elsewhere;
+    if comics.is_empty() {
+        return None;
+    }
+    let open = app.comics.elsewhere_open;
+    let small = |color| div().text_size(gpui::rems(12.5 / 16.0)).text_color(color);
+    let head = div()
+        .id("comics-elsewhere-head")
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .cursor(CursorStyle::PointingHand)
+        .on_click(cx.listener(|app, _, _, cx| {
+            app.comics.elsewhere_open = !app.comics.elsewhere_open;
+            cx.notify();
+        }))
+        .child(small(th.subtext1).child(format!("On your other devices  {}", comics.len())))
+        .child(icon(
+            if open {
+                Icon::CaretDown
+            } else {
+                Icon::CaretRight
+            },
+            11.5,
+            false,
+            th.muted,
+        ));
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(small(th.muted).child("Add the same file here, and it opens where you stopped."))
+        .children(comics.iter().map(|c| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(10.0))
+                .child(title_line(app, c, 13.5, th).truncate())
+                .child(small(th.muted).flex_none().child(whereabouts(c)))
+        }));
+    Some(
+        div()
+            .id("comics-elsewhere")
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(head)
+            .when(open, |d| d.child(list)),
+    )
 }
 
 /// A cover 2 wide and 3 high.

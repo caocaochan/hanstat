@@ -30,6 +30,7 @@ fn a_missing_engine_is_an_error_and_not_a_hang() {
                 runtime: nowhere.join("onnxruntime.dll"),
                 models: nowhere.clone(),
                 korean: nowhere.clone(),
+                japanese: nowhere.clone(),
             },
             cpu_only: true,
         },
@@ -61,6 +62,7 @@ fn installed() -> [Setup; 2] {
                 runtime: models::ONNX_RUNTIME.dir().join(library),
                 models: models::PP_OCR.dir(),
                 korean: models::PP_OCR_KOREAN.dir(),
+                japanese: models::PP_OCR_MANGA.dir(),
             },
             cpu_only: false,
         },
@@ -107,7 +109,7 @@ fn kill(pid: u32) {
 }
 
 #[test]
-#[ignore = "downloads 145 MB and needs pictures"]
+#[ignore = "downloads 168 MB and needs pictures"]
 fn both_engines_read_and_survive_being_killed() {
     let pages = pages();
     assert!(!pages.is_empty());
@@ -115,6 +117,7 @@ fn both_engines_read_and_survive_being_killed() {
         &models::ONNX_RUNTIME,
         &models::PP_OCR,
         &models::PP_OCR_KOREAN,
+        &models::PP_OCR_MANGA,
         &models::SCREEN_AI,
     ] {
         m.ensure(&|_, _| {}).unwrap();

@@ -3520,7 +3520,7 @@ fn render_saved(
                             th,
                         )
                         .on_click(cx.listener(move |a, _, _, cx| {
-                            a.open_anki_card_preview(data.clone(), None, None, cx);
+                            a.open_anki_card_preview(data.clone(), None, None, None, cx);
                         })),
                     )
                     .child(

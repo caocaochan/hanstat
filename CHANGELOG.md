@@ -1,5 +1,46 @@
 # Changelog
 
+## [Unreleased]
+
+## [2026.12.24.00] - 2026-12-24
+
+### Added
+
+- **Bilibili Manga in 夜读's own design** (part of Comics, Experimental; Windows and Android). The Comics tab has a new *Bilibili* section.
+  - Recommendations, rankings, updates by day, categories, search and your shelf on Bilibili. Each comic has its own page with a chapter list you can search and sort. Words in titles and descriptions can be looked up.
+  - Chapters open in 夜读's reader with its bars, keys and page slider, as strips, single pages or spreads. Words in the pictures are marked and looked up as in your own comics.
+  - Tap or click a panel to zoom in on it, and again to go back. On the phone you can also pinch, and a double tap always returns to the whole page.
+  - Lists and comic pages from your last visit show at once, also after a restart, while 夜读 asks Bilibili for the current ones. If Bilibili does not answer, you keep the last ones.
+  - 夜读 remembers where you were in each chapter, marks the ones you have read and offers the next one at the end. *Continue* brings you back to the same place. Right-click a chapter, or press and hold on the phone, to mark it as read or unread.
+  - You can sign in on Bilibili's own form. 夜读 never sees your password, and the sign-in stays on the device.
+  - Locked chapters and chapters that are not offered in your region stay that way; 夜读 says why. If Bilibili changes its pages, the original page is one click away.
+- **Read comics on websites and look up words in them** (part of Comics, Experimental). The Comics tab has a new *Web* section with an address bar, bookmarks and the sites you visited.
+  - 夜读 reads the text in the pictures on your device, also where a site draws its pages itself, and marks the words you don't know. The page's own text can be looked up, too.
+  - On the computer hover or click as in the Reader. On the phone tap a word; on links and small pictures press and hold.
+  - Text that was read once stays: scrolling back shows it at once. The next pictures of a page are loaded ahead, for sites that are slow.
+  - On phones, chapters on Bilibili Manga open in the full width of the screen and without the site's buttons.
+  - The language is found from the text. If you choose another one, 夜读 remembers it for that site.
+  - Downloads, links to other apps, camera, microphone, location and notifications are refused. Sign-in pages are never read. *Clear web data* removes cookies, visits and recognised text of one site or all.
+  - On Linux and macOS a site opens in a window of its own. *Look up this page* sends a picture of it to the comic reader.
+
+- **More around Comics** (Experimental):
+  - **Anki cards show the panel.** The card's *Picture* field gets the panel around the word, from your own comics, websites and Bilibili. The sentence and the comic's title go on the card as well, and on the computer comic cards now have spoken audio.
+  - **Reading time.** Comics count towards your goals, streaks, days and sessions, with the characters of the text on the page. The time runs only while you read and can be paused in the reader's menu. Reading speed is still measured on books alone. Until you update them, your other devices show comics as removed books and count them in their speed.
+  - **Sync.** Where you stopped, bookmarks, corrected text and how each comic is shown go to your other devices, over Wi-Fi and Dropbox. Files, pictures and sign-ins do not. Comics you have only on another device are listed under *On your other devices*; add the file and it opens where you stopped. New choice: *Comics*.
+  - **Home.** Comics you are reading stand among the recently read books. Each says whether it is a file or from Bilibili.
+- **A model of its own for Japanese comics** (Experimental). Japanese is now read by PP-OCRv6 Manga, made by Kellenok and trained with the Manga109-s data set. It misreads fewer words, above all small kana, long marks, white text on black and text over drawings, and is a little faster. It is one more download of 23 MB; 夜读 asks for it when you open a Japanese comic. Japanese pages you have already read are read once more; your corrections stay.
+
+### Changed
+
+- **The dictionary popup's buttons on the computer look like the phone's**: plain icons without frames for known, name, saved, word history and Anki. The corner for resizing width and height together has a clearer mark.
+- **Comics on the phone: only swipes turn pages.** A tap at the side no longer does, so a tap that misses a word or a panel leaves you where you are. The E-Ink tap zones still turn pages when you switch them on.
+
+### Fixed
+
+- **Read aloud and card audio when Azure cannot be reached:** the computer uses its own voice.
+- **The Anki card window opened behind the dictionary popup** on the computer.
+- **A backup with nothing but Bilibili history** left that history out.
+
 ## [2026.12.23.00] - 2026-12-23
 
 ### Added

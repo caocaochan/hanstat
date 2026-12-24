@@ -20,6 +20,12 @@ impl Ctx<'_> {
     pub fn text<'b>(&'b self, key: &str, default: &'b str) -> &'b str {
         field(self.v, key, default)
     }
+    /// A comic's title, which the Library does not have.
+    pub fn comic(&self, id: &str) -> Option<String> {
+        hanstat_stats::stats::is_comic(id)
+            .then(|| super::meta(self.c, &format!("title:{id}")).ok())?
+            .filter(|t| !t.is_empty())
+    }
     /// How many days a report shows until another period is chosen.
     pub fn days(&self) -> i32 {
         let usual = match self.text("tab", "Vocabulary") {

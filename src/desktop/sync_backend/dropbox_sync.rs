@@ -129,6 +129,7 @@ pub struct DropboxSyncOutcome {
     pub need_voices_reload: bool,
     pub need_custom_themes_reload: bool,
     pub need_saved_words_reload: bool,
+    pub need_comics_reload: bool,
     pub need_tts_reload: bool,
     pub need_recompute: bool,
 }
@@ -404,6 +405,9 @@ pub(super) fn sync_dropbox_with(
             }
             if state.settings.vocabulary.is_none() && extra.vocabulary.is_some() {
                 state.settings.vocabulary = extra.vocabulary;
+            }
+            if state.settings.comics.is_none() {
+                state.settings.comics = extra.comics;
             }
         }
         if own || state.device_id == device_id {
@@ -1231,6 +1235,18 @@ pub(super) fn sync_dropbox_with(
             outcome.need_saved_words_reload = true;
             settings_applied = true;
         }
+        if prefs.comics
+            && let Some(ref comics) = rset.comics
+        {
+            match hanstat::comics::sync_in(comics) {
+                Ok(true) => {
+                    outcome.need_comics_reload = true;
+                    settings_applied = true;
+                }
+                Ok(false) => {}
+                Err(e) => outcome.warnings.push(e),
+            }
+        }
         if prefs.hidden_recent
             && let Some(ref hr) = rset.hidden_recent
             && reading_stats::merge_hidden_recent_sync(hr).unwrap_or(false)
@@ -1801,6 +1817,11 @@ pub(super) fn sync_dropbox_with(
     {
         exported_settings.saved_words = Some(sw);
     }
+    if prefs.comics
+        && let Ok(Some(comics)) = hanstat::comics::sync_out()
+    {
+        exported_settings.comics = Some(comics);
+    }
     if prefs.goal_history {
         let gh = reading_stats::export_goal_history_sync();
         if gh.any() {
@@ -2098,6 +2119,7 @@ pub(super) fn sync_dropbox_with(
         updated_at: local_state.updated_at,
         saved_words: None,
         vocabulary: None,
+        comics: None,
     };
     if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES {
         if local_state.settings.saved_words.is_some() {
@@ -2108,6 +2130,12 @@ pub(super) fn sync_dropbox_with(
             && local_state.settings.vocabulary.is_some()
         {
             extra_state.vocabulary = local_state.settings.vocabulary.take();
+            payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
+        }
+        if payload.len() > dropbox::STATE_SIDECAR_THRESHOLD_BYTES
+            && local_state.settings.comics.is_some()
+        {
+            extra_state.comics = local_state.settings.comics.take();
             payload = serde_json::to_vec(&local_state).map_err(|e| e.to_string())?;
         }
     }

@@ -734,7 +734,10 @@ fn detail(
                     format!("{}\n{time}", s.books[i].info.title),
                     vec![open(&id)],
                 )),
-                None => rows.push(line(format!("A removed book · {time}"))),
+                None => {
+                    let title = x.comic(&id).unwrap_or_else(|| "A removed book".into());
+                    rows.push(line(format!("{title} · {time}")))
+                }
             }
         }
     }
@@ -823,6 +826,7 @@ mod tests {
         let mut db = Store::open(Path::new(":memory:"))?;
         session(&mut db, "a", 8., 9., 40 * 60_000, 0)?;
         db.apply(json!({"op":"native","lang":"zh","book":"old","rows":[{"day":D,"ms":600_000}]}))?;
+        db.apply(json!({"op":"native","lang":"zh","book":"comic:c","title":"名侦探柯南","rows":[{"day":D,"ms":300_000}]}))?;
         db.apply(json!({"op":"event","kind":"lookup","lang":"zh","word":"阅读","book":"a","clock":{"at":at(10.)}}))?;
         db.apply(json!({"op":"event","kind":"card","lang":"zh","word":"閱讀","clock":{"at":at(10.)+45_000}}))?;
         db.apply(
@@ -836,12 +840,12 @@ mod tests {
         let q = json!({"op":"lexicon","lang":"zh","tab":"Time","today":D,"span":"Day"});
         let v = db.apply(q.clone())?.to_string();
         for text in [
-            "silent reading 50 min",
+            "silent reading 55 min",
             "mining 5 min",
             "Mining 5 min",
             "no review history imported",
             "1 card without a recorded time",
-            "10 min of reading has no start and end",
+            "15 min of reading has no start and end",
             "detailed reading history is on",
         ] {
             assert!(v.contains(text), "{text}\n{v}")
@@ -850,7 +854,7 @@ mod tests {
         for span in ["Week", "Month"] {
             let mut q = q.clone();
             q["span"] = json!(span);
-            assert!(db.apply(q)?.to_string().contains("55 min from"), "{span}");
+            assert!(db.apply(q)?.to_string().contains("1h 0m from"), "{span}");
         }
         // The records behind a day.
         let mut open = q;
@@ -861,7 +865,8 @@ mod tests {
         assert!(
             v.contains("card for 閱讀 · 45s")
                 && v.contains("Saved words · 5 min")
-                && v.contains("A removed book"),
+                && v.contains("A removed book · read 10 min")
+                && v.contains("名侦探柯南 · read 5 min"),
             "{v}"
         );
         Ok(())

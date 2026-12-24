@@ -41,6 +41,33 @@ pub struct Bubble {
 }
 
 impl Bubble {
+    /// Text whose characters have a place already, such as a website's.
+    /// `None` when none has one.
+    pub fn placed(text: String, vertical: bool, chars: Vec<CharBox>) -> Option<Self> {
+        let rect = chars.iter().map(|c| c.rect).reduce(|a, b| a.union(&b))?;
+        // A new row begins where the next character is not beside this one.
+        let same = |a: &CharBox, b: &CharBox| {
+            let (shared, size) = if vertical {
+                (a.rect.overlap_x(&b.rect), b.rect.width())
+            } else {
+                (a.rect.overlap_y(&b.rect), b.rect.height())
+            };
+            shared > size * 0.5
+        };
+        let lines = chars
+            .chunk_by(same)
+            .map(|row| row[0].start as usize..row[row.len() - 1].end as usize)
+            .collect();
+        Some(Self {
+            text,
+            rect,
+            vertical,
+            score: 1.0,
+            chars,
+            lines,
+        })
+    }
+
     /// Byte offset of the character at a page position. Between two
     /// characters of a line, the nearer one.
     pub fn byte_at(&self, x: f32, y: f32) -> Option<usize> {

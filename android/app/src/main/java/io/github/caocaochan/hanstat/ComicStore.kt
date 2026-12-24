@@ -31,7 +31,7 @@ internal data class ComicToCopy(val uri: Uri, val name: String, val bytes: Long,
  */
 internal class ComicStore(private val context: Context) {
     private val resolver = context.contentResolver
-    private val shelf by lazy {
+    val shelf by lazy {
         ComicShelf(context.filesDir.path, File(context.cacheDir, "comics").path)
     }
     private val quiet = object : ComicProgress {

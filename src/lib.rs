@@ -96,8 +96,11 @@ pub mod jjwxc_core {
     #[cfg(target_os = "linux")]
     pub mod web_gtk;
     #[cfg(target_os = "macos")]
-    mod web_mac;
+    pub(crate) mod web_mac;
 }
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod web_window;
 
 /// Pure-Rust Slow Chinese archive scraper, timing verifier, and EPUB 3 + SMIL builder.
 #[path = "slow_chinese/core.rs"]

@@ -317,6 +317,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
+    // "Read on the web": page messages, the script at the start of a page, a profile of its own.
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // CameraX, ZXing QR scanning, and Kiwi native morphology ship only in the standard flavor;
     // the ereader flavor strips them for smaller APKs and lower RAM on E-Ink hardware.

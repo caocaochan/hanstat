@@ -77,6 +77,14 @@ pub const CHOICES: &[Choice] = &[
         parts: &[part("saved_items", "Bookmarks and notes")],
     },
     Choice {
+        id: "comics",
+        group: READING,
+        name: "Comics",
+        about: "Where you stopped, bookmarks and corrected text in Comics (experimental). \
+                Not the files, pictures or sign-ins",
+        parts: &[part("comics", "Comics")],
+    },
+    Choice {
         id: "time",
         group: READING,
         name: "Reading time and goals",

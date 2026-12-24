@@ -1,6 +1,7 @@
 //! Anki cards from the popup.
 
 use super::*;
+use crate::dict_popup::{CardPicture, CardPlace, profile_wants_picture};
 
 impl YeduApp {
     pub fn save_popup_word(&mut self, level: usize, gi: usize, cx: &mut Context<Self>) {
@@ -133,11 +134,12 @@ impl YeduApp {
         data: AnkiCardData,
         chapter_idx: Option<usize>,
         para_idx: Option<usize>,
+        picture: Option<CardPicture>,
         cx: &mut Context<Self>,
     ) {
         let lang = data.lang;
         let profile = self.dict_engine.config.anki.profile(lang).clone();
-        let expanded = crate::dict_popup::preview_anki_fields(&profile, &data);
+        let expanded = crate::dict_popup::preview_anki_fields(&profile, &data, picture.is_some());
         let first_val = expanded.first().map(|(_, v)| v.clone()).unwrap_or_default();
         let fields: Vec<(String, Entity<TextInput>)> = expanded
             .into_iter()
@@ -181,6 +183,8 @@ impl YeduApp {
             data,
             chapter_idx,
             para_idx,
+            picture: picture.clone(),
+            picture_shown: None,
             fields,
             tags_input,
             show_empty: false,
@@ -193,6 +197,100 @@ impl YeduApp {
         cx.notify();
         if !first_val.trim().is_empty() {
             self.check_preview_duplicate(cx);
+        }
+        let Some(picture) = picture else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let task = async move { picture.jpeg().map(<[u8]>::to_vec) };
+            let made = cx.background_executor().spawn(task).await;
+            let _ = this.update(cx, |app, cx| {
+                let Some(prev) = app.anki_card_preview.as_mut() else {
+                    return;
+                };
+                match made {
+                    Ok(jpeg) => {
+                        let jpeg = gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg);
+                        prev.picture_shown = Some(Arc::new(jpeg));
+                    }
+                    Err(e) => prev.error = Some(format!("No picture: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The panel a word of a comic was found in, if cards want one. A
+    /// website's is taken now: it may be hidden or gone when it is needed.
+    pub fn card_picture(
+        &self,
+        lang: Lang,
+        chapter_idx: Option<usize>,
+        para_idx: Option<usize>,
+    ) -> Option<CardPicture> {
+        if !profile_wants_picture(self.dict_engine.config.anki.profile(lang)) {
+            return None;
+        }
+        let (page, bubble) = (chapter_idx?, para_idx?);
+        if let Some(comic) = self.comic_shown() {
+            return comic.card_picture(page, bubble);
+        }
+        self.web_shown()?.card_picture(page, bubble)
+    }
+
+    /// Where a card's audio and picture come from.
+    fn card_place(
+        &self,
+        data: &AnkiCardData,
+        chapter_idx: Option<usize>,
+        para_idx: Option<usize>,
+        picture: Option<CardPicture>,
+    ) -> CardPlace {
+        let lang = data.lang;
+        let comic = self.no_book_shown();
+        let traditional = |lang: Lang| {
+            lang.is_zh()
+                && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional
+        };
+        let mut audio = crate::tts_engine::CardAudioContext {
+            book_id: String::new(),
+            chapter_idx: 0,
+            para_idx: para_idx.unwrap_or(0),
+            sentence_byte_range: data.cloze.sentence_byte_range.clone(),
+            chapter_paragraphs: Vec::new(),
+            traditional: traditional(lang),
+            lang,
+            native: None,
+            tts_config: self.tts.config.clone(),
+        };
+        let mut book = String::new();
+        if comic {
+            // The voice reads it, there is no recording.
+            if para_idx.is_some() {
+                book = self.popup_source().map(|s| s.id).unwrap_or_default();
+            }
+        } else if let Some(open) = &self.store.open_book {
+            book = open.id.clone();
+            audio.book_id = open.id.clone();
+            audio.traditional = traditional(open.lang);
+            audio.chapter_idx = chapter_idx
+                .unwrap_or(open.current_chapter)
+                .min(open.chapters.len().saturating_sub(1));
+            if let Some(ch) = open.chapters.get(audio.chapter_idx) {
+                audio.chapter_paragraphs = ch.speakable_paragraphs(open.lang);
+                audio.native = Some(crate::tts_engine::NativeAudioCtx {
+                    book_path: open.path.clone(),
+                    epub: open.epub.clone(),
+                    spine_idx: ch.spine_idx,
+                    spine_href: ch.spine_href.clone(),
+                });
+            }
+        }
+        CardPlace {
+            book,
+            audio,
+            picture,
         }
     }
 
@@ -240,6 +338,7 @@ impl YeduApp {
         let lang = prev.lang;
         let chapter_idx = prev.chapter_idx;
         let para_idx = prev.para_idx;
+        let picture = prev.picture.clone();
         let force_dup = prev.force_add;
         let edited_fields: Vec<(String, String)> = prev
             .fields
@@ -254,37 +353,7 @@ impl YeduApp {
             data.book_word.clone()
         };
         let key = (lang, key_word.clone());
-        // Nothing is read aloud in a comic.
-        let spoken = self.store.open_book.as_ref();
-        let spoken = spoken.filter(|_| self.comic_shown().is_none());
-        let audio_ctx = spoken.map(|open| {
-            let ch_idx = chapter_idx
-                .unwrap_or(open.current_chapter)
-                .min(open.chapters.len().saturating_sub(1));
-            let ch = open.chapters.get(ch_idx);
-            let chapter_paragraphs = ch
-                .map(|c| c.speakable_paragraphs(open.lang))
-                .unwrap_or_default();
-            let native = ch.map(|c| crate::tts_engine::NativeAudioCtx {
-                book_path: open.path.clone(),
-                epub: open.epub.clone(),
-                spine_idx: c.spine_idx,
-                spine_href: c.spine_href.clone(),
-            });
-            let traditional = open.lang.is_zh()
-                && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
-            crate::tts_engine::CardAudioContext {
-                book_id: open.id.clone(),
-                chapter_idx: ch_idx,
-                para_idx: para_idx.unwrap_or(0),
-                sentence_byte_range: data.cloze.sentence_byte_range.clone(),
-                chapter_paragraphs,
-                traditional,
-                lang,
-                native,
-                tts_config: self.tts.config.clone(),
-            }
-        });
+        let place = self.card_place(&data, chapter_idx, para_idx, picture);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -295,7 +364,7 @@ impl YeduApp {
                         &data,
                         edited_fields,
                         &tags,
-                        audio_ctx.as_ref(),
+                        &place,
                         force_dup,
                     )
                 })
@@ -361,6 +430,7 @@ impl YeduApp {
         data: AnkiCardData,
         chapter_idx: Option<usize>,
         para_idx: Option<usize>,
+        picture: Option<CardPicture>,
         force_duplicate: bool,
         cx: &mut Context<Self>,
     ) {
@@ -374,47 +444,14 @@ impl YeduApp {
         if self.popup_anki_adding.contains(&key) {
             return;
         }
-        // Nothing is read aloud in a comic.
-        let spoken = self.store.open_book.as_ref();
-        let spoken = spoken.filter(|_| self.comic_shown().is_none());
-        let audio_ctx = spoken.map(|open| {
-            let ch_idx = chapter_idx
-                .unwrap_or(open.current_chapter)
-                .min(open.chapters.len().saturating_sub(1));
-            let ch = open.chapters.get(ch_idx);
-            let chapter_paragraphs = ch
-                .map(|c| c.speakable_paragraphs(open.lang))
-                .unwrap_or_default();
-            let native = ch.map(|c| crate::tts_engine::NativeAudioCtx {
-                book_path: open.path.clone(),
-                epub: open.epub.clone(),
-                spine_idx: c.spine_idx,
-                spine_href: c.spine_href.clone(),
-            });
-            let traditional = open.lang.is_zh()
-                && self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional;
-            crate::tts_engine::CardAudioContext {
-                book_id: open.id.clone(),
-                chapter_idx: ch_idx,
-                para_idx: para_idx.unwrap_or(0),
-                sentence_byte_range: data.cloze.sentence_byte_range.clone(),
-                chapter_paragraphs,
-                traditional,
-                lang,
-                native,
-                tts_config: self.tts.config.clone(),
-            }
-        });
-
+        let place = self.card_place(&data, chapter_idx, para_idx, picture);
         self.popup_anki_adding.insert(key.clone());
         self.notify_dict_popup(cx);
         self.push_toast(format!("Sending “{key_word}” to Anki…"), cx);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(
-                    async move { add_to_anki_blocking(&data, audio_ctx.as_ref(), force_duplicate) },
-                )
+                .spawn(async move { add_to_anki_blocking(&data, &place, force_duplicate) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.popup_anki_adding.remove(&key);

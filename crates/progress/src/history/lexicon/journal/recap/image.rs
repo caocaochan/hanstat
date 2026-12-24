@@ -175,9 +175,9 @@ pub(super) fn draw(x: &Ctx, s: &Shelf, f: &Facts, r: &Report, p: Period) -> Valu
             books
                 .iter()
                 .chain(unread)
-                .filter_map(|id| title(s, id))
+                .filter_map(|id| title(x, s, id))
                 .take(4)
-                .map(|t| (t.to_owned(), true)),
+                .map(|t| (t, true)),
         );
     }
     if on("card_words") && !(r.met.is_empty() && r.looked.is_empty()) {

@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1223.0"
+version = "2026.1224.0"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -101,7 +101,9 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 # src/reader/tts/system.rs: Windows WinRT offline speech synthesis (OneCore/SAPI voices).
-windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_Com"] }
+windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+# src/desktop/web_view.rs: what wry leaves out (wry's own version).
+webview2-com = "0.39.1"
 # src/desktop/app_icon.rs: the window's HWND, for its icon (GPUI's own version).
 raw-window-handle = "0.6.2"
 
@@ -124,12 +126,13 @@ webkit6 = "0.6.1"
 security-framework = "3.7.0"
 # src/desktop/app_icon.rs: the Dock icon (versions already in the tree via wry/winit).
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "bitflags"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "bitflags"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSDate", "NSDictionary", "NSHTTPCookie"] }
-# src/jjwxc/web_mac.rs: the page helper's cookies (same versions as wry's).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSHTTPCookie"] }
+# src/jjwxc/web_mac.rs: the page helper's cookies; src/web_window/mac.rs: a
+# picture of the page (same versions as wry's).
 block2 = "0.6.2"
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKHTTPCookieStore", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKHTTPCookieStore", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 
 # src/jjwxc: JJWXC downloads. Sign-in and VIP chapters need JJWXC's own
 # scripts, so they run in a WebView in a helper process (`--jjwxc-web`):

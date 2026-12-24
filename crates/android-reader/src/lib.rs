@@ -3,9 +3,12 @@ mod anki;
 mod audio;
 mod backup;
 pub use backup::{backup_export, backup_inspect, backup_profile_json, backup_stage};
+mod bilibili;
 mod catalogues;
 mod comic_files;
+mod comic_time;
 mod comic_view;
+mod comic_web;
 mod comics;
 mod cut;
 mod dict;
@@ -49,7 +52,7 @@ pub use comic_view::{
 };
 pub use comics::{
     ComicBubble, ComicModelFile, ComicReader, ComicRect, ComicSpot, ComicText, comic_language,
-    comic_model_files, comic_ocr_id,
+    comic_model_files,
 };
 pub use dict::{
     DefaultDictInfo, DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense,

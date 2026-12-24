@@ -498,6 +498,7 @@ impl YeduApp {
         }
         let sub = cx.observe_window_bounds(window, |this, window, cx| {
             this.record_window_bounds(window, cx);
+            this.web_window_moved();
             cx.notify();
         });
         self._window_bounds_sub = Some(sub);
@@ -613,6 +614,9 @@ impl YeduApp {
         }
         if outcome.need_custom_themes_reload {
             self.custom_themes = crate::theme::load_custom_themes();
+        }
+        if outcome.need_comics_reload {
+            self.comics_synced(cx);
         }
         if outcome.need_saved_words_reload {
             self.saved_words = crate::saved_words::words().unwrap_or_default();

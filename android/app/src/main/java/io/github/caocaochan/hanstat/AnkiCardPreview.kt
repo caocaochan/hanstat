@@ -1,10 +1,13 @@
 package io.github.caocaochan.hanstat
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -15,13 +18,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class PreviewAnkiCard(val front: String, val back: String, val deck: String, val includeAudio: Boolean)
 
@@ -130,6 +139,7 @@ internal fun AnkiDroidCardSheet(
                         )
                     }
                 }
+                cardContext.picture?.takeIf { fieldValues.any { PICTURE_TAG in it } }?.let { CardPicturePreview(it) }
                 if (hiddenEmptyCount > 0) {
                     TextButton(onClick = { showEmptyFields = !showEmptyFields }) {
                         Text(if (showEmptyFields) "Hide empty fields" else "Show $hiddenEmptyCount more fields")
@@ -180,5 +190,18 @@ internal fun AnkiDroidCardSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CardPicturePreview(picture: CardPicture) {
+    val shown by produceState<Result<ImageBitmap>?>(null, picture) {
+        value = picture.jpeg().mapCatching { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size).asImageBitmap() } }
+    }
+    val image = shown?.getOrNull()
+    if (image != null) {
+        Image(image, "The panel on the card", Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
+    } else if (shown != null) {
+        Text("The picture of the panel could not be made.", color = LocalYedu.current.muted)
     }
 }

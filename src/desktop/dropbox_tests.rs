@@ -172,9 +172,45 @@ pub(super) fn dropbox_sync(port: u16, prefs: PeerSyncPrefs) -> Result<DropboxSyn
     Ok(outcome)
 }
 
+/// A comic read to `page`, from 0; one that is new gets a file's name only.
+fn read_comic(id: &str, page: u32) {
+    use hanstat::comics::{Comic, shelf};
+    let mut store = shelf().store().unwrap();
+    let comic = Comic {
+        id: id.into(),
+        title: format!("Comic {}", &id[..4]),
+        pages: 20,
+        kind: "zip".into(),
+        location: format!("C:/{id}.cbz"),
+        ..Comic::default()
+    };
+    store.add(&comic).unwrap();
+    store.set_place(id, page, 0.0).unwrap();
+}
+
+/// Pages by comic, with those whose file is elsewhere, and the bookmarks.
+fn comics_here() -> Value {
+    let store = hanstat::comics::shelf().store().unwrap();
+    let pages = |all: Vec<hanstat::comics::Comic>| -> serde_json::Map<_, _> {
+        all.into_iter().map(|c| (c.id, json!(c.page))).collect()
+    };
+    let bookmarks = store.bookmarks().unwrap();
+    let bookmarks: Vec<_> = bookmarks.into_iter().map(|b| b.url).collect();
+    json!({
+        "here": pages(store.list().unwrap()),
+        "elsewhere": pages(store.elsewhere().unwrap()),
+        "bookmarks": bookmarks,
+    })
+}
+
 fn step(home: &Path, port: u16, todo: Value) -> Value {
+    step_of(&std::env::current_exe().unwrap(), home, port, todo)
+}
+
+/// `exe`: the tests of this version, or of an older one.
+fn step_of(exe: &Path, home: &Path, port: u16, todo: Value) -> Value {
     std::fs::create_dir_all(home).unwrap();
-    let out = Command::new(std::env::current_exe().unwrap())
+    let out = Command::new(exe)
         .args([
             "--ignored",
             "--exact",
@@ -222,6 +258,11 @@ fn dropbox_step() {
                 add_dictionary(&home, arg(1), arg(2), row[3].as_u64().unwrap() as usize);
             }
             "delete dictionary" => delete_dictionary(&home, arg(1), row[2] == true),
+            "comic" => read_comic(arg(1), row[2].as_u64().unwrap() as u32),
+            "bookmark" => {
+                let store = hanstat::comics::shelf().store().unwrap();
+                store.bookmark(arg(1), row[2].as_str()).unwrap();
+            }
             "sync" => {
                 let prefs = PeerSyncPrefs {
                     dict_bundles: row[1] != false,
@@ -242,6 +283,7 @@ fn dropbox_step() {
     books.sort();
     said["books"] = json!(books);
     said["dictionaries"] = json!(dictionary_titles(&home));
+    said["comics"] = comics_here();
     std::fs::write(home.join("step.json"), said.to_string()).unwrap();
 }
 
@@ -271,6 +313,7 @@ fn profile(root: &Path, fake: &FakeDropbox, result: Value) -> Value {
         "books": books,
         "dictionaries": dictionary_titles(root),
         "goal": reading_stats::export_tracker_sync_settings().daily_goal_minutes,
+        "comics": comics_here(),
         "moved": moved,
         "cloud": fake.paths(),
     })
@@ -413,6 +456,7 @@ fn lan_and_dropbox_peer() {
                     });
                     continue;
                 }
+                "comic" => read_comic(arg(1), ask[2].as_u64().unwrap() as u32),
                 "look" => {}
                 other => panic!("{other}"),
             }
@@ -440,6 +484,54 @@ fn what_the_user_changes_during_a_sync_stays() {
     out.keep_newer_settings(&now);
     assert_eq!(out.applied_skip_hapax, None);
     assert!(out.applied_studied_languages.is_some());
+}
+
+/// `HANSTAT_TEST_OLD`: the desktop tests of a version without comics in the
+/// sync, for the computer between the other two.
+#[test]
+fn comics_between_computers() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeDropbox::default());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fake.serve(listener);
+    let at = |name: &str| root.path().join(name);
+    let old = std::env::var_os("HANSTAT_TEST_OLD").map(PathBuf::from);
+    let between = || {
+        let Some(exe) = &old else { return };
+        let r = step_of(exe, &at("old"), port, json!([["sync"]]));
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(r["books"], json!(["山"]));
+    };
+    let (x, y) = ("a".repeat(64), "b".repeat(64));
+    let url = "https://a.example/1";
+
+    let todo = json!([
+        ["book", "山"],
+        ["comic", x, 4],
+        ["bookmark", url, "One"],
+        ["sync"]
+    ]);
+    let r = step(&at("a"), port, todo);
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    between();
+    let r = step(&at("b"), port, json!([["comic", y, 2], ["sync"]]));
+    assert_eq!(r["comics"]["elsewhere"], json!({ x.as_str(): 4 }), "{r}");
+    assert_eq!(r["comics"]["bookmarks"], json!([url]));
+    // Its file is added, read on, and the bookmark goes.
+    let todo = json!([["comic", x, 7], ["bookmark", url, null], ["sync"]]);
+    step(&at("b"), port, todo);
+    between();
+    let r = step(&at("a"), port, json!([["sync"]]));
+    assert_eq!(r["comics"]["here"], json!({ x.as_str(): 7 }), "{r}");
+    assert_eq!(r["comics"]["elsewhere"], json!({ y.as_str(): 2 }));
+    assert_eq!(r["comics"]["bookmarks"], json!([]));
+    between();
+    for name in ["b", "a"] {
+        let r = step(&at(name), port, json!([["sync"]]));
+        assert_eq!(r["comics"]["bookmarks"], json!([]), "{r}");
+        assert_eq!(r["said"], "Everything is up to date.");
+    }
 }
 
 #[test]

@@ -274,7 +274,11 @@ pub(crate) fn snapshot(id: &str, b: &rs::BookStats, hour: u32) -> Value {
                 .unwrap_or_else(|| format!("legacy-{id}-{}-{i}", s.start));
         rows.push(json!({"day":rs::local_day(s.start as f64,hour),"session":sid,"started":s.start.saturating_mul(1000),"ended":s.end.max(s.start).saturating_mul(1000),"ms":(s.totals.read_secs*1000.).round() as u64,"listening":(s.totals.listen_secs*1000.).round() as u64,"units":s.totals.read_chars,"heard":s.totals.listen_chars}));
     }
-    json!({"op":"native","book":id,"lang":b.lang.tag(),"rows":rows})
+    let mut out = json!({"op":"native","book":id,"lang":b.lang.tag(),"rows":rows});
+    if hanstat_stats::stats::is_comic(id) {
+        out["title"] = json!(b.title)
+    }
+    out
 }
 pub fn reconcile(ids: Option<Vec<String>>) {
     enqueue(move || {

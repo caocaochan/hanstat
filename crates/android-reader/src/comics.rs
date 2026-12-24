@@ -24,11 +24,21 @@ pub struct ComicModelFile {
     pub size: u64,
 }
 
-/// What reading comics needs; Korean needs its own recogniser as well.
+/// What reading comics in `language` (a code such as `ja`) needs; in every
+/// language without one.
 #[uniffi::export]
-pub fn comic_model_files(korean: bool) -> Vec<ComicModelFile> {
-    let models = [&models::PP_OCR, &models::PP_OCR_KOREAN];
-    models[..if korean { 2 } else { 1 }]
+pub fn comic_model_files(language: Option<String>) -> Vec<ComicModelFile> {
+    let models: &[&models::Model] = match language.as_deref() {
+        None => &[
+            &models::PP_OCR,
+            &models::PP_OCR_KOREAN,
+            &models::PP_OCR_MANGA,
+        ],
+        Some("ko") => &[&models::PP_OCR, &models::PP_OCR_KOREAN],
+        Some("ja") => &[&models::PP_OCR_MANGA],
+        Some(_) => &[&models::PP_OCR],
+    };
+    models
         .iter()
         .flat_map(|m| m.files.iter().map(|f| (m.id, f)))
         .map(|(folder, f)| ComicModelFile {
@@ -39,12 +49,6 @@ pub fn comic_model_files(korean: bool) -> Vec<ComicModelFile> {
             size: f.size,
         })
         .collect()
-}
-
-/// The key recognised text is kept under: engine and model version.
-#[uniffi::export]
-pub fn comic_ocr_id() -> String {
-    Engine::PpOcr.id().to_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
@@ -101,6 +105,11 @@ impl ComicText {
             (b, units)
         };
         Arc::new(Self(bubbles.into_iter().map(with_units).collect()))
+    }
+
+    /// The UTF-16 offset of a byte.
+    pub(crate) fn offset(&self, bubble: usize, byte: usize) -> u32 {
+        self.0.get(bubble).map_or(0, |b| b.1.at(byte as u32))
     }
 }
 
@@ -173,6 +182,7 @@ impl ComicReader {
             runtime: "libonnxruntime.so".into(),
             models: folder.join(models::PP_OCR.id),
             korean: folder.join(models::PP_OCR_KOREAN.id),
+            japanese: folder.join(models::PP_OCR_MANGA.id),
         };
         pp::PpOcr::new(files, true, 4)
             .map(|e| Arc::new(Self(Mutex::new(e))))
@@ -197,7 +207,7 @@ impl ComicReader {
         let wanted = Wanted {
             hash: "",
             size: (width, height),
-            engine: Engine::PpOcr.id(),
+            engine: Engine::PpOcr.id(lang),
             lang,
             direction,
             given: None,
@@ -261,7 +271,7 @@ fn open(detail: String) -> ReaderError {
 }
 
 /// Without the alpha channel; a page is opaque.
-fn rgb(rgba: &[u8]) -> Vec<u8> {
+pub(crate) fn rgb(rgba: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
     for pixel in rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&pixel[..3]);
@@ -329,19 +339,24 @@ mod tests {
     }
 
     #[test]
-    fn korean_needs_one_more_model_and_names_are_what_the_engine_opens() {
-        let names = |korean| -> Vec<String> {
-            comic_model_files(korean)
+    fn each_language_has_its_models_and_names_are_what_the_engine_opens() {
+        let names = |language: Option<&str>| -> Vec<String> {
+            comic_model_files(language.map(str::to_owned))
                 .iter()
                 .map(|f| format!("{}/{}", f.folder, f.name))
                 .collect()
         };
         for name in [pp::DETECTOR, pp::RECOGNISER, pp::DICTIONARY] {
-            assert!(names(false).contains(&format!("{}/{name}", models::PP_OCR.id)));
+            assert!(names(Some("zh")).contains(&format!("{}/{name}", models::PP_OCR.id)));
         }
-        assert_eq!(names(false).len(), 3);
+        assert_eq!(names(Some("zh")).len(), 3);
         for name in [pp::RECOGNISER, pp::DICTIONARY] {
-            assert!(names(true).contains(&format!("{}/{name}", models::PP_OCR_KOREAN.id)));
+            assert!(names(Some("ko")).contains(&format!("{}/{name}", models::PP_OCR_KOREAN.id)));
         }
+        for name in [pp::DETECTOR, pp::RECOGNISER, pp::CHARACTERS] {
+            assert!(names(Some("ja")).contains(&format!("{}/{name}", models::PP_OCR_MANGA.id)));
+        }
+        assert_eq!(names(Some("ja")).len(), 3);
+        assert_eq!(names(None).len(), 8);
     }
 }

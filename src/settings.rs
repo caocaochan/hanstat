@@ -162,6 +162,10 @@ pub struct Settings {
     pub comics: bool,
     /// Order of the comics: `hanstat_comics::cards::Sort` by its tag.
     pub comics_sort: String,
+    /// The part of the tab shown last: `mine`, `bilibili` or `web`.
+    pub comics_section: String,
+    /// The user has read what Bilibili's screens in 夜读 are.
+    pub comics_bilibili_noted: bool,
     /// Copy added comics into the data folder.
     pub comics_keep_copies: bool,
     /// How the comic reader was left.
@@ -646,6 +650,8 @@ impl Default for Settings {
             comics_ocr: crate::ocr::Choice::Automatic,
             comics: false,
             comics_sort: "recent".to_owned(),
+            comics_section: "mine".to_owned(),
+            comics_bilibili_noted: false,
             comics_keep_copies: false,
             comics_reader: ComicsReader::default(),
             cpm: 300.0,

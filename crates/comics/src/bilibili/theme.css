@@ -1,0 +1,53 @@
+/* What is left to be seen of Bilibili's own pages, in the colours of 夜读.
+   @name@ is a colour of `Theme`. */
+html,body,.reader-layout,.manga-reader,.reader-body,.bg-page{background:@desk@!important}
+.manga-button.primary,.app-button.primary{background:@accent@!important;color:@on@!important;border-color:@accent@!important}
+
+.header-item.app-button.selected{background:@surface@!important;color:@accent@!important}
+.app-layout .layout{border-radius:12px}
+.app-layout .manga-button,.app-layout .list-item.app-button{border-radius:8px!important}
+.app-layout,.app-layout button,.app-layout input{font-family:Inter,"Segoe UI",Roboto,"Noto Sans SC","Microsoft YaHei",sans-serif}
+
+/* Phone pages: no colour variables there. What asks for the site's app is
+   hidden, for 夜读 opens no other apps. */
+[class*="_navbarContainer_"],div:has(>div>[class*="_NavList_"]),[class*="_expandBtnContainer_"],[class*="_goApp_"],[class*="_searchBar_"]{background:@page@!important;color:@text@!important}
+[class*="_appTitle_"],[class*="_favStatus_"],[class*="_episodeTitle_"],[class*="_episodeItem_"] *,[class*="_sectionTitle_"],[class*="_mangaTitle_"],[class*="_titleText_"],[class*="_introduction_"],[class*="_detail_"] [class*="_title_"]{color:@text@!important}
+[class*="_styleItem_"],[class*="_operation_"],[class*="_tabSmallBox_"] a,[class*="_iconText_"],[class*="_navItems_"],[class*="_tabBox_"] a,[class*="_botInfo_"],[class*="_detail_"] p{color:@muted@!important}
+[class*="_multiLineText_"]::after{background:@desk@!important}
+[class*="_episodeItem_"] [class*="_itemBody_"],[class*="_bilibiliComment_"]{border-color:@border@!important;border-radius:8px}
+[class*="_mangaTitle_"],[class*="_appTitle_"],[class*="_episodeItem_"],[class*="_navItems_"]{font-family:Inter,Roboto,"Noto Sans SC",sans-serif}
+[class*="_activated_"],[class*="_navItems_"] [class*="_isActive_"]{color:@accent@!important}
+[class*="_tabBox_"] a,[class*="_activated_"]{background:@surface@!important}
+[class*="_btnContent_"] [class*="_readBtn_"]{background:@accent@!important;color:@on@!important;border-radius:12px!important}
+[class*="_newCharge_"],[class*="_abContainer_"],[class*="_downloadTip_"],body>div [class*="_sizeRuler_"]:has(>[class*="_iconPart_"]){display:none!important}
+
+/* Sign-in on a computer */
+html:has(.login_wp),.login_wp,.login__main,.main__left,.main__right,body:has(.login_wp),body:has(.login_wp) #app-main,body:has(.login_wp)>div{background:@page@!important;color:@text@!important}
+body:has(.login_wp),body:has(.login_wp) *,body:has(.login-wrap),.login-wrap *:not(i){font-family:Inter,"Segoe UI",Roboto,"Noto Sans SC","Microsoft YaHei",sans-serif!important}
+body:has(.login_wp),body:has(.login_wp)>div,body:has(.login_wp)>div>div{min-width:0!important}
+#biliMainHeader,.top-header,#biliMainFooter,body:has(.login_wp)>header,body:has(.login_wp)>footer{display:none!important}
+.login_wp{width:auto!important;max-width:900px;margin:0 auto!important;padding:16px 20px!important;box-sizing:border-box}
+.login_wp input{background:transparent!important;color:@text@!important;caret-color:@accent@}
+.login_wp input::placeholder,.login-wrap input::placeholder{color:@muted@!important;opacity:.7}
+.login_wp .form__item>div:not(.clickable),.login-scan__tv-text{color:@text@!important}
+.login-scan__txt *,.login-protocol,.login-protocol p,.third-party-login-wrapper .title,.sns__name,.lang-switch__trigger,.lang-switch__trigger *,.login_wp .tabs_wp div{color:@muted@!important}
+.login_wp .tabs_wp .tab_active,.login_wp a,.login_wp .clickable{color:@accent@!important}
+.login-scan__qrcode{background:#fff;border-radius:12px;border-color:transparent!important}
+.main__middle-line,.form__separator-line,.login_wp .tabs_wp>div:nth-child(2){background:@border@!important;border-color:@border@!important}
+.login_wp .tab__form,.login_wp .btn_other{border-color:@border@!important;border-radius:10px!important}
+.login_wp .btn_other{background:transparent!important;color:@text@!important}
+.login_wp .btn_primary{background:@accent@!important;color:@on@!important;border-radius:10px!important}
+.lang-switch__panel,.dialog__outline,.forget-tip{background:@surface@!important;border-color:@border@!important}
+.lang-switch__panel *,.dialog__outline *,.forget-tip *{color:@text@!important}
+.lang-switch__option.checked{background:@border@!important}
+
+/* Sign-in on a phone; 夜读's own bar is above it. */
+body:has(.login-wrap),.login-wrap,.login-wrap .v-nav-bar,.login-wrap .account-item-base,.login-wrap .account-item-base__input,.login-wrap .account-input-dom,.login-wrap .risk-content-item,.login-wrap input{background:@page@!important}
+.login-wrap .v-nav-bar__safe-area,.login-wrap .v-nav-bar__left{display:none!important}
+.login-wrap .v-nav-bar__title-text,.login-wrap .account-item-base *,.login-wrap .before__label,.login-wrap .risk-item-static,.login-wrap input{color:@text@!important}
+.login-wrap .login-type-toggle *,.login-wrap .explain-tips{color:@muted@!important}
+.login-wrap .explain-tips a,.login-wrap .risk-item-after{color:@accent@!important}
+.login-wrap .risk-item-after-line{background:@border@!important}
+.login-wrap .form-btn{background:@accent@!important;color:@on@!important}
+/* The window for paying is made for a computer: on a phone it was tiny. */
+@media (pointer:coarse) and (orientation:portrait){.reader-layout .dialog-layout .slot-container{zoom:1.65}}

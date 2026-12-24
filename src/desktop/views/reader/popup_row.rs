@@ -58,6 +58,31 @@ pub(super) fn resolve_gender_color(
     }
 }
 
+/// One icon beside the word, as on the phone: plain, and filled when it is on.
+fn action(
+    id: (&'static str, usize),
+    which: Icon,
+    on: bool,
+    tint: Hsla,
+    click: bool,
+    rth: &ReaderTheme,
+) -> gpui::Stateful<Div> {
+    let hover = with_alpha(rth.muted(), 0.16);
+    div()
+        .id(id)
+        .size(px(30.0))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(click, |d| {
+            d.cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(hover))
+        })
+        .child(icon(which, 18.0, on, tint))
+}
+
 pub(super) fn render_popup_row(
     app: &YeduApp,
     lookup: &ActiveLookup,
@@ -311,20 +336,8 @@ pub(super) fn render_popup_row(
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(4.0))
                         .child(match known_state {
-                            WordKnownState::Unknown => div()
-                                .id(("pop-known", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(app_th.green, 0.14))
-                                .border_1()
-                                .border_color(with_alpha(app_th.green, 0.32))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
+                            WordKnownState::Unknown => action(("pop-known", id_base + gi), Icon::CheckCircle, false, rth.text(), true, rth)
                                 .tooltip(tip("Mark word as Known (A)", app_th.dark))
                                 .on_click({
                                     let app_c = pctx.app_ent.clone();
@@ -339,20 +352,8 @@ pub(super) fn render_popup_row(
                                         });
                                     }
                                 })
-                                .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
                                 .into_any_element(),
-                            WordKnownState::RemovableKnown => div()
-                                .id(("pop-unknown", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(app_th.red, 0.12))
-                                .border_1()
-                                .border_color(with_alpha(app_th.red, 0.30))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
+                            WordKnownState::RemovableKnown => action(("pop-unknown", id_base + gi), Icon::CheckCircle, true, rth.accent(), true, rth)
                                 .tooltip(tip("Remove from known vocabulary (A)", app_th.dark))
                                 .on_click({
                                     let app_c = pctx.app_ent.clone();
@@ -367,46 +368,16 @@ pub(super) fn render_popup_row(
                                         });
                                     }
                                 })
-                                .child(icon(Icon::Minus, 13.0, true, app_th.red_ink))
                                 .into_any_element(),
-                            WordKnownState::FromAnki(st) => div()
-                                .id(("pop-known-anki", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(app_th.green, 0.08))
-                                .border_1()
-                                .border_color(with_alpha(app_th.green, 0.22))
-                                .opacity(0.68)
-                                .flex()
-                                .items_center()
-                                .justify_center()
+                            WordKnownState::FromAnki(st) => action(("pop-known-anki", id_base + gi), Icon::CheckCircle, true, if st == hanstat::anki::Status::Young { app_th.teal_ink } else { app_th.green_ink }, false, rth)
                                 .tooltip(tip(
                                     format!("Known in Anki ({})", st.label()),
                                     app_th.dark,
                                 ))
-                                .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
                                 .into_any_element(),
                         })
                         .child(
-                            div()
-                                .id(("pop-name", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(
-                                    app_th.yellow,
-                                    if is_name_active { 0.34 } else { 0.14 },
-                                ))
-                                .border_1()
-                                .border_color(with_alpha(
-                                    app_th.yellow,
-                                    if is_name_active { 0.75 } else { 0.32 },
-                                ))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
+                            action(("pop-name", id_base + gi), Icon::User, is_name_active, if is_name_active { rth.accent() } else { rth.text() }, true, rth)
                                 .tooltip(tip(
                                     if is_name_active {
                                         "Marked as character Name / term — click to remove"
@@ -423,48 +394,20 @@ pub(super) fn render_popup_row(
                                             this.notify_dict_popup(cx);
                                         });
                                     }
-                                })
-                                .child(icon(Icon::User, 13.0, is_name_active, app_th.yellow_ink)),
+                                }),
                         )
-                        .child({
-                            let word=g.book_word.clone();
-                            let entity=pctx.app_ent.clone();
-                            div().id(("popup-timeline",id_base+gi)).cursor_pointer()
-                                .text_color(app_th.mauve_ink).text_size(app_th.sz(12.))
-                                .child("History").on_click(move|_,_,cx|entity.update(cx,|app,cx|{
-                                    crate::views::progress::vocabulary::open(app,lang_for_word,Some(word.clone()),cx);
-                                }))
-                        })
                         .child({
                             let saved = app.saved_words.contains(&g.book_word);
                             let saving = app.saving_words.contains(&g.book_word);
                             let app_c = pctx.app_ent.clone();
-                            let (label, color, ink) = if saved {
-                                (
-                                    "Saved to word list — click to unsave",
-                                    app_th.green,
-                                    app_th.green_ink,
-                                )
+                            let (label, tint) = if saved {
+                                ("Saved to word list — click to unsave", rth.accent())
                             } else if saving {
-                                ("Updating saved words…", app_th.mauve, rth.muted())
+                                ("Updating saved words…", rth.muted())
                             } else {
-                                (
-                                    "Save word to this book for CSV export",
-                                    app_th.mauve,
-                                    app_th.mauve_ink,
-                                )
+                                ("Save word to this book for CSV export", rth.text())
                             };
-                            div()
-                                .id(("pop-save-word", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(color, if saved { 0.24 } else { 0.16 }))
-                                .border_1()
-                                .border_color(with_alpha(color, if saved { 0.62 } else { 0.38 }))
-                                .flex()
-                                .items_center()
-                                .justify_center()
+                            action(("pop-save-word", id_base + gi), Icon::BookBookmark, saved, tint, !saving, rth)
                                 .tooltip(tip(label, app_th.dark))
                                 .when(!saving, |b| {
                                     b.cursor(CursorStyle::PointingHand).on_click(
@@ -475,7 +418,22 @@ pub(super) fn render_popup_row(
                                         },
                                     )
                                 })
-                                .child(icon(Icon::BookBookmark, 13.0, saved, ink))
+                        })
+                        .child({
+                            let word=g.book_word.clone();
+                            let entity=pctx.app_ent.clone();
+                            action(("popup-timeline", id_base + gi), Icon::ClockCounterClockwise, false, rth.text(), true, rth)
+                                .tooltip(tip("Word history", app_th.dark))
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |app, cx| {
+                                        crate::views::progress::vocabulary::open(
+                                            app,
+                                            lang_for_word,
+                                            Some(word.clone()),
+                                            cx,
+                                        );
+                                    })
+                                })
                         })
                         .when(pop_cfg.anki.enabled && configured, |d| {
                             let group_for_anki = g.clone();
@@ -523,11 +481,17 @@ pub(super) fn render_popup_row(
                                             cloze_for_anki.clone(),
                                             title_for_anki.clone(),
                                         );
+                                        let picture = this.card_picture(
+                                            lang_for_word,
+                                            chapter_for_anki,
+                                            para_for_anki,
+                                        );
                                         if preview {
                                             this.open_anki_card_preview(
                                                 data,
                                                 chapter_for_anki,
                                                 para_for_anki,
+                                                picture,
                                                 cx,
                                             );
                                         } else {
@@ -535,6 +499,7 @@ pub(super) fn render_popup_row(
                                                 data,
                                                 chapter_for_anki,
                                                 para_for_anki,
+                                                picture,
                                                 force_dup,
                                                 cx,
                                             );
@@ -546,18 +511,7 @@ pub(super) fn render_popup_row(
                             d.child(match anki_state {
                                 PopupAnkiState::CanAdd => {
                                     let add = add_action.clone();
-                                    div()
-                                        .id(("pop-anki", id_base + gi))
-                                        .w(app_th.sz(26.0))
-                                        .h(app_th.sz(26.0))
-                                        .rounded(px(6.0))
-                                        .bg(with_alpha(app_th.mauve, 0.16))
-                                        .border_1()
-                                        .border_color(with_alpha(app_th.mauve, 0.38))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
+                                    action(("pop-anki", id_base + gi), Icon::Plus, false, rth.text(), true, rth)
                                         .tooltip(tip(
                                             if quick_add {
                                                 "Add word to Anki (Shift+click to preview & edit fields)"
@@ -570,38 +524,14 @@ pub(super) fn render_popup_row(
                                             let open_prev = !quick_add || ev.modifiers().shift;
                                             add(false, open_prev, cx);
                                         })
-                                        .child(icon(Icon::Cards, 13.0, false, app_th.mauve_ink))
                                         .into_any_element()
                                 }
-                                PopupAnkiState::Adding => div()
-                                    .id(("pop-anki-adding", id_base + gi))
-                                    .w(app_th.sz(26.0))
-                                    .h(app_th.sz(26.0))
-                                    .rounded(px(6.0))
-                                    .bg(rth.desk())
-                                    .border_1()
-                                    .border_color(rth.border())
-                                    .opacity(0.55)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
+                                PopupAnkiState::Adding => action(("pop-anki-adding", id_base + gi), Icon::Plus, false, with_alpha(rth.muted(), 0.7), false, rth)
                                     .tooltip(tip("Adding to Anki…", app_th.dark))
-                                    .child(icon(Icon::Cards, 13.0, false, rth.muted()))
                                     .into_any_element(),
                                 PopupAnkiState::Duplicate if allow_dups => {
                                     let add = add_action.clone();
-                                    div()
-                                        .id(("pop-anki-dup-add", id_base + gi))
-                                        .w(app_th.sz(26.0))
-                                        .h(app_th.sz(26.0))
-                                        .rounded(px(6.0))
-                                        .bg(with_alpha(app_th.mauve, 0.10))
-                                        .border_1()
-                                        .border_color(with_alpha(app_th.mauve, 0.32))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
+                                    action(("pop-anki-dup-add", id_base + gi), Icon::Plus, false, app_th.teal_ink, true, rth)
                                         .tooltip(tip(
                                             format!("Already in {scope_noun} — click to add another card (Shift+click to preview)"),
                                             app_th.dark,
@@ -609,24 +539,11 @@ pub(super) fn render_popup_row(
                                         .on_click(move |ev: &gpui::ClickEvent, _, cx| {
                                             add(true, !quick_add || ev.modifiers().shift, cx);
                                         })
-                                        .child(icon(Icon::Cards, 13.0, true, app_th.mauve_ink))
                                         .into_any_element()
                                 }
                                 PopupAnkiState::Duplicate => {
                                     let add = add_action.clone();
-                                    div()
-                                        .id(("pop-anki-dup", id_base + gi))
-                                        .w(app_th.sz(26.0))
-                                        .h(app_th.sz(26.0))
-                                        .rounded(px(6.0))
-                                        .bg(rth.desk())
-                                        .border_1()
-                                        .border_color(rth.border())
-                                        .opacity(0.52)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
+                                    action(("pop-anki-dup", id_base + gi), Icon::Check, false, with_alpha(rth.muted(), 0.7), true, rth)
                                         .tooltip(tip(
                                             format!("Already in {scope_noun} — click to view in Anki, Shift+click to add anyway"),
                                             app_th.dark,
@@ -640,23 +557,11 @@ pub(super) fn render_popup_row(
                                                 });
                                             }
                                         })
-                                        .child(icon(Icon::Cards, 13.0, true, rth.muted()))
                                         .into_any_element()
                                 }
                                 PopupAnkiState::Added => {
                                     let add = add_action.clone();
-                                    div()
-                                        .id(("pop-anki-added", id_base + gi))
-                                        .w(app_th.sz(26.0))
-                                        .h(app_th.sz(26.0))
-                                        .rounded(px(6.0))
-                                        .bg(with_alpha(app_th.green, 0.16))
-                                        .border_1()
-                                        .border_color(with_alpha(app_th.green, 0.38))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor(CursorStyle::PointingHand)
+                                    action(("pop-anki-added", id_base + gi), Icon::Check, false, app_th.green_ink, true, rth)
                                         .tooltip(tip(
                                             if allow_dups {
                                                 "Added to Anki — click to view in Anki Browser, Shift+click to add another"
@@ -674,7 +579,6 @@ pub(super) fn render_popup_row(
                                                 });
                                             }
                                         })
-                                        .child(icon(Icon::Cards, 13.0, true, app_th.green_ink))
                                         .into_any_element()
                                 }
                             })

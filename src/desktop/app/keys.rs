@@ -3,7 +3,7 @@
 use super::*;
 
 impl YeduApp {
-    pub(super) fn handle_key_down(
+    pub(crate) fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
         window: &mut Window,
@@ -130,6 +130,10 @@ impl YeduApp {
                 self.exit_reader(cx);
             } else if self.route == Route::Comics && self.comic.is_some() {
                 self.comic_escape(window, cx);
+            } else if self.route == Route::Comics
+                && self.web.section != crate::web_tab::Section::Mine
+            {
+                self.web_escape(window, cx);
             } else if self.route == Route::Comics {
                 self.comics_escape(window, cx);
             } else if self.route == Route::Progress {
@@ -268,7 +272,11 @@ impl YeduApp {
                     return;
                 }
                 Route::Comics => {
-                    if self.comic.is_none() && self.comics.series.is_none() {
+                    if self.web.section == crate::web_tab::Section::Bilibili {
+                        self.find_on_bilibili(window, cx);
+                    } else if self.web.section == crate::web_tab::Section::Web {
+                        self.edit_address(window, cx);
+                    } else if self.comic.is_none() && self.comics.series.is_none() {
                         self.comics.search.read(cx).focus(window);
                     }
                     return;
@@ -291,6 +299,16 @@ impl YeduApp {
         {
             let delta = if ev.keystroke.modifiers.shift { -1 } else { 1 };
             self.step_reader_search_hit(delta, cx);
+            return;
+        }
+
+        if self.route == Route::Comics
+            && self.web.section != crate::web_tab::Section::Mine
+            && self.comic.is_none()
+            && self.active_modal.is_none()
+        {
+            let known = self.active_lookup.is_some() && matches_action(self, "mark-known");
+            self.web_key(&pressed_combo, known, window, cx);
             return;
         }
 
@@ -578,7 +596,7 @@ impl YeduApp {
         cx.notify();
     }
 
-    pub(super) fn handle_modifiers_changed(
+    pub(crate) fn handle_modifiers_changed(
         &mut self,
         ev: &gpui::ModifiersChangedEvent,
         window: &mut Window,
@@ -613,8 +631,11 @@ impl YeduApp {
             .on_modifier_state(held, dismiss_enabled, popup_open, rev)
         {
             crate::dict_popup::LookupKeyAction::TriggerLookup => {
-                let targets = self.reader_hover_targets.clone();
-                targets.trigger_lookup_at_mouse(self, window, cx);
+                let mouse = window.mouse_position();
+                if !self.web_lookup_here(cx) && !self.bili_lookup(mouse, true, cx) {
+                    let targets = self.reader_hover_targets.clone();
+                    targets.trigger_lookup_at_mouse(self, window, cx);
+                }
             }
             crate::dict_popup::LookupKeyAction::DismissPopup => {
                 if self.close_all_popups() {

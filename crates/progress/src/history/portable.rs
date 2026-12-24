@@ -96,7 +96,7 @@ fn clear(c: &Connection) -> Result<()> {
         "DELETE FROM feed; DELETE FROM events;
  DELETE FROM sources; DELETE FROM receipts; DELETE FROM erasures; DELETE FROM goals;
  DELETE FROM membership; DELETE FROM scans; DELETE FROM checkpoints; DELETE FROM daily; DELETE FROM words;
- DELETE FROM staging_days; DELETE FROM staging_words; DELETE FROM meta WHERE key NOT GLOB 'native:*';
+ DELETE FROM staging_days; DELETE FROM staging_words; DELETE FROM meta WHERE key NOT GLOB 'native:*' AND key NOT GLOB 'title:*';
  INSERT INTO meta VALUES('device',lower(hex(randomblob(16))));",
     )?;
     Ok(())

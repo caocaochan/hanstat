@@ -288,6 +288,7 @@ private fun LicenceNoticeSection() {
                 "• Kiwi Korean Morphological Analyzer — LGPL-2.1",
                 "• OpenCC character conversion tables — Apache-2.0",
                 "• PaddleOCR models and ppocr — Apache-2.0",
+                "• PP-OCRv6_manga (Kellenok), trained with the Manga109-s data set — Apache-2.0",
                 "• ONNX Runtime (Microsoft) — MIT Licence",
                 "• rars and sevenz-rust2 — Apache-2.0",
                 "• jxl-oxide — MIT Licence or Apache-2.0",

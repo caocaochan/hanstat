@@ -56,6 +56,10 @@ pub struct PortableSettings {
     pub reading_speeds: Option<ReadingSpeedsSync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_words: Option<SavedWordsSync>,
+    /// Places, bookmarks and corrections in Comics, as `hanstat_comics` writes
+    /// and reads them. Never files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comics: Option<serde_json::Value>,
     // --- New Opt-IN categories ---
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mascot_sound: Option<MascotSyncSettings>,
@@ -106,6 +110,7 @@ impl PortableSettings {
             reader_prefs: self.reader_prefs.is_some(),
             reading_speeds: self.reading_speeds.is_some(),
             saved_words: self.saved_words.is_some(),
+            comics: self.comics.is_some(),
             mascot_sound: self.mascot_sound.is_some(),
             column_layout: self.column_layout.is_some(),
             shortcuts: self.shortcuts.is_some(),
@@ -155,6 +160,7 @@ impl PortableSettings {
             || self.reader_prefs.is_some()
             || self.reading_speeds.is_some()
             || self.saved_words.as_ref().is_some_and(SavedWordsSync::any)
+            || self.comics.is_some()
             || self.mascot_sound.is_some()
             || self.column_layout.is_some()
             || self.shortcuts.is_some()
@@ -219,6 +225,8 @@ pub struct SettingsChoice {
     #[serde(default)]
     pub saved_words: bool,
     #[serde(default)]
+    pub comics: bool,
+    #[serde(default)]
     pub mascot_sound: bool,
     #[serde(default)]
     pub column_layout: bool,
@@ -262,6 +270,7 @@ impl SettingsChoice {
             reader_prefs: self.reader_prefs && other.reader_prefs,
             reading_speeds: self.reading_speeds && other.reading_speeds,
             saved_words: self.saved_words && other.saved_words,
+            comics: self.comics && other.comics,
             mascot_sound: self.mascot_sound && other.mascot_sound,
             column_layout: self.column_layout && other.column_layout,
             shortcuts: self.shortcuts && other.shortcuts,
@@ -296,6 +305,7 @@ impl SettingsChoice {
             || self.reader_prefs
             || self.reading_speeds
             || self.saved_words
+            || self.comics
             || self.mascot_sound
             || self.column_layout
             || self.shortcuts
@@ -328,6 +338,7 @@ impl SettingsChoice {
             + usize::from(self.reader_prefs)
             + usize::from(self.reading_speeds)
             + usize::from(self.saved_words)
+            + usize::from(self.comics)
             + usize::from(self.mascot_sound)
             + usize::from(self.column_layout)
             + usize::from(self.shortcuts)
@@ -361,6 +372,7 @@ impl SettingsChoice {
             && (!self.reader_prefs || allowed.reader_prefs)
             && (!self.reading_speeds || allowed.reading_speeds)
             && (!self.saved_words || allowed.saved_words)
+            && (!self.comics || allowed.comics)
             && (!self.mascot_sound || allowed.mascot_sound)
             && (!self.column_layout || allowed.column_layout)
             && (!self.shortcuts || allowed.shortcuts)
@@ -441,6 +453,8 @@ pub struct PeerSyncPrefs {
     pub reading_speeds: bool,
     #[serde(default = "default_true")]
     pub saved_words: bool,
+    #[serde(default = "default_true")]
+    pub comics: bool,
     // --- New Opt-IN categories (default false) ---
     #[serde(default)]
     pub sync_layout_across_form_factors: bool,
@@ -500,6 +514,7 @@ impl Default for PeerSyncPrefs {
             reader_prefs: true,
             reading_speeds: true,
             saved_words: true,
+            comics: true,
             sync_layout_across_form_factors: false,
             custom_fonts: false,
             vn_backgrounds: false,
@@ -551,6 +566,7 @@ impl PeerSyncPrefs {
             reader_prefs: self.reader_prefs,
             reading_speeds: self.reading_speeds,
             saved_words: self.saved_words,
+            comics: self.comics,
             mascot_sound: self.mascot_sound,
             column_layout: self.column_layout,
             shortcuts: self.shortcuts,

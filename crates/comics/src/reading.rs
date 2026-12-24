@@ -5,6 +5,7 @@ use crate::bubbles::{Bubble, Direction, KoreanSpace, bubbles};
 use crate::mokuro::Volume;
 use crate::store::{Correction, now};
 use crate::text::{Line, Rect};
+use crate::web::PictureText;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -107,6 +108,24 @@ impl TextCache {
         self.put(&format!("sizes|{comic}"), &sizes);
     }
 
+    /// What was read in a website's picture on an earlier visit.
+    pub fn web_text(&self, site: &str, picture: &str, read_by: &str) -> Option<PictureText> {
+        self.get(&web_name(site, picture, read_by))
+    }
+
+    pub fn keep_web_text(&self, site: &str, picture: &str, read_by: &str, text: &PictureText) {
+        self.put(&web_name(site, picture, read_by), text);
+    }
+
+    /// Forgets the text of one website, or of all.
+    pub fn forget_web(&self, site: Option<&str>) {
+        let from = site.map_or("web|".to_owned(), |s| format!("web|{s}|"));
+        let _ = self.db.execute(
+            "DELETE FROM kept WHERE substr(name,1,length(?1))=?1",
+            [from],
+        );
+    }
+
     /// Forgets what was not used for longest once this holds too much.
     pub fn trim(&self) {
         let held = |sql: &str| self.db.query_row(sql, [], |r| r.get::<_, i64>(0));
@@ -122,6 +141,11 @@ impl TextCache {
         );
         let _ = self.db.execute_batch("VACUUM");
     }
+}
+
+/// `read_by` is the engine and language.
+fn web_name(site: &str, picture: &str, read_by: &str) -> String {
+    format!("web|{site}|{}|{read_by}", picture_hash(picture.as_bytes()))
 }
 
 /// A page to be read.

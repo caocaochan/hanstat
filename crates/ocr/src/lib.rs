@@ -47,12 +47,13 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Engine and model version: part of the key recognised text is kept
-    /// under, so changing a model must change it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::PpOcr => "ppocr-v6-small-1",
-            Self::ScreenAi => "screen-ai-153.07-1",
+    /// Engine and version of its model for `lang`: part of the key recognised
+    /// text is kept under, so changing a model must change it.
+    pub const fn id(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::PpOcr, Lang::Ja) => "ppocr-v6-manga-0.3-1",
+            (Self::PpOcr, _) => "ppocr-v6-small-1",
+            (Self::ScreenAi, _) => "screen-ai-153.07-1",
         }
     }
 

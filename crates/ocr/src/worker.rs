@@ -63,7 +63,15 @@ impl Setup {
         match self {
             Self::PpOcr { files, cpu_only } => {
                 args.push(if *cpu_only { "cpu" } else { "auto" }.into());
-                args.extend([&files.runtime, &files.models, &files.korean].map(OsString::from));
+                args.extend(
+                    [
+                        &files.runtime,
+                        &files.models,
+                        &files.korean,
+                        &files.japanese,
+                    ]
+                    .map(OsString::from),
+                );
             }
             Self::ScreenAi { folder } => args.extend(["cpu".into(), folder.into()]),
         }
@@ -80,6 +88,7 @@ impl Setup {
                     runtime: path()?,
                     models: path()?,
                     korean: path()?,
+                    japanese: path()?,
                 },
                 cpu_only,
             },
@@ -217,6 +226,7 @@ mod tests {
                 runtime: "a b/ort.dll".into(),
                 models: "模型".into(),
                 korean: "ko".into(),
+                japanese: "日本".into(),
             },
             cpu_only: true,
         };

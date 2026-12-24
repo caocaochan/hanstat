@@ -1,6 +1,6 @@
 //! Read pictures with an engine and save lines, bubbles and times as JSON:
 //! `read_pages <pp-ocr|pp-ocr-cpu|screen-ai> <folder> <lang> <rtl|ltr> <out> <pictures…>`.
-//! `folder` holds `runtime`, `models` and `korean` for PP-OCR, or Screen AI's files.
+//! `folder` holds `runtime`, `models`, `korean` and `japanese` for PP-OCR, or Screen AI's files.
 
 use hanstat_comics::bubbles::{Direction, bubbles, korean_space_always};
 use hanstat_comics::panels::panels;
@@ -50,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             runtime: library,
             models: folder.join("models"),
             korean: folder.join("korean"),
+            japanese: folder.join("japanese"),
         };
         let mut e = pp::PpOcr::new(files, engine == "pp-ocr-cpu", threads)?;
         println!("backend {}", e.prepare(lang)?);

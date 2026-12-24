@@ -73,10 +73,10 @@ private const val TILE = 1024
 private const val TURN_MS = 160
 
 /** The way to a panel and back. */
-private const val FLIGHT_MS = 200
+internal const val FLIGHT_MS = 200
 
 /** A panel that would not grow by this much is not worth the way. */
-private const val GROWN = 1.1f
+internal const val GROWN = 1.1f
 
 /** No text is read during a turn or a scroll, nor right after. */
 private const val QUIET_MS = 300L
@@ -128,6 +128,32 @@ internal class ComicPicture(val width: Int, val height: Int, val sample: Int, va
 internal class ComicMark(val mark: VocabularyMark, val vertical: Boolean, val rects: List<ComicRect>)
 
 internal class ComicWords(val text: ComicText, val bubbles: List<ComicBubble>, val marks: List<ComicMark> = emptyList())
+
+/** Finds the words to mark in a comic, as the book reader's settings say. */
+internal class ComicHighlighter(private val model: OfflineLibraryModel, context: Context) {
+    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    private suspend fun spans(text: String, language: BookLanguage): List<HighlightSpan> {
+        val mode = loadVocabHighlightMode(prefs).takeIf { it != VocabularyHighlightMode.Off } ?: VocabularyHighlightMode.Unknown
+        val shown = loadVocabAnkiMarks(prefs)
+        return model.highlightComic(text, language, mode).filter {
+            mode != VocabularyHighlightMode.Anki || VocabularyMark.entries.getOrNull(it.status.toInt()) in shown
+        }
+    }
+
+    suspend fun marks(found: ComicWords, language: BookLanguage): List<ComicMark> = try {
+        found.bubbles.flatMapIndexed { i, bubble ->
+            spans(bubble.text, language).mapNotNull { span ->
+                val mark = VocabularyMark.entries.getOrNull(span.status.toInt()) ?: return@mapNotNull null
+                ComicMark(mark, bubble.vertical, found.text.rects(i.toUInt(), span.start, span.end))
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
 
 /** A picture to have ready, [width] pixels wide on the screen; [from] to [to] is the part shown. */
 private class Want(val page: Int, val width: Int, val from: Float, val to: Float, val shown: Boolean)
@@ -341,7 +367,7 @@ internal class ComicReading(
     /** Outlives the reader, to save the place. */
     private val saving: CoroutineScope,
     private val density: Float,
-    private val highlight: suspend (String, BookLanguage) -> List<HighlightSpan>,
+    private val highlight: ComicHighlighter,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var settings by mutableStateOf(settingsStore.load())
@@ -594,6 +620,12 @@ internal class ComicReading(
             stripX = to.x
             y = limited(-to.y.toDouble() / to.scale)
         } else view = to
+    }
+
+    /** The panel a bubble is in, for a card. */
+    fun cardPicture(page: Int, bubble: Int): CardPicture? {
+        val text = words[page]?.bubbles?.getOrNull(bubble)?.rect ?: return null
+        return CardPicture { withContext(Dispatchers.Default) { book.cardPicture(page.toUInt(), text) } }
     }
 
     /** Where the panel under a finger fills the screen; `null` when it is no larger there. */
@@ -907,7 +939,7 @@ internal class ComicReading(
     }
 
     /** The reader for every language, as Settings downloads it. */
-    val downloadSize: String by lazy { "${ocr.downloadBytes(korean = true).coerceAtLeast(1) / 1_000_000 + 1} MB" }
+    val downloadSize: String by lazy { "${ocr.downloadBytes().coerceAtLeast(1) / 1_000_000 + 1} MB" }
 
     /** Something has to be downloaded before words here can be looked up. */
     val needsEngine: Boolean get() = shown.any { it in untold }
@@ -935,7 +967,7 @@ internal class ComicReading(
             val (at, lang, rtl) = Triple(epoch, language, comic.rightToLeft)
             reading = page
             val result = withContext(Dispatchers.Default) {
-                runCatching { book.text(page.toUInt(), lang.dictCode, rtl, ocr.engine(lang == BookLanguage.Korean)) }
+                runCatching { book.text(page.toUInt(), lang.dictCode, rtl, ocr.engine(lang.dictCode)) }
                     .mapCatching { text -> text?.let { ComicWords(it, it.bubbles()) } }
             }
             reading = null
@@ -965,14 +997,7 @@ internal class ComicReading(
 
     private suspend fun mark(page: Int) {
         val found = words[page] ?: return
-        val marks = if (!settings.words) emptyList() else runCatching {
-            found.bubbles.flatMapIndexed { i, bubble ->
-                highlight(bubble.text, language).mapNotNull { span ->
-                    val mark = VocabularyMark.entries.getOrNull(span.status.toInt()) ?: return@mapNotNull null
-                    ComicMark(mark, bubble.vertical, found.text.rects(i.toUInt(), span.start, span.end))
-                }
-            }
-        }.getOrDefault(emptyList())
+        val marks = if (settings.words) highlight.marks(found, language) else emptyList()
         if (words[page] === found) words[page] = ComicWords(found.text, found.bubbles, marks)
     }
 

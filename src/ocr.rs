@@ -81,6 +81,7 @@ pub fn needs(engine: Engine, lang: Lang) -> Vec<&'static Model> {
             &models::PP_OCR,
             &models::PP_OCR_KOREAN,
         ],
+        Engine::PpOcr if lang.is_ja() => vec![&models::ONNX_RUNTIME, &models::PP_OCR_MANGA],
         Engine::PpOcr => vec![&models::ONNX_RUNTIME, &models::PP_OCR],
         Engine::ScreenAi => vec![&models::SCREEN_AI],
     }
@@ -88,10 +89,21 @@ pub fn needs(engine: Engine, lang: Lang) -> Vec<&'static Model> {
 
 /// What still has to be downloaded for `engine` to read `lang`.
 pub fn missing(engine: Engine, lang: Lang) -> Vec<&'static Model> {
-    needs(engine, lang)
-        .into_iter()
-        .filter(|m| m.files.is_empty() || !m.is_cached())
-        .collect()
+    let mut models = needs(engine, lang);
+    models.retain(|m| m.files.is_empty() || !m.is_cached());
+    models
+}
+
+/// What still has to be downloaded for `engine` to read every language.
+pub fn missing_for_all(engine: Engine) -> Vec<&'static Model> {
+    // Korean needs what the languages without a model of their own do.
+    let mut models = missing(engine, Lang::Ko);
+    for m in missing(engine, Lang::Ja) {
+        if !models.iter().any(|have| have.id == m.id) {
+            models.push(m);
+        }
+    }
+    models
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +183,7 @@ fn setup(engine: Engine) -> Setup {
                     }),
                     models: models::PP_OCR.dir(),
                     korean: models::PP_OCR_KOREAN.dir(),
+                    japanese: models::PP_OCR_MANGA.dir(),
                 },
                 cpu_only: false,
             }
@@ -441,6 +454,7 @@ mod tests {
         for m in [
             models::PP_OCR,
             models::PP_OCR_KOREAN,
+            models::PP_OCR_MANGA,
             models::ONNX_RUNTIME,
             models::SCREEN_AI,
         ] {

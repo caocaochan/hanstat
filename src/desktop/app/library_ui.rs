@@ -1275,6 +1275,7 @@ impl YeduApp {
         if self.route != route {
             self.route = route;
             self.route_epoch += 1;
+            self.comics.home_is_old |= route == Route::Home;
             if route == Route::Progress {
                 crate::views::progress::vocabulary::entered(self, cx)
             }

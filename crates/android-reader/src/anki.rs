@@ -90,6 +90,7 @@ pub struct AnkiTemplateInput {
     pub book_title: String,
     pub word_audio_tag: String,
     pub sentence_audio_tag: String,
+    pub picture_tag: String,
 }
 
 #[uniffi::export]
@@ -199,6 +200,12 @@ pub fn anki_extract_multi_span_cloze_utf16(
     }
 }
 
+/// What a field gets for a picture in Anki's media folder.
+#[uniffi::export]
+pub fn anki_picture_tag(file: String) -> String {
+    anki_template::picture_tag(&file)
+}
+
 #[uniffi::export]
 pub fn anki_harmonic_rank(grouped_ranks: Vec<Vec<i64>>) -> Option<i64> {
     anki_template::harmonic_rank(
@@ -277,9 +284,10 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
         },
         book_title: input.book_title,
     };
-    let audio = anki_template::AnkiCardAudio {
+    let audio = anki_template::AnkiCardMedia {
         word: input.word_audio_tag,
         sentence: input.sentence_audio_tag,
+        picture: input.picture_tag,
     };
     anki_template::expand_template_for_card(&template, &data, &audio)
 }
@@ -314,6 +322,7 @@ mod tests {
             book_title: "Platero y yo".into(),
             word_audio_tag: String::new(),
             sentence_audio_tag: String::new(),
+            picture_tag: String::new(),
         };
         let expanded = anki_expand_template("{article} {expression} ({gender})".into(), input);
         assert_eq!(expanded, "la casa (f.)");

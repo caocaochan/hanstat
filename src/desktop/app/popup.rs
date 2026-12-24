@@ -12,6 +12,22 @@ impl YeduApp {
                 lang: c.lang,
             });
         }
+        if let Some(p) = self.web_shown() {
+            return Some(PopupSource {
+                id: format!(
+                    "web:{}",
+                    hanstat_comics::web::site(&p.url).unwrap_or_default()
+                ),
+                title: match p.chapter() {
+                    Some(chapter) => chapter.reader.source_name(),
+                    None => p.title.clone(),
+                },
+                lang: p.lang,
+            });
+        }
+        if let Some(source) = self.bili_source() {
+            return Some(source);
+        }
         self.store.open_book.as_ref().map(|b| PopupSource {
             id: b.id.clone(),
             title: b.title.clone(),
@@ -25,6 +41,12 @@ impl YeduApp {
         if self.comic_shown().is_some() {
             return self.comic_text(chapter_idx, para_idx);
         }
+        if self.web_shown().is_some() {
+            return self.web_text(chapter_idx, para_idx);
+        }
+        if self.bili_text_shown() {
+            return self.bili_text(para_idx);
+        }
         let chapter = self.store.open_book.as_ref()?.chapters.get(chapter_idx)?;
         chapter.original_paragraph(para_idx).cloned()
     }
@@ -33,6 +55,12 @@ impl YeduApp {
     pub fn popup_lang(&self, fallback: Lang) -> Lang {
         if let Some(c) = self.comic_shown() {
             return c.lang;
+        }
+        if let Some(p) = self.web_shown() {
+            return p.lang;
+        }
+        if self.bili_text_shown() {
+            return Lang::Zh;
         }
         self.store.open_book.as_ref().map_or(fallback, |b| b.lang)
     }
@@ -292,6 +320,7 @@ impl YeduApp {
 
     pub(super) fn finish_history_lookup(&mut self) {
         if let Some((started, word, lang, book, session, id)) = self.history_lookup.take() {
+            self.chapter_looked_up();
             let duration = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
             hanstat::progress_history::event(
                 "close",
@@ -632,7 +661,7 @@ impl YeduApp {
         lang: Lang,
     ) -> Vec<crate::dict_popup::PopupGroupMeta> {
         let book_counts = self.book_word_counts.as_deref();
-        let book_counts = book_counts.filter(|_| self.comic_shown().is_none());
+        let book_counts = book_counts.filter(|_| !self.no_book_shown());
         let lang = self.popup_lang(lang);
         let lib_counts = self.lib_word_counts[lang].as_deref();
         let show_counts = self.dict_engine.config.show_counts;
@@ -740,13 +769,13 @@ impl YeduApp {
             .store
             .open_book
             .as_ref()
-            .filter(|_| self.comic_shown().is_none())
+            .filter(|_| !self.no_book_shown())
             .and_then(|b| b.chapters.get(chapter_idx))
             .map(|c| c.original_text(para_idx, byte_offset, text).to_owned());
         let text = original.as_deref().unwrap_or(text);
         // Japanese and Latin: no CJK book word (ranked by Sudachi / Latin context instead).
-        let (word_len, ko_lemma) = if self.comic_shown().is_some() {
-            let cutter = self.comic_cutter();
+        let (word_len, ko_lemma) = if self.no_book_shown() {
+            let cutter = self.comic_cutter().or_else(|| self.web_cutter());
             crate::reader_state::segmented_word_with(text, byte_idx, book_lang, cutter.as_deref())
         } else {
             crate::reader_state::segmented_word_at(text, byte_idx, book_lang)

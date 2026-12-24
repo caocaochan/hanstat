@@ -31,7 +31,7 @@ struct Clock(Instant);
 struct Dashboard(WeakEntity<YeduApp>);
 
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.0
             .update(cx, |app, cx| {
                 let cards = app.home_snow.as_ref().unwrap().cards.clone();
@@ -62,7 +62,7 @@ impl Render for Dashboard {
                 div()
                     .relative()
                     .size_full()
-                    .child(dashboard(app, cx))
+                    .child(dashboard(app, window, cx))
                     .child(caps)
             })
             .unwrap()
@@ -115,7 +115,7 @@ pub fn render_home(
     cx: &mut Context<YeduApp>,
 ) -> AnyElement {
     if !app.seasonal_effects().snow {
-        return dashboard(app, cx).into_any_element();
+        return dashboard(app, window, cx).into_any_element();
     }
     let th = app.theme();
     let snow = app.home_snow.get_or_insert_with(|| Snow::new(window, cx));

@@ -1,4 +1,5 @@
-//! PP-OCRv6 small, and PP-OCRv5's Korean recogniser (v6 has no Hangul).
+//! PP-OCRv6 small, its manga version for Japanese, and PP-OCRv5's Korean
+//! recogniser (v6 has no Hangul).
 
 use crate::{CharBox, Line, Page, Reader, Rect, tiles};
 use hanstat_reading_core::lang::Lang;
@@ -15,6 +16,10 @@ const DETECTION_SIDE: u32 = if cfg!(target_os = "android") {
     1600
 };
 
+/// What the manga detector's author recommends. It finds small lettering at
+/// this size, and vertical text ended early less often than at 1600.
+const MANGA_SIDE: u32 = 960;
+
 /// Where the downloaded files are.
 #[derive(Clone, Debug)]
 pub struct Files {
@@ -25,18 +30,54 @@ pub struct Files {
     pub models: PathBuf,
     /// [`RECOGNISER`] and [`DICTIONARY`] for Korean.
     pub korean: PathBuf,
+    /// [`DETECTOR`], [`RECOGNISER`] and [`CHARACTERS`] for Japanese.
+    pub japanese: PathBuf,
 }
 
 pub const DETECTOR: &str = "det.onnx";
 pub const RECOGNISER: &str = "rec.onnx";
 pub const DICTIONARY: &str = "rec.yml";
+/// What a recogniser that comes without a [`DICTIONARY`] has instead: its
+/// characters, one in a line.
+pub const CHARACTERS: &str = "rec.txt";
+
+/// Which of [`Files`]' models read a language.
+#[derive(Clone, Copy, PartialEq)]
+enum Set {
+    Most,
+    Korean,
+    Japanese,
+}
+
+impl Set {
+    fn of(lang: Lang) -> Self {
+        match lang {
+            Lang::Ko => Self::Korean,
+            Lang::Ja => Self::Japanese,
+            _ => Self::Most,
+        }
+    }
+
+    fn options(self) -> ppocr::OcrOptions {
+        let usual = ppocr::OcrOptions::default();
+        match self {
+            // As its author recommends.
+            Self::Japanese => ppocr::OcrOptions {
+                detection_threshold: 0.15,
+                box_threshold: 0.25,
+                ..usual
+            },
+            _ => usual,
+        }
+    }
+}
 
 pub struct PpOcr {
     files: Files,
     cpu_only: bool,
     threads: usize,
-    /// Everything but Korean, and Korean; loaded when first needed.
-    sessions: [Option<ppocr::PpOcr>; 2],
+    /// One for each [`Set`], loaded when first needed.
+    sessions: [Option<ppocr::PpOcr>; 3],
 }
 
 impl PpOcr {
@@ -47,7 +88,7 @@ impl PpOcr {
             files,
             cpu_only,
             threads: threads.max(1),
-            sessions: [None, None],
+            sessions: [None, None, None],
         })
     }
 
@@ -66,18 +107,19 @@ impl PpOcr {
         // on the cores this one is on.
         #[cfg(target_os = "android")]
         let _pinned = crate::cores::Pinned::to_fast();
-        let korean = lang.is_ko();
-        let slot = &mut self.sessions[usize::from(korean)];
+        let set = Set::of(lang);
+        let slot = &mut self.sessions[set as usize];
         if slot.is_none() {
-            let recogniser = if korean {
-                &self.files.korean
-            } else {
-                &self.files.models
+            let files = &self.files;
+            let (detector, recogniser) = match set {
+                Set::Most => (&files.models, &files.models),
+                Set::Korean => (&files.models, &files.korean),
+                Set::Japanese => (&files.japanese, &files.japanese),
             };
             let paths = ppocr::ModelPaths {
-                detection: self.files.models.join(DETECTOR),
+                detection: detector.join(DETECTOR),
                 recognition: recogniser.join(RECOGNISER),
-                dictionary: recogniser.join(DICTIONARY),
+                dictionary: dictionary(recogniser)?,
             };
             let config = ppocr::Config {
                 backend: if self.cpu_only {
@@ -86,7 +128,11 @@ impl PpOcr {
                     ppocr::Backend::Auto
                 },
                 intra_threads: Some(self.threads),
-                detection_max_side: DETECTION_SIDE,
+                detection_max_side: if set == Set::Japanese {
+                    MANGA_SIDE
+                } else {
+                    DETECTION_SIDE
+                },
                 ..Default::default()
             };
             *slot = Some(ppocr::PpOcr::with_config(paths, config).map_err(|e| e.to_string())?);
@@ -102,7 +148,7 @@ impl Reader for PpOcr {
         #[cfg(target_os = "android")]
         let _pinned = crate::cores::Pinned::to_fast();
         let session = self.session(lang)?;
-        let options = ppocr::OcrOptions::default();
+        let options = Set::of(lang).options();
         let finish = |mut lines: Vec<ppocr::TextLine>| -> Vec<Line> {
             if lang.is_ja() {
                 ppocr::japanese::fix_lines(&mut lines);
@@ -139,6 +185,31 @@ impl Reader for PpOcr {
             }
         }
         Ok(lines)
+    }
+}
+
+/// The [`DICTIONARY`] in `folder`, first made from [`CHARACTERS`] if there is
+/// none.
+fn dictionary(folder: &Path) -> Result<PathBuf, String> {
+    let path = folder.join(DICTIONARY);
+    if path.is_file() {
+        return Ok(path);
+    }
+    let from = folder.join(CHARACTERS);
+    let list = std::fs::read_to_string(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let mut yaml = String::from("character_dict:\n");
+    for c in list.lines() {
+        yaml.push_str("  - '");
+        yaml.push_str(if c == "'" { "''" } else { c });
+        yaml.push_str("'\n");
+    }
+    // Another process may be doing the same.
+    let part = folder.join(format!("{DICTIONARY}.{}", std::process::id()));
+    let saved = std::fs::write(&part, yaml).and_then(|()| std::fs::rename(&part, &path));
+    match saved {
+        Ok(()) => Ok(path),
+        Err(_) if path.is_file() => Ok(path),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -344,6 +415,22 @@ mod tests {
         // A balloon's outline crosses the band; a panel's edge fills it.
         assert_eq!(ends(&[glyph, [80, 0, 83, 100]]), None);
         assert_eq!(ends(&[glyph, [0, 40, 60, 60]]), None);
+    }
+
+    #[test]
+    fn a_list_of_characters_becomes_a_dictionary() {
+        let folder = std::env::temp_dir().join(format!("yedu-characters-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(dictionary(&folder).is_err());
+        std::fs::write(folder.join(CHARACTERS), "!\n'\n一\n").unwrap();
+        let path = dictionary(&folder).unwrap();
+        let yaml = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(yaml, "character_dict:\n  - '!'\n  - ''''\n  - '一'\n");
+        // One that is there is left alone.
+        std::fs::write(&path, "x").unwrap();
+        assert_eq!(dictionary(&folder).unwrap(), path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

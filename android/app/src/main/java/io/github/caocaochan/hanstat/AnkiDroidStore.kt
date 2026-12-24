@@ -757,15 +757,19 @@ internal class AnkiDroidStore(
         }.getOrDefault(false)
     }
 
-    /**
-     * Copy [file] (must live under `cacheDir/anki-audio/`) into AnkiDroid's collection.media via
-     * ContentProvider (`addMediaFromUri` protocol) and return `[sound:<filename>]` on success.
-     */
     /** Where AnkiDroid reads [file]; throws for a folder that isn't in `res/xml/update_paths.xml`. */
     internal fun mediaFileUri(file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
 
-    fun addMediaFile(file: File, preferredBaseName: String): String? {
+    /** [storeMedia] for a sound: `[sound:<filename>]`. */
+    fun addMediaFile(file: File, preferredBaseName: String): String? =
+        storeMedia(file, preferredBaseName)?.let { "[sound:$it]" }
+
+    /**
+     * Copy [file] (must live under `cacheDir/anki-audio/`) into AnkiDroid's collection.media via
+     * ContentProvider (`addMediaFromUri` protocol) and return the name it got there.
+     */
+    fun storeMedia(file: File, preferredBaseName: String): String? {
         if (!file.isFile || file.length() <= 0L || connectionState() != AnkiConnectionState.Ready) return null
         return runCatching {
             val uri = mediaFileUri(file)
@@ -777,8 +781,7 @@ internal class AnkiDroidStore(
                 put("preferred_name", safeName)
             }
             val inserted = context.contentResolver.insert(mediaUri, values)
-            val storedName = inserted?.lastPathSegment?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            "[sound:$storedName]"
+            inserted?.lastPathSegment?.takeIf { it.isNotBlank() }
         }.onFailure { android.util.Log.w("AnkiDroidStore", "Couldn't give AnkiDroid ${file.name}", it) }.getOrNull()
     }
 

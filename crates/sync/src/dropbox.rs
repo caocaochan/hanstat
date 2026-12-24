@@ -163,11 +163,13 @@ pub struct DeviceExtraState {
     pub saved_words: Option<lan::SavedWordsSync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<lan::VocabularyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comics: Option<serde_json::Value>,
 }
 
 impl DeviceExtraState {
     pub fn is_empty(&self) -> bool {
-        self.saved_words.is_none() && self.vocabulary.is_none()
+        self.saved_words.is_none() && self.vocabulary.is_none() && self.comics.is_none()
     }
 }
 

@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.util.Log
 import io.github.caocaochan.hanstat.readerbridge.AnkiFreqDictInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiFreqValueInput
 import io.github.caocaochan.hanstat.readerbridge.AnkiGlossInput
@@ -13,6 +14,9 @@ import io.github.caocaochan.hanstat.readerbridge.ankiFreqMarkerName as nativeAnk
 import io.github.caocaochan.hanstat.readerbridge.ankiResolveScripts
 import io.github.caocaochan.hanstat.readerbridge.ankiStandardMarkers
 import io.github.caocaochan.hanstat.readerbridge.foldChineseS2t as nativeFoldChineseS2t
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal data class AnkiMarkerInfo(val marker: String, val description: String)
 
@@ -57,7 +61,30 @@ internal data class AnkiCardContext(
     val sentenceAudioTag: String = "",
     val bookId: String? = null,
     val chapterSpine: Int? = null,
-)
+    val picture: CardPicture? = null,
+) {
+    /** Stands in a field until the picture is in AnkiDroid. Without it the card gets none. */
+    val pictureTag: String get() = if (picture != null) PICTURE_TAG else ""
+}
+
+internal const val PICTURE_TAG = "[picture]"
+
+/** The panel of a comic for `{screenshot}`, a JPEG. Made by the first who needs it. */
+internal class CardPicture(private val make: suspend () -> ByteArray) {
+    private val lock = Mutex()
+    private var made: Result<ByteArray>? = null
+
+    suspend fun jpeg(): Result<ByteArray> = lock.withLock {
+        made ?: try {
+            Result.success(make())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w("CardPicture", "No picture of the panel", e)
+            Result.failure(e)
+        }.also { made = it }
+    }
+}
 
 /** Expand a Yomitan template via shared `hanstat_reading_core::anki_template::expand_template_for_card`. */
 internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
@@ -139,6 +166,7 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         bookTitle = ctx.bookTitle,
         wordAudioTag = ctx.wordAudioTag,
         sentenceAudioTag = ctx.sentenceAudioTag,
+        pictureTag = ctx.pictureTag,
     )
     return ankiExpandTemplate(template, input)
 }

@@ -537,10 +537,12 @@ internal class DropboxSyncModel(
                             JSONObject().put("vocabulary", v).readPortableSettings().vocabulary
                         }
                     } else null
-                    if (extraSw != null || extraVocab != null) {
+                    val extraComics = if (curSet.comicsJson == null) extraObj.optJSONObject("comics") else null
+                    if (extraSw != null || extraVocab != null || extraComics != null) {
                         parsed = parsed.copy(
                             settings = curSet.copy(
                                 savedWordsJson = curSet.savedWordsJson ?: extraSw,
+                                comicsJson = curSet.comicsJson ?: extraComics,
                                 vocabulary = curSet.vocabulary ?: extraVocab,
                             ),
                         )
@@ -819,6 +821,7 @@ internal class DropboxSyncModel(
                 readerPrefs = desired.readerPrefs && remote.settings.readerPrefsJson != null,
                 readingSpeeds = desired.readingSpeeds && remote.settings.readingSpeedsJson != null,
                 savedWords = desired.savedWords && remote.settings.savedWordsJson != null,
+                comics = desired.comics && remote.settings.comicsJson != null,
                 mascotSound = desired.mascotSound && remote.settings.mascotSoundJson != null,
                 columnLayout = desired.columnLayout && remote.settings.columnLayoutJson != null,
                 shortcuts = desired.shortcuts && remote.settings.shortcutsJson != null,
@@ -1092,6 +1095,13 @@ internal class DropboxSyncModel(
             if (uploadBytes.size > DropboxStateSidecarThresholdBytes && vocabForSidecar != null) {
                 extraObj.put("vocabulary", vocabForSidecar.json())
                 stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(vocabulary = null))
+                uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
+                uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
+            }
+            val comics = stateToUpload.settings.comicsJson
+            if (uploadBytes.size > DropboxStateSidecarThresholdBytes && comics != null) {
+                extraObj.put("comics", comics)
+                stateToUpload = stateToUpload.copy(settings = stateToUpload.settings.copy(comicsJson = null))
                 uploadPayload = DropboxSyncClient.sanitizeAndValidateDeviceState(stateToUpload.json().toString())
                 uploadBytes = uploadPayload.toByteArray(Charsets.UTF_8)
             }

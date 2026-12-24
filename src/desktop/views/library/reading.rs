@@ -115,10 +115,15 @@ pub(super) fn render_reading_activity_stats(
     }
     let counted_period = tracker_settings.goal_day(&period_day);
     let manual_chars = activity.manual_in(None, &bounds);
-    let measured = rs::Day {
-        read_chars: period_day.read_chars.saturating_sub(manual_chars),
-        ..period_day
-    };
+    let mut measured = rs::Day::default();
+    for (day, d) in &activity.timed_days {
+        if bounds
+            .as_ref()
+            .is_none_or(|(s, e, _)| (*s..*e).contains(day))
+        {
+            measured.add(d);
+        }
+    }
 
     // Period-aware reading speed (a single day needs 1 min; longer spans need 10 min)
     let period_speed = match unit {
@@ -140,8 +145,8 @@ pub(super) fn render_reading_activity_stats(
     let speed_split_sub = if tracker_settings.speed_audio {
         let r_spd = measured.speed_over(false, 60.0);
         let a_day = rs::Day {
-            read_secs: period_day.audio_secs,
-            read_chars: period_day.audio_chars,
+            read_secs: measured.audio_secs,
+            read_chars: measured.audio_chars,
             ..Default::default()
         };
         let a_spd = a_day.speed_over(false, 60.0);
@@ -1246,7 +1251,9 @@ pub(super) fn render_reading_activity_stats(
                     .saturating_sub(activity.manual_in(Some(id), &bounds)),
                 ..day_tot
             };
-            let spd = measured.speed_over(tracker_settings.speed_audio, 60.0);
+            let spd = measured
+                .speed_over(tracker_settings.speed_audio, 60.0)
+                .filter(|_| !hanstat_stats::stats::is_comic(id));
             Some((id.clone(), br, counted, spd))
         })
         .collect();

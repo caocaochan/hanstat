@@ -94,6 +94,7 @@ pub struct LanPollOutcome {
     pub need_lt_reload: bool,
     pub need_bookmarks_reload: bool,
     pub need_saved_words_reload: bool,
+    pub need_comics_reload: bool,
     pub need_custom_themes_reload: bool,
     pub need_tts_reload: bool,
     pub import_paths: Vec<PathBuf>,

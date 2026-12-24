@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.caocaochan.hanstat.readerbridge.ankiPictureTag
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.BookWord
@@ -61,6 +62,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -95,6 +97,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     val comicOcrStore by lazy { ComicOcrStore(application) }
     val comicStore by lazy { ComicStore(application) }
     val comics by lazy { ComicsTab(application, comicStore, viewModelScope) }
+    val comicTime by lazy { ComicTime(this) }
     private val einkStore = EInkSettingsStore(application)
     internal val tombstonesStore = SyncTombstonesStore(application)
     var einkSettings by mutableStateOf(einkStore.load())
@@ -2401,19 +2404,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun refreshComicOcr() {
         if (comicOcrState != null) return
         viewModelScope.launch {
-            val ready = withContext(Dispatchers.IO) { comicOcrStore.isDownloaded(korean = true) }
+            val ready = withContext(Dispatchers.IO) { comicOcrStore.isDownloaded() }
             comicOcrState = if (ready) LtpModelState.Ready else LtpModelState.Missing
         }
     }
 
-    /** Download the models for comics (45 MB with Korean, checksum-verified). */
+    /** Download the models for comics (68 MB for all languages, checksum-verified). */
     fun downloadComicOcr() {
         if (comicOcrState is LtpModelState.Downloading) return
         comicOcrState = LtpModelState.Downloading(0f)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    comicOcrStore.download(korean = true) { fraction ->
+                    comicOcrStore.download { fraction ->
                         viewModelScope.launch(Dispatchers.Main) {
                             if (comicOcrState is LtpModelState.Downloading) comicOcrState = LtpModelState.Downloading(fraction)
                         }
@@ -3186,7 +3189,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 "Set up your ${effectiveLanguage.groupLabel} deck and note type in Settings → Anki → New cards first.",
             )
         val (finalFields, audioWarning) = withContext(Dispatchers.IO) {
-            attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, effectiveLanguage)
+            val (spoken, noAudio) = attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, effectiveLanguage)
+            val (whole, noPicture) = attachAnkiPicture(spoken, cardContext?.picture)
+            whole to listOfNotNull(noAudio, noPicture).joinToString(", ").ifEmpty { null }
         }
         val result = withContext(Dispatchers.IO) {
             ankiStore.addNoteFields(dest.profile, dest.model, finalFields, forceDuplicate = forceDuplicate)
@@ -3299,6 +3304,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return ok
     }
 
+    /** Puts the panel of a comic where [PICTURE_TAG] stands. */
+    private suspend fun attachAnkiPicture(fields: List<String>, picture: CardPicture?): Pair<List<String>, String?> {
+        if (picture == null || fields.none { PICTURE_TAG in it }) return fields to null
+        val jpeg = picture.jpeg().getOrNull()
+        val stored = jpeg?.let {
+            val name = "yedu_panel_" + MessageDigest.getInstance("SHA-256").digest(it).take(8).joinToString("") { b -> "%02x".format(b) }
+            val file = File(File(appContext.cacheDir, "anki-audio").apply { mkdirs() }, "$name.jpg")
+            try {
+                file.writeBytes(it)
+                ankiStore.storeMedia(file, name)
+            } catch (_: IOException) {
+                null
+            } finally {
+                file.delete()
+            }
+        }
+        val tag = stored?.let(::ankiPictureTag).orEmpty()
+        return fields.map { it.replace(PICTURE_TAG, tag) } to if (stored == null) "picture unavailable" else null
+    }
+
     private fun attachAnkiAudioIfNeeded(
         profile: AnkiCardProfile,
         model: AnkiModelInfo,
@@ -3365,8 +3390,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 } else if (cfg.hasAzure) {
                     audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, fallbackMp3)
                     ankiStore.addMediaFile(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
-                } else if (synthesizeSystemTtsToFile(sentenceText, language, fallbackWav)) {
-                    ankiStore.addMediaFile(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                }
+            }
+            // As for the word: the device voice stands in while Azure can't be reached.
+            if (sentenceTag.isEmpty()) {
+                runCatching {
+                    if (synthesizeSystemTtsToFile(sentenceText, language, fallbackWav)) {
+                        ankiStore.addMediaFile(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                    }
                 }
             }
             extractedFile?.delete()
@@ -5402,6 +5433,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             )
         } else emptyMap()
         val savedWordsJson = if (choice.savedWords) savedWordsStore.exportSyncJson() else null
+        val comicsJson = if (choice.comics) comicStore.shelf.syncOut()?.let(::JSONObject) else null
         val readingPlanJson = if (choice.readingPlan) {
             libraryMetaStore.exportReadingPlanSyncJson(syncTs["reading_plan"] ?: 0L, bookLanguages())
         } else null
@@ -5507,6 +5539,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             readerPrefsJson = readerPrefsJson,
             readingSpeedsJson = readingSpeedsJson,
             savedWordsJson = savedWordsJson,
+            comicsJson = comicsJson,
             mascotSoundJson = mascotSoundJson,
             columnLayoutJson = columnLayoutJson,
             shortcutsJson = shortcutsJson,
@@ -5756,6 +5789,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 withContext(Dispatchers.Main) { savedWordsVersion++ }
             }
             appliedSavedWords = true
+        }
+        var appliedComics = false
+        if (choice.comics && incoming.comicsJson != null) {
+            val changed = withContext(Dispatchers.IO) { comicStore.shelf.syncIn(incoming.comicsJson.toString()) }
+            if (changed) withContext(Dispatchers.Main) { comics.synced() }
+            appliedComics = true
         }
         var appliedReadingPlan = false
         if (choice.readingPlan && incoming.readingPlanJson != null) {
@@ -6094,6 +6133,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             readerPrefs = appliedReaderPrefs,
             readingSpeeds = appliedReadingSpeeds,
             savedWords = appliedSavedWords,
+            comics = appliedComics,
             mascotSound = appliedMascotSound,
             columnLayout = appliedColumnLayout,
             shortcuts = appliedShortcuts,

@@ -278,6 +278,8 @@ pub enum Icon {
     MagnifyingGlass,
     Minus,
     Moon,
+    /// The corner that resizes.
+    Notches,
     Palette,
     Pause,
     Pencil,
@@ -315,6 +317,9 @@ pub enum Icon {
     Trophy,
     Bullets,
     WarningCircle,
+    Lock,
+    GlobeX,
+    SignOut,
 }
 
 impl Icon {
@@ -404,6 +409,7 @@ impl Icon {
             Icon::ArrowUUpLeft => "\u{e08a}",
             Icon::BookBookmark => "\u{e0e4}",
             Icon::BookOpen => "\u{e0e6}",
+            Icon::Notches => "\u{ed3a}",
             Icon::Books => "\u{e758}",
             Icon::Calendar => "\u{e10a}",
             Icon::Cards => "\u{e0f8}",
@@ -455,6 +461,9 @@ impl Icon {
             Icon::User => "\u{e4c2}",
             Icon::Warning => "\u{e4e0}",
             Icon::X => "\u{e4f6}",
+            Icon::Lock => "\u{e308}",
+            Icon::GlobeX => "\u{e286}",
+            Icon::SignOut => "\u{e42a}",
         }
     }
 }

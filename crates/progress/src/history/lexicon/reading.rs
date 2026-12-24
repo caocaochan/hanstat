@@ -105,6 +105,10 @@ impl Session {
     pub fn pace(&self) -> f64 {
         self.units as f64 * 60_000. / self.ms.max(1) as f64
     }
+    /// Whether a pace says something: there was text, and not between pictures.
+    pub fn paced(&self) -> bool {
+        self.units > 0 && self.ms > 0 && !hanstat_stats::stats::is_comic(&self.book)
+    }
     /// Reading time with the dictionary closed.
     pub fn closed(&self) -> i64 {
         (self.ms - self.popup).max(1)
@@ -316,7 +320,10 @@ fn gather(x: &Ctx, shelf: Option<&Shelf>) -> Result<Data> {
         });
         let active = ms + listening;
         out.push(Session {
-            title: info.map_or_else(|| "Removed book".into(), |i| i.title.clone()),
+            title: info.map_or_else(
+                || x.comic(&book).unwrap_or_else(|| "Removed book".into()),
+                |i| i.title.clone(),
+            ),
             author: info.map_or_else(String::new, |i| i.author.clone()),
             genre: info.map_or_else(String::new, |i| i.genre.clone()),
             coverage: line
@@ -336,6 +343,8 @@ fn gather(x: &Ctx, shelf: Option<&Shelf>) -> Result<Data> {
                 .is_some_and(|(a, b)| (*a <= start + 5_000 || id != r) && *b >= end),
             out: if active == 0 {
                 Some("no active time")
+            } else if hanstat_stats::stats::is_comic(&book) {
+                Some("a comic, which has less text than a book")
             } else if units + heard == 0 {
                 Some("time only, no counted text")
             } else if active < (hanstat_stats::stats::DAILY_SPEED_MIN_SECS * 1000.) as i64 {

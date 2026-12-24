@@ -7,6 +7,15 @@ use hanstat_sync::lan::{SyncSession, SyncTombstones};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// The start of a comic's id in reading time. What is read in comics counts
+/// for goals, days and sessions, but not for reading speed, which is about prose.
+pub const COMIC: &str = "comic:";
+
+/// Whether reading time is a comic's.
+pub fn is_comic(book: &str) -> bool {
+    book.starts_with(COMIC)
+}
+
 /// Days whose reading counts toward the measured speed.
 pub const SPEED_DAYS: i32 = 30;
 /// Reading time a long-term speed needs before it is shown or used.

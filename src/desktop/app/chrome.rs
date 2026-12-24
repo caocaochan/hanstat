@@ -45,6 +45,7 @@ impl YeduApp {
         if let Some(save) = self.comic_place() {
             save();
         }
+        self.save_comic_clock();
         self.flush_reading_session();
         hanstat::reading_stats::flush();
         hanstat::saver::flush();

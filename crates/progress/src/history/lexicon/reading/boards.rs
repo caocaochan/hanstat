@@ -214,7 +214,7 @@ pub(super) fn middle(s: &Sum) -> Option<(f64, f64)> {
 }
 fn session_item(s: &Session) -> Value {
     json!({"cover":s.book,"title":s.title,"plain":true,"sub":format!("{} · {}",dm(s.day),minutes_or(s.ms)),
-        "value":if s.units>0&&s.ms>0 {format!("{} / min",whole(s.pace()))} else {"–".into()},"tone":"lavender","button":button("View session",json!({"open":s.id,"page":0}),false)})
+        "value":if s.paced() {format!("{} / min",whole(s.pace()))} else {"–".into()},"tone":"lavender","button":button("View session",json!({"open":s.id,"page":0}),false)})
 }
 /// `now` is the window the page describes, `before` the one that ended as it began.
 pub(super) fn pace(
@@ -410,7 +410,7 @@ pub(super) fn session(x: &Ctx, d: &Data, s: &Session, title: &str, longest: Opti
     let unit = x.l.spec().count_unit;
     let mut b = Board::new(title);
     b.set("back", button("Back", json!({"open":"","page":0}), false));
-    b.put("top", json!({"cover":s.book,"value":if s.units>0&&s.ms>0 {format!("{} {}",whole(s.pace()),per_minute(unit))} else {minutes_or(s.ms)},
+    b.put("top", json!({"cover":s.book,"value":if s.paced() {format!("{} {}",whole(s.pace()),per_minute(unit))} else {minutes_or(s.ms)},
         "sub":format!("{} · {}",s.title,between(s.day,s.day,x.today)),"right":s.mode.name(),"tone":"accent"}));
     let mut facts = vec![
         fact("Active time", minutes_or(s.ms)),

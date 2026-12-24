@@ -6,12 +6,16 @@ mod app;
 mod app_icon;
 #[path = "desktop/backup.rs"]
 mod backup;
+#[path = "desktop/bilibili_tab.rs"]
+mod bilibili_tab;
 #[path = "desktop/book_report_export.rs"]
 mod book_report_export;
 #[path = "desktop/catalogues_backend.rs"]
 mod catalogues_backend;
 #[path = "desktop/charts.rs"]
 mod charts;
+#[path = "desktop/comic_clock.rs"]
+mod comic_clock;
 #[path = "desktop/comic_reader.rs"]
 mod comic_reader;
 #[path = "desktop/comics_tab.rs"]
@@ -77,6 +81,10 @@ mod views;
 mod vn;
 #[path = "desktop/vn_art.rs"]
 mod vn_art;
+#[path = "desktop/web_tab.rs"]
+mod web_tab;
+#[path = "desktop/web_view.rs"]
+mod web_view;
 
 use crate::app::{Route, YeduApp};
 use crate::store::{MIN_WINDOW_H, MIN_WINDOW_W, load_window_geometry, persist_window_bounds};
@@ -94,6 +102,14 @@ fn main() -> std::process::ExitCode {
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
         return hanstat::jjwxc_core::web::run_helper(profile);
+    }
+
+    // A website in a window of its own, started by `hanstat::web_window`.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if std::env::args().nth(1).as_deref() == Some(hanstat::web_window::ARG) {
+        let mut folders = std::env::args_os().skip(2).map(std::path::PathBuf::from);
+        let (profile, pictures) = (folders.next(), folders.next());
+        return hanstat::web_window::run(profile.unwrap_or_default(), pictures.unwrap_or_default());
     }
 
     // Comics' text recognition, started by `hanstat::ocr`.

@@ -449,6 +449,11 @@ pub(super) fn build_lan_snapshot(
     {
         offered_settings.saved_words = Some(sw);
     }
+    if prefs.comics
+        && let Ok(Some(comics)) = hanstat::comics::sync_out()
+    {
+        offered_settings.comics = Some(comics);
+    }
     if prefs.goal_history {
         let gh = reading_stats::export_goal_history_sync();
         if gh.any() {
@@ -795,6 +800,7 @@ pub(super) fn build_transfer_plan(
             download_settings.reading_speeds,
         ),
         saved_words: allowed_settings.saved_words && proposal.upload_settings.saved_words.is_some(),
+        comics: allowed_settings.comics && proposal.upload_settings.comics.is_some(),
         mascot_sound: take_scalar(
             "mascot_sound",
             allowed_settings.mascot_sound,
@@ -1371,6 +1377,17 @@ pub(super) fn apply_lan_transfer(
                     out.need_saved_words_reload = true;
                 }
                 desktop.settings.saved_words = true;
+            }
+            Err(e) => desktop.errors.push(e),
+        }
+    }
+    if plan.upload_settings.comics
+        && let Some(ref comics) = settings.comics
+    {
+        match hanstat::comics::sync_in(comics) {
+            Ok(changed) => {
+                out.need_comics_reload |= changed;
+                desktop.settings.comics = true;
             }
             Err(e) => desktop.errors.push(e),
         }

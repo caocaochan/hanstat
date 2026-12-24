@@ -1,4 +1,5 @@
 pub mod anki_picker;
+pub mod bilibili;
 pub mod book;
 pub mod comic;
 pub mod comics;
@@ -11,4 +12,5 @@ pub mod reader;
 pub mod session_summary;
 pub mod sync;
 pub mod vocab_modal;
+pub mod web;
 pub mod wizard;

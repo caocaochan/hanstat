@@ -4517,7 +4517,7 @@ pub fn resolve_card_tts_audio(
                 .http_status_as_error(false)
                 .build()
                 .into();
-            let bytes = fetch_or_cache_mp3(
+            let fetched = fetch_or_cache_mp3(
                 &agent,
                 &cache_dir,
                 &tts_cfg.region,
@@ -4525,7 +4525,12 @@ pub fn resolve_card_tts_audio(
                 voice,
                 rate,
                 clean,
-            )?;
+            );
+            let bytes = match fetched {
+                Ok(bytes) => bytes,
+                // The computer's voice stands in while Azure cannot be used.
+                Err(e) => return synth_system_fallback()?.ok_or(e).map(Some),
+            };
             Ok(Some(CardAudioClip {
                 media_name: format!("hanstat_{h:016x}.mp3"),
                 bytes,

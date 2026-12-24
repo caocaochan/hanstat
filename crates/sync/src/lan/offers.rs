@@ -494,6 +494,7 @@ impl SettingsChoice {
             custom_themes: false,
             catalogues: false,
             saved_words: false,
+            comics: false,
             dict_manifest: false,
             book_style_ratings: false,
             user_dict_overrides: false,

@@ -17,12 +17,15 @@ use gpui::{
     AnimationExt, Context, CursorStyle, Div, FontWeight, SharedString, Stateful, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
+use hanstat_comics::home::{From, Going};
+use hanstat_reading_core::lang::Lang;
 
 mod snow;
 pub use snow::{Snow, render_home};
 
-fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
+fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     let th = app.theme();
+    app.refresh_home_comics(cx);
     let reduce = app.reduce_motion;
     let (greeting, date_str) = greeting_and_date();
     let total_books = app.store.books.len();
@@ -106,6 +109,9 @@ fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
         col = col
             .child(render_empty_welcome(app, &th, cx))
             .children(goals);
+        if !app.comics.home.is_empty() {
+            col = col.child(render_recent_shelf(app, &[], &th, window, cx));
+        }
     } else {
         let hero = app.store.hero_book().cloned();
         let hero_row = div()
@@ -120,8 +126,8 @@ fn dashboard(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div> {
 
         // 3. Recently Read Shelf
         let recent: Vec<BookRow> = app.store.recent_books().into_iter().cloned().collect();
-        if !recent.is_empty() {
-            col = col.child(render_recent_shelf(app, &recent, &th, cx));
+        if !recent.is_empty() || !app.comics.home.is_empty() {
+            col = col.child(render_recent_shelf(app, &recent, &th, window, cx));
         }
 
         // 4. Activity Heatmap & Lifetime Totals
@@ -781,12 +787,21 @@ fn render_cover_with_menu(
 }
 
 fn render_recent_shelf(
-    app: &YeduApp,
+    app: &mut YeduApp,
     recent: &[BookRow],
     th: &YeduTheme,
+    window: &gpui::Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let mut shelf = div().flex().flex_wrap().gap(px(20.0));
+    let card_w = (122.0 * th.ui_scale.min(1.25)).round();
+    let card_h = (card_w * (174.0 / 122.0)).round();
+    // With when each was read last: comics stand between the books.
+    let mut cards = Vec::new();
+    for (i, going) in app.comics.home.clone().into_iter().enumerate() {
+        let read = (going.at / 1000).max(0) as u64;
+        let card = comic_card(app, i, going, (card_w, card_h), th, window, cx);
+        cards.push((read, card));
+    }
     for (i, book) in recent.iter().enumerate() {
         let cover_img = app.store.cover_for(&book.id).map(|c| c.image.clone());
         let accent = book_fallback_accent(&book.id, th);
@@ -821,9 +836,8 @@ fn render_recent_shelf(
             ));
         }
 
-        let card_w = (122.0 * th.ui_scale.min(1.25)).round();
-        let card_h = (card_w * (174.0 / 122.0)).round();
-        shelf = shelf.child(
+        cards.push((
+            book.last_read.unwrap_or(0),
             div()
                 .id(("recent-book", i))
                 .w(px(card_w))
@@ -884,8 +898,16 @@ fn render_recent_shelf(
                                 .child(sub),
                         ),
                 ),
-        );
+        ));
     }
+    cards.sort_by_key(|&(read, _)| std::cmp::Reverse(read));
+    cards.truncate(8);
+    let count = cards.len();
+    let shelf = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(20.0))
+        .children(cards.into_iter().map(|(_, card)| card));
 
     div()
         .flex()
@@ -912,7 +934,7 @@ fn render_recent_shelf(
                             div()
                                 .text_size(gpui::rems(13.0 / 16.0))
                                 .text_color(th.muted)
-                                .child(format!("{}", recent.len())),
+                                .child(count.to_string()),
                         ),
                 )
                 .child(
@@ -936,6 +958,100 @@ fn render_recent_shelf(
                 ),
         )
         .child(shelf)
+}
+
+/// A comic among the books; its note says where it comes from.
+fn comic_card(
+    app: &mut YeduApp,
+    i: usize,
+    going: Going,
+    (w, h): (f32, f32),
+    th: &YeduTheme,
+    window: &gpui::Window,
+    cx: &mut Context<YeduApp>,
+) -> Stateful<Div> {
+    let pixels = (w * window.scale_factor()).ceil() as u32;
+    let (id, lang, picture) = match &going.from {
+        From::File(c) => {
+            app.comics.next_frame();
+            let lang = c.lang.as_deref().and_then(Lang::from_code);
+            (c.id.clone(), lang, app.comic_cover(&c.id, pixels, cx))
+        }
+        From::Bilibili(of) => {
+            // Asks the site only once the user has read what this is.
+            let noted = app.store.settings.comics_bilibili_noted;
+            let cover = of.comic.cover.as_str();
+            let picture = noted
+                .then(|| app.bili_cover(cover, pixels, h / w, cx))
+                .flatten();
+            (of.comic.id.clone(), Some(Lang::Zh), picture)
+        }
+    };
+    let radius = px((w * 0.06).clamp(4.0, 10.0));
+    let cover = match picture {
+        None => book_cover(
+            &going.title,
+            None,
+            book_fallback_accent(&id, th),
+            w,
+            h,
+            false,
+            th,
+        ),
+        // A comic's own cover is a little narrower than a book's.
+        Some(image) => {
+            let file = matches!(going.from, From::File(_));
+            let shown = if file { (h / 1.5).round() } else { w };
+            let cover = gpui::img(image)
+                .w(px(shown))
+                .h(px(h))
+                .rounded(radius)
+                .object_fit(gpui::ObjectFit::Cover);
+            div().w(px(w)).h(px(h)).flex().justify_center().child(
+                div()
+                    .rounded(radius)
+                    .shadow(th.cover_shadow(false))
+                    .child(cover),
+            )
+        }
+    };
+    let age = format_relative_read_age((going.at / 1000).max(0) as u64);
+    let font = lang.filter(|l| l.is_zh());
+    let font = font.and_then(|_| app.chinese_ui_font_family());
+    let line = |size: f32| div().w(px(w)).text_size(gpui::rems(size / 16.0)).truncate();
+    div()
+        .id(("recent-comic", i))
+        .w(px(w))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .cursor(CursorStyle::PointingHand)
+        .tooltip(rich_tip(
+            going.title.clone(),
+            vec![going.note.clone(), age],
+            Some("Click to read on in Comics".to_owned()),
+            th.dark,
+        ))
+        .child(cover)
+        .child(progress_bar(going.progress, 3.0, th.mauve, th.lavender, th))
+        .child(
+            div()
+                .w(px(w))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    line(13.0)
+                        .when_some(font, |d, f| d.font_family(f))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(going.title.clone()),
+                )
+                .child(line(11.5).text_color(th.muted).child(going.note.clone())),
+        )
+        .on_click(cx.listener(move |app, _, window, cx| {
+            app.go_on_from_home(&going, window, cx);
+        }))
 }
 
 fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {

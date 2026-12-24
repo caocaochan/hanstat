@@ -1174,8 +1174,6 @@ pub(super) fn render_lookup_popup(
         child: body_inner,
     };
 
-    let grip_col = with_alpha(rth.muted(), 0.55);
-
     let app_dismiss = app_ent.clone();
     let app_hover = app_ent.clone();
     let app_nested_move = app_ent.clone();
@@ -1290,6 +1288,7 @@ pub(super) fn render_lookup_popup(
             cx.stop_propagation();
         })
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(crate::views::web::lies_above(app, 12.0))
         .child({
             let chrome_hover = with_alpha(rth.muted(), 0.20);
             let app_cfg = app_ent.clone();
@@ -1527,7 +1526,7 @@ pub(super) fn render_lookup_popup(
                     sideways,
                 )
                 .top(px(8.0))
-                .bottom(px(16.0))
+                .bottom(px(20.0))
                 .right(px(0.0))
                 .w(px(7.0)),
             )
@@ -1548,7 +1547,7 @@ pub(super) fn render_lookup_popup(
                     upright,
                 )
                 .left(px(8.0))
-                .right(px(16.0))
+                .right(px(20.0))
                 .bottom(px(0.0))
                 .h(px(7.0)),
             )
@@ -1565,16 +1564,12 @@ pub(super) fn render_lookup_popup(
                 )
                 .right(px(2.0))
                 .bottom(px(2.0))
-                .w(px(16.0))
-                .h(px(16.0))
+                .w(px(20.0))
+                .h(px(20.0))
                 .flex()
-                .flex_col()
                 .items_end()
                 .justify_end()
-                .gap(px(2.0))
-                .p(px(3.0))
-                .child(div().w(px(8.0)).h(px(1.5)).rounded_full().bg(grip_col))
-                .child(div().w(px(5.0)).h(px(1.5)).rounded_full().bg(grip_col)),
+                .child(icon(Icon::Notches, 17.0, false, rth.muted())),
             );
     }
 

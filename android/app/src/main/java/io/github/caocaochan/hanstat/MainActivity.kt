@@ -277,7 +277,7 @@ private enum class Destination(val title: String, val glyph: Glyph) {
 
 private enum class DetailScreen(val title: String) {
     Book("Book"), Reader("Reader"), Sync("Sync with a computer"), Dropbox("Sync with Dropbox"),
-    LastingTales("LastingTales"), Comic("Comic"), ComicSeries("Volumes"), ComicDetails("Comic details"),
+    LastingTales("LastingTales"), Comic("Comic"), ComicWeb("Website"), Bilibili("Bilibili"), ComicSeries("Volumes"), ComicDetails("Comic details"),
     Updates("About & updates"), Analysis("Book analysis"), ShelfTools("Library tools"), SettingsDetail("Settings"),
 }
 
@@ -561,6 +561,8 @@ private fun YeduApp(
     var comicSeries by rememberSaveable { mutableStateOf<String?>(null) }
     var comicParent by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
     var comicSearching by rememberSaveable { mutableStateOf(false) }
+    var comicWebsite by rememberSaveable { mutableStateOf<String?>(null) }
+    var biliOpen by rememberSaveable { mutableStateOf(BiliOpen()) }
     val openComic: (String) -> Unit = {
         if (detail != DetailScreen.Comic) comicParent = detail.takeIf { it == DetailScreen.ComicSeries }
         comicId = it
@@ -589,6 +591,12 @@ private fun YeduApp(
         // Few file apps know a type for .cbz and .cbr.
         addFiles = { pickComics { comicPicker.launch(arrayOf("*/*")) } },
         addFolder = { pickComics { comicFolderPicker.launch(null) } },
+        website = { comicWebsite = it; detail = DetailScreen.ComicWeb },
+        bilibili = {
+            biliOpen = it
+            if (it.nothing) fullscreen = false
+            detail = if (it.nothing) null else DetailScreen.Bilibili
+        },
     )
     LaunchedEffect(offlineLibrary.addedComic) {
         val added = offlineLibrary.addedComic ?: return@LaunchedEffect
@@ -603,7 +611,7 @@ private fun YeduApp(
     LaunchedEffect(offlineLibrary.showComics) {
         if (!offlineLibrary.showComics) return@LaunchedEffect
         offlineLibrary.showComics = false
-        if (detail != DetailScreen.Reader && detail != DetailScreen.Comic) {
+        if (detail != DetailScreen.Reader && detail != DetailScreen.Comic && detail != DetailScreen.ComicWeb && detail != DetailScreen.Bilibili) {
             tab = Destination.Comics
             detail = null
         }
@@ -636,6 +644,8 @@ private fun YeduApp(
             detail = when {
                 detail == DetailScreen.Analysis -> DetailScreen.Book
                 detail == DetailScreen.Comic || detail == DetailScreen.ComicDetails -> comicParent.also { comicParent = null }
+                // The original page of what is still open.
+                detail == DetailScreen.ComicWeb && !biliOpen.nothing -> DetailScreen.Bilibili
                 detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
                 detail == DetailScreen.Book -> bookParent
                 detail == DetailScreen.ShelfTools && shelfFromSettings -> null
@@ -724,7 +734,7 @@ private fun YeduApp(
         }
     }
 
-    val immersive = fullscreen && (detail == DetailScreen.Reader || detail == DetailScreen.Comic)
+    val immersive = fullscreen && detail in setOf(DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili)
     LaunchedEffect(immersive) { onFullscreen(immersive) }
     val snackbarHostState = remember { SnackbarHostState() }
     val pendingUndo = offlineLibrary.pendingDeleteUndo
@@ -744,12 +754,13 @@ private fun YeduApp(
             }
         }
     }
-    val comicNotice = offlineLibrary.comicNotice ?: offlineLibrary.comics.notice
+    val comicNotice = offlineLibrary.comicNotice ?: offlineLibrary.comics.notice ?: offlineLibrary.comics.web.notice
     LaunchedEffect(comicNotice) {
         if (comicNotice != null) {
             snackbarHostState.showSnackbar(comicNotice)
             offlineLibrary.comicNotice = null
             offlineLibrary.comics.notice = null
+            offlineLibrary.comics.web.notice = null
         }
     }
     var backProgress by remember { mutableFloatStateOf(0f) }
@@ -787,6 +798,25 @@ private fun YeduApp(
             ComicReaderScreen(
                 checkNotNull(comicId), offlineLibrary, readerKeyInput, shortcuts,
                 onFullscreen = { fullscreen = it }, onOpen = openComic, onMissing = { comicDetails(it, true) }, onBack = back,
+            )
+            YeduSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 520.dp),
+            )
+        }
+    } else if (detail == DetailScreen.ComicWeb && comicWebsite != null) {
+        Box(Modifier.fillMaxSize()) {
+            ComicWebScreen(checkNotNull(comicWebsite), offlineLibrary, onFullscreen = { fullscreen = it }, onClose = back)
+            YeduSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 520.dp),
+            )
+        }
+    } else if (detail == DetailScreen.Bilibili) {
+        Box(Modifier.fillMaxSize()) {
+            BiliScreens(
+                biliOpen, offlineLibrary, readerKeyInput, shortcuts, onFullscreen = { fullscreen = it }, onOpen = comicActions.bilibili,
+                onWebsite = { fullscreen = false; comicActions.website(it) },
             )
             YeduSnackbarHost(
                 hostState = snackbarHostState,
@@ -1749,7 +1779,7 @@ private fun YeduApp(
                             DetailScreen.Updates -> UpdatesScreen(updateToInstall)
                             DetailScreen.ComicSeries -> ComicSeriesScreen(offlineLibrary.comics, comicSeries.orEmpty(), comicActions) { detail = null }
                             DetailScreen.ComicDetails -> ComicDetailsScreen(offlineLibrary.comics, comicId.orEmpty(), back)
-                            DetailScreen.Reader, DetailScreen.Comic -> Unit
+                            DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili -> Unit
                             null -> when (tab) {
                                 Destination.Home -> Box(Modifier.fillMaxSize()) {
                                     val showMascot = remember { mascotEnabled(context) }
@@ -1790,6 +1820,23 @@ private fun YeduApp(
                                         loadTodaySummaryForLang = offlineLibrary::loadTodaySummaryForLang,
                                         knownWordCount = wordIds.size,
                                         goalCard = { lang -> GoalHome(offlineLibrary, lang) },
+                                        comics = offlineLibrary.comics.run {
+                                            LaunchedEffect(enabled) { reloadHome() }
+                                            home
+                                        },
+                                        comicCard = { going, modifier ->
+                                            val comics = offlineLibrary.comics
+                                            HomeComic(going, comics, {
+                                                val site = going.bilibili
+                                                going.file?.let { openComic(it.id) }
+                                                if (site != null && comics.bili.noted) comicActions.bilibili(comics.bili.goOn(site))
+                                                else if (site != null) {
+                                                    // The user has not read yet what this is.
+                                                    comics.web.choose(ComicSection.Bilibili)
+                                                    tab = Destination.Comics
+                                                }
+                                            }, modifier)
+                                        },
                                         onProgressDay = { lang, day ->
                                             statsLangName = BookLanguage.languageGroups.firstOrNull { it.dictCode == lang.dictCode }?.name
                                             offlineLibrary.vocabularyHistory = lang to progressDay(day.toLong())
@@ -1825,7 +1872,7 @@ private fun YeduApp(
                                     )
                                 }
                                 Destination.Comics -> screenState.SaveableStateProvider("comics") {
-                                    ComicsScreen(offlineLibrary.comics, comicSearching, comicActions)
+                                    ComicsScreen(offlineLibrary.comics, comicSearching, { comicSearching = it }, comicActions)
                                 }
                                 Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
                                     VocabularyScreen(

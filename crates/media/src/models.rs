@@ -64,7 +64,7 @@ pub struct Model {
 }
 
 /// PP-OCRv6 small, for comics: finds and reads text in every language but
-/// Korean. The file names are `hanstat_ocr::pp`'s.
+/// Korean and Japanese. The file names are `hanstat_ocr::pp`'s.
 pub const PP_OCR: Model = Model {
     id: "pp-ocrv6-small",
     title: "PP-OCRv6",
@@ -91,6 +91,39 @@ pub const PP_OCR: Model = Model {
             url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
             sha256: "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
             size: 150_579,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
+/// Japanese comics: PP-OCRv6's own small models, trained on manga. Finds and
+/// reads text without [`PP_OCR`] (results: `docs/comics-plan.md`, before C8).
+pub const PP_OCR_MANGA: Model = Model {
+    id: "pp-ocrv6-manga-0.3",
+    title: "PP-OCRv6 Manga",
+    description: "Reads Japanese comics. By Kellenok, trained with the Manga109-s data set.",
+    licence: "Apache-2.0",
+    homepage: "https://huggingface.co/Kellenok/PP-OCRv6_manga",
+    files: &[
+        ModelFile {
+            name: "det.onnx",
+            url: "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a/det/manga_det.onnx",
+            sha256: "97c434ae8deaad83513fb132b605d5085a3af8ffac2cb15e2aa096815c206172",
+            size: 1_816_958,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "rec.onnx",
+            url: "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a/rec/manga_rec.onnx",
+            sha256: "5288bd221a9a047c6b7d1ff56bb98de8c875fb613df98ebe8754946448bda540",
+            size: 21_334_702,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "rec.txt",
+            url: "https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a/ppocrv6_dict.txt",
+            sha256: "4f0f8971ecb95e3a4d278985d6eaac154413e81fda0b4c941db17389580e9e9b",
+            size: 76_327,
             unpack: Unpack::Keep,
         },
     ],

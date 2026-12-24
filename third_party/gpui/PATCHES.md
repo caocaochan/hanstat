@@ -35,6 +35,12 @@
    the image sprite's fragment shader keeps its texture position half a texel
    inside the tile. Upstream lets a stretched image mix in the atlas around
    it, which drew a faint line where two tiles of a comic page meet.
+6. `src/window.rs`: `DispatchEventResult` is public. `Window::dispatch_event`
+   is, but no other crate can call it while its result is private. The website
+   view hands mouse moves over the page to the window with it.
+7. `src/elements/text.rs`: text that has to end in "…" is laid out again when
+   its width changes, also back to no limit. Upstream kept the first layout,
+   made without a limit, so the text was cut off without the "…".
 
 ## Updating
 

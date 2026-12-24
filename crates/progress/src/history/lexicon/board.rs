@@ -312,6 +312,8 @@ impl Scope {
 struct Reading {
     ms: i64,
     units: i64,
+    /// Units and time of books alone, for speed.
+    prose: i64,
     read_ms: i64,
     sessions: i64,
     books: std::collections::BTreeSet<String>,
@@ -320,6 +322,7 @@ impl Reading {
     fn add(&mut self, o: &Self) {
         self.ms += o.ms;
         self.units += o.units;
+        self.prose += o.prose;
         self.read_ms += o.read_ms;
         self.sessions += o.sessions;
         self.books.extend(o.books.iter().cloned())
@@ -370,10 +373,13 @@ impl Log {
             if !s.books.is_empty() && !s.books.contains(&book) || ms + units == 0 {
                 continue;
             }
+            let units = units + if s.listening { spoken } else { 0 };
+            let comic = hanstat_stats::stats::is_comic(&book);
             let one = Reading {
                 ms,
-                units: units + if s.listening { spoken } else { 0 },
-                read_ms: read,
+                units,
+                prose: if comic { 0 } else { units },
+                read_ms: if comic { 0 } else { read },
                 sessions: sessions.max(1),
                 books: [book.clone()].into(),
             };
@@ -622,8 +628,11 @@ pub(super) fn overview(x: &Ctx) -> Result<Value> {
         }
         _ => "Books read".into(),
     };
-    b.shelf(&title, to("All activity", "Activity"), books.iter().take(LONG).map(|(ms,id)|
-        json!({"cover":id,"value":hm(*ms),"bar":*ms as f64/all as f64,"tone":"blue","button":{"label":"Open book","action":"open","book":id}})).collect(), 4);
+    b.shelf(&title, to("All activity", "Activity"), books.iter().take(LONG).map(|(ms,id)| {
+        let comic = x.comic(id);
+        json!({"cover":id,"title":comic,"sub":comic.as_ref().map(|_| "Comic"),"value":hm(*ms),"bar":*ms as f64/all as f64,"tone":"blue",
+            "button":comic.is_none().then(|| json!({"label":"Open book","action":"open","book":id}))})
+    }).collect(), 4);
     b.links(
         "Explore",
         vec![
@@ -750,8 +759,8 @@ fn chosen(x: &Ctx) -> i32 {
 }
 /// Units per minute, with a minute read.
 fn speed(r: &Reading) -> Option<u64> {
-    (r.read_ms >= 60_000 && r.units > 0)
-        .then(|| (r.units as f64 * 60_000. / r.read_ms as f64).round() as u64)
+    (r.read_ms >= 60_000 && r.prose > 0)
+        .then(|| (r.prose as f64 * 60_000. / r.read_ms as f64).round() as u64)
 }
 /// When reading happened: columns of time or text, the chosen day and its books.
 pub(super) fn activity(x: &Ctx) -> Result<Value> {
@@ -886,10 +895,12 @@ pub(super) fn activity(x: &Ctx) -> Result<Value> {
         }
         _ => "Books read".into(),
     };
-    b.shelf(&title, json!({"label":"See all","action":"stats"}), books.iter().take(LONG).enumerate().map(|(i, (id, r))|
-        json!({"cover":id,"plain":true,"tone":if i==0 {"blue"} else {"accent"},"value":hm(r.ms),"bar":r.ms as f64/all as f64,
+    b.shelf(&title, json!({"label":"See all","action":"stats"}), books.iter().take(LONG).enumerate().map(|(i, (id, r))| {
+        let comic = x.comic(id);
+        json!({"cover":id,"title":comic,"plain":true,"tone":if i==0 {"blue"} else {"accent"},"value":hm(r.ms),"bar":r.ms as f64/all as f64,
             "sub":format!("{} · {} {}",plural(r.sessions as usize,"session"),count(r.units as u64),unit.plural()),
-            "button":{"label":"Open book","action":"open","book":id}})).collect(), 3);
+            "button":comic.is_none().then(|| json!({"label":"Open book","action":"open","book":id}))})
+    }).collect(), 3);
     b.links(
         "Activity tools",
         vec![

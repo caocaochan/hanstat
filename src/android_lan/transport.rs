@@ -1237,6 +1237,11 @@ fn run_exchange(
             .saved_words
             .then_some(proposal.upload_settings.saved_words)
             .flatten(),
+        comics: plan
+            .upload_settings
+            .comics
+            .then_some(proposal.upload_settings.comics)
+            .flatten(),
         mascot_sound: plan
             .upload_settings
             .mascot_sound

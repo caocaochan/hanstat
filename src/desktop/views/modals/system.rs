@@ -48,7 +48,7 @@ pub(super) fn render_settings_comics(
             "ocr-get-pp",
             Engine::PpOcr,
             "PP-OCRv6",
-            "Open source, fast on a graphics card. Korean is less accurate.",
+            "Open source, fast on a graphics card. Has its own model for Japanese comics. Korean is less accurate.",
         ),
         (
             "ocr-get-screen",
@@ -60,8 +60,7 @@ pub(super) fn render_settings_comics(
         let control = if !hanstat::ocr::supported(engine) {
             pill_badge("Not available here", th.surface2, th.muted, th.dark).into_any_element()
         } else {
-            // Korean needs everything the other languages do.
-            let missing = hanstat::ocr::missing(engine, Lang::Ko);
+            let missing = hanstat::ocr::missing_for_all(engine);
             match missing.first().copied() {
                 None => {
                     pill_badge("Downloaded", th.green, th.green_ink, th.dark).into_any_element()
@@ -80,7 +79,7 @@ pub(super) fn render_settings_comics(
                         th,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.download_models_bg(hanstat::ocr::missing(engine, Lang::Ko), cx);
+                        this.download_models_bg(hanstat::ocr::missing_for_all(engine), cx);
                     }))
                     .into_any_element()
                 }

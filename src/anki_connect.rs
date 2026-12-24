@@ -217,7 +217,6 @@ impl Client {
             .ok_or_else(|| "addNote: no note id".to_owned())
     }
 
-    /// Show notes matching `query` in Anki's browser.
     /// Copy the file at `path` into Anki's media folder as `filename`
     /// (replacing one of that name): the name Anki gave it.
     pub fn store_media(&self, filename: &str, path: &std::path::Path) -> Result<String, String> {
@@ -228,10 +227,11 @@ impl Client {
         match v {
             Value::String(s) => Ok(s),
             Value::Null => Ok(filename.to_owned()),
-            other => Err(format!("Anki stored the audio but said {other}")),
+            other => Err(format!("Anki stored the file but said {other}")),
         }
     }
 
+    /// Show notes matching `query` in Anki's browser.
     pub fn gui_browse(&self, query: &str) -> Result<(), String> {
         self.call("guiBrowse", json!({ "query": query }))
             .map(|_| ())

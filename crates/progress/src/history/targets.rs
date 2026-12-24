@@ -291,7 +291,9 @@ impl Inputs {
     fn pace(&self, accepts: impl Fn(&String) -> bool) -> (i64, i64) {
         self.activity
             .iter()
-            .filter(|(id, day, _, _, _)| *day >= self.today - 27 && accepts(id))
+            .filter(|(id, day, _, _, _)| {
+                *day >= self.today - 27 && !hanstat_stats::stats::is_comic(id) && accepts(id)
+            })
             .fold((0i64, 0i64), |(units, ms), (_, _, t, _, n)| {
                 (units.saturating_add(*n), ms.saturating_add(*t))
             })

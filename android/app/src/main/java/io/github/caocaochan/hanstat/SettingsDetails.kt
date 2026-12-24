@@ -2135,14 +2135,14 @@ private fun ComicSettings(offlineLibrary: OfflineLibraryModel) {
         comics.keepCopies, comics::keepCopies,
     )
     // Also when the tab is off, so that the space can be freed.
-    if (state != null && (comics.enabled || state == LtpModelState.Ready)) {
-        val bytes = remember(state) { offlineLibrary.comicOcrStore.diskSizeBytes() }
+    val bytes = remember(state) { offlineLibrary.comicOcrStore.diskSizeBytes() }
+    if (state != null && (comics.enabled || bytes > 0)) {
         StorageModelCard(
             title = "Text recognition (PP-OCRv6)",
-            description = "Reads the text in comics, Korean included, so you can look up words on the page. Runs on this device and sends nothing.",
+            description = "Reads the text in comics, with models of their own for Japanese and Korean, so you can look up words on the page. Runs on this device and sends nothing.",
             state = state,
             diskBytes = bytes,
-            downloadLabel = "Download (${formatStorageBytes(remember(state) { offlineLibrary.comicOcrStore.downloadBytes(korean = true) })})",
+            downloadLabel = "Download (${formatStorageBytes(remember(state) { offlineLibrary.comicOcrStore.downloadBytes() })})",
             onDownload = offlineLibrary::downloadComicOcr,
             onRemove = { removing = true },
         )

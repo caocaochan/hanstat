@@ -256,7 +256,10 @@ pub(super) fn all(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, roll: bool) -> Res
     let mut v = data
         .sessions
         .iter()
-        .filter(|s| s.out.is_none() && s.ms <= s.end - s.start + 60_000)
+        .filter(|s| {
+            let counts = s.out.is_none() || s.ms > 0 && hanstat_stats::stats::is_comic(&s.book);
+            counts && s.ms <= s.end - s.start + 60_000
+        })
         .collect::<Vec<&Session>>();
     v.sort_by_key(|s| s.start);
     let session = |s: &Session, value: f64, text: String| Best {
@@ -284,7 +287,7 @@ pub(super) fn all(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, roll: bool) -> Res
         daily: true,
         list: climb(
             v.iter()
-                .filter(|s| s.mode == Mode::Silent && s.ms >= reading::ENOUGH)
+                .filter(|s| s.out.is_none() && s.mode == Mode::Silent && s.ms >= reading::ENOUGH)
                 .map(|s| {
                     session(
                         s,
@@ -458,7 +461,10 @@ pub(super) fn show(x: &Ctx, s: &Shelf, f: &Facts, rows: &mut Vec<Value>) -> Resu
         };
         let mut t = format!("{} · {}\n", k.name, b.text);
         if !b.book.is_empty() {
-            t += &format!("{} · ", title(s, &b.book).unwrap_or("Removed book"))
+            t += &format!(
+                "{} · ",
+                title(x, s, &b.book).unwrap_or_else(|| "Removed book".into())
+            )
         }
         t += &when(b);
         if b.book.is_empty() && b.to >= x.today && b.from < b.to {

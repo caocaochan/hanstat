@@ -125,6 +125,9 @@ internal fun HomeScreen(
     onEditGoal: (() -> Unit)? = null,
     onOpenAnki: (() -> Unit)? = null,
     onOpenVocab: (() -> Unit)? = null,
+    /** Among the books that were read last; [comicCard] shows one. */
+    comics: List<io.github.caocaochan.hanstat.readerbridge.ComicGoing> = emptyList(),
+    comicCard: @Composable (io.github.caocaochan.hanstat.readerbridge.ComicGoing, Modifier) -> Unit = { _, _ -> },
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
     var confirmDeleteBook by remember { mutableStateOf<ImportedBook?>(null) }
@@ -306,16 +309,22 @@ internal fun HomeScreen(
                 )
             }
             if (goalCard != null) item { goalCard(activeHomeLang) }
-            // Up to 8 recently read books (excluding the Continue card's book), arranged in consistent rows.
-            val recent = visibleBooks.filter { it.id != current?.id }.take(8)
+            // Up to 8 recently read books (excluding the Continue card's book) and comics, arranged in consistent rows.
+            val recent = (comics.map { it.read to it } + visibleBooks.filter { it.id != current?.id }.map { (places[it.id]?.openedAt ?: 0L) to it })
+                .sortedByDescending { it.first }.take(8).map { it.second }
             if (recent.isNotEmpty()) item {
                 val perRow = if (wide) 4 else 3
                 val p = LocalYedu.current
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeading("Recently read", "See all ›", onLibrary)
-                    recent.chunked(perRow).forEach { rowBooks ->
+                    recent.chunked(perRow).forEach { row ->
                         Row(Modifier.widthIn(max = if (wide) 760.dp else 570.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                            rowBooks.forEach { book ->
+                            row.forEach { shown ->
+                                if (shown is io.github.caocaochan.hanstat.readerbridge.ComicGoing) {
+                                    comicCard(shown, Modifier.weight(1f))
+                                    return@forEach
+                                }
+                                val book = shown as LibraryBook
                                 val imp = book.imported
                                 val ageLabel = places[book.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
                                 val hasMenu = imp != null && (onToggleRead != null || onHideRecent != null || onResetBookData != null || onDeleteBook != null)
@@ -386,7 +395,7 @@ internal fun HomeScreen(
                                     }
                                 }
                             }
-                            repeat(perRow - rowBooks.size) { Spacer(Modifier.weight(1f)) }
+                            repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }

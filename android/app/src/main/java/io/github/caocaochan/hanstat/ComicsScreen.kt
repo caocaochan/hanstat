@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.ComicCard
 import io.github.caocaochan.hanstat.readerbridge.ComicEntry
+import io.github.caocaochan.hanstat.readerbridge.ComicGoing
 import io.github.caocaochan.hanstat.readerbridge.ComicList
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -146,11 +148,19 @@ internal class ComicActions(
     val details: (String) -> Unit,
     val addFiles: () -> Unit,
     val addFolder: () -> Unit,
+    val website: (String) -> Unit,
+    val bilibili: (BiliOpen) -> Unit,
 )
 
 /** The buttons in the top bar. */
 @Composable
 internal fun ComicsBarActions(tab: ComicsTab, searching: Boolean, onSearch: (Boolean) -> Unit, actions: ComicActions) {
+    when (tab.web.section) {
+        ComicSection.Bilibili -> return BiliBarActions(tab.bili, searching, onSearch, actions.bilibili)
+        // Keeps the bar's height.
+        ComicSection.Web -> return Spacer(Modifier.size(48.dp))
+        ComicSection.Mine -> Unit
+    }
     var adding by remember { mutableStateOf(false) }
     if (tab.list?.comics?.isNotEmpty() == true) {
         GlyphButton(if (searching) Glyph.Close else Glyph.Search, if (searching) "End the search" else "Search comics") {
@@ -177,11 +187,33 @@ private fun MenuRow(label: String, glyph: Glyph, onClick: () -> Unit) {
 private class Chosen(val title: String, val comics: List<ComicEntry>, val next: ComicEntry)
 
 @Composable
-internal fun ComicsScreen(tab: ComicsTab, searching: Boolean, actions: ComicActions) {
+internal fun ComicsScreen(tab: ComicsTab, searching: Boolean, onSearch: (Boolean) -> Unit, actions: ComicActions) = Column(Modifier.fillMaxSize()) {
+    YeduSegmentedControl(
+        ComicSection.entries, tab.web.section, ComicSection::label,
+        {
+            if (it != tab.web.section) {
+                if (searching) tab.find("")
+                onSearch(false)
+            }
+            tab.web.choose(it)
+        },
+        Modifier.padding(horizontal = 20.dp, vertical = 8.dp).widthIn(max = 420.dp).align(Alignment.CenterHorizontally),
+    )
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+        when (tab.web.section) {
+            ComicSection.Mine -> Shelf(tab, searching, actions)
+            ComicSection.Bilibili -> BiliSection(tab.bili, searching, onSearch, actions.bilibili, actions.website)
+            ComicSection.Web -> ComicWebStart(tab.web, actions.website)
+        }
+    }
+}
+
+@Composable
+private fun Shelf(tab: ComicsTab, searching: Boolean, actions: ComicActions) {
     LaunchedEffect(tab) { tab.reload() }
     val list = tab.list ?: return
     if (list.comics.isEmpty()) {
-        EmptyShelf(actions)
+        EmptyShelf(actions, list.elsewhere)
         return
     }
     var removing by remember { mutableStateOf<Chosen?>(null) }
@@ -217,13 +249,16 @@ internal fun ComicsScreen(tab: ComicsTab, searching: Boolean, actions: ComicActi
                     tab, Chosen(card.title, comics, next), card.title, card.note, card.progress, actions, { removing = it },
                 ) { if (comics.size > 1) actions.series(card.key) else actions.open(next.id) }
             }
+            if (list.elsewhere.isNotEmpty() && !finding) item("elsewhere", { GridItemSpan(maxLineSpan) }, "elsewhere") {
+                Elsewhere(list.elsewhere)
+            }
         }
     }
     removing?.let { chosen -> RemoveComics(chosen, { removing = null }) { tab.remove(chosen.comics) } }
 }
 
 @Composable
-private fun ComicGrid(
+internal fun ComicGrid(
     state: LazyGridState,
     width: Dp,
     content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit,
@@ -426,7 +461,7 @@ private fun RemoveComics(chosen: Chosen, onClose: () -> Unit, onRemove: () -> Un
 }
 
 @Composable
-private fun EmptyShelf(actions: ComicActions) {
+private fun EmptyShelf(actions: ComicActions, elsewhere: List<ComicEntry>) {
     val p = LocalYedu.current
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 20.dp),
@@ -442,6 +477,52 @@ private fun EmptyShelf(actions: ComicActions) {
             "CBZ, CBR, CB7, CBT, or a folder of pictures. The files stay where they are.", color = p.muted,
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
         )
+        if (elsewhere.isNotEmpty()) Elsewhere(elsewhere)
+    }
+}
+
+/** Comics on the user's other devices, with the place that waits for the file. */
+@Composable
+private fun Elsewhere(comics: List<ComicEntry>) {
+    val p = LocalYedu.current
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { open = !open }.padding(vertical = 12.dp),
+            Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+        ) {
+            Text("On your other devices  ${comics.size}", color = p.muted, style = MaterialTheme.typography.labelLarge)
+            Symbol(if (open) Glyph.CaretDown else Glyph.Next, p.muted, 14)
+        }
+        if (open) {
+            Text("Add the same file here, and it opens where you stopped.", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            for (comic in comics) Column {
+                Text(
+                    comic.title, color = p.text, fontFamily = fontOf(comic), style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(comic.whereabouts(), color = p.muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/** A comic among the books on Home; its note says where it comes from. */
+@Composable
+internal fun HomeComic(going: ComicGoing, tab: ComicsTab, onOpen: () -> Unit, modifier: Modifier) {
+    val p = LocalYedu.current
+    Column(modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onOpen), Arrangement.spacedBy(5.dp)) {
+        going.file?.let { ComicCover(it, tab.covers, Modifier.fillMaxWidth()) }
+        // Asks the site only once the user has read what this is.
+        going.bilibili?.let {
+            SitePicture(if (tab.bili.noted) it.cover else "", Modifier.fillMaxWidth().aspectRatio(2f / 3f), alone = it.title)
+        }
+        ProgressLine(going.progress, p.accent, Modifier.fillMaxWidth())
+        Text(
+            going.title, fontFamily = going.file?.let { fontOf(it) } ?: LocalChineseUiFont.current.takeIf { going.file == null },
+            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Text(going.note, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

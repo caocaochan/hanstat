@@ -1522,6 +1522,8 @@ pub(super) fn render_anki_card_preview_modal(
             hidden_empty += 1;
             continue;
         }
+        let shows = ent.read(cx).value.contains("[picture]");
+        let picture = prev.picture_shown.clone().filter(|_| shows);
         fields_col = fields_col.child(
             div()
                 .flex()
@@ -1540,7 +1542,15 @@ pub(super) fn render_anki_card_preview_modal(
                             d.child(pill_badge("Duplicate key", th.mauve, th.mauve_ink, th.dark))
                         }),
                 )
-                .child(text_input(ent, th, window, cx)),
+                .child(text_input(ent, th, window, cx))
+                .when_some(picture, |d, picture| {
+                    d.child(
+                        gpui::img(picture)
+                            .max_w_full()
+                            .h(px(180.0))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                }),
         );
     }
 
