@@ -1245,7 +1245,7 @@ impl YeduApp {
             finished_books,
             total_chars,
             unique_words,
-            weighted_known_pct: (w_den > 0.0).then(|| w_known / w_den),
+            weighted_known_pct: (w_den > 0.0).then_some(w_known / w_den),
             books: export_books,
         };
         let theme_id = self

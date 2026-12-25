@@ -1474,7 +1474,7 @@ pub fn render_card(card: &serde_json::Value) -> RgbaImage {
     for d in card["draw"].as_array().into_iter().flatten() {
         let fill = |a: f32| rgba(color(&d["fill"]), (a.clamp(0., 1.) * 255.).round() as u8);
         if let Some(r) = d["rect"].as_array() {
-            let [x, y, w, h] = [0, 1, 2, 3].map(|i| r.get(i).map_or(0., &n));
+            let [x, y, w, h] = [0, 1, 2, 3].map(|i| r.get(i).map_or(0., n));
             let round = n(&d["round"]);
             fill_rounded_rect_aa(&mut img, x, y, w, h, round, fill(n(&d["alpha"])));
             let art = d["cover"].as_str().and_then(|id| {

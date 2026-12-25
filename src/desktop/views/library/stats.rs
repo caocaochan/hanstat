@@ -189,7 +189,7 @@ pub(super) fn render_collection_stats(
             w_den += b.words_total as f64;
         }
     }
-    let weighted_known = (w_den > 0.0).then(|| w_known / w_den);
+    let weighted_known = (w_den > 0.0).then_some(w_known / w_den);
     let longest = books.iter().max_by_key(|b| b.han_total);
 
     // Difficulty stacked bar (style-adjusted when writing style enabled)

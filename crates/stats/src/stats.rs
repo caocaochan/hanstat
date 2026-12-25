@@ -58,7 +58,7 @@ pub fn count_chars(text: &str, lang: Lang) -> u64 {
 
 /// Characters per minute once there is at least `min_secs` of reading time.
 pub fn speed_cpm(chars: u64, secs: f64, min_secs: f64) -> Option<f64> {
-    (secs >= min_secs && chars > 0).then(|| chars as f64 / (secs / 60.0))
+    (secs >= min_secs && chars > 0).then_some(chars as f64 / (secs / 60.0))
 }
 
 /// Current and longest consecutive runs of days passing `ok`, ending at `today`.

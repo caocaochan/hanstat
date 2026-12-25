@@ -144,7 +144,7 @@ fn week(d: &GoalDefinition, from: i32, required: Option<f64>) -> Vec<(i32, Optio
                 _ => {
                     let (a, b) = p.bounds(d.start, day);
                     let all = (a..=b).map(|x| p.weight(x, &[])).sum::<f64>();
-                    (all > 0.).then(|| d.target as f64 * w / all)
+                    (all > 0.).then_some(d.target as f64 * w / all)
                 }
             };
             (day, n, rest)

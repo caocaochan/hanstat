@@ -437,7 +437,8 @@ impl<'a> Sum<'a> {
         o
     }
     pub fn average(&self) -> Option<f64> {
-        (self.ms >= ENOUGH && self.units > 0).then(|| self.units as f64 * 60_000. / self.ms as f64)
+        (self.ms >= ENOUGH && self.units > 0)
+            .then_some(self.units as f64 * 60_000. / self.ms as f64)
     }
     pub fn median(&self) -> Option<f64> {
         self.average()?;
@@ -446,10 +447,10 @@ impl<'a> Sum<'a> {
     /// Lookups per 1,000 counted units.
     pub fn density(&self) -> Option<f64> {
         (self.seen_ms >= ENOUGH && self.seen_units > 0)
-            .then(|| self.looks as f64 * 1000. / self.seen_units as f64)
+            .then_some(self.looks as f64 * 1000. / self.seen_units as f64)
     }
     pub fn coverage(&self) -> Option<f64> {
-        (self.known_units > 0).then(|| self.known / self.known_units as f64)
+        (self.known_units > 0).then_some(self.known / self.known_units as f64)
     }
     pub fn facts(&self) -> String {
         format!(

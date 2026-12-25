@@ -153,7 +153,7 @@ impl Collector {
         }
         self.known_run += known;
         self.counted_run += total;
-        (total > 0).then(|| known as f64 * 100.0 / total as f64)
+        (total > 0).then_some(known as f64 * 100.0 / total as f64)
     }
 
     /// `top`: how many widespread words to list; `char_known`: whether a

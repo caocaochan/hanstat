@@ -480,11 +480,11 @@ impl Snapshot {
         s.added = added.values().filter(|n| **n <= IMPORT).sum::<usize>() as f64 / 28.;
         s.reviews = (count as f64 / 28., ms as f64 / 60000. / 28.);
         s.timed = timed;
-        s.seconds = (timed >= 50).then(|| spent as f64 / 1000. / timed as f64);
+        s.seconds = (timed >= 50).then_some(spent as f64 / 1000. / timed as f64);
         let year = s.day - WINDOW + 1..;
         let made = taught.range(year.clone()).map(|x| *x.1).sum::<usize>();
         let unique = first.range(year).map(|x| *x.1).sum::<usize>();
-        s.fresh = (made >= HITS).then(|| unique as f64 / made as f64);
+        s.fresh = (made >= HITS).then_some(unique as f64 / made as f64);
         s.lapses = down as usize;
         s.loss = (down >= HITS as i64 && held_days > 0)
             .then(|| ((down - up).max(0)) as f64 / held_days as f64);

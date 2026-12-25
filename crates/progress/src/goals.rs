@@ -516,7 +516,7 @@ impl Occurrence<'_> {
             samples += 1
         }
         let rate =
-            (samples >= spec.minimum_days && sum > 0. && !ratio).then(|| sum / samples as f64);
+            (samples >= spec.minimum_days && sum > 0. && !ratio).then_some(sum / samples as f64);
         let open = active && result.crossed.is_none() && !e.path.is_empty();
         let ahead = e.path.iter().find(|p| p.0 > today && reached(p.1));
         let average = rate.zip(remaining).and_then(|(rate, n)| {

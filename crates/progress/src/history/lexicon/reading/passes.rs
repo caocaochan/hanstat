@@ -169,7 +169,7 @@ pub(super) struct Side {
 }
 impl Side {
     pub fn pace(&self) -> Option<f64> {
-        (self.ms >= 60_000. && self.units > 0.).then(|| self.units * 60_000. / self.ms)
+        (self.ms >= 60_000. && self.units > 0.).then_some(self.units * 60_000. / self.ms)
     }
     pub fn density(&self) -> Option<f64> {
         self.looks
@@ -384,7 +384,7 @@ fn compare(
     for i in 0..2 {
         out.all[i].looks = out.chapters.values().map(|s| s[i].looks).sum()
     }
-    out.now = (today.1 > 0.).then(|| 100. * today.0 / today.1);
+    out.now = (today.1 > 0.).then_some(100. * today.0 / today.1);
     Ok(Ok(out))
 }
 /// Passes that went over the text of the one before clearly better: the day each

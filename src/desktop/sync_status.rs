@@ -99,7 +99,7 @@ impl Live {
 
 /// Seconds, once there is enough to go by.
 fn time_left(seconds: f64, moved: u64, rest: u64) -> Option<u64> {
-    (seconds > 5.0 && moved > 2_000_000).then(|| (rest as f64 * seconds / moved as f64) as u64)
+    (seconds > 5.0 && moved > 2_000_000).then_some((rest as f64 * seconds / moved as f64) as u64)
 }
 
 /// How the last sync went.

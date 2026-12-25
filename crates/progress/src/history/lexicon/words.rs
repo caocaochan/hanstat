@@ -1097,7 +1097,7 @@ pub(super) fn common(x: &Ctx, d: Common) -> Value {
     filters(d.custom, &mut b);
     let p = &d.parts[d.at];
     let name = ranks_of(p.range);
-    let text = |p: &Part| (p.tokens > 0).then(|| p.known as f64 / p.tokens as f64);
+    let text = |p: &Part| (p.tokens > 0).then_some(p.known as f64 / p.tokens as f64);
     b.put("top", json!({"value":format!("{} of entries",percent(has(&p.n))),
         "sub":if p.range.0==1 {format!("Known in the top {} words",count(p.range.1.into()))} else {format!("Known in ranks {name}")}}));
     b.put("legend", json!({"items":[{"label":"Entries known","tone":"accent"},{"label":"Text covered","tone":"blue"}]}));

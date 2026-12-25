@@ -58,7 +58,7 @@ impl Book {
         self.gains.iter().fold(0., |n, g| n + g.share)
     }
     fn rate(n: f64, ms: i64, least: i64) -> Option<f64> {
-        (ms >= least.max(1)).then(|| n * HOUR / ms as f64)
+        (ms >= least.max(1)).then_some(n * HOUR / ms as f64)
     }
     /// By [`COLUMNS`].
     fn value(&self, i: usize, least: i64) -> Option<f64> {
@@ -67,7 +67,7 @@ impl Book {
             2 => (self.gain_ms > 0).then(|| self.gained()),
             3 => Self::rate(self.gained(), self.gain_ms, least),
             4 => Self::rate(self.cards.len() as f64, self.card_ms, least),
-            5 => (self.met > 0).then(|| 100. * self.studied as f64 / self.met as f64),
+            5 => (self.met > 0).then_some(100. * self.studied as f64 / self.met as f64),
             6 => (self.met > 0).then_some(self.again.len() as f64),
             7 => (self.gain_ms > 0).then_some(self.others),
             8 => self.pace,

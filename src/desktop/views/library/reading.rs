@@ -824,7 +824,7 @@ pub(super) fn render_reading_activity_stats(
         let g_words = summary
             .goal
             .as_ref()
-            .map_or_else(|| "no goal now".to_owned(), &goal_words);
+            .map_or_else(|| "no goal now".to_owned(), goal_words);
         let met = |d: i32| summary.goal_days.contains(&d);
         kpi_row = match &bounds {
             None => kpi_row.child(kpi_tile(
