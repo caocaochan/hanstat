@@ -95,10 +95,33 @@ impl Page {
     fn until(&self, what: &str, mut done: impl FnMut(&Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(start.elapsed() < WAIT, "{what}");
+            assert!(start.elapsed() < WAIT, "{what}; {}", self.seen());
             self.browser.order(Order::Painted(1));
             std::thread::sleep(Duration::from_millis(8));
         }
+    }
+
+    /// What is on the screen instead, for a failed test.
+    fn seen(&self) -> String {
+        let shown = self.browser.shown(1);
+        let layers = shown.layers.iter().map(|l| {
+            let p = &l.picture;
+            let at = |x: u32, y: u32| {
+                let i = (y.min(p.height - 1) * p.width + x.min(p.width - 1)) as usize * 4;
+                p.pixels.get(i..i + 4).map(<[u8]>::to_vec)
+            };
+            format!(
+                "{}x{} as {}x{}: {:?} {:?} {:?}",
+                p.width,
+                p.height,
+                l.width,
+                l.height,
+                at(75, 75),
+                at(400, 400),
+                at(1000, 600)
+            )
+        });
+        format!("on the screen: {:?}", layers.collect::<Vec<_>>())
     }
 
     fn value(&self, script: &str) -> String {

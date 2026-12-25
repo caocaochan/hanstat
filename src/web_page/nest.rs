@@ -1315,11 +1315,14 @@ requests!(WlBuffer, Shared, |_state, _on, request, _known, _init| {
 });
 
 global!(WlOutput, |_state, made| {
+    // 96 pixels per inch. Where the desktop has no settings to read, WebKit
+    // works this out itself, and with a size of 0 all lengths in a page were
+    // broken.
     made.geometry(
         0,
         0,
-        0,
-        0,
+        1016,
+        572,
         wl_output::Subpixel::None,
         "夜读".into(),
         "夜读".into(),
