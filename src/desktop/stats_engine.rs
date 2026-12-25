@@ -609,10 +609,16 @@ pub struct ShelfInput {
     pub lang: Lang,
     pub entries: Vec<Entry>,
     pub settings: Settings,
-    pub known: known::Settings,
+    /// Only copied when `knowledge` has to be worked out from it: it holds
+    /// every word of every book read.
+    pub known: Option<known::Settings>,
+    /// The books marked read: the day they were finished, and of the mark.
+    pub read: HashMap<String, (Option<i32>, u64)>,
     pub columns: hanstat::library_columns::Columns,
     pub knowledge: Option<Arc<Knowledge>>,
 }
+/// Books read at once. A large Library is never in memory as a whole.
+const SHELF_CHUNK: usize = 4;
 pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Shelf {
     use hanstat::library_columns::FieldType;
     use hanstat_progress::history::shelf::{Authors, Edition, Shelf};
@@ -621,10 +627,12 @@ pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Sh
         entries,
         settings,
         known,
+        read,
         columns,
         knowledge,
     } = input;
-    let knowledge = knowledge.unwrap_or_else(|| load_combined_knowledge(&known, lang).0);
+    let knowledge =
+        knowledge.unwrap_or_else(|| load_combined_knowledge(&known.unwrap_or_default(), lang).0);
     let history = History::path();
     let books = hanstat::books::dir_in(&history);
     let (styles, _) = style::Store::load();
@@ -644,13 +652,35 @@ pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Sh
         (days, begun, move |t: u64| rs::day_of(t, &settings))
     });
     let mut authors = Authors::open(&hanstat::models::app_dir().join("progress-books.json"));
-    let mut shelf = Shelf::default();
-    for entry in entries {
+    let mut shelf = Shelf::in_folder(&hanstat::models::cache_dir());
+    let mut loaded = std::collections::VecDeque::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if i % SHELF_CHUNK == 0 {
+            use rayon::prelude::*;
+            loaded = entries[i..entries.len().min(i + SHELF_CHUNK)]
+                .par_iter()
+                .map(|e| {
+                    let prof = Profile::load(&profile::path_in(&history, &e.id))?;
+                    let pos = Positions::load(
+                        &profile::positions_path_in(&history, &e.id),
+                        prof.digest(),
+                        prof.words.len(),
+                    );
+                    Some((prof, pos))
+                })
+                .collect::<Vec<_>>()
+                .into();
+            // What was read from the files so far outlives a closed app.
+            if i % (SHELF_CHUNK * 8) == 0 {
+                authors.save()
+            }
+        }
+        let book = loaded.pop_front().flatten();
         let file = books::stored(&books, &entry.id).unwrap_or_else(|| entry.path.clone());
         let chosen = settings.book_series.get(&entry.id);
-        let mark = known
-            .read_book(&entry.id)
-            .and_then(|m| m.finished.or_else(|| (m.read > 0).then(|| day(m.read))));
+        let mark = read
+            .get(&entry.id)
+            .and_then(|m| m.0.or_else(|| (m.1 > 0).then(|| day(m.1))));
         let mut info = Edition {
             id: entry.id.clone(),
             title: entry.title.clone(),
@@ -691,15 +721,10 @@ pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Sh
             ..Default::default()
         };
         authors.fill(&mut info, &file, chosen.is_none_or(|s| s.updated_at == 0));
-        let Some(prof) = Profile::load(&profile::path_in(&history, &entry.id)) else {
+        let Some((prof, pos)) = book else {
             shelf.missing(info);
             continue;
         };
-        let pos = Positions::load(
-            &profile::positions_path_in(&history, &entry.id),
-            prof.digest(),
-            prof.words.len(),
-        );
         shelve(
             &mut shelf,
             info,

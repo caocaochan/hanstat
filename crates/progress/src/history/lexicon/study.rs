@@ -79,6 +79,32 @@ pub(super) fn selected(c: &Card, v: &Value) -> bool {
         .is_none_or(|d| d.is_empty() || c.deck == d)
 }
 impl Study {
+    /// The collections to look at, once there are several.
+    pub fn collections(&self, v: &Value) -> Value {
+        let now = field(v, "source", "");
+        let pick = |label: &str, id: &str| {
+            button(label, json!({"source":id,"deck":"","page":0}), id == now)
+        };
+        let mut b = vec![pick("All collections", "")];
+        if self.sources.len() > 1 {
+            b.extend(
+                self.sources
+                    .iter()
+                    .map(|(id, a)| pick(&anki::name(&a.batch), id)),
+            )
+        }
+        json!({"buttons":b})
+    }
+    /// The decks to look at, once there are several.
+    pub fn deck_choice(&self, v: &Value) -> Value {
+        let now = field(v, "deck", "");
+        let pick = |label: &str, id: &str| button(label, json!({"deck":id,"page":0}), id == now);
+        let mut b = vec![pick("All decks", "")];
+        if self.decks.len() > 1 {
+            b.extend(self.decks.iter().map(|d| pick(d, d)))
+        }
+        json!({"buttons":b})
+    }
     pub fn load(c: &Connection, lang: &str, today: i32, v: &Value) -> Result<Self> {
         let mut s = Self {
             sources: reviews::active(c, lang)?,

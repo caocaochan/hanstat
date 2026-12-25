@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1224.0"
+version = "2026.1225.0"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -120,19 +120,24 @@ zbus = { version = "6.5.0", default-features = false, features = ["default-rt", 
 # only here for v4_10: webkit6 names gtk::Accessible without asking for it.
 gtk4 = { version = "0.11.5", features = ["v4_10"] }
 webkit6 = "0.6.1"
+# src/web_page: websites inside the window. The page helper draws to a display
+# of ours, so neither X11 nor Wayland has to know (versions as GPUI's).
+wayland-server = "0.31.14"
+wayland-protocols = { version = "0.32.13", features = ["server", "staging", "unstable"] }
 
 # src/reader/tts: the Azure key in the Keychain.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"
+raw-window-handle = "0.6.2"
 # src/desktop/app_icon.rs: the Dock icon (versions already in the tree via wry/winit).
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "bitflags"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSTrackingArea", "NSView", "NSWindow", "bitflags", "block2"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSHTTPCookie"] }
-# src/jjwxc/web_mac.rs: the page helper's cookies; src/web_window/mac.rs: a
-# picture of the page (same versions as wry's).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSSet", "NSURL", "NSURLRequest", "NSURLResponse", "NSValue"] }
+# src/jjwxc/web_mac.rs: the page helper's cookies;
+# src/desktop/web_view/mac.rs: websites in the window (same versions as wry's).
 block2 = "0.6.2"
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKHTTPCookieStore", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKHTTPCookieStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 # src/jjwxc: JJWXC downloads. Sign-in and VIP chapters need JJWXC's own
 # scripts, so they run in a WebView in a helper process (`--jjwxc-web`):

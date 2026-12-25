@@ -2399,6 +2399,41 @@ class ReaderNativeTest {
             val loadedPopup = popupStore.load()
             assertEquals(savedPopup, loadedPopup)
 
+            // The popup's theme under the names other devices use
+            val popupThemes = ReaderThemeStore(isolated)
+            popupThemes.save(SavedReaderTheme("Ink", "#ffffff", "#111111"))
+            assertEquals("saved:Ink", popupThemes.popupThemeFromSync(popupThemes.popupThemeToSync("saved:Ink")))
+            assertEquals("", popupThemes.popupThemeFromSync(popupThemes.popupThemeToSync("")))
+            assertEquals("nord", popupThemes.popupThemeFromSync(popupThemes.popupThemeToSync("nord")))
+
+            // Start dates: tracking sets one once, a day given by hand stays, sync brings both over
+            val starts = BookStarts(isolated)
+            val startId = "c".repeat(64)
+            starts.clear()
+            starts.startWithTracking(startId, 20)
+            starts.startWithTracking(startId, 21)
+            assertEquals(20L, starts.days[startId])
+            starts.set(startId, 5)
+            starts.startWithTracking(startId, 22)
+            assertEquals(5L, starts.days[startId])
+            val startSync = starts.toSync()
+            starts.rekey(startId, "d".repeat(64))
+            assertEquals(mapOf("d".repeat(64) to 5L), starts.days)
+            starts.clear()
+            starts.fromSync(startSync)
+            assertEquals(mapOf(startId to 5L), starts.days)
+            starts.set(startId, null)
+            assertEquals(emptyMap<String, Long>(), BookStarts(isolated).days)
+            assertFalse(starts.toSync().getJSONObject(startId).has("day"))
+
+            // Words no dictionary has: left out only next to others
+            val listed = DictionaryLookupGroup("桌", matchedLength = 1, readings = emptyList(), freqs = emptyList(), senses = emptyList())
+            val unlisted = listed.copy(term = "桌肚", matchedLength = 2, unlisted = true)
+            val withoutUnlisted = PopupSettings(showUnlisted = false)
+            assertEquals(listOf(unlisted, listed), PopupSettings().shown(listOf(unlisted, listed)))
+            assertEquals(listOf(listed), withoutUnlisted.shown(listOf(unlisted, listed)))
+            assertEquals(listOf(unlisted), withoutUnlisted.shown(listOf(unlisted)))
+
             val basePal = YeduPalette(
                 true, androidx.compose.ui.graphics.Color(0xFF1E1E2E), androidx.compose.ui.graphics.Color(0xFF181825),
                 androidx.compose.ui.graphics.Color(0xFF11111B), androidx.compose.ui.graphics.Color(0xFF313244),

@@ -1,6 +1,35 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.25.00] - 2026-12-25
+
+### Added
+
+- **All your notes in one place.** *Vocabulary* has a new page with the saved passages and notes of every book in a language: *Notes & passages* on the computer, *Notes* on Android. Search them, show only those with a note, edit a note, or open one in its book. Your reading place stays where it was; *Back to place* takes you there.
+- **Linux and macOS: websites and Bilibili Manga inside the Comics tab** (Experimental). Pages are live in 夜读's own window, as on Windows: scroll on while words are marked and looked up. The *Bilibili* section is there, too. The separate window with *Look up this page* is gone.
+- **Words your dictionaries don't have can stay out of the popup.** When the book's word is in none of your dictionaries, its own entry stands above the others. Turn off *Show words your dictionaries don't have* in the popup dictionary's settings, and the entries your dictionaries do have come first. The word then only shows if nothing else is found.
+- **A start date without marking a book read**, on the computer and Android. For books you began in another app and have not finished, or dropped: choose *Mark as read or started…*, enter the date and press *Save start date*. The book stays unread. The date shows in the reading statistics and is filled in when you later mark the book read. It syncs with *Past goals*, and *Unmark read* now keeps it, too.
+- **Tracking sets the start date.** When reading time starts to run in a book you have not read in 夜读 before, on its own or with **P**, that day becomes its start date. A date that is already there stays.
+- **Android: *Recent unexpected exits*** in the settings, next to the crash log. It also lists the times Android ended 夜读, for example when memory ran out, which leave no crash log.
+
+### Changed
+
+- **Progress pages open at once**, on the computer and Android. Their figures load behind them.
+- **Android: the reading path gives titles the full width**, with a small cover beside them. The figures of a book are behind an info button, and *Read*, *Mark read*, the arrows and ✕ have a row of their own.
+
+### Fixed
+
+- **Progress needed very much memory with many books**, which probably closed 夜读 on some phones when a page was opened. The word lists of the books now stay on disk: 15 MB instead of 406 MB in a test with 100 long novels.
+- **Progress: *Filters* opens a list of choices** instead of jumping down to *All figures and settings*. The list holds what changes the page you are on, such as author, reading mode or deck, and *Clear filters* when one is set. Pages with nothing to filter no longer have the button, and neither has *My goals*, where it only opened the list next to it.
+- **Nested dictionary popups stayed open on the computer when the pointer went back to the popup below.** With auto-hide on, they now close, unless the pointer is on the word they belong to.
+- **Android: cards no longer fail when the phone has stopped AnkiDroid in the background.** Some phones end AnkiDroid while you read and don't let it start again.
+  - While a book or comic is open, 夜读 keeps AnkiDroid in use, so that Android is less likely to end it.
+  - If AnkiDroid still doesn't answer, new cards wait in 夜读 with their audio and picture. Tap *Open AnkiDroid* and come back, and they are added. *Settings → Anki* lists them.
+  - *Settings → Anki* now says when AnkiDroid isn't answering, instead of *Connected*.
+- **Android: saved passages and notes got lost when a book was replaced by a new edition**, such as a JJWXC novel with more chapters. They now move to the new edition.
+- **Crash soon after the start on the computer**, new in 2026.12.24.00. It happened when a shortened title or other line with characters such as ’ or é got more room.
+- **The dictionary popup on the computer jumped back to the top** when you opened or closed a dictionary or a fold in a definition, or clicked *Show more*. It now stays where you were.
+- **The dictionary popup did not always follow the theme of the pages** on the computer. With *Same as pages* it now also follows a theme saved for one book and *Follow app theme*. So does the mascot in the Reader. A custom theme whose *Page* colour was changed but not its *Bar / Popover* colour now gives the popup the page colour, not that of the theme it was copied from.
+- **A custom theme chosen for the popup got lost in sync** between computer and phone, and so did a change back to the theme of the pages. Android's settings showed a custom popup theme as *Match reader*.
 
 ## [2026.12.24.00] - 2026-12-24
 

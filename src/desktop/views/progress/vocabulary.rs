@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::{Route, VocabPage};
+use crate::dict_popup::WordLookup;
 use crate::stats_engine::ShelfInput;
 use hanstat::{
     anki::{SegConfig, progress::Scan},
@@ -23,7 +24,11 @@ pub(super) struct Panel {
     /// The job only reads. Going elsewhere may leave it behind.
     reading: bool,
     message: String,
-    slow: bool,
+    /// How long the page being loaded has taken, in steps of [`WAITS`].
+    waited: usize,
+    /// The place `data` belongs to. Another one shows its own title at once
+    /// and is filled in when its answer arrives.
+    shown: Value,
     /// The board as it was answered, before a pinned goal took its place.
     plain: Value,
     /// Where the open menu is among the stops of the keyboard.
@@ -54,6 +59,9 @@ pub(super) struct Panel {
     /// The picture a recap describes, as it will be saved.
     pub(super) picture: Option<Picture>,
 }
+/// Milliseconds until a page still loading shows its outline, and until it
+/// says that it is working.
+const WAITS: [u64; 2] = [120, 400];
 pub(super) struct Picture {
     pub view: Arc<gpui::RenderImage>,
     pixels: Arc<image::RgbaImage>,
@@ -82,7 +90,33 @@ pub(super) fn items<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(Vec::as_slice).unwrap_or_default()
 }
 /// The Library's analysis, kept until the vocabulary or the Library changes.
-pub type ShelfKey = (Lang, usize, u64, u64);
+pub type ShelfKey = (Lang, usize, u64, u64, u64);
+/// The analysis made last, while anything still uses it. Pages that ask for it
+/// at the same time wait for one another here instead of each building it.
+static LAST_SHELF: std::sync::Mutex<
+    Option<(
+        ShelfKey,
+        std::sync::Weak<hanstat_progress::history::shelf::Shelf>,
+    )>,
+> = std::sync::Mutex::new(None);
+/// Run the work of a page on a thread of its own. The shared background threads
+/// of Windows cannot unwind, so a failure there would close the whole app, and
+/// their stacks are small. Here it becomes a message on the page.
+pub(super) fn apart<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("progress-page".into())
+            .stack_size(16 << 20)
+            .spawn_scoped(s, work)?
+            .join()
+            .unwrap_or_else(|_| {
+                Err(
+                    "This page could not be worked out. The details are in Settings › System."
+                        .into(),
+                )
+            })
+    })
+}
 pub type SharedShelf = Arc<hanstat_progress::history::shelf::Shelf>;
 pub(super) fn tab(p: &ProgressState) -> &str {
     p.vocab.query["tab"].as_str().unwrap_or("Vocabulary")
@@ -178,47 +212,72 @@ fn live(f: &Value, cx: &mut Context<YeduApp>) -> Entity<TextInput> {
         input
     })
 }
-pub(super) fn shelf_source(
-    app: &YeduApp,
-    lang: Lang,
-) -> (ShelfKey, Option<SharedShelf>, ShelfInput) {
+/// The analysis at hand, or what it takes to make it.
+pub(super) enum Source {
+    Ready(SharedShelf),
+    Make(ShelfKey, Box<ShelfInput>),
+}
+pub(super) fn shelf_source(app: &mut YeduApp, lang: Lang) -> (ShelfKey, Source) {
     let knowledge = app.reader_knowledge[lang].clone();
     let key = (
         lang,
         knowledge.as_ref().map_or(0, |k| Arc::as_ptr(k) as usize),
         app.store.books_rev,
         app.store.columns_rev,
+        app.known_rev,
     );
-    let cached = app
-        .progress
-        .shelf
+    // An outdated one goes before its successor is made: they are large.
+    app.progress.shelf.take_if(|(k, _)| *k != key);
+    if let Some((_, s)) = &app.progress.shelf {
+        return (key, Source::Ready(s.clone()));
+    }
+    let known = &app.store.known;
+    let input = ShelfInput {
+        lang,
+        entries: app.store.history.rows(lang).to_vec(),
+        settings: app.store.settings.clone(),
+        known: knowledge.is_none().then(|| known.clone()),
+        read: known
+            .read
+            .iter()
+            .map(|m| (m.id.clone(), (m.finished, m.read)))
+            .collect(),
+        columns: app.store.columns.clone(),
+        knowledge,
+    };
+    (key, Source::Make(key, Box::new(input)))
+}
+/// The analysis for this key: the one another page just made, or a new one.
+fn make_shelf(key: ShelfKey, input: ShelfInput) -> SharedShelf {
+    let mut last = LAST_SHELF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(s) = last
         .as_ref()
         .filter(|(k, _)| *k == key)
-        .map(|(_, s)| s.clone());
-    (
-        key,
-        cached,
-        ShelfInput {
-            lang,
-            entries: app.store.history.rows(lang).to_vec(),
-            settings: app.store.settings.clone(),
-            known: app.store.known.clone(),
-            columns: app.store.columns.clone(),
-            knowledge,
-        },
-    )
+        .and_then(|(_, s)| s.upgrade())
+    {
+        return s;
+    }
+    let made = Arc::new(crate::stats_engine::progress_shelf(input));
+    *last = Some((key, Arc::downgrade(&made)));
+    made
 }
 /// Ask with the analysis at hand, and again with a fresh one if it was needed.
 pub(super) fn request_with(
     query: Value,
+    source: Source,
     shelf: &mut Option<SharedShelf>,
-    input: ShelfInput,
 ) -> Result<Value> {
-    let first = db::view(query.clone(), shelf.as_deref())?;
+    let (key, input) = match source {
+        Source::Ready(s) => return db::view(query, Some(&*shelf.insert(s))),
+        Source::Make(key, input) => (key, input),
+    };
+    let first = db::view(query.clone(), None)?;
     if first["need"] != "shelf" {
         return Ok(first);
     }
-    let made: SharedShelf = Arc::new(crate::stats_engine::progress_shelf(input));
+    let made = make_shelf(key, *input);
     *shelf = Some(made.clone());
     // What the first pass decided is part of the question now, and its
     // command has been carried out.
@@ -331,12 +390,20 @@ fn execute(
     action: &str,
     job: &Scan,
     config: Option<SegConfig>,
+    source: Source,
     shelf: &mut Option<SharedShelf>,
-    input: ShelfInput,
 ) -> Result<(Value, String)> {
     db::flush();
     let tag = lang.tag();
     let mut query = query;
+    if let Some(word) = query["word"].as_str().map(str::to_owned) {
+        query["aggregate"] = json!(hanstat::reading_stats::lookup_of(&word, lang).map(|l| l.count));
+        query["is_saved"] = json!(
+            crate::saved_words::words()
+                .ok()
+                .map(|all| all.contains(&word))
+        );
+    }
     if query["tab"] == "Forecast"
         && let Ok(all) = crate::saved_words::list()
     {
@@ -366,7 +433,7 @@ fn execute(
                     .pick_file()
             });
             let Some(path) = picked.flatten() else {
-                return Ok((request_with(query, shelf, input)?, String::new()));
+                return Ok((request_with(query, source, shelf)?, String::new()));
             };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
             query["command"] = json!({"do":"ranks","name":name,"path":path,"clock":db::stamp()})
@@ -380,7 +447,7 @@ fn execute(
                 match hanstat::anki::progress::scan(&seg, job) {
                     Ok(batch) => serde_json::to_string(&batch)?,
                     Err(error) if job.cancel.load(Ordering::Relaxed) => {
-                        return Ok((request_with(query, shelf, input)?, error.to_string()));
+                        return Ok((request_with(query, source, shelf)?, error.to_string()));
                     }
                     Err(error) => return Err(error),
                 }
@@ -393,7 +460,7 @@ fn execute(
             {
                 std::fs::read_to_string(path)?
             } else {
-                return Ok((request_with(query, shelf, input)?, msg));
+                return Ok((request_with(query, source, shelf)?, msg));
             };
             cmd["action"] = json!("stage");
             cmd["scan"] = json!(action == "scan");
@@ -430,7 +497,7 @@ fn execute(
         }
         _ => {}
     }
-    Ok((request_with(query, shelf, input)?, msg))
+    Ok((request_with(query, source, shelf)?, msg))
 }
 /// The Reading Path as it is now, for the page that suggests another order.
 fn path(app: &YeduApp, lang: Lang) -> Value {
@@ -480,14 +547,18 @@ fn tracker(app: &YeduApp) -> Value {
 /// The achievements a session reached, told in one line. A daily goal that is
 /// being celebrated goes first and keeps its cheer.
 pub fn check_achievements(app: &mut YeduApp, lang: Lang, cx: &mut Context<YeduApp>) {
-    let (key, mut shelf, input) = shelf_source(app, lang);
+    let (key, source) = shelf_source(app, lang);
     let query = json!({"op":"awards","lang":lang.tag(),"today":app.progress.today(),"tracker":tracker(app),"clock":db::stamp(),"announce":true});
     cx.spawn(async move |this, cx| {
         let (result, shelf) = cx
             .background_executor()
             .spawn(async move {
-                db::flush();
-                (request_with(query, &mut shelf, input), shelf)
+                let mut shelf = None;
+                let result = apart(|| {
+                    db::flush();
+                    request_with(query, source, &mut shelf)
+                });
+                (result, shelf)
             })
             .await;
         let _ = this.update(cx, |app, cx| {
@@ -534,14 +605,6 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
         q["sync"] = super::history::shared();
         q["shelf_size"] = json!(app.store.books.iter().filter(|b| b.lang == lang).count())
     }
-    if let Some(word) = q["word"].as_str().map(str::to_owned) {
-        q["aggregate"] = json!(hanstat::reading_stats::lookup_of(&word, lang).map(|l| l.count));
-        q["is_saved"] = json!(
-            crate::saved_words::words()
-                .ok()
-                .map(|all| all.contains(&word))
-        );
-    }
     if q["tab"] == "Reinforce" {
         q["plan"] = path(app, lang)
     }
@@ -566,24 +629,41 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
     let job = Arc::new(Scan::default());
     h.job = Some(job.clone());
     h.message.clear();
-    // A command that takes its time says that it was heard.
-    h.slow = false;
-    if !h.reading {
-        let id = job.clone();
-        cx.spawn(async move |this, cx| {
+    // Another page takes the place of this one before its figures are there.
+    let place = json!([h.query["tab"], h.query["word"]]);
+    if h.shown != place {
+        h.shown = place;
+        h.data = Value::Null;
+        h.plain = Value::Null;
+        h.picture = None;
+        h.page += 1;
+        h.menu.clear()
+    }
+    // One that takes its time says that it was heard.
+    h.waited = 0;
+    let id = job.clone();
+    cx.spawn(async move |this, cx| {
+        let mut past = 0;
+        for ms in WAITS {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(400))
+                .timer(std::time::Duration::from_millis(ms - past))
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            past = ms;
+            let on = this.update(cx, |app, cx| {
                 let h = &mut app.progress.vocab;
-                if h.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, &id)) {
-                    h.slow = true;
+                let on = h.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, &id));
+                if on {
+                    h.waited += 1;
                     cx.notify()
                 }
+                on
             });
-        })
-        .detach()
-    }
+            if !on.unwrap_or(false) {
+                break;
+            }
+        }
+    })
+    .detach();
     let config = (action == "scan").then(|| {
         let kind = if lang.is_latin() {
             SegmenterKind::European
@@ -625,7 +705,8 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
         .detach();
     }
     let action = action.to_owned();
-    let (key, mut shelf, input) = shelf_source(app, lang);
+    let (key, source) = shelf_source(app, lang);
+    let words = app.dict_engine.words();
     if q["command"].is_object() {
         q["command"]["clock"] = db::stamp()
     }
@@ -634,10 +715,19 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
         let result = cx
             .background_executor()
             .spawn(async move {
-                let result = match frame {
-                    Some(f) => f.ask(q, &mut shelf, input).map(|v| (v, String::new())),
-                    None => execute(lang, q, &action, &worker, config, &mut shelf, input),
-                };
+                let mut shelf = None;
+                let result = apart(|| {
+                    let (mut data, msg) = match frame {
+                        Some(f) => (f.ask(q, source, &mut shelf)?, String::new()),
+                        None => execute(lang, q, &action, &worker, config, source, &mut shelf)?,
+                    };
+                    local_times(&mut data);
+                    whole_day(&mut data);
+                    if data["board"].is_object() {
+                        glosses(&words, lang, &mut data["board"])
+                    }
+                    Ok((data, msg))
+                });
                 (result, shelf)
             })
             .await;
@@ -656,8 +746,6 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
             }
             match result {
                 Ok((mut data, msg)) => {
-                    local_times(&mut data);
-                    whole_day(&mut data);
                     let from = h.query["tab"].clone();
                     for (k, v) in data["patch"].as_object().into_iter().flatten() {
                         h.query[k] = v.clone()
@@ -696,6 +784,7 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
                     let changed = data["changed"] == true;
                     h.data = data;
                     h.plain = h.data["board"].clone();
+                    h.shown = json!([h.query["tab"], h.query["word"]]);
                     if !msg.is_empty() {
                         app.push_toast(msg, cx)
                     }
@@ -710,7 +799,6 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
                 Err(e) => h.message = e.to_string(),
             }
             lead(app);
-            glosses(app);
             excerpts(app, cx);
             picture(app, cx);
             if std::mem::take(&mut app.progress.vocab.again) {
@@ -1009,8 +1097,8 @@ fn excerpts(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
     .detach()
 }
 /// The first meaning of a word in the installed dictionaries, and its reading.
-fn meaning(app: &mut YeduApp, word: &str, lang: Lang) -> (String, String) {
-    let groups = app.dict_engine.lookup_word_standalone(word, Some(lang));
+fn meaning(words: &WordLookup, word: &str, lang: Lang) -> (String, String) {
+    let groups = words.lookup(word, Some(lang));
     let Some(g) = groups
         .iter()
         .find(|g| g.headword == word)
@@ -1057,9 +1145,7 @@ fn meaning(app: &mut YeduApp, word: &str, lang: Lang) -> (String, String) {
     (reading, best)
 }
 /// Words of a board get their meaning from this device's dictionaries.
-fn glosses(app: &mut YeduApp) {
-    let lang = app.progress.lang;
-    let mut board = std::mem::take(&mut app.progress.vocab.data["board"]);
+fn glosses(words: &WordLookup, lang: Lang, board: &mut Value) {
     let told = |a: String, b: String| {
         [a, b]
             .into_iter()
@@ -1069,13 +1155,13 @@ fn glosses(app: &mut YeduApp) {
     };
     for v in board["main"].as_array_mut().into_iter().flatten() {
         if let Some(w) = v["gloss"].as_str().map(str::to_owned) {
-            let (reading, sense) = meaning(app, &w, lang);
+            let (reading, sense) = meaning(words, &w, lang);
             v["note"] = json!(told(reading, sense))
         }
     }
     for v in board["list"]["items"].as_array_mut().into_iter().flatten() {
         if let Some(w) = v["gloss"].as_str().map(str::to_owned) {
-            let (reading, sense) = meaning(app, &w, lang);
+            let (reading, sense) = meaning(words, &w, lang);
             if lang.is_latin() || w.chars().count() > 4 {
                 v["mark"] = Value::Null;
                 v["sub"] = json!(told(sense, v["sub"].as_str().unwrap_or_default().into()))
@@ -1089,7 +1175,6 @@ fn glosses(app: &mut YeduApp) {
             }
         }
     }
-    app.progress.vocab.data["board"] = board
 }
 fn example(app: &mut YeduApp, b: Value, cx: &mut Context<YeduApp>) {
     let lang = app.progress.lang;
@@ -1601,7 +1686,11 @@ pub(super) fn key(
         let h = &mut app.progress.vocab;
         if let Some(job) = &h.job {
             if key == "escape" {
-                job.cancel.store(true, Ordering::Relaxed)
+                job.cancel.store(true, Ordering::Relaxed);
+                // A page that is only being read can be left at once.
+                if h.reading && (h.query["tab"] != "Overview" || !h.back.is_empty()) {
+                    activate(app, &json!({"action":"back"}), cx)
+                }
             }
             return true;
         }
@@ -1706,6 +1795,29 @@ pub(super) fn key(
         true
     }
 }
+/// Where the figures of a page will stand while they are worked out.
+fn outline(slow: bool, most: Pixels, th: &YeduTheme) -> Div {
+    let block = |h: f32| div().h(th.sz(h)).rounded(px(12.)).bg(th.surface0);
+    div()
+        .flex_none()
+        .w_full()
+        .mx_auto()
+        .max_w(most)
+        .mt(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(18.))
+        .child(
+            div()
+                .h(th.sz(20.))
+                .text_size(th.sz(15.))
+                .text_color(th.muted)
+                .when(slow, |d| d.child("Loading…")),
+        )
+        .child(block(300.).opacity(0.5))
+        .child(block(54.).opacity(0.4))
+        .child(block(54.).opacity(0.3))
+}
 /// The page: its board, and below it the figures and settings it rests on. A
 /// page without a board shows its rows as they are.
 pub(super) fn panel(
@@ -1732,12 +1844,9 @@ pub(super) fn panel(
                     btn("v-cancel", "Pause", false, th)
                         .on_click(move |_, _, _| job.cancel.store(true, Ordering::Relaxed)),
                 )
-        } else if h.slow {
+        } else if h.waited >= WAITS.len() && !h.data.is_null() {
             told = true;
             status = status.child(div().text_color(th.muted).child("Working…"))
-        } else if h.data.is_null() {
-            told = true;
-            status = status.child(div().text_color(th.muted).child("Loading…"))
         }
     }
     // Work in progress is told above the page, which keeps its place under it.
@@ -1774,18 +1883,28 @@ pub(super) fn panel(
             .flex_col()
             .gap(px(12.))
     };
+    // The page before keeps its place for Back, so its own offset stays out of it.
+    let blank = h.data.is_null();
     let all = items(&h.data, "rows");
     let at = h.split().unwrap_or(all.len()).min(all.len());
     let day = at < all.len();
     // A day stands beside its page where both fit, and in its place elsewhere.
     let beside = day && room > f32::from(th.sz(1300.));
-    let mut left = list("vocabulary-history", &h.scroll)
-        .px(px(30.))
-        .py(px(25.));
-    let mut right = list("vocabulary-day", &h.side).px(px(30.)).py(px(25.));
-    if told {
-        left = left.child(status)
+    let mut left = if blank {
+        list("vocabulary-wait", &Default::default())
+    } else {
+        list("vocabulary-history", &h.scroll)
     }
+    .px(px(30.))
+    .py(px(25.));
+    let mut right = list("vocabulary-day", &h.side).px(px(30.)).py(px(25.));
+    let status = told.then_some(status);
+    let (above, below) = if blank {
+        (None, status)
+    } else {
+        (status, None)
+    };
+    left = left.children(above);
     // Some pages are their list: it stands below without being asked for.
     let whole = h.data["board"]["rows"] == true;
     let space = if beside {
@@ -1835,7 +1954,7 @@ pub(super) fn panel(
                     ),
             )
         }
-    } else if !h.data.is_null() {
+    } else {
         let here = hanstat_progress::directory::resolve(tab(p), p.lang);
         let page = super::board::Page::new(app, th);
         left = left.child(
@@ -1852,10 +1971,17 @@ pub(super) fn panel(
                     div()
                         .text_size(th.sz(27.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(here.title(p.lang)),
+                        .child(match h.query["word"].as_str() {
+                            Some(w) if blank => w.to_owned(),
+                            _ => here.title(p.lang).to_owned(),
+                        }),
                 )
                 .child(page.language(cx)),
-        )
+        );
+        if blank && h.job.is_some() && h.waited > 0 {
+            left = left.child(outline(h.waited >= WAITS.len(), most, th))
+        }
+        left = left.children(below)
     }
     for (i, r) in all.iter().enumerate() {
         // The rail and the page's own heading have taken the place of these.
@@ -1895,4 +2021,20 @@ pub(super) fn panel(
         frame.child(left)
     };
     frame.children(busy)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A failure in the work of a page is told on the page. It must not close
+    /// the app, and what was made before it is kept.
+    #[test]
+    fn a_failing_page_is_a_message() {
+        let mut kept = None;
+        let failed = apart(|| -> Result<()> {
+            kept = Some(1);
+            panic!("odd data")
+        });
+        assert!(failed.unwrap_err().to_string().contains("worked out"));
+        assert_eq!((kept, apart(|| Ok(2)).unwrap()), (Some(1), 2));
+    }
 }

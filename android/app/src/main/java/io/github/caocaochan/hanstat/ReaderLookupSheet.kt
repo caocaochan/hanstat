@@ -31,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -208,17 +209,19 @@ internal fun ReaderLookupSheet(
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
     val snackbarHost = LocalYeduSnackbar.current
     val haptics = LocalHapticFeedback.current
-    fun notifyFeedback(message: String, isError: Boolean = false) {
+    fun notifyFeedback(message: String, isError: Boolean = false, openAnki: Boolean = false) {
         if (!BuildConfig.EREADER_BUILD) {
             haptics.performHapticFeedback(if (isError) HapticFeedbackType.Reject else HapticFeedbackType.Confirm)
         }
         if (snackbarHost != null) {
             sheetScope.launch {
                 snackbarHost.currentSnackbarData?.dismiss()
-                snackbarHost.showSnackbar(
+                val result = snackbarHost.showSnackbar(
                     message = message,
+                    actionLabel = if (openAnki) "Open AnkiDroid" else null,
                     duration = if (isError) SnackbarDuration.Long else SnackbarDuration.Short,
                 )
+                if (result == SnackbarResult.ActionPerformed) openAnkiDroid(sheetContext)
             }
         } else {
             android.widget.Toast.makeText(
@@ -244,8 +247,11 @@ internal fun ReaderLookupSheet(
                         ankiDuplicates[key] = true
                         notifyFeedback("\"$term\" is already in AnkiDroid")
                     }
+                    AnkiAddResult.Waiting -> {
+                        notifyFeedback("$ANKI_NOT_ANSWERING. \"$term\" waits until it does.", isError = true, openAnki = true)
+                    }
                     is AnkiAddResult.Failed -> {
-                        notifyFeedback(res.message, isError = true)
+                        notifyFeedback(res.message, isError = true, openAnki = res.openAnki)
                     }
                 }
             } finally {

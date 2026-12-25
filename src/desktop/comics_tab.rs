@@ -296,7 +296,7 @@ impl YeduApp {
     /// Leaving Comics for another tab.
     pub fn leave_comics(&mut self, cx: &mut Context<Self>) {
         let tab = &mut self.comics;
-        if let Some(c) = self.comic.as_ref().filter(|c| !c.is_website()) {
+        if let Some(c) = &self.comic {
             tab.left = Some(c.comic.id.clone());
         }
         // One that is still being opened does not follow the user.

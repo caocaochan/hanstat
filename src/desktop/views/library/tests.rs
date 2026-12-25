@@ -64,7 +64,21 @@ fn legacy_mark_uses_library_length_and_keeps_real_finish_separate() {
         goal_listening: true,
         ..Default::default()
     };
-    let activity = super::Activity::new(summary, settings, std::iter::once(&m), &[book]);
+    // Started in another app and never finished: a row with a date, no characters, not read.
+    let begun = sample_book("Begun", false, None);
+    let books = [book, begun.clone()];
+    let activity = super::Activity::new(
+        summary,
+        settings,
+        std::iter::once(&m),
+        &books,
+        books.iter().map(|b| (b, 5)),
+    );
+    assert_eq!(activity.started.len(), 1);
+    assert_eq!(activity.started.get(&begun.id), Some(&5));
+    let row = &activity.summary.books[1].1;
+    assert_eq!(row.title, begun.title);
+    assert_eq!(activity.finish_day(&begun.id, row), None);
     assert_eq!(activity.summary.books_finished, 1);
     assert_eq!(activity.manual_in(None, &None), 700);
     assert_eq!(

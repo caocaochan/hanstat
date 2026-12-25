@@ -96,9 +96,12 @@ internal fun AnkiDroidCardSheet(
                 Text("Grant AnkiDroid access")
             }
         }
-        AnkiConnectionState.Ready -> {
+        AnkiConnectionState.Ready, AnkiConnectionState.NotAnswering -> {
+            val waits = anki.connection == AnkiConnectionState.NotAnswering
+            if (waits) AnkiNotAnswering(onRefreshAnki)
             val activeDeck = destination?.deck?.name.orEmpty()
             val langName = cardLanguage.groupLabel
+            if (waits && anki.models.isEmpty()) return
             if (activeModel == null || activeDeck.isBlank()) {
                 Text(
                     "Set up your $langName deck and note type in Settings → Anki → New cards first.",
@@ -171,6 +174,10 @@ internal fun AnkiDroidCardSheet(
                                     resultFailed = false
                                     resultText = "Already in $activeDeck."
                                 }
+                                AnkiAddResult.Waiting -> {
+                                    resultFailed = false
+                                    resultText = "\"${firstFieldValue.trim()}\" waits for AnkiDroid."
+                                }
                                 is AnkiAddResult.Failed -> {
                                     resultFailed = true
                                     resultText = res.message
@@ -183,6 +190,7 @@ internal fun AnkiDroidCardSheet(
                     Text(
                         when {
                             busy -> "Adding…"
+                            waits -> "Add when AnkiDroid answers"
                             duplicate -> "Add duplicate to AnkiDroid"
                             else -> "Add note to AnkiDroid"
                         },

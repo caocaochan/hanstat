@@ -152,6 +152,8 @@ internal class ProgressPanel(
     private var again = false
     private var made: Any? = null
     private var plain: JSONObject? = null
+    /** The place [page] belongs to: its tab and word. */
+    private var shown: List<String>? = null
     private var note = ""
     private var repair: Job? = null
     private var goalsMade: Any? = null
@@ -211,12 +213,15 @@ internal class ProgressPanel(
         if (old != null && q.str("tab") !in GOAL_PAGES) { q.put("token", old.opt("token")); q.put("batch", old.opt("batch")) }
         message = ""
         working = false
+        // Another page takes the place of this one before its figures are there.
+        val place = listOf(q.str("tab").ifEmpty { "Overview" }, q.str("word"))
+        if (place != shown) { shown = place; page = null; plain = null; menu = "" }
         // Only a first page or a command that takes its time says that it was heard.
         val slow = scope.launch { delay(400); if (id == ticket && (!reading || page == null)) working = true }
         val now = host.revision
         job = scope.launch {
             try {
-                val got = host.ask(q, lang, action, uri)
+                val got = withContext(Dispatchers.IO) { host.ask(q, lang, action, uri) }
                 val answered = withContext(Dispatchers.Default) { prepare(got.data, lang) }
                 if (id != ticket) return@launch
                 made = now
@@ -228,6 +233,10 @@ internal class ProgressPanel(
                     // The answer to a press must be in sight. A failed refresh leaves the reader where they are.
                     if (!reading) list.requestScrollToItem(0)
                 }
+            }
+            catch (e: OutOfMemoryError) {
+                android.util.Log.e("Progress", "Out of memory", e)
+                if (id == ticket) message = "This phone ran out of memory for this page"
             }
             finally {
                 slow.cancel()
@@ -265,7 +274,7 @@ internal class ProgressPanel(
         return data
     }
 
-    private fun took(data: JSONObject, told: String, action: String, top: Boolean, to: Pair<Int, Int>?) {
+    private suspend fun took(data: JSONObject, told: String, action: String, top: Boolean, to: Pair<Int, Int>?) {
         val from = query.str("tab")
         data.obj("patch")?.let { patch -> query = query.copy { merge(patch) } }
         val now = query.str("tab")
@@ -278,6 +287,7 @@ internal class ProgressPanel(
         if (action in setOf("commit", "link", "undo")) host.goalsChanged()
         if (action == "undo") query = query.copy { remove("source"); remove("deck") }
         plain = data.obj("board")
+        shown = listOf(now.ifEmpty { "Overview" }, query.str("word"))
         typed.clear()
         plain?.let { b ->
             for (v in b.parts("main") + b.parts("form")) {
@@ -293,13 +303,14 @@ internal class ProgressPanel(
         if (now.ifEmpty { "Overview" } == "Overview") refreshGoals()
     }
 
-    private fun set(data: JSONObject) {
+    /** [still] says whether the page is still wanted once it is ready. */
+    private suspend fun set(data: JSONObject, still: () -> Boolean = { true }) {
         val tab = query.str("tab").ifEmpty { "Overview" }
         var board = plain
         val g = goals
         // A pinned number of words leads the Overview as soon as it is worked out.
-        if (tab == "Overview" && board != null && g != null) board = runCatching { JSONObject(progressLead(board.toString(), g.toString())) }.getOrDefault(board)
-        page = ProgressPage(tab, data, board, data.parts("rows"))
+        if (tab == "Overview" && board != null && g != null) board = withContext(Dispatchers.Default) { plain.let { b -> runCatching { JSONObject(progressLead(b.toString(), g.toString())) }.getOrDefault(b) } }
+        if (still()) page = ProgressPage(tab, data, board, data.parts("rows"))
     }
 
     /** The goal beside the Overview comes from the goals' own evaluation. */
@@ -312,7 +323,7 @@ internal class ProgressPanel(
             val g = try { host.goals(lang) } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("Progress", e); null }
             if (g == null || lang != language) return@launch
             goals = g
-            page?.takeIf { it.tab == "Overview" }?.let { set(it.data) }
+            page?.takeIf { it.tab == "Overview" }?.let { old -> set(old.data) { page === old } }
         }
     }
 
@@ -334,7 +345,7 @@ internal class ProgressPanel(
                     val text = said.removeFirst()
                     r.copy { remove("excerpt"); if (!text.isNullOrBlank()) put("label", str("label") + "\n" + text) }
                 }
-                if (page?.data === data) set(data.copy { put("rows", JSONArray(rows)) })
+                if (page?.data === data) set(data.copy { put("rows", JSONArray(rows)) }) { page?.data === data }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { android.util.Log.w("Progress", e) }
         }

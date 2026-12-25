@@ -8,16 +8,22 @@
 //! **Opening.** The Reading Path's definition: the first [`OPENING`] running
 //! words, spread evenly inside a section that only partly falls in them.
 //! Openings are kept in thousandths of a token.
+//!
+//! **Memory.** Of a book only its sums stay in memory. Its word list is in
+//! [`store`] and is read again by the few pages that need it.
 use super::*;
 use hanstat_reading_core::lang::Lang;
 use hanstat_stats::plan::{OPENING, need_tokens};
 use std::sync::{Arc, Mutex};
 mod authors;
 pub(super) mod boards;
+mod store;
 #[cfg(test)]
 mod tests;
 pub(super) mod view;
 pub use authors::Authors;
+pub(super) use store::{Days, Wanted};
+use store::{Lists, Packed, Place, Spellings};
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,16 +60,22 @@ pub(super) struct Book {
     pub profiled: bool,
     /// Every occurrence has a section, so the opening is measured.
     pub complete: bool,
-    pub terms: Map<String, Term>,
+    list: Place,
     pub counted: Counts,
+    /// The same edition with nothing known.
+    pub blank: Counts,
     pub name_tokens: u64,
+    /// About how many native units it has.
+    pub length: i64,
 }
-#[derive(Default, Debug)]
+/// The words of one book.
+pub(super) type Terms = Map<Arc<str>, Term>;
+#[derive(Clone, Debug)]
 pub(super) struct Term {
-    pub shown: String,
+    pub shown: Arc<str>,
     pub count: u64,
     pub opening: u64,
-    pub sections: Vec<(u32, u32)>,
+    pub first: Option<u32>,
     pub known: bool,
     pub name: bool,
 }
@@ -87,13 +99,16 @@ impl Counts {
         (100. - self.pct()) * 10.
     }
     fn change(&mut self, t: &Term, add: bool) {
+        self.shift((t.count, t.opening, t.name), add)
+    }
+    fn shift(&mut self, (count, opening, name): (u64, u64, bool), add: bool) {
         // An unknown name is outside the denominator. A known one is inside.
         let step = |n: &mut u64, by: u64| *n = if add { *n + by } else { *n - by };
-        step(&mut self.known, t.count);
-        step(&mut self.start, t.opening);
-        if t.name {
-            step(&mut self.total, t.count);
-            step(&mut self.opening, t.opening);
+        step(&mut self.known, count);
+        step(&mut self.start, opening);
+        if name {
+            step(&mut self.total, count);
+            step(&mut self.opening, opening);
         }
     }
 }
@@ -130,16 +145,16 @@ impl Default for Made {
 #[derive(Default)]
 pub struct Shelf {
     pub(super) books: Vec<Book>,
-    /// Word to the editions that use it.
-    index: Map<String, Vec<usize>>,
+    spellings: Spellings,
+    lists: Lists,
     made: Made,
     replayed: Mutex<Option<(String, Arc<Timeline>)>>,
-    used: std::sync::OnceLock<Used>,
+    used: Used,
 }
 /// How often the whole Library uses each word and character.
 #[derive(Default)]
 pub(super) struct Used {
-    pub words: Map<String, Use>,
+    pub words: Map<Arc<str>, Use>,
     /// Running words, without names that are not known.
     pub tokens: u64,
     /// By the character itself, or its simplified form in Chinese.
@@ -149,11 +164,15 @@ pub(super) struct Used {
 }
 #[derive(Default)]
 pub(super) struct Use {
-    pub shown: String,
+    pub shown: Arc<str>,
     pub count: u64,
     pub books: u32,
     /// A name everywhere it is used, and not a known one.
     pub name: bool,
+    /// A name in some book, whether known or not.
+    named: bool,
+    /// Known in some book, which is every book that has it.
+    known: bool,
 }
 #[derive(Default)]
 pub(super) struct CharUse {
@@ -162,6 +181,13 @@ pub(super) struct CharUse {
     pub forms: Map<char, u64>,
 }
 impl Shelf {
+    /// Keeps the word lists in a temporary file in this folder.
+    pub fn in_folder(dir: &std::path::Path) -> Self {
+        Self {
+            lists: Lists::in_folder(dir),
+            ..Default::default()
+        }
+    }
     /// A Library book with no saved analysis. It stays visible in a set.
     pub fn missing(&mut self, info: Edition) {
         self.books.push(Book {
@@ -208,6 +234,7 @@ impl Shelf {
             .collect::<Vec<_>>();
         lines.sort();
         b.content = digest(serde_json::to_vec(&lines).unwrap_or_default());
+        let mut terms = Terms::new();
         for (i, (w, n)) in words.iter().enumerate() {
             if *n == 0 || (skip && *n == 1) {
                 continue;
@@ -222,10 +249,18 @@ impl Shelf {
             if key.is_empty() {
                 continue;
             }
-            let t = b.terms.entry(key).or_insert_with(|| Term {
-                shown: w.clone(),
+            let id = self.spellings.add(&key);
+            let key = self.spellings[id].clone();
+            let t = terms.entry(key).or_insert_with(|| Term {
+                shown: {
+                    let id = self.spellings.add(w);
+                    self.spellings[id].clone()
+                },
+                count: 0,
+                opening: 0,
+                first: None,
+                known: false,
                 name,
-                ..Default::default()
             });
             t.known |= known;
             t.name &= name;
@@ -237,47 +272,131 @@ impl Shelf {
                 let (start, len) = p.sections.get(s as usize).copied().unwrap_or_default();
                 let inside = OPENING.saturating_sub(start).min(len);
                 t.opening += u64::from(hit) * 1000 * inside / len.max(1);
-                match t.sections.iter_mut().find(|x| x.0 == s) {
-                    Some(x) => x.1 += hit,
-                    None => t.sections.push((s, hit)),
-                }
+                t.first = Some(t.first.map_or(s, |f| f.min(s)));
             }
             b.complete &= seen == n;
         }
         // A frozen set must notice when the names left out change. The words
         // alone do not say which ones are names.
-        let names = b
-            .terms
+        let names = terms
             .iter()
             .filter(|(_, t)| t.name)
-            .map(|(k, _)| k)
+            .map(|(k, _)| &**k)
             .collect::<Vec<_>>();
         b.settings += &format!(
             " · names {}",
             &digest(serde_json::to_vec(&names).unwrap_or_default())[..8]
         );
-        let here = self.books.len();
-        for (k, t) in &mut b.terms {
-            t.sections.sort_unstable();
-            if !t.name {
-                b.counted.total += t.count;
-                b.counted.opening += t.opening;
-            } else if !t.known {
-                b.name_tokens += t.count;
-            }
+        if !b.complete {
+            terms.values_mut().for_each(|t| t.opening = 0)
+        }
+        for t in terms.values().filter(|t| !t.name) {
+            b.blank.total += t.count;
+            b.blank.opening += t.opening
+        }
+        b.counted = b.blank;
+        for t in terms.values() {
+            b.length += t.count as i64
+                * hanstat_reading_core::tree::count_units(lang, &t.shown).max(1) as i64;
             if t.known {
                 b.counted.change(t, true)
-            }
-            self.index.entry(k.clone()).or_default().push(here);
-        }
-        if !b.complete {
-            b.counted.opening = 0;
-            b.counted.start = 0;
-            for t in b.terms.values_mut() {
-                t.opening = 0
+            } else if t.name {
+                b.name_tokens += t.count
             }
         }
+        self.count(&terms, lang.is_zh());
+        b.list = self.pack(&terms);
         self.books.push(b)
+    }
+    fn pack(&mut self, terms: &Terms) -> Place {
+        let mut list = vec![];
+        for (k, t) in terms {
+            Packed {
+                word: self.spellings.add(k),
+                shown: self.spellings.add(&t.shown),
+                count: t.count,
+                opening: t.opening,
+                first: t.first,
+                known: t.known,
+                name: t.name,
+            }
+            .write(&mut list)
+        }
+        self.lists.keep(list)
+    }
+    /// Adds one book to what the whole Library uses.
+    fn count(&mut self, terms: &Terms, zh: bool) {
+        let u = &mut self.used;
+        u.books += 1;
+        for (k, t) in terms {
+            let name = t.name && !t.known;
+            let w = u.words.entry(k.clone()).or_insert_with(|| Use {
+                shown: t.shown.clone(),
+                name: true,
+                ..Default::default()
+            });
+            w.count += t.count;
+            w.books += 1;
+            w.name &= name;
+            w.named |= t.name;
+            w.known |= t.known;
+            if !name {
+                u.tokens += t.count
+            }
+            for c in t
+                .shown
+                .chars()
+                .filter(|c| hanstat_reading_core::chars::is_han(*c))
+            {
+                let e = u
+                    .chars
+                    .entry(hanstat_reading_core::knowledge::fold_char(c, zh))
+                    .or_default();
+                e.count += t.count;
+                *e.forms.entry(c).or_default() += t.count;
+                u.running += t.count;
+            }
+        }
+    }
+    /// The words of one book, read from the disk.
+    pub(super) fn terms(&self, i: usize) -> Result<Terms> {
+        let mut out = vec![];
+        self.lists.each(&self.books[i].list, |p| {
+            out.push((self.spellings[p.word].clone(), self.term(p)))
+        })?;
+        Ok(out.into_iter().collect())
+    }
+    fn term(&self, p: Packed) -> Term {
+        Term {
+            shown: self.spellings[p.shown].clone(),
+            count: p.count,
+            opening: p.opening,
+            first: p.first,
+            known: p.known,
+            name: p.name,
+        }
+    }
+    /// For [`Shelf::uses`]. A word answers to its place in this list.
+    pub(super) fn wanted<'a>(&self, words: impl IntoIterator<Item = &'a str>) -> Wanted {
+        Wanted::new(&self.spellings, words)
+    }
+    /// Those of the wanted words that a book has, by their place in the list.
+    pub(super) fn uses(&self, i: usize, wanted: &Wanted) -> Result<Vec<(usize, Term)>> {
+        let mut out = vec![];
+        if !wanted.none() {
+            self.lists.each(&self.books[i].list, |p| {
+                if let Some(at) = wanted.at(p.word) {
+                    out.push((at, self.term(p)))
+                }
+            })?;
+            out.sort_by_key(|x| x.0)
+        }
+        Ok(out)
+    }
+    /// Every word of one book, without keeping any.
+    pub(super) fn words(&self, i: usize, mut f: impl FnMut(&str)) -> Result<()> {
+        self.lists
+            .each(&self.books[i].list, |p| f(&self.spellings[p.word]))
     }
     pub fn len(&self) -> usize {
         self.books.len()
@@ -292,46 +411,10 @@ impl Shelf {
     }
     /// A name in some book, whether known or not.
     pub(super) fn is_name(&self, key: &str) -> bool {
-        self.index
-            .get(key)
-            .is_some_and(|v| v.iter().any(|&i| self.books[i].terms[key].name))
+        self.used.words.get(key).is_some_and(|w| w.named)
     }
     pub(super) fn used(&self) -> &Used {
-        self.used.get_or_init(|| {
-            let mut u = Used::default();
-            for b in self.books.iter().filter(|b| b.profiled) {
-                u.books += 1;
-                let zh = b.settings.starts_with("v1 · zh ·");
-                for (k, t) in &b.terms {
-                    let name = t.name && !t.known;
-                    let w = u.words.entry(k.clone()).or_insert_with(|| Use {
-                        shown: t.shown.clone(),
-                        name: true,
-                        ..Default::default()
-                    });
-                    w.count += t.count;
-                    w.books += 1;
-                    w.name &= name;
-                    if !name {
-                        u.tokens += t.count
-                    }
-                    for c in t
-                        .shown
-                        .chars()
-                        .filter(|c| hanstat_reading_core::chars::is_han(*c))
-                    {
-                        let e = u
-                            .chars
-                            .entry(hanstat_reading_core::knowledge::fold_char(c, zh))
-                            .or_default();
-                        e.count += t.count;
-                        *e.forms.entry(c).or_default() += t.count;
-                        u.running += t.count;
-                    }
-                }
-            }
-            u
-        })
+        &self.used
     }
     pub(super) fn key(&self) -> String {
         format!("{}/{}", self.made.0, self.books.len())
@@ -353,99 +436,116 @@ impl Shelf {
         let (all, _) = observations(c, lang, today, &study)?;
         let roll = replay(&all, &Value::Null);
         let first = roll.daily.keys().next().copied();
-        let t = Arc::new(self.replay(&roll.moves, first, today));
+        let t = Arc::new(self.replay(&roll.moves, first, today)?);
         *slot = Some((key, t.clone()));
         Ok(t)
     }
-    fn replay(&self, moves: &[Movement], first: Option<i32>, today: i32) -> Timeline {
+    fn replay(&self, moves: &[Movement], first: Option<i32>, today: i32) -> Result<Timeline> {
         let mut h = Timeline {
             first: first.unwrap_or(today),
             observed: first.is_some(),
-            days: vec![Map::new(); self.books.len()],
+            days: vec![Days::default(); self.books.len()],
             ..Default::default()
         };
-        let mut counts = self.books.iter().map(Book::blank).collect::<Vec<_>>();
-        let mut known = Set::new();
-        // One entry per changed edition and day. A word with several sources
-        // enters once. Editions that lack the word are never touched.
-        for batch in moves.chunks(1024) {
-            for m in batch {
-                self.step(
-                    &mut h,
-                    &mut counts,
-                    &mut known,
-                    &m.key,
+        // What really changed. A word with several sources enters once.
+        let mut known = Set::<&str>::new();
+        let mut all = vec![];
+        for m in moves {
+            let Some((key, _)) = self.used.words.get_key_value(m.key.as_str()) else {
+                continue;
+            };
+            let gain = m.sign > 0;
+            if if gain {
+                known.insert(key)
+            } else {
+                known.remove(&**key)
+            } {
+                all.push((
+                    key,
                     Delta {
                         day: m.day,
-                        gain: m.sign > 0,
+                        gain,
                         segment: m.segment as u8,
                         reason: reason(&m.reason),
                     },
-                );
+                ))
             }
         }
         // The matcher behind the Overview decides what is known today (for
         // example while Anki is unavailable). The difference is never study.
-        for (key, ids) in &self.index {
-            let now = ids.iter().any(|&i| self.books[i].terms[key].known);
-            if now != known.contains(key) {
-                self.step(
-                    &mut h,
-                    &mut counts,
-                    &mut known,
+        for (key, w) in &self.used.words {
+            if w.known != known.contains(&**key) {
+                all.push((
                     key,
                     Delta {
                         day: today,
-                        gain: now,
+                        gain: w.known,
                         segment: 4,
                         reason: reason("Current vocabulary"),
                     },
-                );
+                ))
             }
         }
-        h
-    }
-    fn step(
-        &self,
-        h: &mut Timeline,
-        counts: &mut [Counts],
-        known: &mut Set<String>,
-        key: &str,
-        d: Delta,
-    ) {
-        let Some(ids) = self.index.get(key) else {
-            return;
-        };
-        let changed = if d.gain {
-            known.insert(key.to_owned())
-        } else {
-            known.remove(key)
-        };
-        if !changed {
-            return;
+        // One book at a time: its words are read, matched with the changes
+        // and dropped again.
+        let mut changes = all
+            .iter()
+            .enumerate()
+            .filter_map(|(n, (key, d))| Some((self.spellings.find(key)?, n, *d)))
+            .collect::<Vec<_>>();
+        changes.sort_by_key(|c| (c.0, c.1));
+        let mut from = vec![0; self.spellings.len() + 1];
+        for c in &changes {
+            from[c.0 as usize + 1] += 1
         }
-        h.words.entry(key.to_owned()).or_default().push(d);
-        for &i in ids {
-            let t = &self.books[i].terms[key];
-            counts[i].change(t, d.gain);
-            h.days[i].insert(d.day, counts[i]);
-            if d.reason != 0 {
-                let by = h.adjustments.entry((i, d.day)).or_default();
-                by.0 += t.count as i64 * if d.gain { 1 } else { -1 };
-                by.1 = d.reason;
+        for i in 1..from.len() {
+            from[i] += from[i - 1]
+        }
+        for (i, b) in self.books.iter().enumerate().filter(|b| b.1.profiled) {
+            let mut here = vec![];
+            self.lists.each(&b.list, |p| {
+                let w = p.word as usize;
+                // For the learning alone, the word starts each day as it was.
+                let (mut on, mut day, mut alone) = (false, i32::MIN, false);
+                for (_, n, d) in &changes[from[w]..from[w + 1]] {
+                    if day != d.day {
+                        (day, alone) = (d.day, on)
+                    }
+                    on = d.gain;
+                    let learned = d.reason == 0 && d.gain != alone;
+                    if learned {
+                        alone = d.gain
+                    }
+                    here.push((d.day, *n, *d, learned, (p.count, p.opening, p.name)))
+                }
+            })?;
+            here.sort_by_key(|x| (x.0, x.1));
+            let mut c = b.blank;
+            for day in here.chunk_by(|a, b| a.0 == b.0) {
+                let mut learned = c;
+                let mut net = 0;
+                let mut why = 0;
+                for (.., d, counts, t) in day {
+                    c.shift(*t, d.gain);
+                    if d.reason != 0 {
+                        net += t.0 as i64 * if d.gain { 1 } else { -1 };
+                        why = d.reason
+                    }
+                    if *counts {
+                        learned.shift(*t, d.gain)
+                    }
+                }
+                h.days[i].push(day[0].0, c);
+                if why != 0 {
+                    h.adjustments
+                        .insert((i, day[0].0), Adjusted { net, why, learned });
+                }
             }
         }
-    }
-}
-impl Book {
-    /// The same edition with nothing known.
-    fn blank(&self) -> Counts {
-        let mut c = Counts::default();
-        for t in self.terms.values().filter(|t| !t.name) {
-            c.total += t.count;
-            c.opening += t.opening
+        for (key, d) in all {
+            h.words.entry(key.clone()).or_default().push(d)
         }
-        c
+        Ok(h)
     }
 }
 pub(super) const REASONS: [&str; 12] = [
@@ -479,22 +579,27 @@ pub(super) struct Timeline {
     /// The first observed study day. Nothing is known about earlier days.
     pub first: i32,
     pub observed: bool,
-    pub days: Vec<Map<i32, Counts>>,
-    pub words: Map<String, Vec<Delta>>,
-    /// Per book and day, net adjusted tokens and their source.
-    pub adjustments: Map<(usize, i32), (i64, u8)>,
+    pub days: Vec<Days>,
+    pub words: Map<Arc<str>, Vec<Delta>>,
+    /// By book and day.
+    pub adjustments: Map<(usize, i32), Adjusted>,
+}
+/// A day on which a book changed by more than learning.
+#[derive(Clone, Copy)]
+pub(super) struct Adjusted {
+    /// Running words that are no study.
+    pub net: i64,
+    /// Where they came from, in [`REASONS`].
+    pub why: u8,
+    /// The book with only the learning of this day.
+    learned: Counts,
 }
 impl Timeline {
     pub fn at(&self, s: &Shelf, i: usize, day: i32) -> Option<Counts> {
         if day < self.first || !s.books[i].profiled || s.books[i].counted.total == 0 {
             return None;
         }
-        Some(
-            self.days[i]
-                .range(..=day)
-                .next_back()
-                .map_or_else(|| s.books[i].blank(), |(_, x)| *x),
-        )
+        Some(self.days[i].at(day).unwrap_or(s.books[i].blank))
     }
     pub fn known(&self, k: &str, day: i32) -> bool {
         self.words
@@ -509,11 +614,9 @@ impl Timeline {
         let mut last = None;
         let mut on = false;
         let start = self.at(s, i, self.first)?;
-        for (day, c) in std::iter::once((self.first, start)).chain(
-            self.days[i]
-                .range(self.first..=today)
-                .map(|(d, c)| (*d, *c)),
-        ) {
+        for (day, c) in
+            std::iter::once((self.first, start)).chain(self.days[i].between(self.first, today))
+        {
             let meets = rule.meets(c);
             if meets && !on {
                 first.get_or_insert(day);
@@ -523,30 +626,9 @@ impl Timeline {
         }
         let first = first?;
         let before = self.at(s, i, first - 1);
-        let (_, why) = self
-            .adjustments
-            .get(&(i, first))
-            .copied()
-            .unwrap_or_default();
-        // For mixed days replay just the learning changes against yesterday.
-        // A whole-book gain cannot stand in for the opening or a name change.
-        let alone = why == 0
-            || before.is_some_and(|mut c| {
-                for (key, term) in &s.books[i].terms {
-                    let Some(events) = self.words.get(key) else {
-                        continue;
-                    };
-                    let start = events.partition_point(|d| d.day < first);
-                    let mut known = start > 0 && events[start - 1].gain;
-                    for d in events[start..].iter().take_while(|d| d.day == first) {
-                        if d.reason == 0 && d.gain != known {
-                            c.change(term, d.gain);
-                            known = d.gain;
-                        }
-                    }
-                }
-                rule.meets(c)
-            });
+        let adjusted = self.adjustments.get(&(i, first));
+        // On a mixed day the learning has to be enough on its own.
+        let alone = adjusted.is_none_or(|a| before.is_some() && rule.meets(a.learned));
         let cause = if first == self.first {
             "Accessible at baseline"
         } else if s.books[i].info.added.is_some_and(|a| a > first) {
@@ -554,7 +636,7 @@ impl Timeline {
         } else if alone {
             "Learning"
         } else {
-            REASONS[why as usize]
+            REASONS[adjusted.map_or(0, |a| a.why as usize)]
         };
         Some(Crossing {
             first,
@@ -607,20 +689,21 @@ impl Rule {
     }
 }
 pub(super) struct Plan<'a> {
-    pub words: Vec<(&'a String, &'a Term)>,
+    pub words: Vec<(&'a str, &'a Term)>,
     pub curve: Vec<Counts>,
     pub possible: bool,
 }
 /// The fewest words: the most frequent unknown words until the book reaches
 /// its target, then the ones its opening uses most. Names are never studied.
 /// `known` decides the starting point, so a past day can be planned too.
-pub(super) fn plan(
+pub(super) fn plan<'a>(
     b: &Book,
+    terms: &'a Terms,
     whole: i32,
     opening: i32,
     mut c: Counts,
     known: impl Fn(&str) -> bool,
-) -> Plan<'_> {
+) -> Plan<'a> {
     let mut words = vec![];
     let mut curve = vec![c];
     let whole_rule = Rule {
@@ -632,8 +715,7 @@ pub(super) fn plan(
         opening,
         ..whole_rule
     };
-    let mut left = b
-        .terms
+    let mut left = terms
         .iter()
         .filter(|(k, t)| !t.name && !known(k))
         .collect::<Vec<_>>();
@@ -641,7 +723,7 @@ pub(super) fn plan(
         (
             std::cmp::Reverse(t.count),
             std::cmp::Reverse(t.opening),
-            k.as_str(),
+            &***k,
         )
     });
     let mut rest = left.into_iter().peekable();
@@ -649,18 +731,18 @@ pub(super) fn plan(
         && let Some((k, t)) = rest.next()
     {
         c.change(t, true);
-        words.push((k, t));
+        words.push((&**k, t));
         curve.push(c)
     }
     if opening > 0 && b.complete && !rule.meets(c) {
         let mut rest = rest.filter(|(_, t)| t.opening > 0).collect::<Vec<_>>();
-        rest.sort_by_key(|(k, t)| (std::cmp::Reverse(t.opening), k.as_str()));
+        rest.sort_by_key(|(k, t)| (std::cmp::Reverse(t.opening), &***k));
         for (k, t) in rest {
             if rule.meets(c) {
                 break;
             }
             c.change(t, true);
-            words.push((k, t));
+            words.push((&**k, t));
             curve.push(c)
         }
     }

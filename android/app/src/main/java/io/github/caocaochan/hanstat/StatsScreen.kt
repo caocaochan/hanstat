@@ -42,6 +42,8 @@ internal fun StatsScreen(
                 onWholeDay = { offlineLibrary.vocabularyHistory = selectedLang to progressDay(it) },
                 dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
                 readBooks = offlineLibrary.readBooksWithLengths(),
+                startedBooks = books.filter { it.language.dictCode == selectedLang.dictCode }
+                    .mapNotNull { b -> offlineLibrary.bookStarts.days[b.id]?.let { StartedBook(b.id, b.title, it) } },
                 charGoal = offlineLibrary.trackerSettings.dailyGoalChars,
                 goalListening = offlineLibrary.trackerSettings.goalListening,
                 speedAudio = offlineLibrary.trackerSettings.speedAudio,

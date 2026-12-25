@@ -87,6 +87,8 @@ internal data class PopupSettings(
     val showPitchAccent: Boolean = true,
     /** Show Kanji dictionary info section in the popup when kanji dictionaries are installed. */
     val showKanji: Boolean = true,
+    /** Give a word no dictionary has an entry above the others; off: only when there are no others. */
+    val showUnlisted: Boolean = true,
     /** Colour German/French noun gender badges (`der`/`die`/`das`, `le`/`la`); off by default. */
     val genderColors: Boolean = false,
     /** Colour the German/French noun headword by grammatical gender; off by default. */
@@ -110,6 +112,10 @@ internal data class PopupSettings(
         val theme = ReaderTheme.byId(popupThemeId) ?: return readerPalette
         return theme.palette(appPalette)
     }
+
+    /** [groups] as the popup shows them, with or without the words no dictionary has. */
+    fun shown(groups: List<DictionaryLookupGroup>): List<DictionaryLookupGroup> =
+        if (showUnlisted) groups else groups.filterNot { it.unlisted }.ifEmpty { groups }
 
     /** Pitch accent colour for `heiban` / `atamadaka` / `nakadaka` / `odaka` in the chosen palette. */
     fun pitchColor(kind: String, palette: YeduPalette): Color = when (pitchPalette) {
@@ -208,6 +214,7 @@ internal data class PopupSettings(
 
 internal class PopupSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("popup", Context.MODE_PRIVATE)
+    private val themes = ReaderThemeStore(context)
 
     fun load(): PopupSettings {
         val custom = prefs.getString("custom_tone_colors", null)?.let { raw ->
@@ -228,7 +235,7 @@ internal class PopupSettingsStore(context: Context) {
             toneColors = prefs.getBoolean("tone_colors", true),
             toneColorsWord = prefs.getBoolean("tone_colors_word", false),
             customToneColors = custom,
-            popupThemeId = prefs.getString("popup_theme_id", "").orEmpty(),
+            popupThemeId = themes.popupThemeFromSync(prefs.getString("popup_theme_id", "").orEmpty()),
             popupFontSizeSp = fontSize,
             freqSortDictId = prefs.getString("freq_sort_dict_id", null)?.takeIf { it.isNotBlank() },
             collapsedDictIds = collapsed,
@@ -238,6 +245,7 @@ internal class PopupSettingsStore(context: Context) {
             pitchPalette = prefs.getInt("pitch_palette", 0).coerceIn(0, 2),
             showPitchAccent = prefs.getBoolean("show_pitch_accent", true),
             showKanji = prefs.getBoolean("show_kanji", true),
+            showUnlisted = prefs.getBoolean("show_unlisted", true),
             genderColors = prefs.getBoolean("gender_colors", false),
             genderColorsWord = prefs.getBoolean("gender_colors_word", false),
             genderPalette = prefs.getInt("gender_palette", 0).coerceIn(0, 2),
@@ -269,6 +277,7 @@ internal class PopupSettingsStore(context: Context) {
             putInt("pitch_palette", settings.pitchPalette)
             putBoolean("show_pitch_accent", settings.pitchLine || settings.pitchColors || settings.pitchColorsWord)
             putBoolean("show_kanji", settings.showKanji)
+            putBoolean("show_unlisted", settings.showUnlisted)
             putBoolean("gender_colors", settings.genderColors)
             putBoolean("gender_colors_word", settings.genderColorsWord)
             putInt("gender_palette", settings.genderPalette)
@@ -305,8 +314,9 @@ internal fun PopupDictionarySettingsSection(
     onUpdate: ((PopupSettings) -> PopupSettings) -> Unit,
 ) {
     val appPalette = LocalYedu.current
+    val themeContext = androidx.compose.ui.platform.LocalContext.current
     val previewPalette = remember(settings.popupThemeId, appPalette) {
-        settings.resolvePalette(appPalette, appPalette)
+        settings.resolvePalette(appPalette, appPalette, ReaderThemeStore(themeContext).all())
     }
     var editingTone by rememberSaveable { mutableIntStateOf(0) } // 1..4 when editing
     var pickTheme by rememberSaveable { mutableStateOf(false) }
@@ -389,6 +399,12 @@ internal fun PopupDictionarySettingsSection(
         "Show character readings, meanings and stats from installed kanji dictionaries",
         settings.showKanji,
     ) { on -> onUpdate { it.copy(showKanji = on) } }
+
+    AnalysisCheckRow(
+        "Show words your dictionaries don't have",
+        "Put the book's word on top as an entry of its own, to mark it known or add it to Anki. When off, it only shows if nothing else is found",
+        settings.showUnlisted,
+    ) { on -> onUpdate { it.copy(showUnlisted = on) } }
 
     if (!BuildConfig.EREADER_BUILD) {
         AnalysisCheckRow(
@@ -503,10 +519,13 @@ internal fun PopupDictionarySettingsSection(
         }
 
         // Popup theme
-        val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)
+        val popupThemeName = remember(settings.popupThemeId) {
+            ReaderThemeStore(themeContext).all().firstOrNull { "saved:${it.name}" == settings.popupThemeId }?.name
+                ?: settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)?.title
+        }
         ActionRow(
             title = "Popup theme",
-            detail = activePopupTheme?.title ?: "Match reader",
+            detail = popupThemeName ?: "Match reader",
             glyph = Glyph.Layout,
             onClick = { pickTheme = true },
         )

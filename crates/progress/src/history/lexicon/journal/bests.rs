@@ -130,15 +130,6 @@ pub(super) fn flow(data: &Data) -> Vec<(i32, i64, String)> {
     done(now);
     out
 }
-/// About how many native units a book has, from its saved analysis.
-fn length(x: &Ctx, b: &shelf::Book) -> i64 {
-    b.terms
-        .values()
-        .map(|t| {
-            t.count as i64 * hanstat_reading_core::tree::count_units(x.l, &t.shown).max(1) as i64
-        })
-        .sum()
-}
 /// One finished book with the reading behind it.
 pub(super) struct Finish {
     pub i: usize,
@@ -165,7 +156,7 @@ pub(super) fn finishes(x: &Ctx, s: &Shelf, f: &Facts) -> Result<Vec<Finish>> {
             for d in days.into_iter().flat_map(|d| d.range(..=day)) {
                 r.add(*d.1)
             }
-            let length = if b.profiled { length(x, b) } else { 0 };
+            let length = b.length;
             let from = first.unwrap_or(day);
             out.push(Finish {
                 i,

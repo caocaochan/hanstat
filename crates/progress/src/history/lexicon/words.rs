@@ -492,6 +492,7 @@ pub(super) fn retention(x: &Ctx, s: &Study) -> Value {
         !x.text("deck", "").is_empty() || !x.text("source", "").is_empty(),
         &mut b,
     );
+    b.0["filters"]["groups"] = json!([s.collections(x.v), s.deck_choice(x.v)]);
     let mut months = Map::<String, (Vec<&Track>, usize)>::new();
     for t in s.tracks(cards) {
         let m = months.entry(date(t.points[0].0)[..7].into()).or_default();
@@ -774,7 +775,7 @@ pub(super) fn characters(
         x.c.prepare("SELECT max(day) FROM encounters WHERE lang=? AND word=? AND day<=?")?;
     let own = g.c.to_string();
     for w in behind.words.iter().take(40).copied().chain([own.as_str()]) {
-        let form = u.words.get(w).map_or(w, |e| e.shown.as_str());
+        let form = u.words.get(w).map_or(w, |e| &*e.shown);
         for w in Set::from([w, form]) {
             recent = recent.max(stmt.query_row(params![x.lang, w, x.today], |r| r.get(0))?)
         }
@@ -1225,10 +1226,10 @@ pub(super) fn no_ranks(add: &[Value]) -> Value {
 /// How an entry is written in the books, and how often.
 pub(super) fn use_of(u: &Used, keys: &[String]) -> (Option<String>, u64, u32) {
     keys.iter()
-        .filter_map(|k| u.words.get(k))
+        .filter_map(|k| u.words.get(k.as_str()))
         .fold((None, 0, 0), |a, e| {
             (
-                a.0.or(Some(e.shown.clone())),
+                a.0.or(Some(e.shown.to_string())),
                 a.1 + e.count,
                 a.2.max(e.books),
             )

@@ -7,6 +7,7 @@ pub mod extra_modals;
 pub mod home;
 pub mod library;
 pub mod modals;
+pub mod notes;
 pub mod progress;
 pub mod reader;
 pub mod session_summary;

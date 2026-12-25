@@ -1420,11 +1420,12 @@ private fun WizardAnkiSyncBody(
                 text = when (anki.connection) {
                     AnkiConnectionState.Ready -> "Connected"
                     AnkiConnectionState.PermissionNeeded -> "Permission"
+                    AnkiConnectionState.NotAnswering -> "Not answering"
                     AnkiConnectionState.Unavailable -> "Not found"
                 },
                 accent = when (anki.connection) {
                     AnkiConnectionState.Ready -> p.green
-                    AnkiConnectionState.PermissionNeeded -> p.peach
+                    AnkiConnectionState.PermissionNeeded, AnkiConnectionState.NotAnswering -> p.peach
                     AnkiConnectionState.Unavailable -> p.muted
                 },
             )
@@ -1448,6 +1449,7 @@ private fun WizardAnkiSyncBody(
                 Spacer(Modifier.height(10.dp))
                 Button(onClick = onRequestAnkiPermission) { Text("Grant AnkiDroid access") }
             }
+            AnkiConnectionState.NotAnswering -> AnkiNotAnswering(onRefreshAnki)
             AnkiConnectionState.Unavailable -> {
                 Text(
                     "AnkiDroid isn't installed on this device yet. If you install it later, connect it in Settings → Anki.",

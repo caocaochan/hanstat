@@ -140,8 +140,9 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                         bookId = entry.bookId,
                     ), language).let { result -> when (result) {
                         is AnkiAddResult.Added -> "Added to Anki" + result.warning?.let { " ($it)" }.orEmpty() + "."
+                        AnkiAddResult.Duplicate -> "Already in Anki."
+                        AnkiAddResult.Waiting -> "$ANKI_NOT_ANSWERING. The card waits: open AnkiDroid once, then come back."
                         is AnkiAddResult.Failed -> result.message
-                        else -> result.toString()
                     } } }.getOrElse { it.message }
                 } }) { Text("Send to Anki") }
                 TextButton({ scope.launch {

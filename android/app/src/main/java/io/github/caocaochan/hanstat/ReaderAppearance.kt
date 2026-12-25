@@ -835,6 +835,25 @@ internal class ReaderThemeStore(context: Context) {
         }
     }
 
+    /** What other devices call the custom theme [name]. */
+    fun syncId(name: String): String =
+        syncMetaPrefs.getString("id:$name", null)?.takeIf { it.isNotBlank() }
+            ?: "android-${name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+
+    /** [PopupSettings.popupThemeId] as other devices know it. */
+    fun popupThemeToSync(id: String): String = when {
+        id.isBlank() -> "pages"
+        id.startsWith("saved:") -> syncId(id.removePrefix("saved:"))
+        else -> id
+    }
+
+    /** The [PopupSettings.popupThemeId] for one from another device; an unknown one stays as it is. */
+    fun popupThemeFromSync(id: String): String = when {
+        id.isBlank() || id == "pages" || id == "same" -> ""
+        id.startsWith("saved:") || ReaderTheme.byId(id) != null -> id
+        else -> all().firstOrNull { syncId(it.name) == id }?.let { "saved:${it.name}" } ?: id
+    }
+
     fun save(theme: SavedReaderTheme, recordSyncMeta: Boolean = true): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
         val themes = all().toMutableList()
         val paperHex = theme.paper.trim()
@@ -851,9 +870,7 @@ internal class ReaderThemeStore(context: Context) {
         val at = themes.indexOfFirst { it.name.equals(clean.name, ignoreCase = true) }
         if (at == -1) themes.add(clean) else themes[at] = clean
         if (recordSyncMeta) {
-            val sid = syncMetaPrefs.getString("id:${clean.name}", null)
-                ?.takeIf { it.isNotBlank() }
-                ?: "android-${clean.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+            val sid = syncId(clean.name)
             val deleted = runCatching { JSONObject(syncMetaPrefs.getString("deleted", "{}") ?: "{}") }.getOrDefault(JSONObject())
             deleted.remove(sid)
             syncMetaPrefs.edit {
@@ -867,9 +884,7 @@ internal class ReaderThemeStore(context: Context) {
 
     fun remove(name: String, recordSyncMeta: Boolean = true): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
         if (recordSyncMeta) {
-            val sid = syncMetaPrefs.getString("id:$name", null)
-                ?.takeIf { it.isNotBlank() }
-                ?: "android-${name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+            val sid = syncId(name)
             val deleted = runCatching { JSONObject(syncMetaPrefs.getString("deleted", "{}") ?: "{}") }.getOrDefault(JSONObject())
             deleted.put(sid, System.currentTimeMillis())
             syncMetaPrefs.edit { putString("deleted", deleted.toString()) }

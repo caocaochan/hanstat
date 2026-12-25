@@ -201,6 +201,64 @@ internal class ReaderSavedItems(
                 }
             }
 
+        /** The saved items by book key, and how many books' files could not be read. */
+        suspend fun readAll(
+            context: android.content.Context,
+            bookKeys: List<String>,
+        ): Pair<Map<String, List<ReaderSavedItem>>, Int> = withContext(Dispatchers.IO) {
+            fileLock.withLock {
+                var failed = 0
+                val found = HashMap<String, List<ReaderSavedItem>>()
+                for (key in bookKeys) {
+                    try {
+                        readFrom(savedFile(context, key)).let { if (it.isNotEmpty()) found[key] = it }
+                    } catch (_: IOException) {
+                        failed++
+                    } catch (_: JSONException) {
+                        failed++
+                    }
+                }
+                found to failed
+            }
+        }
+
+        /** Writes the note of one saved item. False when the item is gone. */
+        suspend fun setNote(context: android.content.Context, bookKey: String, id: String, note: String): Boolean =
+            withContext(Dispatchers.IO) {
+                fileLock.withLock {
+                    val file = savedFile(context, bookKey)
+                    val items = readFrom(file)
+                    val old = items.firstOrNull { it.id == id } ?: return@withLock false
+                    if (old.note != note) {
+                        val now = System.currentTimeMillis()
+                        writeTo(file, items.map { if (it.id == id) it.copy(note = note, updatedAt = now) else it })
+                    }
+                    true
+                }
+            }
+
+        /**
+         * Takes the saved items of a replaced book over to its new edition. [remapSpine] maps an
+         * old chapter to the new one (null: gone).
+         */
+        suspend fun moveBook(context: android.content.Context, oldKey: String, newKey: String, remapSpine: (Int) -> Int?) {
+            if (oldKey == newKey) return
+            withContext(Dispatchers.IO) {
+                fileLock.withLock {
+                    val from = savedFile(context, oldKey)
+                    val moved = readFrom(from).mapNotNull { item ->
+                        remapSpine(item.position.chapter)?.let { item.copy(position = ReaderPosition(it, item.position.offset)) }
+                    }
+                    if (moved.isNotEmpty()) {
+                        val to = savedFile(context, newKey)
+                        val there = readFrom(to)
+                        writeTo(to, there + moved.filterNot { item -> there.any(item::matchesItem) })
+                    }
+                    from.delete()
+                }
+            }
+        }
+
         suspend fun mergeBookSavedItems(
             context: android.content.Context,
             bookKey: String,

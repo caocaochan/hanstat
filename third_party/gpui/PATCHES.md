@@ -40,7 +40,13 @@
    view hands mouse moves over the page to the window with it.
 7. `src/elements/text.rs`: text that has to end in "…" is laid out again when
    its width changes, also back to no limit. Upstream kept the first layout,
-   made without a limit, so the text was cut off without the "…".
+   made without a limit, so the text was cut off without the "…". Each layout
+   starts from the runs of the whole text: `truncate_line` shortens the runs it
+   is given, and shortened runs on the whole text can end inside a character,
+   which panics in `layout_line` (the crash of 2026.12.24.00).
+8. `src/window.rs`: `Window::keep_cursor`. On macOS a website lies under the
+   window and chooses the cursor itself; upstream would set its own again with
+   every move of the mouse.
 
 ## Updating
 

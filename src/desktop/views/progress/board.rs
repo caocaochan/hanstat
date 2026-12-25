@@ -620,7 +620,11 @@ impl<'a> Page<'a> {
                 .hover(|s| s.bg(th.hover_fill))
                 .child(icon(Icon::Sliders, 17., false, th.subtext1))
                 .child(text(f, "label").to_owned());
-            chips = chips.child(self.press(el, f, cx))
+            chips = if f["menu"].is_array() {
+                chips.child(self.opens("filters".into(), f, el, false, cx))
+            } else {
+                chips.child(self.press(el, f, cx))
+            }
         }
         div()
             .flex()

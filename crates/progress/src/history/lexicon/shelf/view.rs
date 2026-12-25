@@ -200,9 +200,9 @@ fn freeze(x: &Ctx, s: &Shelf, cmd: &Value) -> Result<String> {
     }
     Ok(id)
 }
-fn chooser(x: &Ctx, s: &Shelf, set: &Set_, rows: &mut Vec<Value>) -> Result<()> {
+/// All books, and the sets kept as they were.
+fn kept(x: &Ctx) -> Result<Vec<Value>> {
     let key = x.text("set", "");
-    let kind = x.text("choose", "");
     let mut b = vec![button(
         "All books",
         json!({"set":"","choose":"","page":0}),
@@ -220,6 +220,12 @@ fn chooser(x: &Ctx, s: &Shelf, set: &Set_, rows: &mut Vec<Value>) -> Result<()> 
             ))
         }
     }
+    Ok(b)
+}
+fn chooser(x: &Ctx, s: &Shelf, set: &Set_, rows: &mut Vec<Value>) -> Result<()> {
+    let key = x.text("set", "");
+    let kind = x.text("choose", "");
+    let mut b = kept(x)?;
     b.extend(
         CHOICES
             .iter()
@@ -311,10 +317,9 @@ fn chooser(x: &Ctx, s: &Shelf, set: &Set_, rows: &mut Vec<Value>) -> Result<()> 
     Ok(())
 }
 /// The words that moved a book between two days.
-fn words(s: &Shelf, t: &Timeline, i: usize, from: i32, to: i32) -> Vec<(i64, Value)> {
-    let b = &s.books[i];
+fn words(s: &Shelf, t: &Timeline, i: usize, from: i32, to: i32) -> Result<Vec<(i64, Value)>> {
     let mut out = vec![];
-    for (k, e) in &b.terms {
+    for (k, e) in &s.terms(i)? {
         let Some(moves) = t.words.get(k) else {
             continue;
         };
@@ -348,7 +353,7 @@ fn words(s: &Shelf, t: &Timeline, i: usize, from: i32, to: i32) -> Vec<(i64, Val
         ))
     }
     out.sort_by_key(|x| std::cmp::Reverse(x.0));
-    out
+    Ok(out)
 }
 fn figures(c: Counts, b: &Book) -> String {
     let mut s = format!("{} · {:.0} unknown per 1,000", pct(c.pct()), c.density());
@@ -362,7 +367,7 @@ fn figures(c: Counts, b: &Book) -> String {
 
 const ESTIMATE: &str = "Estimated from today's text and word cutting. Earlier days replay your recorded vocabulary. Nothing before the first record is shown as zero.";
 /// One book between two dates: its change, the words behind it and its curve.
-fn one_book(x: &Ctx, s: &Shelf, t: &Timeline, i: usize, rows: &mut Vec<Value>) {
+fn one_book(x: &Ctx, s: &Shelf, t: &Timeline, i: usize, rows: &mut Vec<Value>) -> Result<()> {
     let b = &s.books[i];
     let (from, to) = x.span();
     let from = from.max(t.first).min(to);
@@ -418,7 +423,7 @@ fn one_book(x: &Ctx, s: &Shelf, t: &Timeline, i: usize, rows: &mut Vec<Value>) {
         }
         .show(x.v, rows);
     }
-    let list = words(s, t, i, from, to).into_iter().map(|p| p.1).collect();
+    let list = words(s, t, i, from, to)?.into_iter().map(|p| p.1).collect();
     rows.push(line("Words that changed this book's coverage"));
     paginate(rows, x.v, list);
     rows.push(line(ESTIMATE));
@@ -433,11 +438,12 @@ fn one_book(x: &Ctx, s: &Shelf, t: &Timeline, i: usize, rows: &mut Vec<Value>) {
         count(b.name_tokens),
         &b.content[..8]
     )));
+    Ok(())
 }
 pub(in super::super) fn coverage(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     let t = s.timeline(x.c, x.lang, x.today)?;
     if let Some(i) = s.find(x.text("book", "")).filter(|_| t.observed) {
-        one_book(x, s, &t, i, rows);
+        one_book(x, s, &t, i, rows)?;
         return Ok(boards::one(x, s, &t, i));
     }
     let set = resolve(x, s)?;
@@ -613,7 +619,26 @@ pub(in super::super) fn coverage(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
         .iter()
         .map(|(m, i)| (m.id.as_str(), m.title.as_str(), *i))
         .collect::<Vec<_>>();
-    Ok(boards::coverage(x, s, &t, &set.name, &all, &state))
+    let mut board = boards::coverage(x, s, &t, &set.name, &all, &state);
+    if board["filters"].is_object() {
+        board["filters"]["groups"] = json!([{"buttons":sets(x, s)?}])
+    }
+    Ok(board)
+}
+/// The groups of books to compare, without those picked one by one.
+fn sets(x: &Ctx, s: &Shelf) -> Result<Vec<Value>> {
+    let mut b = kept(x)?;
+    let now = x.text("set", "");
+    for kind in &CHOICES[..3] {
+        b.extend(groups(s, kind).into_keys().map(|name| {
+            let k = format!("{kind}:{name}");
+            button(name, json!({"set":k,"choose":"","page":0}), now == k)
+        }))
+    }
+    if now == "picked" {
+        b.push(button("Selected books", json!({"set":now}), true))
+    }
+    Ok(b)
 }
 fn controls(x: &Ctx, r: Rule, rows: &mut Vec<Value>) {
     rows.push(input("whole", "Whole book, % known", r.whole, "number"));
@@ -801,13 +826,20 @@ pub(in super::super) fn pick_book(
 }
 /// Words of the plan learned per observed day, over the last 28 days. Only
 /// words that were on this book's list then count.
-fn pace(s: &Shelf, t: &Timeline, i: usize, whole: i32, opening: i32, today: i32) -> (usize, i32) {
+fn pace(
+    s: &Shelf,
+    terms: &Terms,
+    t: &Timeline,
+    i: usize,
+    (whole, opening): (i32, i32),
+    today: i32,
+) -> (usize, i32) {
     let from = (today - 28).max(t.first);
     let days = today - from;
     let Some(c) = t.at(s, i, from) else {
         return (0, 0);
     };
-    let then = plan(&s.books[i], whole, opening, c, |k| t.known(k, from));
+    let then = plan(&s.books[i], terms, whole, opening, c, |k| t.known(k, from));
     let n = then
         .words
         .iter()
@@ -857,7 +889,8 @@ pub(in super::super) fn prepare(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Re
     let asked = x.num("start_target", 0).clamp(0, 100);
     // Without a measured opening only the whole-book target can be planned.
     let opening = if b.complete { asked } else { 0 };
-    let p = plan(b, whole, opening, b.counted, |k| b.terms[k].known);
+    let terms = s.terms(i)?;
+    let p = plan(b, &terms, whole, opening, b.counted, |k| terms[k].known);
     rows.push(book(
         &b.info.id,
         format!("{}\n{}", b.info.title, figures(b.counted, b)),
@@ -939,7 +972,7 @@ pub(in super::super) fn prepare(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Re
         .show(x.v, rows)
     }
     // When.
-    let (done, seen) = pace(s, &t, i, whole, opening, x.today);
+    let (done, seen) = pace(s, &terms, &t, i, (whole, opening), x.today);
     let deadline = hanstat_stats::stats::parse_ymd(x.text("by", "")).filter(|d| *d >= x.today);
     rows.push(input(
         "by",
@@ -1017,26 +1050,27 @@ pub(in super::super) fn prepare(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Re
         json!({"label":"Reading path","action":"path"}),
     ]));
     // Books that would teach part of the list.
-    let sums = p
-        .words
-        .iter()
-        .map(|(k, t)| (k.as_str(), t.count))
-        .collect::<Map<_, _>>();
-    let gap: u64 = sums.values().sum();
+    let gap: u64 = p.words.iter().map(|w| w.1.count).sum();
     if x.v["others"] == true && gap > 0 {
         let mut all = vec![];
+        let wanted = s.wanted(p.words.iter().map(|w| w.0));
         for (j, o) in s.books.iter().enumerate() {
             if i == j || o.info.finished.is_some() || o.counted.total == 0 {
                 continue;
             }
-            let shared = sums
-                .iter()
-                .filter(|(k, _)| o.terms.get(**k).is_some_and(|t| t.count > 1))
-                .map(|(_, n)| (1, *n))
-                .fold((0usize, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
             let same = !b.info.series.is_empty() && b.info.series == o.info.series;
             // A later volume cannot prepare an earlier one.
-            if shared.0 == 0 || same && o.info.volume >= b.info.volume {
+            if same && o.info.volume >= b.info.volume {
+                continue;
+            }
+            let shared = s
+                .uses(j, &wanted)?
+                .iter()
+                .filter(|(_, t)| t.count > 1)
+                .fold((0usize, 0u64), |a, (at, _)| {
+                    (a.0 + 1, a.1 + p.words[*at].1.count)
+                });
+            if shared.0 == 0 {
                 continue;
             }
             all.push((same, shared, j))
@@ -1189,8 +1223,8 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
     })? {
         met.insert(hanstat_reading_core::knowledge::fold(&w?, fold));
     }
-    let unknown = b
-        .terms
+    let terms = s.terms(i)?;
+    let unknown = terms
         .iter()
         .filter(|(k, t2)| !t2.name && !t.known(k, start))
         .collect::<Vec<_>>();
@@ -1230,7 +1264,7 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
         } else {
             format!(
                 "{} met while reading",
-                unknown.iter().filter(|(k, _)| met.contains(*k)).count()
+                unknown.iter().filter(|(k, _)| met.contains(&***k)).count()
             )
         }
     )));
@@ -1248,7 +1282,7 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
     let gains = confirmed
         .iter()
         .chain(&credited)
-        .map(|g| g.0.as_str())
+        .map(|g| &**g.0)
         .collect::<Set<_>>();
     let sums = (credited.len(), confirmed.len());
     let mut part = match x.text("part", "Confirmed") {
@@ -1275,10 +1309,12 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
     paginate(rows, x.v, items);
     let rest = unknown
         .iter()
-        .filter(|(k, e)| !e.known && !gains.contains(k.as_str()))
-        .map(|(k, _)| k.as_str())
+        .filter(|(k, e)| !e.known && !gains.contains(&***k))
+        .map(|(k, _)| &**k)
         .collect::<Set<_>>();
     let mut others = vec![];
+    // The gains come first, then the words still unknown.
+    let wanted = s.wanted(gains.iter().copied().chain(rest.iter().map(|k| &***k)));
     for (j, o) in s.books.iter().enumerate() {
         if j == i || o.counted.total == 0 {
             continue;
@@ -1287,21 +1323,21 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
         // there, using the finish for observed lift and today for potential lift.
         let mut at_finish = t.at(s, j, finish.max(start)).unwrap_or_default();
         let finish_pct = at_finish.pct();
-        for term in gains.iter().filter_map(|k| o.terms.get(*k)) {
-            at_finish.change(term, false);
-        }
         let mut simulated = o.counted;
-        for term in rest
-            .iter()
-            .filter_map(|k| o.terms.get(*k))
-            .filter(|t| !t.known)
-        {
-            simulated.change(term, true);
+        let mut shared = boards::Shared::default();
+        for (at, term) in s.uses(j, &wanted)? {
+            if at < gains.len() {
+                at_finish.change(&term, false);
+                shared.words.push(at);
+                shared.times += term.count
+            } else if !term.known {
+                simulated.change(&term, true);
+            }
         }
         let real = finish_pct - at_finish.pct();
         let maybe = simulated.pct() - o.counted.pct();
         if real > 0. || maybe > 0. {
-            others.push((real, maybe, o, j))
+            others.push((real, maybe, o, j, shared))
         }
     }
     others.sort_by(|a, b| (b.0, b.1).partial_cmp(&(a.0, a.1)).unwrap());
@@ -1316,19 +1352,18 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
             after,
             done,
             met: (!met.is_empty())
-                .then(|| unknown.iter().filter(|(k, _)| met.contains(*k)).count()),
+                .then(|| unknown.iter().filter(|(k, _)| met.contains(&***k)).count()),
             credited: sums.0,
             confirmed: sums.1,
-            gains: &gains,
             helped: others
                 .iter()
                 .filter(|o| o.0 > 0.)
-                .map(|o| (o.0, o.3))
+                .map(|o| (o.0, o.3, &o.4))
                 .collect(),
             others: known,
         },
     );
-    for (real, maybe, o, _) in others.into_iter().take(12) {
+    for (real, maybe, o, ..) in others.into_iter().take(12) {
         let mut parts = vec![];
         if real > 0. {
             parts.push(format!("+{real:.2} points gained"))
@@ -1424,8 +1459,8 @@ pub(in super::super::super) fn series(
         };
         out.insert(day, n);
     }
-    for ((i, day), (adjusted, _)) in &t.adjustments {
-        if *adjusted != 0 && ids.contains(i) {
+    for ((i, day), a) in &t.adjustments {
+        if a.net != 0 && ids.contains(i) {
             bulk.insert(*day);
         }
     }

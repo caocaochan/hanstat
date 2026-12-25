@@ -21,6 +21,8 @@ pub(in crate::views) struct Activity {
     pub summary: rs::Summary,
     pub settings: rs::TrackerSettings,
     pub marks: HashMap<String, Mark>,
+    /// Start days given by hand for books not marked read. They bring no characters.
+    pub started: HashMap<String, i32>,
     /// What the clock measured in books, for reading speed.
     pub timed_days: BTreeMap<i32, rs::Day>,
     pub day_books: BTreeMap<i32, Vec<(String, f64, u64)>>,
@@ -32,6 +34,7 @@ impl Activity {
         settings: rs::TrackerSettings,
         read: impl Iterator<Item = &'a ReadBook>,
         library: &[BookRow],
+        begun: impl Iterator<Item = (&'a BookRow, i32)>,
     ) -> Self {
         let timed_days = summary.prose.clone();
         let mut marks = HashMap::new();
@@ -95,6 +98,21 @@ impl Activity {
             }
             marks.insert(m.id.clone(), mark);
         }
+        let mut started = HashMap::new();
+        for (book, day) in begun {
+            if marks.contains_key(&book.id) || day > summary.today {
+                continue;
+            }
+            if !indices.contains_key(&book.id) {
+                let row = rs::BookRow {
+                    title: book.title.clone(),
+                    lang: book.lang,
+                    ..Default::default()
+                };
+                summary.books.push((book.id.clone(), row));
+            }
+            started.insert(book.id.clone(), day);
+        }
         let mut day_books = BTreeMap::<_, Vec<_>>::new();
         for (_, book) in &summary.books {
             for (&day, d) in &book.days {
@@ -120,6 +138,7 @@ impl Activity {
             summary,
             settings,
             marks,
+            started,
             timed_days,
             day_books,
         }
@@ -177,7 +196,13 @@ mod tests {
             finished: Some(4),
             ..Default::default()
         };
-        let a = Activity::new(summary, Default::default(), [&m, &m].into_iter(), &[]);
+        let a = Activity::new(
+            summary,
+            Default::default(),
+            [&m, &m].into_iter(),
+            &[],
+            [].into_iter(),
+        );
         assert_eq!(a.summary.totals.read_chars, 101);
         assert_eq!(a.summary.totals.read_secs, 120.0);
         assert_eq!(a.timed_days.len(), 1);
@@ -204,6 +229,7 @@ mod tests {
                 s.clone(),
                 std::iter::once(m),
                 &[],
+                std::iter::empty(),
             )
         };
         assert_eq!(build(&m).summary.days[&day].read_chars, 7);

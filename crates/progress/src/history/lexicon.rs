@@ -7,6 +7,7 @@ mod anki;
 pub(super) mod board;
 mod books;
 pub(super) mod chars;
+mod filters;
 pub(super) mod forecast;
 mod goal;
 pub(super) mod journal;
@@ -1066,6 +1067,7 @@ fn render(
     need: &mut bool,
 ) -> Result<Value> {
     let mut out = page(c, v, shelf, need)?;
+    filters::offer(&mut out);
     let Some(day) = v["day"].as_i64().and_then(|d| i32::try_from(d).ok()) else {
         return Ok(out);
     };

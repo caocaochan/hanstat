@@ -2488,6 +2488,28 @@ internal object CrashLogStore {
         runCatching { logFile(context).delete() }
     }
 
+    /** Why Android last ended the app. The log above misses these: no Kotlin code runs when memory or native code fails. */
+    fun exits(context: android.content.Context): List<String> {
+        if (android.os.Build.VERSION.SDK_INT < 30) return emptyList()
+        val manager = context.getSystemService(android.app.ActivityManager::class.java) ?: return emptyList()
+        return runCatching {
+            manager.getHistoricalProcessExitReasons(null, 0, 20).mapNotNull { e ->
+                val why = when (e.reason) {
+                    android.app.ApplicationExitInfo.REASON_CRASH -> "Crash"
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "Crash in native code"
+                    android.app.ApplicationExitInfo.REASON_ANR -> "Stopped responding"
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "Closed by Android for low memory"
+                    android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "Closed by Android for using too much"
+                    android.app.ApplicationExitInfo.REASON_SIGNALED -> "Closed by signal ${e.status}"
+                    else -> return@mapNotNull null
+                }
+                val open = e.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+                "${java.time.Instant.ofEpochMilli(e.timestamp)} · $why · ${if (open) "in use" else "in the background"} · ${e.rss / 1024} MB" +
+                    e.description?.let { " · $it" }.orEmpty()
+            }.take(5)
+        }.getOrDefault(emptyList())
+    }
+
     fun buildDiagnosticsText(
         context: android.content.Context,
         ltpLabel: String,
@@ -2506,6 +2528,12 @@ internal object CrashLogStore {
             appendLine()
             appendLine("--- Last crash log ---")
             appendLine(crashLog)
+        }
+        val exits = exits(context)
+        if (exits.isNotEmpty()) {
+            appendLine()
+            appendLine("--- Recent unexpected exits ---")
+            exits.forEach(::appendLine)
         }
     }.trimEnd()
 }
@@ -2629,6 +2657,13 @@ private fun SystemInfoScreen(
         }
     }
     status?.let { OperationStatus(it, failed = false) }
+
+    val exits = remember { CrashLogStore.exits(context) }
+    if (exits.isNotEmpty()) {
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        SectionHeading("Recent unexpected exits")
+        exits.forEach { Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall) }
+    }
 
     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
     SectionHeading("Last crash log")

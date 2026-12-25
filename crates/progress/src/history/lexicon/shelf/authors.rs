@@ -77,17 +77,18 @@ impl Authors {
             && let Some((name, n)) = hanstat_reading_core::series::detect_from_title(&info.title)
         {
             info.series = name;
-            info.volume = Some(n as i32 * 10)
+            info.volume = Some((n as i32).saturating_mul(10))
         }
     }
-    /// A lost cache is read again from the books.
-    pub fn save(&self) {
+    /// A lost cache is read again from the books. Saving now and then on the
+    /// way keeps what was read of a large Library if the app is closed.
+    pub fn save(&mut self) {
         if self.changed
             && let Ok(bytes) = serde_json::to_vec(&self.books)
         {
             let part = self.path.with_extension("part");
             if std::fs::write(&part, bytes).is_ok() {
-                let _ = std::fs::rename(part, &self.path);
+                self.changed = std::fs::rename(part, &self.path).is_err();
             }
         }
     }

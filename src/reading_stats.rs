@@ -277,6 +277,9 @@ pub struct StatsSyncMeta {
     pub goal_updated_at: BTreeMap<i32, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub finished_updated_at: BTreeMap<String, u64>,
+    /// Start days given by hand ([`set_started`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub started_marks: BTreeMap<String, hanstat_sync::lan::BookStartedMark>,
 }
 
 impl StatsSyncMeta {
@@ -285,6 +288,7 @@ impl StatsSyncMeta {
             && self.hidden_recent_marks.is_empty()
             && self.goal_updated_at.is_empty()
             && self.finished_updated_at.is_empty()
+            && self.started_marks.is_empty()
     }
 }
 
@@ -591,6 +595,11 @@ pub struct BookRow {
 }
 
 impl ReadingStats {
+    /// The start day given by hand for book `id` ([`set_started`]).
+    pub fn started_day(&self, id: &str) -> Option<i32> {
+        self.sync_meta.started_marks.get(id)?.day
+    }
+
     pub fn summary(&self, today: i32) -> Summary {
         self.summary_for(today, None)
     }
@@ -836,7 +845,8 @@ pub fn remove_book(id: &str) {
 }
 
 /// Remove all reading data for book `id`: its reading stats, where it was
-/// left, and any hidden-from-recently-read mark. [`save`] persists it.
+/// left, its start day given by hand, and any hidden-from-recently-read
+/// mark. [`save`] persists it.
 pub fn reset_book(id: &str) {
     let mut s = store();
     s.stats.books.remove(id);
@@ -849,6 +859,8 @@ pub fn reset_book(id: &str) {
         s.meta_dirty = true;
     }
     s.revision += 1;
+    drop(s);
+    set_started(&[id.to_owned()], None);
 }
 
 /// Latest recorded timestamp (Unix ms) across sessions, first/finished dates, and
@@ -1168,6 +1180,45 @@ pub fn hide_recent(id: &str) {
     s.stats.hidden_recent.insert(id.to_owned());
     s.meta_dirty = true;
     s.revision += 1;
+}
+
+/// Remember the day the user says each book was started, without a read mark.
+/// `None` takes it away again.
+pub fn set_started(ids: &[String], day: Option<i32>) {
+    let mut s = store();
+    for id in ids {
+        let marks = &mut s.stats.sync_meta.started_marks;
+        let old = marks.get(id).copied().unwrap_or_default();
+        if old.day == day {
+            continue;
+        }
+        let at = now_ms().max(old.at + 1);
+        marks.insert(id.clone(), hanstat_sync::lan::BookStartedMark { day, at });
+        s.meta_dirty = true;
+        s.revision += 1;
+    }
+}
+
+/// Tracking begins in book `id`: today becomes its start day, unless it has one
+/// or was read here before. Whether it did.
+pub fn start_with_tracking(id: &str) -> bool {
+    let mut s = store();
+    let today = day_of(now_ms() / 1000, &s.stats.settings);
+    let read = |b: &BookStats| !b.days.is_empty() || b.finished.is_some();
+    let old = s.stats.sync_meta.started_marks.get(id).copied();
+    let old = old.unwrap_or_default();
+    if old.day.is_some() || s.stats.books.get(id).is_some_and(read) {
+        return false;
+    }
+    let mark = hanstat_sync::lan::BookStartedMark {
+        day: Some(today),
+        at: old.at + 1,
+    };
+    let marks = &mut s.stats.sync_meta.started_marks;
+    marks.insert(id.to_owned(), mark);
+    s.meta_dirty = true;
+    s.revision += 1;
+    true
 }
 
 /// Whether book `id` is hidden from Home's recently read list.
@@ -1798,6 +1849,11 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
             .or_insert(mark);
         s.meta_dirty = true;
     }
+    if let Some(mark) = s.stats.sync_meta.started_marks.remove(old) {
+        let marks = &mut s.stats.sync_meta.started_marks;
+        marks.entry(new.to_owned()).or_insert(mark);
+        s.meta_dirty = true;
+    }
     s.revision += 1;
 }
 
@@ -2172,9 +2228,12 @@ pub fn export_goal_history_sync() -> hanstat_sync::lan::GoalHistorySync {
             );
         }
     }
+    let mut book_started = s.stats.sync_meta.started_marks.clone();
+    book_started.retain(|id, _| hanstat_sync::lan::is_book_id(id));
     hanstat_sync::lan::GoalHistorySync {
         goals,
         book_finished,
+        book_started,
     }
 }
 
@@ -2208,6 +2267,7 @@ pub fn merge_goal_history_sync(
                     .insert(g.from_day, g.updated_at);
             }
         }
+        s.stats.sync_meta.started_marks.extend(local.book_started);
         for (bid, mark) in &local.book_finished {
             if mark.at > 0 {
                 s.stats
@@ -3909,6 +3969,35 @@ mod tests {
         };
         db::write(&mut c, &moved).unwrap();
         assert_eq!(db::read(&c).unwrap(), s);
+    }
+
+    #[test]
+    fn tracking_starts_a_book_once() {
+        // Ids of its own: the store is shared with the other tests.
+        let id = "start-new".to_owned();
+        let day = || with(|s| s.started_day(&id));
+        assert!(start_with_tracking(&id));
+        let today = with(|s| day_of(now_ms() / 1000, &s.settings));
+        assert_eq!(day(), Some(today));
+        // A day given by hand stays, and one taken away comes with the next tracking.
+        set_started(std::slice::from_ref(&id), Some(5));
+        assert!(!start_with_tracking(&id));
+        assert_eq!(day(), Some(5));
+        reset_book(&id);
+        assert_eq!(day(), None);
+        assert!(start_with_tracking(&id));
+        // A new edition of the book keeps it.
+        rekey(&id, "start-newer", |spine| spine);
+        assert_eq!(day(), None);
+        assert_eq!(with(|s| s.started_day("start-newer")), Some(today));
+        // One read here before has its first day already.
+        edit(|s| {
+            s.books
+                .insert("start-read".into(), sample().books["lib-1"].clone());
+        });
+        assert!(!start_with_tracking("start-read"));
+        assert_eq!(with(|s| s.started_day("start-read")), None);
+        edit(|s| s.books.remove("start-read"));
     }
 
     #[test]

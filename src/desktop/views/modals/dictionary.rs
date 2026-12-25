@@ -1063,7 +1063,7 @@ pub(super) fn render_settings_dictionary(
                 })
                 .child(setting_row(
                     "Auto-hide popup when pointer leaves text",
-                    "Close the dictionary popup automatically after the pointer leaves the text (stays open while hovering the popup)",
+                    "Close the dictionary popup automatically after the pointer leaves the text (stays open while hovering the popup). A popup opened from another one closes when the pointer goes back to that one",
                     div()
                         .flex()
                         .items_center()
@@ -1195,6 +1195,19 @@ pub(super) fn render_settings_dictionary(
                                 cx.notify();
                             })),
                         ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Show words your dictionaries don’t have",
+                    "Put the book’s word on top as an entry of its own, to mark it known or add it to Anki. When off, it only shows if nothing else is found",
+                    toggle_switch("dict-show-unlisted", cfg.show_unlisted, th).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.dict_engine.config.show_unlisted =
+                                !this.dict_engine.config.show_unlisted;
+                            this.dict_engine.save_config();
+                            cx.notify();
+                        }),
+                    ),
                     th,
                 ))
                 .child(setting_row(
@@ -1543,17 +1556,10 @@ pub(super) fn render_settings_dictionary(
                     "Follow the active Reader page theme, or pin the dictionary popup to its own palette",
                     {
                         let cur_pt = cfg.popup_theme.clone();
-                        let same_active =
-                            matches!(cur_pt.as_str(), "" | "same" | "pages");
-                        let active_label = if same_active {
-                            "Same as pages".to_owned()
-                        } else if let Some(t) = READER_THEMES.iter().find(|t| t.id == cur_pt) {
-                            t.name.to_owned()
-                        } else if let Some(ct) = app.custom_themes.iter().find(|t| t.id == cur_pt) {
-                            ct.name.clone()
-                        } else {
-                            cur_pt.clone()
-                        };
+                        let own = crate::theme::own_popup_theme(&cur_pt, &app.custom_themes);
+                        let same_active = own.is_none();
+                        let active_label =
+                            own.map_or_else(|| "Same as pages".to_owned(), |(name, _)| name);
                         let mut prow = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
                         prow = prow.child(
                             button(

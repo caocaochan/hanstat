@@ -500,7 +500,30 @@ pub struct BookFinishedMark {
     pub at: u64,
 }
 
-/// Dated daily-goal history and per-book finished timestamps.
+/// The day the user says a book was started, for one not marked read (that mark
+/// has its own dates). No day: taken away again.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct BookStartedMark {
+    /// Days since 1970-01-01.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<i32>,
+    /// Unix milliseconds of the change; the latest wins. A day that tracking set is only
+    /// one more than what it replaced (1 for none), so any the user gives wins over it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
+}
+
+impl BookStartedMark {
+    /// Whether this one replaces `cur`. Of two days set by tracking the earlier one counts.
+    fn beats(&self, cur: &Self) -> bool {
+        self.at > cur.at
+            || self.at == cur.at
+                && matches!((self.day, cur.day), (Some(new), Some(old)) if new < old)
+    }
+}
+
+/// Dated daily-goal history, per-book finished timestamps and start days.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct GoalHistorySync {
@@ -508,11 +531,13 @@ pub struct GoalHistorySync {
     pub goals: Vec<GoalHistoryEntrySync>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub book_finished: BTreeMap<String, BookFinishedMark>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_started: BTreeMap<String, BookStartedMark>,
 }
 
 impl GoalHistorySync {
     pub fn any(&self) -> bool {
-        !self.goals.is_empty() || !self.book_finished.is_empty()
+        !self.goals.is_empty() || !self.book_finished.is_empty() || !self.book_started.is_empty()
     }
 
     pub fn merge(&mut self, incoming: &Self) -> bool {
@@ -558,6 +583,17 @@ impl GoalHistorySync {
                     changed = true;
                 }
                 _ => {}
+            }
+        }
+        for (book_id, &mark) in &incoming.book_started {
+            if is_book_id(book_id)
+                && self
+                    .book_started
+                    .get(book_id)
+                    .is_none_or(|cur| mark.beats(cur))
+            {
+                self.book_started.insert(book_id.clone(), mark);
+                changed = true;
             }
         }
         changed
@@ -830,6 +866,10 @@ pub struct PopupSyncSettings {
     pub show_freq: bool,
     pub show_pitch: bool,
     pub show_kanji: bool,
+    /// Words no dictionary has get an entry. Absent from versions without the setting: leave it
+    /// as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_unlisted: Option<bool>,
     pub harmonic_freq: bool,
     pub tone_colors: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -338,7 +338,7 @@ pub fn render_book(
                     if is_marked {
                         "Edit reading dates / Unmark…"
                     } else {
-                        "Mark as read…"
+                        "Mark as read or started…"
                     },
                     Some(Icon::CheckCircle),
                     ButtonVariant::Ghost,

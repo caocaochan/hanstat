@@ -2,26 +2,32 @@
 
 use super::*;
 
+fn parse_date(s: &str, today: i32) -> Result<i32, String> {
+    let d = s
+        .trim()
+        .parse::<jiff::civil::Date>()
+        .map_err(|_| "Enter a valid date in YYYY-MM-DD format.")?;
+    let day = rs::days_from_civil(d.year() as i64, d.month() as i64, d.day() as i64) as i32;
+    if d.year() < 1900 || day > today || rs::date(day) != s.trim() {
+        return Err("Use YYYY-MM-DD between 1900-01-01 and the current reading day.".into());
+    }
+    Ok(day)
+}
+
+/// The start date, or none for a blank field.
+pub(crate) fn parse_start_date(s: &str, today: i32) -> Result<Option<i32>, String> {
+    (!s.trim().is_empty())
+        .then(|| parse_date(s, today))
+        .transpose()
+}
+
 pub(crate) fn parse_reading_dates(
     start: &str,
     end: &str,
     today: i32,
 ) -> Result<(Option<i32>, i32), String> {
-    let parse = |s: &str| {
-        let d = s
-            .trim()
-            .parse::<jiff::civil::Date>()
-            .map_err(|_| "Enter a valid date in YYYY-MM-DD format.")?;
-        let day = rs::days_from_civil(d.year() as i64, d.month() as i64, d.day() as i64) as i32;
-        if d.year() < 1900 || day > today || rs::date(day) != s.trim() {
-            return Err("Use YYYY-MM-DD between 1900-01-01 and the current reading day.");
-        }
-        Ok(day)
-    };
-    let end = parse(end)?;
-    let start = (!start.trim().is_empty())
-        .then(|| parse(start))
-        .transpose()?;
+    let end = parse_date(end, today)?;
+    let start = parse_start_date(start, today)?;
     if start.is_some_and(|d| d > end) {
         return Err("The start date must be on or before the finish date.".into());
     }
@@ -37,6 +43,8 @@ pub(super) fn render_reading_dates(
     let Some(form) = &app.reading_dates else {
         return div();
     };
+    // A read mark keeps its start date itself.
+    let start_only = !form.editing && !form.finishing;
     let heading = if form.editing {
         "Edit reading dates"
     } else {
@@ -81,6 +89,15 @@ pub(super) fn render_reading_dates(
                 .text_color(th.muted)
                 .child("Use YYYY-MM-DD. Untracked characters are spread across these dates. Leave Started blank to count them on the finish date."),
         )
+        .when(start_only, |d| {
+            d.child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .line_height(th.sz(18.0))
+                    .text_color(th.muted)
+                    .child("Not finished, or dropped? “Save start date” keeps only that date and leaves the book unread."),
+            )
+        })
         .when_some(form.error.clone(), |d, e| {
             d.child(div().text_size(th.sz(12.0)).text_color(th.red_ink).child(e))
         });
@@ -116,6 +133,19 @@ pub(super) fn render_reading_dates(
                 this.close_active_modal(Some(window), cx);
             })),
         )
+        .when(start_only, |d| {
+            d.child(
+                button(
+                    "dates-start-only",
+                    "Save start date",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.save_start_date(cx))),
+            )
+        })
         .child(
             button(
                 "dates-save",
@@ -273,6 +303,9 @@ pub(super) fn validate_reading_dates() {
     assert!(parse_reading_dates("2023-02-29", "2024-03-01", today).is_err());
     assert!(parse_reading_dates("2024-03-01", "2024-02-29", today).is_err());
     assert!(parse_reading_dates("", "2024-03-02", today).is_err());
+    assert_eq!(parse_start_date(" ", today), Ok(None));
+    assert_eq!(parse_start_date("2024-02-29", today), Ok(Some(today - 1)));
+    assert!(parse_start_date("2024-03-02", today).is_err());
 }
 
 pub(super) fn render_reset_book_confirm_modal(

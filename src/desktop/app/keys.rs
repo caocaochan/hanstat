@@ -16,6 +16,10 @@ impl YeduApp {
         ) {
             self.lookup_key_close.on_other_input();
         }
+        #[cfg(target_os = "linux")]
+        if self.web_takes_key(ev, cx) {
+            return;
+        }
         let mods = &ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
 

@@ -139,6 +139,7 @@ pub(super) fn forecast(x: &Ctx, p: &Page, d: Ahead) -> Value {
             !d.usual || !x.text("deck", "").is_empty(),
         ),
     );
+    b.0["filters"]["groups"] = json!([p.study.deck_choice(x.v)]);
     let end = s.day + p.ahead;
     let at = |r: &Run, day: i32| {
         r.stock[((day - s.day).max(0) as usize).min(r.stock.len() - 1)].round() as i64

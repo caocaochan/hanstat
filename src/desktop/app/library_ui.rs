@@ -844,7 +844,10 @@ impl YeduApp {
                 )
             } else {
                 let first = (ids.len() == 1)
-                    .then(|| st.books.get(id)?.days.keys().next().copied())
+                    .then(|| {
+                        st.started_day(id)
+                            .or_else(|| st.books.get(id)?.days.keys().next().copied())
+                    })
                     .flatten();
                 (first, today)
             }
@@ -928,6 +931,49 @@ impl YeduApp {
         if self.route == Route::Book {
             self.trigger_book_analysis(cx);
         }
+        self.push_toast(message.to_owned(), cx);
+    }
+
+    /// Keep only the start date of the dates dialog: the books stay unread.
+    /// Left blank, it takes away the one given before.
+    pub fn save_start_date(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.reading_dates.as_mut() else {
+            return;
+        };
+        let (today, had) = rs::with(|st| {
+            (
+                rs::day_of(crate::store::now_unix(), &st.settings),
+                form.ids.iter().any(|id| st.started_day(id).is_some()),
+            )
+        });
+        let day = match modals::parse_start_date(&form.start.read(cx).value, today) {
+            Ok(None) if !had => Err("Enter the start date.".to_owned()),
+            day => day,
+        };
+        let day = match day {
+            Ok(day) => day,
+            Err(message) => {
+                form.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        rs::set_started(&form.ids, day);
+        if let Err(message) = rs::save() {
+            form.error = Some(message);
+            cx.notify();
+            return;
+        }
+        if form.bulk {
+            self.lib_selected_ids.clear();
+        }
+        self.reading_dates = None;
+        self.active_modal = None;
+        let message = if day.is_some() {
+            "Start date saved"
+        } else {
+            "Start date removed"
+        };
         self.push_toast(message.to_owned(), cx);
     }
 

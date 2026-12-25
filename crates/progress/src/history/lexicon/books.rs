@@ -285,6 +285,18 @@ pub(super) fn read(x: &Ctx, s: &Shelf) -> Result<All> {
         }
     }
     let used = s.used();
+    // How often each book that can get a share uses each of these words.
+    let wanted = s.wanted(fresh.iter().map(|w| w.0));
+    let mut own = Map::<String, Map<&str, u64>>::new();
+    for id in books.keys() {
+        if let Some(i) = s.find(id) {
+            let uses = s.uses(i, &wanted)?;
+            own.insert(
+                id.clone(),
+                uses.iter().map(|(n, t)| (fresh[*n].0, t.count)).collect(),
+            );
+        }
+    }
     let mut loose = 0;
     for &(word, day, _, _) in &fresh {
         let shown = k
@@ -296,11 +308,9 @@ pub(super) fn read(x: &Ctx, s: &Shelf) -> Result<All> {
             let Some(b) = books.get_mut(id) else { return };
             // Running words of every other book this word covers.
             if let Some(u) = used.words.get(word) {
-                let (here, own) = s.find(id).map_or((0, 0), |i| {
-                    let b = &s.books[i];
-                    (b.terms.get(word).map_or(0, |t| t.count), b.counted.total)
-                });
-                let rest = used.tokens.saturating_sub(own);
+                let here = own.get(id).and_then(|o| o.get(word)).map_or(0, |n| *n);
+                let all = s.find(id).map_or(0, |i| s.books[i].counted.total);
+                let rest = used.tokens.saturating_sub(all);
                 if rest > 0 {
                     b.others += share * 100. * u.count.saturating_sub(here) as f64 / rest as f64
                 }

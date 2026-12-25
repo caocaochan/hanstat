@@ -2722,8 +2722,7 @@ impl gpui::Render for MascotOverlayView {
                 return div().into_any_element();
             }
             let mascot_th = if in_reader && !mascot_above_settings {
-                let rth =
-                    crate::theme::resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+                let rth = app.effective_reader_theme();
                 YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale())
             } else {
                 app.theme()

@@ -92,7 +92,8 @@ internal class ComicLookup(private val model: OfflineLibraryModel, private val s
         val whole = text.substring(start, (offset + query.length).coerceIn(start, text.length))
         val found = if (start == offset) results else model.lookupWord(whole, language)
         val listed = if (language == BookLanguage.Korean) found.any { it.term == word.word } else found.any { it.matchedLength >= chars }
-        if (listed || !state.visible || state.selectedText != query) return
+        if (listed || !model.popupSettings.showUnlisted && results.isNotEmpty()) return
+        if (!state.visible || state.selectedText != query) return
         val entry = DictionaryLookupGroup(
             term = word.word, matchedLength = chars, readings = emptyList(), freqs = emptyList(), senses = emptyList(), unlisted = true,
         )

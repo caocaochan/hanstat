@@ -676,7 +676,6 @@ pub(super) fn difficult_word(
 pub(super) fn learned(x: &Ctx, all: &learned::All, first: i32) -> Value {
     let mut b = Board::new("Words learned while reading");
     period(x, first, &[30, 90, 365, 36600], &mut b);
-    b.set("filters", button("Filters", json!({"more":true}), false));
     if all.words.is_empty() {
         b.put(
             "top",
@@ -925,7 +924,6 @@ pub(super) fn reread(x: &Ctx, r: Reread) -> Value {
         "scope",
         json!({"books":[r.id],"label":r.title,"key":"book"}),
     );
-    b.set("filters", button("Filters", json!({"more":true}), false));
     let start = json!({"label":"Start a reread now","send":{"do":"reread","book":r.id}});
     let count_of = plural(n, "pass").replace("passs", "passes");
     let links = |b: &mut Board| {

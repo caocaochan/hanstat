@@ -685,6 +685,26 @@ fn shared_saved_items_custom_columns_and_lastingtales_merges() {
 }
 
 #[test]
+fn start_days_merge() {
+    let book = "a".repeat(64);
+    let of = |day, at| GoalHistorySync {
+        book_started: BTreeMap::from([(book.clone(), BookStartedMark { day, at })]),
+        ..Default::default()
+    };
+    let merged = |mut a: GoalHistorySync, b: &GoalHistorySync| {
+        a.merge(b);
+        a.book_started[&book].day
+    };
+    // Tracking began on two devices before they met: the earlier day, whoever asks.
+    assert_eq!(merged(of(Some(9), 1), &of(Some(5), 1)), Some(5));
+    assert_eq!(merged(of(Some(5), 1), &of(Some(9), 1)), Some(5));
+    // A day given by hand, or taking it away, stands over those.
+    assert_eq!(merged(of(Some(5), 1), &of(Some(9), 1000)), Some(9));
+    assert_eq!(merged(of(None, 1000), &of(Some(5), 1)), None);
+    assert!(of(Some(5), 1).any());
+}
+
+#[test]
 fn pairing_uri_suggestions_receipt_and_vocab_merge() {
     assert_eq!(
         danmei_suggestions("shi", 5),

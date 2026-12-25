@@ -1379,6 +1379,7 @@ pub(super) fn export_desktop_popup_settings(updated_at: u64) -> lan::PopupSyncSe
         show_freq: p.show_freq,
         show_pitch: p.pitch_line,
         show_kanji: p.show_kanji,
+        show_unlisted: Some(p.show_unlisted),
         harmonic_freq: p.harmonic_freq,
         tone_colors: p.tone_colors,
         tone_rgb,
@@ -1410,6 +1411,9 @@ pub(super) fn apply_desktop_popup_settings(incoming: &lan::PopupSyncSettings) ->
     set_if!(p.show_freq, incoming.show_freq);
     set_if!(p.pitch_line, incoming.show_pitch);
     set_if!(p.show_kanji, incoming.show_kanji);
+    if let Some(on) = incoming.show_unlisted {
+        set_if!(p.show_unlisted, on);
+    }
     set_if!(p.harmonic_freq, incoming.harmonic_freq);
     set_if!(p.tone_colors, incoming.tone_colors);
     set_if!(p.pitch_colors, incoming.pitch_colors);

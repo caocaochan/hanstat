@@ -72,6 +72,11 @@ pub(in crate::views) fn reading_activity(app: &YeduApp) -> std::sync::Arc<Activi
                 st.settings.clone(),
                 app.store.known.read.iter().filter(|m| m.lang() == lang),
                 &app.store.books,
+                app.store
+                    .books
+                    .iter()
+                    .filter(|b| b.lang == lang)
+                    .filter_map(|b| Some((b, st.started_day(&b.id)?))),
             )
         }));
         *c.borrow_mut() = Some((key, std::sync::Arc::clone(&built)));
@@ -1235,13 +1240,11 @@ pub(super) fn render_reading_activity_stats(
                 Some((s, e, _)) => rs::sum_range(&br.days, *s, *e),
             };
             let counted = tracker_settings.goal_day(&day_tot);
+            let in_period = |d: &i32| bounds.as_ref().is_none_or(|(s, e, _)| (*s..*e).contains(d));
             if counted.read_secs < 1.0
                 && counted.read_chars == 0
-                && !activity.finish_day(id, br).is_some_and(|d| {
-                    bounds
-                        .as_ref()
-                        .is_none_or(|(s, e, _)| (*s..*e).contains(&d))
-                })
+                && !activity.finish_day(id, br).as_ref().is_some_and(in_period)
+                && !activity.started.get(id).is_some_and(in_period)
             {
                 return None;
             }
@@ -1346,7 +1349,9 @@ pub(super) fn render_reading_activity_stats(
             let started_str = activity
                 .marks
                 .get(id)
-                .map(|m| rs::date(m.start))
+                .map(|m| m.start)
+                .or_else(|| activity.started.get(id).copied())
+                .map(rs::date)
                 .or_else(|| br.first_read.map(&fmt_short_ts))
                 .unwrap_or_else(|| "—".to_owned());
             let finished_str = activity

@@ -87,7 +87,6 @@ pub(super) fn calendar(x: &Ctx, f: &Facts) -> Result<Value> {
     };
     let mut b = Board::new("Calendar");
     b.set("period", json!({"label":m.name(),"menu":MEASURES.iter().map(|(k,n)| button(n,json!({"heat_by":n,"page":0}),*k==m)).collect::<Vec<_>>()}));
-    b.set("filters", button("Filters", json!({"more":true}), false));
     let some = active(from, end);
     let known = (from..=end).any(|d| f.value(m, d).is_some());
     let mut top = json!({"value":if zoom=="Month" {month_name(at)} else {year(at).to_string()},
@@ -658,7 +657,6 @@ pub(super) fn timeline(
     let kinds = timeline::KINDS;
     let set = |i: usize| json!({"line_kind":kinds[i],"ev":null,"page":0});
     b.set("period", json!({"label":NAMES[kind],"menu":(0..6).map(|i| button(NAMES[i],set(i),i==kind)).collect::<Vec<_>>()}));
-    b.set("filters", button("Filters", json!({"more":true}), false));
     let end = shown(x);
     let first = days.first().copied().unwrap_or(x.today);
     let browse = [
@@ -1093,7 +1091,6 @@ pub(super) fn records(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, kinds: &[bests
     let by = x.text("best_by", "Calendar periods");
     let turn = |n: &str| json!({"best_by":n,"rec":null,"rec_at":null,"page":0});
     b.set("period", json!({"label":by,"menu":(["Calendar periods","Rolling periods"].map(|n| button(n,turn(n),n==by)))}));
-    b.set("filters", button("Filters", json!({"more":true}), false));
     b.links(
         "Compare",
         vec![
@@ -1377,7 +1374,6 @@ pub(super) fn achievements(x: &Ctx, d: Shown) -> Value {
         ("Hidden", "Hidden"),
     ];
     b.set("period", json!({"label":kinds.iter().find(|k| k.0==list).map_or("Earned and next",|k| k.1),"menu":kinds.map(|(k,n)| button(n,pick(k),k==list))}));
-    b.set("filters", button("Filters", json!({"more":true}), false));
     b.links(
         "Preferences",
         vec![
@@ -1577,7 +1573,6 @@ pub(super) fn recap(
 ) -> Value {
     let mut b = Board::new("Reading recap");
     period(x, f, p, &mut b);
-    b.set("filters", button("Filters", json!({"more":true}), false));
     let day = p.until;
     let other = if p.year {
         button(

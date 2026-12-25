@@ -1399,6 +1399,15 @@ impl YeduStore {
             }
         }
         next.save()?;
+        // The start day outlives the mark: the book is only not finished after all.
+        for id in &unmarked {
+            if let Some(record) = self.known.read_book(id) {
+                rs::set_started(std::slice::from_ref(*id), record.started);
+            }
+        }
+        if !unmarked.is_empty() {
+            rs::save()?;
+        }
         LocalSyncTombstones::update(|t| {
             for id in unmarked {
                 t.record_read_unmarked(id, now_unix_ms());

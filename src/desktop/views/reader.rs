@@ -35,9 +35,7 @@ use crate::search_panel::{MatchRects, SearchPanel};
 use crate::store::{
     ChapterBlock, EmphasisSpan, InlineCssSpan, ParaAlign, ParaLink, RubySpan, fmt_duration, fmt_int,
 };
-use crate::theme::{
-    READER_THEMES, ReaderTheme, ReaderThemeGpui, YeduTheme, hex, resolve_reader_theme, with_alpha,
-};
+use crate::theme::{READER_THEMES, ReaderTheme, ReaderThemeGpui, YeduTheme, hex, with_alpha};
 use crate::typography::{
     StyledTextSpan, TypesetParagraph, TypographyOpts, typeset_paragraph_cached,
     typeset_paragraph_cached_styled,

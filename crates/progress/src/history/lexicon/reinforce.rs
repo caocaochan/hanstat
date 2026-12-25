@@ -263,19 +263,21 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         })
         .collect::<Vec<_>>();
     let mut series = hanstat_reading_core::series::group(&volumes).into_iter();
+    let wanted = s.wanted(words.iter().map(|w| w.0.as_str()));
+    let uses = current
+        .iter()
+        .map(|&i| s.uses(i, &wanted))
+        .collect::<Result<Vec<_>>>()?;
     let items = current
         .iter()
-        .map(|&i| {
+        .zip(&uses)
+        .map(|(&i, uses)| {
             let b = &s.books[i];
             Item {
                 id: &b.info.id,
                 series: series.next().flatten(),
                 known: b.counted.pct(),
-                hits: words
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(j, w)| Some((j, b.terms.get(w.0)?.count)))
-                    .collect(),
+                hits: uses.iter().map(|(j, t)| (*j, t.count)).collect(),
             }
         })
         .collect::<Vec<_>>();
@@ -400,11 +402,14 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
                 .total_cmp(&gain(p))
                 .then(words[p.0].0.cmp(words[q.0].0))
         });
-        let terms = &s.books[current[b]].terms;
+        let shown = uses[b]
+            .iter()
+            .map(|(j, t)| (*j, &t.shown))
+            .collect::<Map<_, _>>();
         let examples = best
             .iter()
             .take(8)
-            .map(|h| format!("{} {}×", terms[words[h.0].0].shown, h.1))
+            .map(|h| format!("{} {}×", shown[&h.0], h.1))
             .collect::<Vec<_>>()
             .join(", ");
         let first = i.hits.iter().filter(|h| met[h.0] == 0).count();

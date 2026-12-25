@@ -83,6 +83,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.core.content.edit
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -112,6 +113,7 @@ internal class MainActivity : ComponentActivity() {
         offlineLibrary.lan.onAppForeground(night)
         offlineLibrary.dropbox.onAppForeground(night)
         offlineLibrary.lastingTales.onAppForeground()
+        offlineLibrary.onAppForeground()
     }
 
     override fun onStop() {
@@ -355,7 +357,13 @@ private fun YeduApp(
         QuickReadDialog(
             title = marking.singleOrNull()?.title ?: "Apply the same dates to ${marking.size} books",
             today = localReadingDayEpoch(offlineLibrary.trackerSettings.dayStartHour),
-            loadStart = { marking.singleOrNull()?.let { offlineLibrary.loadBookTotals(it.id).firstDayEpoch } },
+            loadStart = {
+                marking.singleOrNull()?.let {
+                    offlineLibrary.bookStarts.days[it.id] ?: offlineLibrary.loadBookTotals(it.id).firstDayEpoch
+                }
+            },
+            hadStart = marking.any { it.id in offlineLibrary.bookStarts.days },
+            onStartOnly = { offlineLibrary.setBooksStarted(marking, it) },
             onMark = { start, end ->
                 val prefs = offlineLibrary.shelfPrefs
                 marking.forEach { offlineLibrary.markBookRead(it, prefs.readPercent, prefs.readMinCount, start, end) }
@@ -541,6 +549,14 @@ private fun YeduApp(
         detail = DetailScreen.Reader
     }
     var passagePlace by remember { mutableStateOf<Pair<String, ImportedPlace>?>(null) }
+    var savedToShow by remember { mutableStateOf<Pair<String, ReaderSavedItem>?>(null) }
+    /** Shows a saved passage in its book; the reading place stays where it was. */
+    val openSaved: (ImportedBook, ReaderSavedItem) -> Unit = { imp, item ->
+        visibleLibrary.books.firstOrNull { it.id == imp.id }?.let { book ->
+            savedToShow = book.id to item
+            openReader(book)
+        }
+    }
     /** Opens a book where a page of Progress found a word. */
     val openPassage: suspend (org.json.JSONObject) -> Unit = { item ->
         val book = visibleLibrary.books.firstOrNull { it.id == item.getString("book") } ?: error("Book unavailable")
@@ -763,6 +779,18 @@ private fun YeduApp(
             offlineLibrary.comics.web.notice = null
         }
     }
+    val ankiNotice = offlineLibrary.ankiNotice
+    LaunchedEffect(ankiNotice) {
+        if (ankiNotice != null) {
+            snackbarHostState.showSnackbar(ankiNotice)
+            offlineLibrary.ankiNotice = null
+        }
+    }
+    val makesCards = detail in setOf(DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili)
+    LifecycleStartEffect(makesCards) {
+        if (makesCards) offlineLibrary.holdAnki(true)
+        onStopOrDispose { if (makesCards) offlineLibrary.holdAnki(false) }
+    }
     var backProgress by remember { mutableFloatStateOf(0f) }
     val motion = LocalYeduMotion.current
     if (BuildConfig.EREADER_BUILD || !motion.enabled) {
@@ -827,6 +855,8 @@ private fun YeduApp(
         Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
             val imported = selectedBook.imported
             screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/$readerVisitNonce") {
+                val savedItem = remember(selectedBook.id, readerVisitNonce) { savedToShow?.takeIf { it.first == selectedBook.id }?.second }
+                LaunchedEffect(readerVisitNonce) { savedToShow = null }
                 val read: @Composable (
                     NativeBookSession?, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int, Boolean) -> Unit,
                     ReaderDisplay?, (ReaderDisplay) -> Unit,
@@ -835,6 +865,7 @@ private fun YeduApp(
                     book = selectedBook,
                     native = session,
                     position = position,
+                    showSaved = savedItem,
                     fullscreen = fullscreen,
                     tapToToggle = tapToToggle,
                     defaultVertical = defaultVertical,
@@ -901,6 +932,7 @@ private fun YeduApp(
                     onSourceProgress = save,
                     onSaveScratch = scratch?.let { offlineLibrary::saveScratch },
                     onRecordSession = { record, sync -> if (scratch == null) offlineLibrary.recordSession(record, sync) },
+                    onTrackingStarted = { if (scratch == null) imported?.let(offlineLibrary::trackingStarted) },
                     loadBookTotals = offlineLibrary::loadBookTotals,
                     hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
                     popupSettings = offlineLibrary.popupSettings,
@@ -1110,6 +1142,8 @@ private fun YeduApp(
                 existingReadRecord = imported?.let { book ->
                     offlineLibrary.vocabulary.readBooks.firstOrNull { it.bookId == book.id }
                 },
+                startedDay = offlineLibrary.bookStarts.days[targetBook.id],
+                onSetStarted = imported?.let { book -> { day -> offlineLibrary.setBooksStarted(listOf(book), day) } },
                 loadBookReadingTotals = imported?.let { book ->
                     { offlineLibrary.loadBookTotals(book.id) }
                 },
@@ -1324,6 +1358,7 @@ private fun YeduApp(
             val ankiBadge = when (anki.connection) {
                 AnkiConnectionState.Ready -> if (anki.syncing) "Syncing…" else "Connected"
                 AnkiConnectionState.PermissionNeeded -> "Permission"
+                AnkiConnectionState.NotAnswering -> "Not answering"
                 AnkiConnectionState.Unavailable -> null
             }
             val ankiDetail = when (anki.connection) {
@@ -1333,6 +1368,7 @@ private fun YeduApp(
                     SettingsGroup.Anki.detail
                 }
                 AnkiConnectionState.PermissionNeeded -> "Grant AnkiDroid access to sync statuses and add cards"
+                AnkiConnectionState.NotAnswering -> "Open AnkiDroid once to connect again"
                 AnkiConnectionState.Unavailable -> SettingsGroup.Anki.detail
             }
             LaunchedEffect(Unit) {
@@ -1359,7 +1395,7 @@ private fun YeduApp(
                     dropboxBadge = dropboxBadge,
                     dropboxError = offlineLibrary.dropbox.authExpired,
                     ankiBadge = ankiBadge,
-                    ankiBadgeWarning = anki.connection == AnkiConnectionState.PermissionNeeded,
+                    ankiBadgeWarning = anki.connection == AnkiConnectionState.PermissionNeeded || anki.connection == AnkiConnectionState.NotAnswering,
                     ankiDetail = ankiDetail,
                     lastingTalesConnected = offlineLibrary.lastingTales.connected,
                     lastingTalesDetail = when {
@@ -1878,6 +1914,7 @@ private fun YeduApp(
                                     VocabularyScreen(
                                         offlineLibrary = offlineLibrary,
                                         selectedLang = vocabLang,
+                                        onOpenSaved = openSaved,
                                     )
                                 }
                                 Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {

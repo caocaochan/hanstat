@@ -323,10 +323,11 @@ pub(super) fn reviews(x: &Ctx, s: &Study) -> Value {
         "filters",
         button(
             "Filters",
-            json!({"more":true,"details":true}),
+            json!({"more":true}),
             !x.text("source", "").is_empty(),
         ),
     );
+    b.0["filters"]["groups"] = json!([s.collections(x.v)]);
     let more = vec![
         link("chart", "Workload forecast", "Forecast"),
         link("cards", "How well words stick", "Cohorts"),

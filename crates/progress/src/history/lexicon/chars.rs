@@ -145,10 +145,13 @@ fn met(x: &Ctx, s: &Shelf) -> Result<Set<char>> {
     for w in Known::load(x.c, x.lang, x.today)?.words() {
         out.extend(letters(x.l, w))
     }
-    for b in s.books.iter().filter(|b| b.info.finished.is_some()) {
-        for t in b.terms.keys() {
-            out.extend(letters(x.l, t))
-        }
+    for (i, _) in s
+        .books
+        .iter()
+        .enumerate()
+        .filter(|b| b.1.info.finished.is_some())
+    {
+        s.words(i, |w| out.extend(letters(x.l, w)))?
     }
     let mut stmt =
         x.c.prepare("SELECT word FROM words WHERE lang=? AND kind IN ('lookup','save','card')")?;
@@ -425,7 +428,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
             .words
             .iter()
             .filter(|(w, e)| !e.name && k.now(w).is_none() && letters(x.l, w).contains(&c))
-            .map(|(w, e)| (std::cmp::Reverse(e.count), w.as_str()))
+            .map(|(w, e)| (std::cmp::Reverse(e.count), w.as_ref()))
             .collect::<Vec<_>>();
         more.sort();
         examples.extend(
@@ -553,13 +556,13 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
         .iter()
         .filter(|(w, e)| !e.name && k.now(w).is_none() && letters(x.l, w).contains(&c))
         .collect::<Vec<_>>();
-    unknown.sort_by_key(|(w, e)| (std::cmp::Reverse(e.count), w.as_str()));
+    unknown.sort_by_key(|(w, e)| (std::cmp::Reverse(e.count), &***w));
     // A character is easiest to judge where it stood.
     let mut places = 0;
     for w in words
         .iter()
         .map(|w| w.0)
-        .chain(unknown.iter().map(|w| w.0.as_str()))
+        .chain(unknown.iter().map(|w| w.0.as_ref()))
         .take(40)
     {
         if places >= 3 {
@@ -590,7 +593,7 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
             item(
                 format!(
                     "{} · {}{}",
-                    u.words.get(w).map_or(w, |e| e.shown.as_str()),
+                    u.words.get(w).map_or(w, |e| &*e.shown),
                     k.label(w),
                     if i {
                         ""
@@ -621,7 +624,7 @@ pub(super) fn passage(
 ) -> Result<Option<(String, reading::Place)>> {
     let mut forms = k.forms(w).map(String::as_str).collect::<Set<_>>();
     forms.insert(w);
-    forms.extend(u.words.get(w).map(|e| e.shown.as_str()));
+    forms.extend(u.words.get(w).map(|e| &*e.shown));
     let mut stmt = x.c.prepare(
         "SELECT e.book,f.payload,e.offsets FROM encounters e JOIN events f ON f.origin=e.origin AND f.id=e.id
          WHERE e.lang=?1 AND e.word=?2 AND e.day<=?3 ORDER BY e.at_ms DESC LIMIT 1",

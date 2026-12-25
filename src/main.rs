@@ -104,12 +104,11 @@ fn main() -> std::process::ExitCode {
         return hanstat::jjwxc_core::web::run_helper(profile);
     }
 
-    // A website in a window of its own, started by `hanstat::web_window`.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if std::env::args().nth(1).as_deref() == Some(hanstat::web_window::ARG) {
-        let mut folders = std::env::args_os().skip(2).map(std::path::PathBuf::from);
-        let (profile, pictures) = (folders.next(), folders.next());
-        return hanstat::web_window::run(profile.unwrap_or_default(), pictures.unwrap_or_default());
+    // The browser of websites in the window, started by `hanstat::web_page`.
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some(hanstat::web_page::ARG) {
+        let profile = std::env::args_os().nth(2).map(std::path::PathBuf::from);
+        return hanstat::web_page::run(profile.unwrap_or_default());
     }
 
     // Comics' text recognition, started by `hanstat::ocr`.

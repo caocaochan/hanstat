@@ -385,6 +385,7 @@ impl YeduApp {
         let bit = 1u8 << level.min(7);
         if hovered {
             self.popup_hover_levels |= bit;
+            self.keep_child_popups();
         } else {
             self.popup_hover_levels &= !bit;
         }
@@ -399,6 +400,68 @@ impl YeduApp {
         } else if self.dict_engine.config.auto_hide && self.active_lookup.is_some() {
             self.schedule_popup_auto_hide(None, cx);
         }
+    }
+
+    /// Whether the nested popup above `level` was opened from this place in it.
+    fn child_is_from(&self, level: usize, text_len: usize, byte: usize) -> bool {
+        self.popup_children.get(level).is_some_and(|c| {
+            c.para_idx == text_len
+                && (c.byte_start == byte
+                    || c.highlight_byte_ranges.iter().any(|r| r.contains(&byte)))
+        })
+    }
+
+    fn keep_child_popups(&mut self) {
+        self.popup_child_hide = None;
+        self.popup_child_hide_seq = self.popup_child_hide_seq.wrapping_add(1);
+    }
+
+    /// The pointer moved over popup `level`, on `text` (its length and the byte under the
+    /// pointer) or beside any. With auto-hide on, the popups opened from this one close
+    /// unless the pointer is on the word they belong to.
+    pub fn popup_pointer_moved(
+        &mut self,
+        level: usize,
+        text: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        /// Enough to cross this popup on the way to the nested one.
+        const LEAST_MS: u32 = 250;
+        if self.popup_children.len() <= level || !self.dict_engine.config.auto_hide {
+            return;
+        }
+        if text.is_some_and(|(len, byte)| self.child_is_from(level, len, byte)) {
+            self.keep_child_popups();
+            return;
+        }
+        if self.popup_child_hide == Some(level) {
+            return;
+        }
+        self.keep_child_popups();
+        self.popup_child_hide = Some(level);
+        let seq = self.popup_child_hide_seq;
+        let delay = self.dict_engine.config.hide_delay_ms.max(LEAST_MS);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay.into()))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.popup_child_hide_seq != seq {
+                    return;
+                }
+                app.popup_child_hide = None;
+                if app.dict_engine.config.auto_hide
+                    && app.popup_children.len() > level
+                    && app.popup_resize_drag.is_none()
+                    && !app.popup_select_busy()
+                {
+                    app.popup_children.truncate(level);
+                    app.sync_unlisted_inputs(cx);
+                    app.notify_dict_popup(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Window-wide pointer move in the Reader, whatever is under the pointer
@@ -821,6 +884,7 @@ impl YeduApp {
         // returning paragraph-absolute highlight byte ranges (supports 2 spans for `ruft … an`!).
         if book_lang.is_latin() {
             let para_owned = text.to_owned();
+            let show_unlisted = self.dict_engine.config.show_unlisted;
             let shared = self.dict_engine.shared_inner();
             self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
             let seq = self.popup_lookup_seq;
@@ -838,6 +902,7 @@ impl YeduApp {
                             book_lang,
                             &latest,
                             seq,
+                            show_unlisted,
                         )
                     })
                     .await
@@ -884,7 +949,13 @@ impl YeduApp {
         let Some(slice) = text.get(byte_idx..) else {
             return;
         };
-        let cache_key = crate::dict_popup::lookup_cache_key(slice, word_len, ko_lemma.as_deref());
+        let show_unlisted = self.dict_engine.config.show_unlisted;
+        let cache_key = crate::dict_popup::lookup_cache_key(
+            slice,
+            word_len,
+            ko_lemma.as_deref(),
+            show_unlisted,
+        );
         let slice_owned: String = slice.chars().take(32).collect();
         let shared = self.dict_engine.shared_inner();
         self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
@@ -910,6 +981,7 @@ impl YeduApp {
                         Some(book_lang),
                         hint.as_ref(),
                         ko_lemma.as_deref(),
+                        show_unlisted,
                     )
                 })
                 .await
@@ -1089,14 +1161,7 @@ impl YeduApp {
         }
         let child_idx = parent_level; // level 0 -> popup_children[0], level 1 -> popup_children[1]
         // Avoid redundant churn if the exact same child word/span is already open.
-        if let Some(existing) = self.popup_children.get(child_idx)
-            && existing.para_idx == source_text.len()
-            && (existing.byte_start == byte_start
-                || existing
-                    .highlight_byte_ranges
-                    .iter()
-                    .any(|r| r.contains(&byte_start)))
-        {
+        if self.child_is_from(child_idx, source_text.len(), byte_start) {
             return;
         }
         let source_len = source_text.len();
@@ -1159,6 +1224,7 @@ impl YeduApp {
         }
 
         let para_owned = source_text.to_owned();
+        let show_unlisted = self.dict_engine.config.show_unlisted;
         let shared = self.dict_engine.shared_inner();
         self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
         let seq = self.popup_child_lookup_seq;
@@ -1179,6 +1245,7 @@ impl YeduApp {
                         is_example_line,
                         &latest,
                         seq,
+                        show_unlisted,
                     )
                 })
                 .await
@@ -1260,6 +1327,7 @@ impl YeduApp {
         };
         self.popup_children.truncate(child_idx);
         self.popup_children.push(child);
+        self.keep_child_popups();
         let lvl = (parent_level + 1).min(2);
         self.popup_lookup_rev[lvl] = self.popup_lookup_rev[lvl].wrapping_add(1);
         self.popup_layout_rev[lvl] = self.popup_layout_rev[lvl].wrapping_add(1);

@@ -1,4 +1,4 @@
-//! 7-page Vocabulary Manager modal with full 6-language support:
+//! Vocabulary Manager modal with full 6-language support:
 //! 1. Known words (Overview: combined totals, Anki status link, Traditional↔Simplified matching for Chinese)
 //! 2. Vocabulary levels (Chinese curriculum selector: HSK 3.0 2025, HSK 3.0 2021, HSK 2.0 2012, TOCFL 2024;
 //!    Korean NIKL 1–6; Japanese JLPT N5–N1; CEFR A1–C2)
@@ -8,7 +8,8 @@
 //! 5. Learned from reading (books marked read with unmark + rule link + paginated words learned +
 //!    Taken-back / excluded words restore)
 //! 6. Looked up (full list, min-count filter, hide-known toggle, + Known, Forget)
-//! 7. Names & terms (Quick Add input, Export dictionary, two-step Remove all, full list)
+//! 7. Notes & passages of all books (`views/notes.rs`)
+//! 8. Names & terms (Quick Add input, Export dictionary, two-step Remove all, full list)
 
 use crate::app::{ActiveModal, SettingsPage, VocabPage, YeduApp, ZhCurriculum};
 use crate::components::{
@@ -185,6 +186,7 @@ pub fn render_vocab_modal(
         (VocabPage::Learned, "Learned from reading"),
         (VocabPage::LookedUp, "Looked up"),
         (VocabPage::Saved, "Saved words"),
+        (VocabPage::Notes, "Notes & passages"),
         (VocabPage::Names, "Names & terms"),
     ];
 
@@ -258,6 +260,7 @@ pub fn render_vocab_modal(
                 )
                 .on_click(cx.listener(move |this, _, win, cx| {
                     this.vocab_lang = l;
+                    this.notes.reset();
                     this.vocab_lang_menu_open = false;
                     this.vocab_clear_armed = false;
                     this.names_clear_armed = false;
@@ -334,6 +337,7 @@ pub fn render_vocab_modal(
                     if page == VocabPage::Saved {
                         this.reload_saved_manager(cx);
                     }
+                    this.notes.reset();
                     this.vocab_lang_menu_open = false;
                     this.vocab_clear_armed = false;
                     this.names_clear_armed = false;
@@ -376,6 +380,7 @@ pub fn render_vocab_modal(
         VocabPage::Manual => render_manual(app, lang, th, window, cx),
         VocabPage::Learned => render_learned(app, lang, th, window, cx),
         VocabPage::LookedUp => render_looked_up(app, lang, th, window, cx),
+        VocabPage::Notes => crate::views::notes::render(app, lang, th, window, cx),
         VocabPage::Names => render_names(app, lang, th, window, cx),
         VocabPage::Saved => {
             let page = render_saved(app, lang, th, window, cx);

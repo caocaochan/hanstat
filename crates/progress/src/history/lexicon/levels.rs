@@ -358,7 +358,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
                 let n = w
                     .keys
                     .iter()
-                    .filter_map(|k| u.words.get(k))
+                    .filter_map(|k| u.words.get(k.as_str()))
                     .map(|e| e.count)
                     .sum::<u64>();
                 (w, n)

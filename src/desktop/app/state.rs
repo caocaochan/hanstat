@@ -549,6 +549,7 @@ pub enum VocabPage {
     Learned,
     LookedUp,
     Saved,
+    Notes,
     Names,
 }
 

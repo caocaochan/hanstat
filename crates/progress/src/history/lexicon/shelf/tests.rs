@@ -133,28 +133,20 @@ fn progress_shelf_opening_import_is_not_learning() {
         }),
         |_| (true, false),
     );
-    let mut t = Timeline {
-        first: 1,
-        observed: true,
-        days: vec![Map::new()],
-        ..Default::default()
-    };
-    let mut c = [s.books[0].blank()];
-    let mut k = Set::new();
-    for (day, key, reason) in [(1, "甲", 2), (2, "乙", 3), (2, "丙", 0)] {
-        s.step(
-            &mut t,
-            &mut c,
-            &mut k,
-            key,
-            Delta {
+    let moves =
+        [(1, "甲", 2), (2, "乙", 3), (2, "丙", 0)].map(|(day, key, reason): (_, &str, _)| {
+            Movement {
                 day,
-                gain: true,
+                key: key.into(),
+                word: key.into(),
+                form: key.into(),
                 segment: 2,
-                reason,
-            },
-        );
-    }
+                kind: "",
+                sign: 1,
+                reason: REASONS[reason].into(),
+            }
+        });
+    let t = s.replay(&moves, Some(1), 2).unwrap();
     let crossing = t
         .crossings(
             &s,
@@ -330,13 +322,13 @@ fn progress_shelf_crossings_name_their_cause() -> Result<()> {
 #[test]
 fn progress_shelf_plan_is_the_shortest_prefix() {
     let s = shelf(&["你"]);
-    let b = &s.books[0];
-    let p = plan(b, 90, 0, b.counted, |k| b.terms[k].known);
+    let (b, terms) = (&s.books[0], s.terms(0).unwrap());
+    let p = plan(b, &terms, 90, 0, b.counted, |k| terms[k].known);
     assert_eq!(p.words.len(), 1);
-    assert_eq!(p.words[0].1.shown, "朋友");
+    assert_eq!(p.words[0].1.shown.as_ref(), "朋友");
     assert!(p.possible && p.curve.last().unwrap().known == 90);
     // Names are never on the list, and everything else reaches 100%.
-    let all = plan(b, 100, 100, b.counted, |k| b.terms[k].known);
+    let all = plan(b, &terms, 100, 100, b.counted, |k| terms[k].known);
     assert!(all.possible && all.words.iter().all(|w| !w.1.name));
     assert_eq!(all.words.len(), 3);
     assert_eq!(b.counted.known, 70);
@@ -617,22 +609,24 @@ fn progress_shelf_plan_opening_and_preparatory_books() -> Result<()> {
     };
     let known = |w: &str| (w == "你", false);
     one.add(info("a"), Lang::Zh, true, true, &words, places(), known);
-    let b = &one.books[0];
+    let (b, terms) = (&one.books[0], one.terms(0)?);
     let names = |p: &Plan| {
         p.words
             .iter()
-            .map(|w| w.1.shown.clone())
+            .map(|w| w.1.shown.to_string())
             .collect::<Vec<_>>()
     };
-    let whole = plan(b, 94, 0, b.counted, |k| b.terms[k].known);
+    let whole = plan(b, &terms, 94, 0, b.counted, |k| terms[k].known);
     assert_eq!(names(&whole), ["难"]);
-    let both = plan(b, 94, 100, b.counted, |k| b.terms[k].known);
+    let both = plan(b, &terms, 94, 100, b.counted, |k| terms[k].known);
     assert!(both.possible && both.curve.last().unwrap().first() >= 100.);
     assert!(names(&both).contains(&"艰".to_owned()));
     // No smaller number of words reaches the target.
     for n in 0..3usize {
         let gain = [40, 30, 30][..n].iter().sum::<u64>();
-        let need = plan(b, 95, 0, b.counted, |k| b.terms[k].known).words.len();
+        let need = plan(b, &terms, 95, 0, b.counted, |k| terms[k].known)
+            .words
+            .len();
         assert_eq!(900 + gain >= 950, n >= need);
     }
     let mut db = Store::open(Path::new(":memory:"))?;

@@ -446,6 +446,7 @@ internal fun ReaderScreen(
     onSourceProgress: (SourcePosition, Int, Boolean) -> Unit,
     onSaveScratch: (() -> Unit)? = null,
     onRecordSession: (ReadingSessionRecord, Boolean) -> Unit = { _, _ -> },
+    onTrackingStarted: () -> Unit = {},
     loadBookTotals: suspend (String) -> BookReadingTotals = { BookReadingTotals() },
     hasDictionaries: Boolean = false,
     popupSettings: PopupSettings = PopupSettings(),
@@ -476,11 +477,14 @@ internal fun ReaderScreen(
     onSessionFinished: ((ReadingSessionRecord, Float?, Float, Boolean) -> Unit)? = null,
     onRegisterExitHook: ((() -> Unit)?) -> Unit = {},
     resumeTrackingNonce: Int = 0,
+    /** A saved item to show first, with the way back to [position]. */
+    showSaved: ReaderSavedItem? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
     LaunchedEffect(book.id) { onWarmLookupContext?.invoke() }
-    var peek by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
+    val savedFirst = showSaved?.takeIf { it.position.chapter in book.chapters.indices }
+    var peek by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf(savedFirst?.position) }
     var searchHit by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var matchLength by rememberSaveable { mutableIntStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
@@ -553,7 +557,7 @@ internal fun ReaderScreen(
     val pagePalette = if (BuildConfig.EREADER_BUILD) p else theme.palette(p, pageColor, textColor, customColors)
     val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id)
     var savedQuery by rememberSaveable { mutableStateOf("") }
-    var savedPreviewLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedPreviewLabel by rememberSaveable { mutableStateOf(savedFirst?.label) }
     var linkBackStack by remember { mutableStateOf<List<ReaderPosition>>(emptyList()) }
     var activeItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var noteDraft by rememberSaveable { mutableStateOf("") }
@@ -615,6 +619,7 @@ internal fun ReaderScreen(
     var audioSeconds by rememberSaveable { mutableDoubleStateOf(0.0) }
     var audioChars by rememberSaveable { mutableIntStateOf(0) }
     var timerPaused by rememberSaveable { mutableStateOf(!trackerSettings.autoStartTimer) }
+    LaunchedEffect(book.id, timerPaused) { if (!timerPaused) onTrackingStarted() }
     val liveAudioPlayingRef = remember { booleanArrayOf(false) }
     val lastFlushedCharsRef = remember { intArrayOf(hud.charsRead) }
     val sessionFlushedRef = remember { booleanArrayOf(hud.readingSeconds > 0 || hud.charsRead > 0) }
@@ -2021,7 +2026,7 @@ internal fun ReaderScreen(
                             } else {
                                 fromStart.second.any { it.matchedLength >= chars }
                             }
-                            if (listed) return@launch
+                            if (listed || !popupSettings.showUnlisted && results.isNotEmpty()) return@launch
                             if (!lookupState.visible || lookupState.selectedText != tapped.text) return@launch
                             val unlisted = DictionaryLookupGroup(
                                 term = word.word,
@@ -3554,7 +3559,7 @@ internal fun ReaderLookupOverlay(
             onQuickAddAnkiCard(ctx, targetLang)
         },
         checkAnkiDuplicate = onCheckAnkiDuplicate,
-        ankiReady = ankiState.connection == AnkiConnectionState.Ready,
+        ankiReady = ankiState.takesCards,
         playback = playback,
         onTools = tools,
         performance = lookupPerformance,

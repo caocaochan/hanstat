@@ -7,7 +7,7 @@ use crate::comic_reader::{Marking, PageWords};
 use crate::dict_popup::CardPicture;
 use crate::text_input::TextInput;
 use crate::views::reader::LookupAnchor;
-use crate::web_view::{self, Event, Role, Taken, WebPage};
+use crate::web_view::{self, Event, Photo, Role, Taken, WebPage};
 use gpui::{
     AppContext, Bounds, Context, Entity, Focusable, InputEvent as _, KeyDownEvent, MouseMoveEvent,
     Pixels, Point, Window, point, px, size,
@@ -15,7 +15,6 @@ use gpui::{
 use hanstat::anki::Knowledge;
 use hanstat::comics::shelf;
 use hanstat::ocr::{self, OcrError};
-use hanstat::web_window::{Cmd, Said, WebWindow};
 use hanstat_analysis::reader_words::ChineseCutter;
 use hanstat_comics::bilibili;
 use hanstat_comics::bubbles::{Bubble, Direction, korean_space_always};
@@ -56,8 +55,8 @@ pub enum Section {
 impl Section {
     pub fn from_tag(tag: &str) -> Self {
         match tag {
-            "bilibili" if web_view::INSIDE => Section::Bilibili,
-            "web" | "bilibili" => Section::Web,
+            "bilibili" => Section::Bilibili,
+            "web" => Section::Web,
             _ => Section::Mine,
         }
     }
@@ -153,14 +152,14 @@ pub struct WebTab {
     pub full: bool,
     pub area: Bounds<Pixels>,
     pub above: Above,
+    /// The same, once everything is drawn.
+    covered: Vec<Bounds<Pixels>>,
     taken: Taken,
     /// What to open again, and how far down it was.
     left: Option<(String, f64)>,
     visits: u64,
     /// Which page the events of a browser are about.
     serial: u64,
-    /// The website in a window of its own.
-    window: Option<WebWindow>,
 }
 
 impl WebTab {
@@ -199,11 +198,11 @@ impl WebTab {
             full: false,
             area: Bounds::default(),
             above: Above::default(),
+            covered: Vec::new(),
             taken: Taken::default(),
             left: None,
             visits: 0,
             serial: 0,
-            window: None,
         }
     }
 
@@ -228,13 +227,6 @@ fn direction(lang: Lang) -> Direction {
 
 fn read_by(engine: ocr::Engine, lang: Lang) -> String {
     format!("{}|{}", engine.id(lang), lang.tag())
-}
-
-/// Pictures of pages from the browser window, until they are left.
-fn pictures() -> PathBuf {
-    hanstat::models::cache_dir()
-        .join("comics-cache")
-        .join("web")
 }
 
 /// Cookies and the like; apart from JJWXC's.
@@ -351,7 +343,7 @@ impl OpenPage {
         let taken = self.view.capture();
         Some(CardPicture::new(move || {
             let photo = taken.recv_blocking().map_err(|e| e.to_string())??;
-            hanstat_comics::card::of_view(&picture::decode(&photo)?, &told, &text)
+            hanstat_comics::card::of_view(&photo.decode()?, &told, &text)
         }))
     }
 
@@ -379,11 +371,11 @@ struct Reading {
 }
 
 impl Reading {
-    /// `jpeg` is the visible page. The browser can also give parts of it larger
+    /// `photo` is the visible page. The browser can also give parts of it larger
     /// than they are, but resizes the page for each, which flickers.
-    fn run(self, jpeg: &[u8]) -> Result<(), OcrError> {
+    fn run(self, photo: &Photo) -> Result<(), OcrError> {
         let failed = OcrError::Failed;
-        let whole = picture::decode(jpeg).map_err(failed)?;
+        let whole = photo.decode().map_err(failed)?;
         if let Some(drawn) = &self.drawn {
             locked(drawn).look(&whole, whole.width(), whole.height());
         }
@@ -573,10 +565,6 @@ impl YeduApp {
         self.web.menu = None;
         self.web.problem = None;
         self.focus_handle.focus(window);
-        if !web_view::INSIDE {
-            self.open_web_window(url, cx);
-            return;
-        }
         // One made for another kind of page has another script.
         let same = |p: &OpenPage| std::mem::discriminant(&p.kind) == std::mem::discriminant(&kind);
         if self.web.page.as_ref().is_some_and(|p| !same(p))
@@ -613,7 +601,6 @@ impl YeduApp {
             // The browser pumps messages while it starts, and those need the
             // app: nothing of it is borrowed here.
             let view = WebPage::new(parent, profile(), taken, role, out);
-            #[cfg_attr(not(windows), allow(unused_variables))]
             let ready = this.update_in(cx, |app, window, cx| {
                 let (url, kind) = app.web.opening.take()?;
                 match view {
@@ -665,70 +652,6 @@ impl YeduApp {
             }
         })
         .detach();
-    }
-
-    /// Where a website can't be inside 夜读's window.
-    fn open_web_window(&mut self, url: String, cx: &mut Context<Self>) {
-        let open = Cmd::Open { url };
-        cx.notify();
-        if let Some(window) = &mut self.web.window
-            && window.tell(&open)
-        {
-            return;
-        }
-        let (out, news) = async_channel::unbounded();
-        let started = WebWindow::start(&profile(), &pictures(), move |said| {
-            let _ = out.send_blocking(said);
-        });
-        match started {
-            Ok(mut window) => {
-                window.tell(&open);
-                self.web.window = Some(window);
-            }
-            Err(e) => {
-                self.web.problem = Some(e);
-                return;
-            }
-        }
-        cx.spawn(async move |this, cx| {
-            while let Ok(said) = news.recv().await {
-                if this
-                    .update(cx, |app, cx| app.window_said(said, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn window_said(&mut self, said: Said, cx: &mut Context<Self>) {
-        match said {
-            Said::Visited { url, title } if web::allowed(&url) => {
-                self.change_web_store(move |s| s.visit(&url, &title), cx);
-            }
-            Said::Keep { url, title } if web::allowed(&url) => {
-                let title = if title.trim().is_empty() {
-                    web::site(&url).unwrap_or_default()
-                } else {
-                    title
-                };
-                self.push_toast(format!("Bookmarked {title}"), cx);
-                self.change_web_store(move |s| s.bookmark(&url, Some(&title)), cx);
-            }
-            Said::Look {
-                url,
-                title,
-                picture,
-            } => self.open_page_picture(url, title, picture, cx),
-            Said::Failed { why } => {
-                self.push_toast(why, cx);
-            }
-            Said::Closed => self.web.window = None,
-            Said::Visited { .. } | Said::Keep { .. } => {}
-        }
-        cx.notify();
     }
 
     /// The page that was closed while it was out of sight, or a visit is left.
@@ -861,6 +784,14 @@ impl YeduApp {
             Event::Download => {
                 self.push_toast("夜读 does not download files from websites", cx);
             }
+            #[cfg(target_os = "linux")]
+            Event::Drawn => {}
+            #[cfg(target_os = "linux")]
+            Event::Copied(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                return;
+            }
+            #[cfg(not(target_os = "linux"))]
             Event::Key(keystroke) => {
                 let ev = KeyDownEvent {
                     keystroke,
@@ -904,7 +835,12 @@ impl YeduApp {
             }
             Message::View(view) => {
                 page.moving = false;
-                page.scale = view.density / screen;
+                // Elsewhere the page is told a rounded density.
+                page.scale = if cfg!(windows) {
+                    view.density / screen
+                } else {
+                    f32::from(area.size.width) / view.width
+                };
                 let view = locked(&page.drawn).told(&view);
                 page.stale |= page.seen.as_ref() != Some(&view);
                 page.seen = Some(view);
@@ -921,6 +857,12 @@ impl YeduApp {
                 cx.notify();
             }
             Message::Point { x, y, keys } => {
+                // The page under a popup is told of the pointer as well, or
+                // was told just before.
+                let mouse = window.mouse_position();
+                if !cfg!(windows) && self.web.covered.iter().any(|b| b.contains(&mouse)) {
+                    return;
+                }
                 let at = point(
                     area.origin.x + px(x * page.scale),
                     area.origin.y + px(y * page.scale),
@@ -935,7 +877,8 @@ impl YeduApp {
                 }
                 // Windows tells GPUI nothing once the pointer is over the
                 // page: a button would stay lit, with its tooltip.
-                if page.told != Some(window.mouse_position()) {
+                let off = (at - mouse).magnitude() > 2.0;
+                if off && page.told != Some(mouse) {
                     page.told = Some(at);
                     page.arrived = Some(at);
                 }
@@ -1098,7 +1041,7 @@ impl YeduApp {
             let (drawn, taken) = (Arc::clone(&page.drawn), page.view.capture());
             cx.spawn(async move |this, cx| {
                 let task = cx.background_executor().spawn(async move {
-                    let image = picture::decode(&taken.recv().await.ok()?.ok()?).ok()?;
+                    let image = taken.recv().await.ok()?.ok()?.decode().ok()?;
                     Some((image, drawn))
                 });
                 let taken = task.await;
@@ -1201,8 +1144,8 @@ impl YeduApp {
                 return;
             }
             let read = match taken {
-                Ok(jpeg) => {
-                    let task = async move { reading.run(&jpeg) };
+                Ok(photo) => {
+                    let task = async move { reading.run(&photo) };
                     cx.background_executor().spawn(task).await
                 }
                 Err(e) => Err(OcrError::Failed(e)),
@@ -1226,7 +1169,7 @@ impl YeduApp {
         let told = locked(&page.drawn).told_last().clone();
         cx.spawn(async move |this, cx| {
             let task = cx.background_executor().spawn(async move {
-                let image = picture::decode(&taken.recv().await.ok()?.ok()?).ok()?;
+                let image = taken.recv().await.ok()?.ok()?.decode().ok()?;
                 let (w, h) = image.dimensions();
                 Some(drawn::frames(&told, w, h, &image))
             });
@@ -1518,15 +1461,7 @@ impl YeduApp {
                 Some(page) => {
                     page.view.clear_all();
                 }
-                None if self.web.window.is_some() => {
-                    if let Some(window) = &mut self.web.window {
-                        window.tell(&Cmd::Clear);
-                    }
-                }
-                // Nothing uses the folder while no page is open.
-                None => {
-                    let _ = std::fs::remove_dir_all(profile());
-                }
+                None => web_view::clear_closed(&profile()),
             }
         } else if let (Some(page), Some(url)) = (&self.web.page, &site) {
             page.view.clear_site(&[&web::origin(url)]);
@@ -1587,6 +1522,26 @@ impl YeduApp {
         if let Some(page) = &self.web.page {
             page.view.moved();
         }
+    }
+
+    /// On Linux the app has every key first, and hands on what the page gets
+    /// elsewhere. `true`: 夜读 does nothing with it.
+    #[cfg(target_os = "linux")]
+    pub fn web_takes_key(&self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.web_shown().filter(|p| p.focused) else {
+            return false;
+        };
+        let Some(combo) = crate::app::format_keystroke(ev) else {
+            return false;
+        };
+        if self.web.taken.borrow().contains(&combo.to_lowercase()) {
+            return false;
+        }
+        // Text goes on to the input method.
+        if page.view.take_key(ev, cx) {
+            cx.stop_propagation();
+        }
+        true
     }
 
     /// Keys over a website or the start page. `false` leaves it to others.
@@ -1696,6 +1651,7 @@ impl YeduApp {
         *self.web.taken.borrow_mut() = taken;
         let area = self.web.area;
         let above = std::mem::take(&mut *self.web.above.borrow_mut());
+        self.web.covered = above.iter().map(|a| a.0).collect();
         let Some(page) = self.web.page.as_mut() else {
             return;
         };

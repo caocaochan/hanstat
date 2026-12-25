@@ -14,7 +14,6 @@ use hanstat::anki::{Knowledge, Status};
 use hanstat::comics::{Book, Comic, shelf};
 use hanstat::ocr::{self, OcrError};
 use hanstat_analysis::reader_words::ChineseCutter;
-use hanstat_comics::book::Input;
 use hanstat_comics::bubbles::{Direction, korean_space_always};
 use hanstat_comics::mokuro::Volume;
 use hanstat_comics::pages::{self, Fit, Size, Strip, View};
@@ -27,7 +26,6 @@ use image::{Frame, RgbaImage};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -66,8 +64,6 @@ const BARS: Duration = Duration::from_secs(2);
 const NOTCH_LINE: f32 = 40.0;
 /// The panel with the page's text.
 pub const PANEL: f32 = 340.0;
-/// Before the site's name, in place of a comic's id.
-const WEBSITE: &str = "web:";
 
 // ---------------------------------------------------------------- threads
 
@@ -569,52 +565,7 @@ fn load(id: &str) -> Result<Loaded, String> {
     })
 }
 
-/// A picture of a website, as a comic of one page that is in no list.
-fn load_picture(url: &str, title: String, picture: &Path) -> Result<Loaded, String> {
-    let dir = picture.parent().ok_or("There is no picture.")?;
-    let book = Book::open(Input::at(dir)?, dir, &mut |_, _| true)?;
-    let site = hanstat_comics::web::site(url).unwrap_or_default();
-    let lang = shelf().store().and_then(|s| s.site_language(url));
-    let lang = lang.ok().flatten();
-    let comic = Comic {
-        id: format!("{WEBSITE}{site}"),
-        title: if title.trim().is_empty() { site } else { title },
-        series: String::new(),
-        series_key: String::new(),
-        volume: Vec::new(),
-        right_to_left: lang.as_deref() == Some(Lang::Ja.tag()),
-        lang,
-        mode: Mode::Single,
-        shift: false,
-        pages: 1,
-        kind: "folder".into(),
-        location: dir.to_string_lossy().into_owned(),
-        copied: true,
-        text: None,
-        volume_uuid: None,
-        added: 0,
-        opened: None,
-        finished: None,
-        page: 0,
-        offset: 0.0,
-        placed: 0,
-        changed: 0,
-    };
-    Ok(Loaded {
-        comic,
-        next: None,
-        sizes: vec![None; book.len()],
-        book,
-        given: None,
-    })
-}
-
 impl ComicReader {
-    /// A picture from the browser window, gone once it is left.
-    pub fn is_website(&self) -> bool {
-        self.comic.id.starts_with(WEBSITE)
-    }
-
     fn new(loaded: Loaded, app: &YeduApp, cx: &mut Context<YeduApp>) -> Self {
         let Loaded {
             comic,
@@ -1508,37 +1459,6 @@ impl YeduApp {
     }
 
     /// Ends the threads and saves the place.
-    /// *Look up this page* in the browser window.
-    pub fn open_page_picture(
-        &mut self,
-        url: String,
-        title: String,
-        picture: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        self.comic_opening = self.comic_opening.wrapping_add(1);
-        let opening = self.comic_opening;
-        cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move { load_picture(&url, title, &picture) })
-                .await;
-            let _ = this.update(cx, |app, cx| match loaded {
-                Ok(loaded) if app.comic_opening == opening => {
-                    app.leave_comic(cx);
-                    app.comics_opened();
-                    app.navigate(Route::Comics, cx);
-                    app.comic = Some(ComicReader::new(loaded, app, cx));
-                    app.show_comic_bars(cx);
-                    cx.activate(true);
-                }
-                Ok(_) => {}
-                Err(e) => app.push_toast(e, cx),
-            });
-        })
-        .detach();
-    }
-
     pub fn leave_comic(&mut self, cx: &mut Context<Self>) {
         self.save_comic_place(cx);
         self.drop_comic();
@@ -1548,9 +1468,6 @@ impl YeduApp {
         if let Some(mut comic) = self.comic.take() {
             self.close_all_popups();
             self.comic_full_screen |= comic.full_screen;
-            if comic.is_website() {
-                let _ = std::fs::remove_dir_all(&comic.comic.location);
-            }
             for drawn in std::mem::take(&mut comic.drawn).into_values() {
                 self.comic_retired.extend(drawn.tiles);
             }
@@ -1575,7 +1492,7 @@ impl YeduApp {
 
     /// Saves where the comic is, when called.
     pub fn comic_place(&self) -> Option<impl FnOnce() + Send + 'static> {
-        let c = self.comic.as_ref().filter(|c| !c.is_website())?;
+        let c = self.comic.as_ref()?;
         let (id, (page, offset), end) = (c.comic.id.clone(), c.place(), c.at_end());
         Some(move || {
             let saved = shelf().store().and_then(|s| {

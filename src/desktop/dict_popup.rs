@@ -293,6 +293,9 @@ pub struct PopupConfig {
     pub custom_gender_colors: Option<[[u8; 3]; 3]>,
     /// Named gender color palette (`""` / `"theme"` / `"bright"` / `"pastel"` / `"custom"`).
     pub gender_palette: String,
+    /// Give a word of the book that no dictionary has an entry of its own above the others. Off:
+    /// only when there are no others.
+    pub show_unlisted: bool,
     /// Show collapsible Kanji info cards when kanji dictionaries are installed.
     pub show_kanji: bool,
     pub show_lookups: bool,
@@ -332,6 +335,7 @@ impl Default for PopupConfig {
             gender_colors_word: false,
             custom_gender_colors: None,
             gender_palette: String::new(),
+            show_unlisted: true,
             show_kanji: true,
             show_lookups: true,
             show_counts: true,
@@ -681,6 +685,67 @@ pub struct LoadedDictEngine {
     pub freq_dicts: Vec<(String, String)>,
     pub installed_titles: Vec<String>,
     pub has_latin_term_dicts: bool,
+}
+
+/// Looks words up in the installed dictionaries, on any thread.
+#[derive(Clone)]
+pub struct WordLookup {
+    inner: std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+}
+impl WordLookup {
+    pub fn lookup(&self, word: &str, lang: Option<Lang>) -> Vec<PopupGroup> {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        if let Some(l) = lang {
+            guard.engine.set_book_lang(l);
+        }
+        let res = match lang {
+            Some(l) if l.is_latin() => {
+                let pos_hint = hanstat_analysis::european::pos_hint_at_byte(l, trimmed, 0);
+                guard
+                    .engine
+                    .lookup_latin_in_context_hinted(l, trimmed, 0, pos_hint, 5, true)
+            }
+            _ => guard.engine.lookup_limit(trimmed, 5, true),
+        };
+        let text = if res.text.is_empty() {
+            trimmed
+        } else {
+            &res.text
+        };
+        let word_lang = lang
+            .filter(|l| l.is_latin())
+            .unwrap_or_else(|| guard.engine.lang_of(trimmed));
+        let hint = word_lang
+            .is_ja()
+            .then(|| hanstat::japanese::hint_at(trimmed, 0))
+            .flatten();
+        res.groups
+            .iter()
+            .take(5)
+            .enumerate()
+            .filter_map(|(gi, g)| {
+                let pg = build_popup_group(
+                    &guard.engine,
+                    &guard.sheets,
+                    &guard.collapsed_titles,
+                    g,
+                    text,
+                    marked_as(g, text, word_lang, hint.as_ref()),
+                    gi < 3,
+                );
+                if !g.is_unlisted() && pg.entries.is_empty() {
+                    return None;
+                }
+                Some(pg)
+            })
+            .collect()
+    }
 }
 
 type LookupHit = (Vec<Range<usize>>, Vec<PopupGroup>);
@@ -1106,57 +1171,13 @@ impl DictPopupEngine {
 
     /// Standalone word lookup (for Book Analysis).
     pub fn lookup_word_standalone(&mut self, word: &str, lang: Option<Lang>) -> Vec<PopupGroup> {
-        let trimmed = word.trim();
-        if trimmed.is_empty() {
-            return Vec::new();
+        self.words().lookup(word, lang)
+    }
+    /// The dictionaries for background work.
+    pub fn words(&self) -> WordLookup {
+        WordLookup {
+            inner: self.inner.clone(),
         }
-        let Ok(mut guard) = self.inner.lock() else {
-            return Vec::new();
-        };
-        if let Some(l) = lang {
-            guard.engine.set_book_lang(l);
-        }
-        let res = match lang {
-            Some(l) if l.is_latin() => {
-                let pos_hint = hanstat_analysis::european::pos_hint_at_byte(l, trimmed, 0);
-                guard
-                    .engine
-                    .lookup_latin_in_context_hinted(l, trimmed, 0, pos_hint, 5, true)
-            }
-            _ => guard.engine.lookup_limit(trimmed, 5, true),
-        };
-        let text = if res.text.is_empty() {
-            trimmed
-        } else {
-            &res.text
-        };
-        let word_lang = lang
-            .filter(|l| l.is_latin())
-            .unwrap_or_else(|| guard.engine.lang_of(trimmed));
-        let hint = word_lang
-            .is_ja()
-            .then(|| hanstat::japanese::hint_at(trimmed, 0))
-            .flatten();
-        res.groups
-            .iter()
-            .take(5)
-            .enumerate()
-            .filter_map(|(gi, g)| {
-                let pg = build_popup_group(
-                    &guard.engine,
-                    &guard.sheets,
-                    &guard.collapsed_titles,
-                    g,
-                    text,
-                    marked_as(g, text, word_lang, hint.as_ref()),
-                    gi < 3,
-                );
-                if !g.is_unlisted() && pg.entries.is_empty() {
-                    return None;
-                }
-                Some(pg)
-            })
-            .collect()
     }
 
     /// Check the UI-thread O(1) LRU lookup cache without touching the engine lock.
@@ -1173,7 +1194,8 @@ impl DictPopupEngine {
         if first.is_whitespace() || is_non_word_punct(first) {
             return Some(None);
         }
-        let cache_key = lookup_cache_key(slice, book_word_chars, ko_lemma);
+        let cache_key =
+            lookup_cache_key(slice, book_word_chars, ko_lemma, self.config.show_unlisted);
         if let Some((tick, cached)) = self.lookup_cache.get_mut(&cache_key) {
             self.lookup_clock = self.lookup_clock.wrapping_add(1);
             *tick = self.lookup_clock;
@@ -1227,8 +1249,9 @@ impl DictPopupEngine {
             return hit;
         }
         let slice = rendered_para.get(byte_start..)?;
-        let cache_key = lookup_cache_key(slice, book_word_chars, None);
-        let rel = lookup_slice_with_inner(&self.inner, slice, book_word_chars);
+        let show_unlisted = self.config.show_unlisted;
+        let cache_key = lookup_cache_key(slice, book_word_chars, None, show_unlisted);
+        let rel = lookup_slice_with_inner(&self.inner, slice, book_word_chars, show_unlisted);
         self.lookup_cache_put(cache_key, rel.clone());
         rel.map(|(rel_ranges, groups)| {
             let byte_ranges = rel_ranges
@@ -1241,16 +1264,20 @@ impl DictPopupEngine {
 }
 
 /// A lookup's key in the cache. The same Korean text can be another word in
-/// another sentence, so its lemma is part of it.
+/// another sentence, so its lemma is part of it; so is [`PopupConfig::show_unlisted`].
 pub fn lookup_cache_key(
     slice: &str,
     book_word_chars: usize,
     ko_lemma: Option<&str>,
+    show_unlisted: bool,
 ) -> (String, usize) {
     let mut key: String = slice.chars().take(16).collect();
     if let Some(lemma) = ko_lemma {
         key.push('\0');
         key.push_str(lemma);
+    }
+    if !show_unlisted {
+        key.push('\u{1}');
     }
     (key, book_word_chars)
 }
@@ -1269,6 +1296,7 @@ pub fn lookup_slice_coalesced(
     book_lang: Option<Lang>,
     ja_hint: Option<&JaHint>,
     ko_lemma: Option<&str>,
+    show_unlisted: bool,
 ) -> Option<CachedLookup> {
     use std::sync::atomic::Ordering;
     if latest_seq.load(Ordering::Acquire) != my_seq {
@@ -1293,6 +1321,7 @@ pub fn lookup_slice_coalesced(
         book_lang,
         ja_hint,
         ko_lemma,
+        show_unlisted,
     ))
 }
 
@@ -1307,6 +1336,7 @@ pub fn lookup_latin_context_coalesced(
     book_lang: Lang,
     latest_seq: &std::sync::atomic::AtomicU64,
     my_seq: u64,
+    show_unlisted: bool,
 ) -> Option<CachedLookup> {
     use std::sync::atomic::Ordering;
     if latest_seq.load(Ordering::Acquire) != my_seq {
@@ -1324,9 +1354,12 @@ pub fn lookup_latin_context_coalesced(
     }
     guard.engine.set_book_lang(book_lang);
     let pos_hint = hanstat_analysis::european::pos_hint_at_byte(book_lang, paragraph, hover_byte);
-    let res = guard
+    let mut res = guard
         .engine
         .lookup_latin_in_context_hinted(book_lang, paragraph, hover_byte, pos_hint, 5, true);
+    if !show_unlisted {
+        res = res.without_unlisted();
+    }
     if res.groups.is_empty() {
         return Some(None);
     }
@@ -1393,6 +1426,7 @@ pub fn lookup_popup_context_coalesced(
     is_example_line: bool,
     latest_seq: &std::sync::atomic::AtomicU64,
     my_seq: u64,
+    show_unlisted: bool,
 ) -> Option<PopupContextHit> {
     use std::sync::atomic::Ordering;
     if latest_seq.load(Ordering::Acquire) != my_seq {
@@ -1415,7 +1449,7 @@ pub fn lookup_popup_context_coalesced(
         is_explicit_link,
         is_example_line,
     };
-    let (res, resolved_lang) = guard.engine.lookup_in_popup_context(
+    let (mut res, resolved_lang) = guard.engine.lookup_in_popup_context(
         line_text,
         hover_byte,
         ctx,
@@ -1424,6 +1458,9 @@ pub fn lookup_popup_context_coalesced(
         5,
         true,
     );
+    if !show_unlisted {
+        res = res.without_unlisted();
+    }
     if res.groups.is_empty() {
         return Some(None);
     }
@@ -1514,6 +1551,7 @@ pub fn lookup_slice_with_inner(
     inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
     slice: &str,
     book_word_chars: usize,
+    show_unlisted: bool,
 ) -> CachedLookup {
     let first = slice.chars().next()?;
     if first.is_whitespace() || is_non_word_punct(first) {
@@ -1522,12 +1560,20 @@ pub fn lookup_slice_with_inner(
     let Ok(mut guard) = inner.lock() else {
         return None;
     };
-    lookup_slice_locked(&mut guard, slice, book_word_chars, None, None, None)
+    lookup_slice_locked(
+        &mut guard,
+        slice,
+        book_word_chars,
+        None,
+        None,
+        None,
+        show_unlisted,
+    )
 }
 
 /// `book_lang`: the open book's language (kanji text is looked up as it);
 /// `ja_hint`: the book's analysis of the Japanese word there; `ko_lemma`:
-/// the dictionary form of the Korean one.
+/// the dictionary form of the Korean one; `show_unlisted`: [`PopupConfig::show_unlisted`].
 fn lookup_slice_locked(
     guard: &mut DictEngineInner,
     slice: &str,
@@ -1535,6 +1581,7 @@ fn lookup_slice_locked(
     book_lang: Option<Lang>,
     ja_hint: Option<&JaHint>,
     ko_lemma: Option<&str>,
+    show_unlisted: bool,
 ) -> CachedLookup {
     let first = slice.chars().next()?;
     if let Some(lang) = book_lang {
@@ -1627,6 +1674,9 @@ fn lookup_slice_locked(
             merged.groups.insert(at, Group::unlisted(&word));
             res = std::sync::Arc::new(merged);
         }
+    }
+    if !show_unlisted {
+        res = res.without_unlisted();
     }
 
     if res.groups.is_empty() {
@@ -3892,8 +3942,16 @@ mod lookup_key_close_tests {
             ],
         );
 
-        let (_, groups) =
-            lookup_slice_locked(&mut inner, "先生が来た", 0, Some(Lang::Ja), None, None).unwrap();
+        let (_, groups) = lookup_slice_locked(
+            &mut inner,
+            "先生が来た",
+            0,
+            Some(Lang::Ja),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
         let g = &groups[0];
         assert_eq!(g.headword, "先生");
         let titles: Vec<&str> = g.entries.iter().map(|e| e.dict_title.as_str()).collect();
@@ -3917,7 +3975,7 @@ mod lookup_key_close_tests {
         assert_eq!(card.glossaries.len(), 1);
 
         let (_, groups) =
-            lookup_slice_locked(&mut inner, "鬱だ", 0, Some(Lang::Ja), None, None).unwrap();
+            lookup_slice_locked(&mut inner, "鬱だ", 0, Some(Lang::Ja), None, None, true).unwrap();
         assert!(groups[0].unlisted);
         assert_eq!(groups[0].entries.len(), 1);
         assert!(
@@ -3925,6 +3983,49 @@ mod lookup_key_close_tests {
                 .lines
                 .iter()
                 .any(|l| l.spans.iter().any(|s| s.text.contains("gloom")))
+        );
+    }
+
+    /// "Show words your dictionaries don't have" off: the entries below such a word come first,
+    /// and the word itself only shows when there are none.
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn unlisted_words_can_be_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut inner = test_engine(
+            tmp.path(),
+            &[(
+                "zh",
+                &[
+                    (
+                        "index.json",
+                        r#"{"title":"ZH","revision":"1","format":3,"sourceLanguage":"zh"}"#,
+                    ),
+                    (
+                        "term_bank_1.json",
+                        r#"[["桌","zhuō","","",0,["table"],1,""]]"#,
+                    ),
+                ],
+            )],
+        );
+        let mut heads = |text: &str, show: bool| {
+            let (ranges, groups) =
+                lookup_slice_locked(&mut inner, text, 2, Some(Lang::Zh), None, None, show).unwrap();
+            let heads: Vec<String> = groups.iter().map(|g| g.headword.clone()).collect();
+            (ranges, heads)
+        };
+        let whole = "桌肚".len();
+        assert_eq!(
+            heads("桌肚里", true),
+            (vec![0..whole], vec!["桌肚".to_owned(), "桌".to_owned()])
+        );
+        assert_eq!(
+            heads("桌肚里", false),
+            (vec![0.."桌".len()], vec!["桌".to_owned()])
+        );
+        assert_eq!(
+            heads("沧溟里", false),
+            (vec![0..whole], vec!["沧溟".to_owned()])
         );
     }
 
@@ -3966,6 +4067,7 @@ mod lookup_key_close_tests {
             Some(Lang::Ja),
             Some(&hint),
             None,
+            true,
         )
         .unwrap();
         let g = &groups[0];
@@ -3987,6 +4089,7 @@ mod lookup_key_close_tests {
             Some(Lang::Ja),
             Some(&hint),
             None,
+            true,
         )
         .unwrap();
         assert!(groups[0].unlisted);
@@ -4036,7 +4139,7 @@ mod lookup_key_close_tests {
 
         let ja_slice = "座りますか？」";
         let (ja_ranges, ja_groups) =
-            lookup_slice_locked(&mut inner, ja_slice, 0, Some(Lang::Ja), None, None).unwrap();
+            lookup_slice_locked(&mut inner, ja_slice, 0, Some(Lang::Ja), None, None, true).unwrap();
         assert_eq!(ja_groups[0].headword, "座る");
         assert_eq!(ja_groups[0].written, "座ります");
         assert_eq!(ja_ranges, vec![0.."座ります".len()]);
@@ -4044,14 +4147,15 @@ mod lookup_key_close_tests {
 
         let kana_slice = "たべていた。";
         let (kana_ranges, kana_groups) =
-            lookup_slice_locked(&mut inner, kana_slice, 0, Some(Lang::Ja), None, None).unwrap();
+            lookup_slice_locked(&mut inner, kana_slice, 0, Some(Lang::Ja), None, None, true)
+                .unwrap();
         assert_eq!(kana_groups[0].headword, "食べる");
         assert_eq!(kana_ranges, vec![0.."たべていた".len()]);
         assert_eq!(&kana_slice[kana_ranges[0].clone()], "たべていた");
 
         let ko_slice = "먹었어요.";
         let (ko_ranges, ko_groups) =
-            lookup_slice_locked(&mut inner, ko_slice, 0, Some(Lang::Ko), None, None).unwrap();
+            lookup_slice_locked(&mut inner, ko_slice, 0, Some(Lang::Ko), None, None, true).unwrap();
         assert_eq!(ko_groups[0].headword, "먹다");
         assert_eq!(ko_ranges, vec![0.."먹었어요".len()]);
         assert_eq!(&ko_slice[ko_ranges[0].clone()], "먹었어요");

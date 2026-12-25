@@ -63,6 +63,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -84,11 +86,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal val dictStore = YomitanDictionaryStore(application)
     private val vocabStore = VocabularyStore(application)
     private val ankiStore = AnkiDroidStore(application)
+    private val ankiWaitingStore = AnkiWaitingStore(application.filesDir, ankiStore)
     private val libraryMetaStore = LibraryMetadataStore(application)
     private val audioStore = BookAudioStore(application)
     private val cataloguesStore = CataloguesStore(application)
     internal var vocabularyHistory by mutableStateOf<Pair<BookLanguage, JSONObject>?>(null)
     private var progressShelf: Pair<List<Any?>, io.github.caocaochan.hanstat.readerbridge.ProgressShelf>? = null
+    /** Answering reads [progressShelf]. Only its replacement writes, so pages never build it side by side. */
+    private val progressShelfLock = java.util.concurrent.locks.ReentrantReadWriteLock()
     internal val savedWordsStore = SavedWordsStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     val ltpStore = LtpModelStore(application)
@@ -251,6 +256,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var vocabVersion by mutableIntStateOf(0)
         private set
+    /** Cards made while AnkiDroid did not answer. */
+    var ankiWaiting by mutableStateOf<List<AnkiWaitingCard>>(emptyList())
+        private set
+    var ankiNotice by mutableStateOf<String?>(null)
+    private val ankiWaitingLock = kotlinx.coroutines.sync.Mutex()
+    @Volatile
+    private var ankiHeld = false
     var anki by mutableStateOf(AnkiDroidState())
         private set
     var shelfPrefs by mutableStateOf(ShelfPreferences())
@@ -368,6 +380,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var addedBook by mutableStateOf<String?>(null)
         private set
     private val trackerStore = ReadingTrackerSettingsStore(application)
+    internal val bookStarts = BookStarts(application)
     var trackerSettings by mutableStateOf(trackerStore.load())
         private set
     var bottomBarSettings by mutableStateOf(trackerStore.loadBottomBar())
@@ -590,6 +603,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (loaded.anki.snapshot.outdated && loaded.anki.config.enabled && loaded.anki.connection == AnkiConnectionState.Ready) {
                 syncAnkiStatuses()
             }
+            viewModelScope.launch {
+                ankiWaiting = withContext(Dispatchers.IO) { ankiWaitingStore.cards() }
+                sendWaitingAnkiCards(anki)
+            }
             // Warm lookup tables & library word counts quietly in the background after initial paint.
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { io.github.caocaochan.hanstat.readerbridge.warmVocabTables() }
@@ -615,11 +632,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val conn = ankiStore.connectionState()
         val savedConfig = ankiStore.loadConfig()
         val cachedSnap = ankiStore.loadCachedSnapshot()
-        if (conn != AnkiConnectionState.Ready) {
-            return AnkiDroidState(connection = conn, config = savedConfig, snapshot = cachedSnap)
+        val read = if (conn != AnkiConnectionState.Ready) null else {
+            runCatching { ankiStore.queryDecks() to ankiStore.queryModels() }
+                .onFailure { android.util.Log.w("OfflineLibraryModel", "Couldn't read AnkiDroid's decks", it) }
+                .getOrNull()
         }
-        val decks = runCatching { ankiStore.queryDecks() }.getOrDefault(emptyList())
-        val models = runCatching { ankiStore.queryModels() }.getOrDefault(emptyList())
+        if (read == null) {
+            if (conn != AnkiConnectionState.Ready && conn != AnkiConnectionState.NotAnswering) {
+                return AnkiDroidState(connection = conn, config = savedConfig, snapshot = cachedSnap)
+            }
+            val (decks, models) = ankiStore.lastCollection()
+            return AnkiDroidState(AnkiConnectionState.NotAnswering, decks, models, savedConfig, cachedSnap)
+        }
+        val (decks, models) = read
+        ankiStore.rememberCollection(decks, models)
         val resolvedDeck = decks.firstOrNull { it.id == savedConfig.deckId } ?: decks.firstOrNull()
         val resolvedModel = models.firstOrNull { it.id == savedConfig.modelId } ?: models.firstOrNull()
         var cfg = savedConfig.copy(
@@ -1152,6 +1178,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         dropbox.notifyLocalChange()
     }
 
+    /** Only the start date: the books stay unread. None takes it away. */
+    fun setBooksStarted(targets: List<ImportedBook>, day: Long?) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { for (book in targets) bookStarts.set(book.id, day) }
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+    }
+
+    /** Today becomes the start date of a book that has none and was not read here before. */
+    fun trackingStarted(book: ImportedBook) {
+        val today = localReadingDayEpoch(trackerSettings.dayStartHour)
+        if (book.id in bookStarts.days || vocabulary.readBooks.any { it.bookId == book.id }) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (stats.bookTotals(book.id).firstDayEpoch == null) bookStarts.startWithTracking(book.id, today)
+        }
+    }
+
     fun unmarkBookRead(book: ImportedBook) = unmarkReadBook(book.id, book.language.dictCode)
 
     /**
@@ -1170,8 +1214,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val currentBooks = books
         val book = currentBooks.firstOrNull { it.id == bookId }
         val minCount = shelfPrefs.readMinCount
+        val mark = vocabulary.readBooks.firstOrNull { it.bookId == bookId }
         val updated = withContext(Dispatchers.IO) {
             val updatedBook = book?.let { storage.updateShelf(it, read = false) }
+            // The start date outlives the mark: the book is only not finished after all.
+            if (mark != null) bookStarts.set(bookId, mark.started)
             tombstonesStore.recordReadUnmarked(bookId)
             val existingVocab = vocabStore.load()
             val remainingRead = existingVocab.readBooks.filter { it.lang == code && it.bookId != bookId }
@@ -1770,6 +1817,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 read = previous.read,
             )
             stats.rekeyBook(previous.id, book.id)
+            bookStarts.rekey(previous.id, book.id)
             history.send(JSONObject().put("op", "alias").put("old", previous.id).put("book", book.id))
             history.reconcile()
             vocabStore.rekeyReadBook(previous.id, book.id)
@@ -1778,7 +1826,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             if (lastingTales.dataStore.rekey(previous.id, book.id)) {
                 lastingTales.reloadFromSync()
             }
-            moveSavedItems(previous.id, book.id, remapSpine)
+            moveSavedItems(previous, book, remapSpine)
             synchronized(sessionLock) {
                 if (cachedSessionKey == previous.positionKey) {
                     runCatching { cachedSession?.reader?.close() }
@@ -1807,31 +1855,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         shelved
     }
 
-    /** Saved passages and bookmarks: reader-saved/<id>.json, chapters remapped. */
-    private fun moveSavedItems(oldId: String, newId: String, remapSpine: (Int) -> Int?) {
-        val dir = File(appContext.filesDir, "reader-saved")
-        val old = android.util.AtomicFile(File(dir, "$oldId.json"))
-        if (!old.baseFile.exists()) return
-        runCatching {
-            val doc = org.json.JSONObject(old.readFully().toString(Charsets.UTF_8))
-            val items = doc.getJSONArray("items")
-            val kept = org.json.JSONArray()
-            for (i in 0 until items.length()) {
-                val item = items.getJSONObject(i)
-                val chapter = remapSpine(item.getInt("chapter")) ?: continue
-                kept.put(item.put("chapter", chapter))
-            }
-            doc.put("items", kept)
-            val target = android.util.AtomicFile(File(dir, "$newId.json"))
-            val out = target.startWrite()
-            try {
-                out.write(doc.toString().toByteArray(Charsets.UTF_8))
-                target.finishWrite(out)
-            } catch (e: Exception) {
-                target.failWrite(out)
-                throw e
-            }
-            old.delete()
+    /** A failure leaves the old edition's file where it is; the book itself is replaced all the same. */
+    private suspend fun moveSavedItems(old: ImportedBook, new: ImportedBook, remapSpine: (Int) -> Int?) {
+        try {
+            ReaderSavedItems.moveBook(appContext, old.positionKey, new.positionKey, remapSpine)
+        } catch (e: IOException) {
+            android.util.Log.w("Yedu", "Saved passages not moved", e)
+        } catch (e: org.json.JSONException) {
+            android.util.Log.w("Yedu", "Saved passages not moved", e)
         }
     }
 
@@ -3053,7 +3084,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { loadAnkiStateInternal() }
             anki = loaded
+            sendWaitingAnkiCards(loaded)
         }
+    }
+
+    /** Back in the app, perhaps from AnkiDroid. */
+    fun onAppForeground() {
+        if (!ready) return // The start does it.
+        if (anki.connection == AnkiConnectionState.NotAnswering || ankiWaiting.isNotEmpty()) refreshAnkiConnection()
+    }
+
+    /** Keeps AnkiDroid running while words are looked up and cards made. */
+    fun holdAnki(on: Boolean) {
+        ankiHeld = on
+        // The latest wish counts, in whichever order these run.
+        viewModelScope.launch(Dispatchers.IO) { ankiStore.hold(ankiHeld && ankiStore.loadConfig().enabled) }
     }
 
     fun updateAnkiConfig(transform: (AnkiDroidConfig) -> AnkiDroidConfig) {
@@ -3073,7 +3118,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 runCatching {
                     val fresh = loadAnkiStateInternal()
                     if (fresh.connection != AnkiConnectionState.Ready) {
-                        return@runCatching fresh.copy(error = "AnkiDroid permission is required.")
+                        return@runCatching fresh.copy(
+                            error = if (fresh.connection == AnkiConnectionState.NotAnswering) "$ANKI_NOT_ANSWERING." else "AnkiDroid permission is required.",
+                        )
                     }
                     val activeConfig = fresh.config.copy(
                         sources = cfg.sources ?: fresh.config.sources,
@@ -3106,6 +3153,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         snapshot = snapshot,
                         statusMessage = "Synced ${snapshot.totalCount} words from AnkiDroid.",
                     )
+                }.recoverCatching { err ->
+                    // It may have been ended in the middle.
+                    if (ankiStore.connectionState() != AnkiConnectionState.NotAnswering) throw err
+                    anki.copy(connection = AnkiConnectionState.NotAnswering, error = "$ANKI_NOT_ANSWERING.")
                 }
             }
             result.fold(
@@ -3174,58 +3225,172 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (!state.config.enabled) {
             return AnkiAddResult.Failed("AnkiDroid integration is disabled in Settings → Anki.")
         }
-        if (state.connection != AnkiConnectionState.Ready) {
-            return AnkiAddResult.Failed(
-                if (state.connection == AnkiConnectionState.PermissionNeeded) {
-                    "Grant AnkiDroid database access first."
-                } else {
-                    "AnkiDroid is not installed or its collection is unavailable."
-                },
-            )
-        }
+        ankiNotReady(state)?.let { return it }
         val effectiveLanguage = cardContext?.language ?: language
-        val dest = state.resolveCardDestination(effectiveLanguage)
-            ?: return AnkiAddResult.Failed(
-                "Set up your ${effectiveLanguage.groupLabel} deck and note type in Settings → Anki → New cards first.",
-            )
-        val (finalFields, audioWarning) = withContext(Dispatchers.IO) {
-            val (spoken, noAudio) = attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, effectiveLanguage)
-            val (whole, noPicture) = attachAnkiPicture(spoken, cardContext?.picture)
-            whole to listOfNotNull(noAudio, noPicture).joinToString(", ").ifEmpty { null }
+        val dest = state.resolveCardDestination(effectiveLanguage) ?: return noAnkiDestination(state, effectiveLanguage)
+        // [state] may be from before AnkiDroid was ended.
+        suspend fun answers() = withContext(Dispatchers.IO) { ankiStore.connectionState() } != AnkiConnectionState.NotAnswering
+        suspend fun keep() = keepAnkiCard(dest, effectiveLanguage, fields, headword, cardContext, forceDuplicate)
+        if (state.connection == AnkiConnectionState.NotAnswering || !answers()) return keep()
+        val (finalFields, audioWarning) = attachAnkiMedia(dest, fields, cardContext, effectiveLanguage) { file, name, picture ->
+            ankiStore.storeMedia(file, name)?.let { if (picture) ankiPictureTag(it) else "[sound:$it]" }
         }
         val result = withContext(Dispatchers.IO) {
             ankiStore.addNoteFields(dest.profile, dest.model, finalFields, forceDuplicate = forceDuplicate)
         }
+        if (result is AnkiAddResult.Failed && !answers()) return keep()
+        val firstField = finalFields.firstOrNull()?.trim().orEmpty()
+        recordAnkiCard(
+            result, effectiveLanguage,
+            word = (cardContext?.word ?: headword).trim().ifEmpty { firstField },
+            headword = headword.trim().ifEmpty { firstField },
+            bookId = cardContext?.bookId.orEmpty(),
+            dictionary = cardContext?.dictionaryTitle(),
+        )
+        if (result is AnkiAddResult.Added && !audioWarning.isNullOrBlank()) {
+            anki = anki.copy(statusMessage = "Card added ($audioWarning)")
+        }
+        if (result is AnkiAddResult.Added) sendWaitingAnkiCards(anki)
+        return if (result is AnkiAddResult.Added) result.copy(warning = audioWarning) else result
+    }
+
+    private fun ankiNotReady(state: AnkiDroidState): AnkiAddResult.Failed? = when {
+        state.takesCards -> null
+        state.connection == AnkiConnectionState.PermissionNeeded -> AnkiAddResult.Failed("Grant AnkiDroid database access first.")
+        else -> AnkiAddResult.Failed("AnkiDroid is not installed.")
+    }
+
+    private fun noAnkiDestination(state: AnkiDroidState, language: BookLanguage): AnkiAddResult.Failed =
+        // Without the decks and note types a card can't be made to wait either.
+        if (state.models.isEmpty()) AnkiAddResult.Failed("$ANKI_NOT_ANSWERING.", openAnki = true)
+        else AnkiAddResult.Failed("Set up your ${language.groupLabel} deck and note type in Settings → Anki → New cards first.")
+
+    private fun AnkiCardContext.dictionaryTitle(): String? =
+        group?.takeIf { !it.unlisted }?.senses?.firstOrNull()?.dictionaryTitle
+
+    /** What the statistics and the word statuses learn from a card. */
+    private suspend fun recordAnkiCard(
+        result: AnkiAddResult, language: BookLanguage, word: String, headword: String, bookId: String, dictionary: String?,
+    ) {
         history.event(
-            if (result is AnkiAddResult.Added) "card" else "attempt", language.dictCode,
-            (cardContext?.word ?: headword).trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() },
-            cardContext?.bookId.orEmpty(),
+            if (result is AnkiAddResult.Added) "card" else "attempt", language.dictCode, word, bookId,
             extra = JSONObject().apply {
-                cardContext?.group?.takeIf { !it.unlisted }?.senses?.firstOrNull()?.let { put("dict", it.dictionaryTitle) }
+                dictionary?.let { put("dict", it) }
                 when (result) {
                     is AnkiAddResult.Added -> if (result.note > 0) put("note", result.note)
                     AnkiAddResult.Duplicate -> put("reason", "exists")
-                    is AnkiAddResult.Failed -> put("reason", "failed")
+                    else -> put("reason", "failed")
                 }
             },
         )
-        if (result is AnkiAddResult.Added) {
-            if (!audioWarning.isNullOrBlank()) {
-                anki = anki.copy(statusMessage = "Card added ($audioWarning)")
+        if (result !is AnkiAddResult.Added || headword.isEmpty()) return
+        val updatedSnap = anki.snapshot.withNew(normalizeVocabLang(language.dictCode), headword)
+        withContext(Dispatchers.IO) {
+            ankiStore.saveCachedSnapshot(updatedSnap)
+            rebuildMatcher(vocabulary, updatedSnap)
+        }
+        anki = anki.copy(snapshot = updatedSnap)
+        vocabVersion++
+        refreshShelfSummariesAsync()
+    }
+
+    /** Keeps a card with its audio and picture until AnkiDroid answers ([sendWaitingAnkiCards]). */
+    private suspend fun keepAnkiCard(
+        dest: ResolvedAnkiDestination,
+        language: BookLanguage,
+        fields: List<String>,
+        headword: String,
+        cardContext: AnkiCardContext?,
+        force: Boolean,
+    ): AnkiAddResult {
+        anki = anki.copy(connection = AnkiConnectionState.NotAnswering)
+        val firstField = fields.firstOrNull()?.trim().orEmpty()
+        if (firstField.isEmpty()) return AnkiAddResult.Failed("First field cannot be empty.")
+        val word = (cardContext?.word ?: headword).trim().ifEmpty { firstField }
+        if (!force && ankiWaiting.any { it.language == language && it.word == word && it.profile.modelId == dest.model.id }) {
+            return AnkiAddResult.Waiting
+        }
+        val media = mutableListOf<AnkiWaitingMedia>()
+        return try {
+            val (finalFields, warning) = attachAnkiMedia(dest, fields, cardContext, language) { file, name, picture ->
+                ankiWaitingStore.keepMedia(file, name, picture).also(media::add).mark
             }
-            val clean = headword.trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() }
-            if (clean.isNotEmpty()) {
-                val updatedSnap = anki.snapshot.withNew(normalizeVocabLang(effectiveLanguage.dictCode), clean)
-                withContext(Dispatchers.IO) {
-                    ankiStore.saveCachedSnapshot(updatedSnap)
-                    rebuildMatcher(vocabulary, updatedSnap)
+            val card = AnkiWaitingCard(
+                id = java.util.UUID.randomUUID().toString(),
+                language = language,
+                word = word,
+                headword = headword.trim().ifEmpty { firstField },
+                fields = finalFields,
+                fieldNames = dest.model.fields,
+                profile = dest.profile,
+                force = force,
+                media = media,
+                warning = warning,
+                bookId = cardContext?.bookId.orEmpty(),
+                dictionary = cardContext?.dictionaryTitle(),
+            )
+            ankiWaiting = withContext(Dispatchers.IO) {
+                ankiWaitingStore.put(card)
+                ankiWaitingStore.cards()
+            }
+            AnkiAddResult.Waiting
+        } catch (e: IOException) {
+            withContext(Dispatchers.IO) { ankiWaitingStore.dropMedia(media) }
+            AnkiAddResult.Failed("$ANKI_NOT_ANSWERING, and the card could not be kept: ${e.localizedMessage}", openAnki = true)
+        }
+    }
+
+    /** Adds the waiting cards if AnkiDroid answers again. [state]: just read from it. */
+    private fun sendWaitingAnkiCards(state: AnkiDroidState) {
+        if (ankiWaiting.isEmpty() || state.connection != AnkiConnectionState.Ready || !state.config.enabled) return
+        viewModelScope.launch {
+            if (!ankiWaitingLock.tryLock()) return@launch
+            try {
+                val added = mutableListOf<String>()
+                var present = 0
+                var refused = 0
+                for (card in ankiWaiting) {
+                    val result = withContext(Dispatchers.IO) { ankiWaitingStore.deliver(card, state) }
+                    if (result is AnkiAddResult.Failed) {
+                        if (withContext(Dispatchers.IO) { ankiStore.connectionState() } == AnkiConnectionState.NotAnswering) {
+                            anki = anki.copy(connection = AnkiConnectionState.NotAnswering)
+                            break
+                        }
+                        if (card.error != result.message) {
+                            refused++
+                            withContext(Dispatchers.IO) { ankiWaitingStore.put(card.copy(error = result.message)) }
+                        }
+                        continue
+                    }
+                    withContext(Dispatchers.IO) { ankiWaitingStore.remove(card) }
+                    recordAnkiCard(result, card.language, card.word, card.headword, card.bookId, card.dictionary)
+                    if (result is AnkiAddResult.Added) added += card.word else present++
                 }
-                anki = anki.copy(snapshot = updatedSnap)
-                vocabVersion++
-                refreshShelfSummariesAsync()
+                ankiWaiting = withContext(Dispatchers.IO) { ankiWaitingStore.cards() }
+                ankiNotice = listOfNotNull(
+                    when (added.size) {
+                        0 -> null
+                        1 -> "Added “${added.single()}” to AnkiDroid."
+                        else -> "Added ${added.size} waiting cards to AnkiDroid."
+                    },
+                    if (present > 0) "$present already there." else null,
+                    if (refused > 0) "$refused could not be added: see Settings → Anki." else null,
+                ).joinToString(" ").ifEmpty { null }
+            } finally {
+                ankiWaitingLock.unlock()
             }
         }
-        return if (result is AnkiAddResult.Added) result.copy(warning = audioWarning) else result
+    }
+
+    fun deleteWaitingAnkiCard(card: AnkiWaitingCard) {
+        viewModelScope.launch {
+            ankiWaitingLock.withLock {
+                ankiWaiting = withContext(Dispatchers.IO) {
+                    ankiWaitingStore.remove(card)
+                    ankiWaitingStore.cards()
+                }
+            }
+        }
     }
 
     suspend fun quickAddAnkiCard(
@@ -3236,19 +3401,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (!state.config.enabled) {
             return AnkiAddResult.Failed("AnkiDroid integration is disabled in Settings → Anki.")
         }
-        if (state.connection != AnkiConnectionState.Ready) {
-            return AnkiAddResult.Failed(
-                if (state.connection == AnkiConnectionState.PermissionNeeded) {
-                    "Grant AnkiDroid database access first."
-                } else {
-                    "AnkiDroid is not installed or its collection is unavailable."
-                },
-            )
-        }
-        val dest = state.resolveCardDestination(language)
-            ?: return AnkiAddResult.Failed(
-                "Set up your ${language.groupLabel} deck and note type in Settings → Anki → New cards first.",
-            )
+        ankiNotReady(state)?.let { return it }
+        val dest = state.resolveCardDestination(language) ?: return noAnkiDestination(state, language)
         val fields = buildAnkiFields(dest.profile, dest.model, cardContext)
         return addAnkiNoteFields(language, fields, cardContext.word, cardContext)
     }
@@ -3304,24 +3458,38 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return ok
     }
 
+    /** The fields with audio and picture, and what is missing. [give] takes a file and says what stands for it in a field. */
+    private suspend fun attachAnkiMedia(
+        dest: ResolvedAnkiDestination,
+        fields: List<String>,
+        cardContext: AnkiCardContext?,
+        language: BookLanguage,
+        give: (file: File, name: String, picture: Boolean) -> String?,
+    ): Pair<List<String>, String?> = withContext(Dispatchers.IO) {
+        val (spoken, noAudio) = attachAnkiAudioIfNeeded(dest.profile, dest.model, fields, cardContext, language) { file, name -> give(file, name, false) }
+        val (whole, noPicture) = attachAnkiPicture(spoken, cardContext?.picture) { file, name -> give(file, name, true) }
+        whole to listOfNotNull(noAudio, noPicture).joinToString(", ").ifEmpty { null }
+    }
+
     /** Puts the panel of a comic where [PICTURE_TAG] stands. */
-    private suspend fun attachAnkiPicture(fields: List<String>, picture: CardPicture?): Pair<List<String>, String?> {
+    private suspend fun attachAnkiPicture(
+        fields: List<String>, picture: CardPicture?, give: (File, String) -> String?,
+    ): Pair<List<String>, String?> {
         if (picture == null || fields.none { PICTURE_TAG in it }) return fields to null
         val jpeg = picture.jpeg().getOrNull()
-        val stored = jpeg?.let {
+        val tag = jpeg?.let {
             val name = "yedu_panel_" + MessageDigest.getInstance("SHA-256").digest(it).take(8).joinToString("") { b -> "%02x".format(b) }
             val file = File(File(appContext.cacheDir, "anki-audio").apply { mkdirs() }, "$name.jpg")
             try {
                 file.writeBytes(it)
-                ankiStore.storeMedia(file, name)
+                give(file, name)
             } catch (_: IOException) {
                 null
             } finally {
                 file.delete()
             }
         }
-        val tag = stored?.let(::ankiPictureTag).orEmpty()
-        return fields.map { it.replace(PICTURE_TAG, tag) } to if (stored == null) "picture unavailable" else null
+        return fields.map { it.replace(PICTURE_TAG, tag.orEmpty()) } to if (tag == null) "picture unavailable" else null
     }
 
     private fun attachAnkiAudioIfNeeded(
@@ -3330,6 +3498,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         fields: List<String>,
         ctx: AnkiCardContext?,
         language: BookLanguage,
+        give: (File, String) -> String?,
     ): Pair<List<String>, String?> {
         if (ctx == null) return fields to null
         val (needsWord, needsSentence) = profileNeedsAnkiAudio(profile, model)
@@ -3362,7 +3531,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             val ready = clip
             if (ready != null) {
-                ankiStore.addMediaFile(ready, "yedu_${ctx.word.take(24)}")?.let { wordTag = it }
+                give(ready, "yedu_${ctx.word.take(24)}")?.let { wordTag = it }
             }
             if (wordTag.isEmpty()) missing.add("word audio unavailable")
         }
@@ -3386,17 +3555,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 } else null
                 val clipFile = extractedFile
                 if (clipFile != null && clipFile.isFile && clipFile.length() > 64L) {
-                    ankiStore.addMediaFile(clipFile, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                    give(clipFile, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 } else if (cfg.hasAzure) {
                     audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, fallbackMp3)
-                    ankiStore.addMediaFile(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                    give(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 }
             }
             // As for the word: the device voice stands in while Azure can't be reached.
             if (sentenceTag.isEmpty()) {
                 runCatching {
                     if (synthesizeSystemTtsToFile(sentenceText, language, fallbackWav)) {
-                        ankiStore.addMediaFile(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
+                        give(fallbackWav, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                     }
                 }
             }
@@ -4056,7 +4225,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     ): List<DictionaryLookupGroup> =
         withContext(Dispatchers.IO) {
             dictStore.setBookLanguage(language.dictCode)
-            dictStore.lookupInParagraphContext(paragraph, utf16Offset, language, matcherInstance)
+            popupSettings.shown(dictStore.lookupInParagraphContext(paragraph, utf16Offset, language, matcherInstance))
         }
 
     suspend fun lookupInPopup(
@@ -4064,7 +4233,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         primaryLanguage: BookLanguage,
     ): PopupLookupResult =
         withContext(Dispatchers.IO) {
-            dictStore.lookupInPopup(request, primaryLanguage)
+            dictStore.lookupInPopup(request, primaryLanguage).let { it.copy(groups = popupSettings.shown(it.groups)) }
         }
 
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {
@@ -4163,6 +4332,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 for (book in targets) {
                     val resetMs = maxOf(nowMs, stats.maxBookSessionEndMs(book.id))
                     stats.resetBookStats(book.id)
+                    bookStarts.set(book.id, null)
                     history.reconcile(book.id)
                     storage.clearPlace(book, commit = true)
                     tombstonesStore.recordBookReset(book.id, resetMs)
@@ -4199,6 +4369,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 val resetMs = maxOf(nowMs, stats.maxBookSessionEndMs(bookId))
                 stats.resetBookStats(bookId)
+                bookStarts.set(bookId, null)
                 history.reconcile(bookId)
                 matchingBook?.let { book -> storage.clearPlace(book, commit = true) }
                 tombstonesStore.recordBookReset(bookId, resetMs)
@@ -4271,18 +4442,32 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.IO) { stats.dailyTotalsForLang(langCode, startEpoch, endEpoch) }
 
     /** IO only. The Library analysis is read when a section asks for it and kept until it changes. */
-    private fun shelfFor(code: String): io.github.caocaochan.hanstat.readerbridge.ProgressShelf {
+    private fun <T> withShelf(code: String, use: (io.github.caocaochan.hanstat.readerbridge.ProgressShelf) -> T): T {
         val matcher = checkNotNull(matcherInstance) { "The vocabulary is still loading" }
         val shown = books.filter { it.language.dictCode == code }
         val columns = customColumns
         val key = listOf(code, matcher, shown, columns, shelfSummaries)
-        synchronized(this) { progressShelf?.takeIf { old -> old.first.zip(key).all { (a, b) -> a === b || a == b } }?.let { return it.second } }
+        fun kept() = progressShelf?.takeIf { old -> old.first.zip(key).all { (a, b) -> a === b || a == b } }?.second
+        progressShelfLock.read { kept()?.let { return use(it) } }
+        return progressShelfLock.write {
+            // Another page may have made it while this one waited. The old one goes first, since both are large.
+            use(kept() ?: run {
+                progressShelf?.second?.close()
+                progressShelf = null
+                makeShelf(code, matcher, shown, columns).also { progressShelf = key to it }
+            })
+        }
+    }
+
+    private fun makeShelf(
+        code: String, matcher: io.github.caocaochan.hanstat.readerbridge.VocabMatcher, shown: List<ImportedBook>, columns: CustomColumnsState,
+    ): io.github.caocaochan.hanstat.readerbridge.ProgressShelf {
         val hour = trackerSettings.dayStartHour
         val finished = vocabulary.readBooks.associate { b ->
             b.bookId to (b.finished ?: b.markedAt.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it) })
         }
         val styles = loadBookStyleRatings()
-        val made = io.github.caocaochan.hanstat.readerbridge.ProgressShelf(
+        return io.github.caocaochan.hanstat.readerbridge.ProgressShelf(
             appContext.noBackupFilesDir.absolutePath,
             shown.map { b ->
                 io.github.caocaochan.hanstat.readerbridge.ShelfBook(
@@ -4301,9 +4486,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     settings = segmenterTag(), style = styles[b.id]?.toFloat(),
                     document = b.document.path, profile = profileFileFor(b, matcher).path)
             }, code, matcher)
-        // An older one may still be answering a request, so it is left to its cleaner.
-        synchronized(this) { progressShelf = key to made }
-        return made
     }
 
     /** IO only. Answers from the saved history, and with the analysis when a section needs it. */
@@ -4311,14 +4493,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val home = appContext.noBackupFilesDir.absolutePath
         // These commands read the books themselves, so they cannot wait for a second pass.
         if (input.optJSONObject("command")?.optString("do") in setOf("freeze", "ranks_library"))
-            return JSONObject(shelfFor(code).request(home, input.toString()))
+            return JSONObject(withShelf(code) { it.request(home, input.toString()) })
         val first = JSONObject(history.request(input))
         if (first.optString("need") != "shelf") return first
         val again = JSONObject(input.toString()).apply { remove("command") }
         if (again.optString("op") == "goals") again.put("action", "list")
         val patch = first.optJSONObject("patch")
         patch?.keys()?.forEach { again.put(it, patch.get(it)) }
-        val out = JSONObject(shelfFor(code).request(home, again.toString()))
+        val out = JSONObject(withShelf(code) { it.request(home, again.toString()) })
         if (patch != null) out.put("patch", patch)
         if (!first.isNull("created")) out.put("created", first.get("created"))
         return out
@@ -4795,6 +4977,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     read = previous.read,
                 )
                 stats.rekeyBook(previous.id, incoming.id)
+                bookStarts.rekey(previous.id, incoming.id)
                 vocabStore.rekeyReadBook(previous.id, incoming.id)
                 libraryMetaStore.rekeyBook(previous.id, incoming.id)
                 savedWordsStore.rekeyBook(previous.id, incoming.id)
@@ -4803,7 +4986,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (lastingTales.dataStore.rekey(previous.id, incoming.id)) {
                     lastingTales.reloadFromSync()
                 }
-                moveSavedItems(previous.id, incoming.id) { old ->
+                moveSavedItems(previous, incoming) { old ->
                     old.takeIf { it in 0 until incoming.chapterCount }
                 }
                 synchronized(sessionLock) {
@@ -5018,6 +5201,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val newId = merged.synced.resolveRekeyTarget(oldId) ?: rk.newId
                 if (oldId in booksById && newId != oldId) {
                     stats.rekeyBook(oldId, newId)
+                    bookStarts.rekey(oldId, newId)
                     vocabStore.rekeyReadBook(oldId, newId)
                     libraryMetaStore.rekeyBook(oldId, newId)
                     savedWordsStore.rekeyBook(oldId, newId)
@@ -5323,6 +5507,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             for (name in listOf("book_finished_dates", "hidden_recent_marks")) {
                 appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
             }
+            bookStarts.clear()
             homePrefs.edit().remove("hidden_recent").commit()
             history.reconcile()
             vocabStore.clearAll()
@@ -5481,13 +5666,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 .put("show_freq", p.showFreq)
                 .put("show_pitch", p.showPitchAccent)
                 .put("show_kanji", p.showKanji)
+                .put("show_unlisted", p.showUnlisted)
                 .put("harmonic_freq", p.harmonicFreq)
                 .put("tone_colors", p.toneColors)
                 .put("tone_colors_word", p.toneColorsWord)
                 .put("gender_colors", p.genderColors)
                 .put("gender_colors_word", p.genderColorsWord)
                 .put("gender_palette", when (p.genderPalette) { 1 -> "pastel"; 2 -> "bright"; else -> "theme" })
-                .put("popup_theme_id", p.popupThemeId)
+                .put("popup_theme_id", ReaderThemeStore(appContext).popupThemeToSync(p.popupThemeId))
                 .apply {
                     p.customToneColors?.takeIf { it.size == 4 }?.let { cols ->
                         put("tone_rgb", JSONArray(cols.map { String.format("#%06x", it and 0xFFFFFF) }))
@@ -5869,6 +6055,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 appliedHiddenRecent = true
             }
         }
+        // Before the popup settings, which may name one of them.
+        var appliedCustomThemes = false
+        if (choice.customThemes && incoming.customThemesJson != null) {
+            val changed = withContext(Dispatchers.IO) { mergeCustomThemesSyncJson(incoming.customThemesJson) }
+            if (changed) displayChanged = true
+            appliedCustomThemes = true
+        }
         var appliedPopupSettings = false
         if (choice.popupSettings && incoming.popupSettingsJson != null) {
             val pObj = incoming.popupSettingsJson
@@ -5914,6 +6107,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     showFreq = pObj.optBoolean("show_freq", cur.showFreq),
                     showPitchAccent = pObj.optBoolean("show_pitch", cur.showPitchAccent),
                     showKanji = pObj.optBoolean("show_kanji", cur.showKanji),
+                    showUnlisted = pObj.optBoolean("show_unlisted", cur.showUnlisted),
                     harmonicFreq = pObj.optBoolean("harmonic_freq", cur.harmonicFreq),
                     toneColors = pObj.optBoolean("tone_colors", cur.toneColors),
                     toneColorsWord = pObj.optBoolean("tone_colors_word", cur.toneColorsWord),
@@ -5921,7 +6115,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     genderColors = pObj.optBoolean("gender_colors", cur.genderColors),
                     genderColorsWord = pObj.optBoolean("gender_colors_word", cur.genderColorsWord),
                     genderPalette = parsedGenderPalette,
-                    popupThemeId = pObj.optString("popup_theme_id", cur.popupThemeId),
+                    popupThemeId = pObj.optString("popup_theme_id")
+                        .takeIf { it.isNotBlank() }
+                        ?.let(ReaderThemeStore(appContext)::popupThemeFromSync) ?: cur.popupThemeId,
                     freqSortDictId = parsedFreqSortId,
                     collapsedDictIds = parsedCollapsedIds,
                 )
@@ -5952,12 +6148,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
             appliedGoalHistory = true
-        }
-        var appliedCustomThemes = false
-        if (choice.customThemes && incoming.customThemesJson != null) {
-            val changed = withContext(Dispatchers.IO) { mergeCustomThemesSyncJson(incoming.customThemesJson) }
-            if (changed) displayChanged = true
-            appliedCustomThemes = true
         }
         var appliedCatalogues = false
         if (choice.catalogues && incoming.cataloguesJson != null) {
@@ -6159,7 +6349,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             finishedObj.put(bid, JSONObject().put("at", finishedPrefs.getLong("${bid}_at", 1L))
                 .apply { if (finished > 0L) put("finished_secs", finished) })
         }
-        if (hist.isEmpty() && finishedObj.length() == 0) return null
+        val startedObj = bookStarts.toSync()
+        if (hist.isEmpty() && finishedObj.length() == 0 && startedObj.length() == 0) return null
         val arr = JSONArray()
         for (entry in hist) {
             arr.put(
@@ -6173,6 +6364,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return JSONObject()
             .put("goals", arr)
             .apply { if (finishedObj.length() > 0) put("book_finished", finishedObj) }
+            .apply { if (startedObj.length() > 0) put("book_started", startedObj) }
     }
 
     private fun mergeGoalHistorySyncJson(incoming: JSONObject): Boolean {
@@ -6217,20 +6409,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             ed.apply()
         }
+        merged.optJSONObject("book_started")?.let {
+            bookStarts.fromSync(it)
+            anyChanged = true
+        }
         return anyChanged
     }
 
     private fun exportCustomThemesSyncJson(): JSONObject? {
-        val themes = ReaderThemeStore(appContext).all()
+        val store = ReaderThemeStore(appContext)
+        val themes = store.all()
         val metaPrefs = appContext.getSharedPreferences("custom_themes_sync_meta", Context.MODE_PRIVATE)
         val deletedObj = runCatching { JSONObject(metaPrefs.getString("deleted", "{}") ?: "{}") }.getOrDefault(JSONObject())
         if (themes.isEmpty() && deletedObj.length() == 0) return null
         val arr = JSONArray()
         for (t in themes) {
             val c = t.colors
-            val stableId = metaPrefs.getString("id:${t.name}", null)
-                ?.takeIf { it.isNotBlank() }
-                ?: "android-${t.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")}"
+            val stableId = store.syncId(t.name)
             val updatedAt = metaPrefs.getLong("ts:$stableId", 0L).coerceAtLeast(1L)
             val wordsArr = JSONArray(
                 listOf(c.wordUnseen, c.wordNew, c.wordLearning, c.wordYoung, c.wordMature)

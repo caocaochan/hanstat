@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ContentProviderClient
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
@@ -18,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val ANKI_READ_WRITE_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
+internal const val ANKIDROID_PACKAGE = "com.ichi2.anki"
 private const val ANKI_AUTHORITY = "com.ichi2.anki.flashcards"
 private const val FIELD_SEPARATOR = "\u001f"
 
@@ -27,6 +29,9 @@ private const val SORT_SAMPLE = 400
 internal enum class AnkiConnectionState {
     Unavailable,
     PermissionNeeded,
+
+    /** Installed and allowed, but the phone doesn't let it start, or it can't open its collection. */
+    NotAnswering,
     Ready,
 }
 
@@ -187,6 +192,7 @@ internal data class ResolvedAnkiDestination(
     val model: AnkiModelInfo,
 )
 
+/** [decks] and [models] are the last ones read while AnkiDroid isn't answering. */
 internal data class AnkiDroidState(
     val connection: AnkiConnectionState = AnkiConnectionState.Unavailable,
     val decks: List<AnkiDeckInfo> = emptyList(),
@@ -197,12 +203,15 @@ internal data class AnkiDroidState(
     val statusMessage: String? = null,
     val error: String? = null,
 ) {
+    /** Cards made while AnkiDroid isn't answering wait in [AnkiWaitingStore]. */
+    val takesCards: Boolean get() = connection == AnkiConnectionState.Ready || connection == AnkiConnectionState.NotAnswering
+
     /**
      * Resolve the concrete AnkiDroid deck and note type for new cards in [language].
-     * Returns null when AnkiDroid is not connected or no deck/note type is available for the language.
+     * Returns null when AnkiDroid takes no cards or no deck/note type is available for the language.
      */
     fun resolveCardDestination(language: BookLanguage): ResolvedAnkiDestination? {
-        if (connection != AnkiConnectionState.Ready) return null
+        if (!takesCards) return null
         val isChinese = language == BookLanguage.Simplified || language == BookLanguage.Traditional
         val profile = config.profile(language)
         val deck = decks.firstOrNull { it.id == profile.deckId }
@@ -238,7 +247,9 @@ internal sealed interface AnkiAddResult {
     /** [warning]: the card is there, but without its audio. */
     data class Added(val note: Long = 0, val warning: String? = null) : AnkiAddResult
     data object Duplicate : AnkiAddResult
-    data class Failed(val message: String) : AnkiAddResult
+    /** AnkiDroid isn't answering: the card is kept and added once it does. */
+    data object Waiting : AnkiAddResult
+    data class Failed(val message: String, val openAnki: Boolean = false) : AnkiAddResult
 }
 
 internal interface AnkiContentGateway {
@@ -267,6 +278,9 @@ internal class AnkiDroidStore(
     private val cacheDir = File(context.filesDir, "vocabulary")
     private val snapshotFile = File(cacheDir, "anki_snapshot.json")
     private val lock = Any()
+    private val holdLock = Any()
+    private var holding = false
+    private var held: ContentProviderClient? = null
 
     private val decksUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/decks")
     private val modelsUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/models")
@@ -281,8 +295,60 @@ internal class AnkiDroidStore(
         if (provider == null) return AnkiConnectionState.Unavailable
         val granted = ContextCompat.checkSelfPermission(context, ANKI_READ_WRITE_PERMISSION) ==
             PackageManager.PERMISSION_GRANTED
-        return if (granted) AnkiConnectionState.Ready else AnkiConnectionState.PermissionNeeded
+        return when {
+            !granted -> AnkiConnectionState.PermissionNeeded
+            answers() -> AnkiConnectionState.Ready
+            else -> AnkiConnectionState.NotAnswering
+        }
     }
+
+    /** Starts AnkiDroid's process if need be. Some phones refuse that, and then there is no client. */
+    private fun answers(): Boolean {
+        // Unstable: Android would end this app together with AnkiDroid over a stable one.
+        val client = runCatching { context.contentResolver.acquireUnstableContentProviderClient(ANKI_AUTHORITY) }.getOrNull()
+        synchronized(holdLock) {
+            if (holding) {
+                held?.close() // Perhaps of a process that has ended.
+                held = client
+            } else {
+                client?.close()
+            }
+        }
+        return client != null
+    }
+
+    /** While held, Android counts AnkiDroid as in use by this app and is less likely to end it. */
+    fun hold(on: Boolean) {
+        synchronized(holdLock) {
+            holding = on
+            if (!on) {
+                held?.close()
+                held = null
+            }
+        }
+        if (on) connectionState()
+    }
+
+    /** Keeps the decks and note types for when AnkiDroid isn't answering. */
+    fun rememberCollection(decks: List<AnkiDeckInfo>, models: List<AnkiModelInfo>) {
+        val json = JSONObject()
+            .put("decks", JSONArray(decks.map { JSONObject().put("id", it.id).put("name", it.name) }))
+            .put("models", JSONArray(models.map { JSONObject().put("id", it.id).put("name", it.name).put("fields", JSONArray(it.fields)) }))
+            .toString()
+        if (prefs.getString("last_collection", null) != json) prefs.edit { putString("last_collection", json) }
+    }
+
+    fun lastCollection(): Pair<List<AnkiDeckInfo>, List<AnkiModelInfo>> = runCatching {
+        val json = JSONObject(prefs.getString("last_collection", null) ?: return emptyList<AnkiDeckInfo>() to emptyList())
+        val decks = json.getJSONArray("decks")
+        val models = json.getJSONArray("models")
+        List(decks.length()) { i -> decks.getJSONObject(i).let { AnkiDeckInfo(it.getLong("id"), it.getString("name")) } } to
+            List(models.length()) { i ->
+                val model = models.getJSONObject(i)
+                val fields = model.getJSONArray("fields")
+                AnkiModelInfo(model.getLong("id"), model.getString("name"), List(fields.length()) { fields.getString(it) })
+            }
+    }.getOrDefault(emptyList<AnkiDeckInfo>() to emptyList())
 
     fun loadConfig(): AnkiDroidConfig {
         val base = loadCardConfig()
@@ -331,43 +397,6 @@ internal class AnkiDroidStore(
     /** False until the scan sources were saved once (configs from before 2026-12-08). */
     fun hasScanSources(): Boolean = prefs.contains("scan_sources")
 
-    private fun parseProfile(obj: JSONObject?): AnkiCardProfile {
-        if (obj == null) return AnkiCardProfile()
-        val fArr = obj.optJSONArray("fields") ?: JSONArray()
-        val fields = buildList {
-            for (i in 0 until fArr.length()) {
-                val item = fArr.optJSONObject(i) ?: continue
-                val name = item.optString("name")
-                if (name.isNotEmpty()) add(name to item.optString("template"))
-            }
-        }
-        return AnkiCardProfile(
-            deckId = obj.optLong("deck_id", -1L),
-            deckName = obj.optString("deck_name"),
-            modelId = obj.optLong("model_id", -1L),
-            modelName = obj.optString("model_name"),
-            fields = fields,
-            tags = obj.optString("tags", "yedu"),
-            duplicateScope = AnkiDuplicateScope.fromKey(obj.optString("duplicate_scope", "deck")),
-            checkAllModels = obj.optBoolean("check_all_models", false),
-            allowDuplicates = obj.optBoolean("allow_duplicates", false),
-            quickAdd = obj.optBoolean("quick_add", true),
-        )
-    }
-
-    private fun serializeProfile(profile: AnkiCardProfile): JSONObject = JSONObject().apply {
-        put("deck_id", profile.deckId)
-        put("deck_name", profile.deckName)
-        put("model_id", profile.modelId)
-        put("model_name", profile.modelName)
-        put("fields", JSONArray(profile.fields.map { (name, tmpl) -> JSONObject().put("name", name).put("template", tmpl) }))
-        put("tags", profile.tags)
-        put("duplicate_scope", profile.duplicateScope.key)
-        put("check_all_models", profile.checkAllModels)
-        put("allow_duplicates", profile.allowDuplicates)
-        put("quick_add", profile.quickAdd)
-    }
-
     private fun loadCardConfig(): AnkiDroidConfig {
         val legacyDeckId = prefs.getLong("deck_id", -1L)
         val legacyDeckName = prefs.getString("deck_name", "").orEmpty()
@@ -381,7 +410,7 @@ internal class AnkiDroidStore(
             runCatching { JSONObject(raw) }.getOrNull()
         }
         val chinese = if (profilesJson != null) {
-            parseProfile(profilesJson.optJSONObject("chinese"))
+            ankiProfile(profilesJson.optJSONObject("chinese"))
         } else {
             AnkiCardProfile(
                 deckId = legacyDeckId,
@@ -390,12 +419,12 @@ internal class AnkiDroidStore(
                 modelName = legacyModelName,
             )
         }
-        val korean = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("korean")) else AnkiCardProfile()
-        val japanese = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("japanese")) else AnkiCardProfile()
-        val english = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("english")) else AnkiCardProfile()
-        val german = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("german")) else AnkiCardProfile()
-        val french = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("french")) else AnkiCardProfile()
-        val spanish = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("spanish")) else AnkiCardProfile()
+        val korean = if (profilesJson != null) ankiProfile(profilesJson.optJSONObject("korean")) else AnkiCardProfile()
+        val japanese = if (profilesJson != null) ankiProfile(profilesJson.optJSONObject("japanese")) else AnkiCardProfile()
+        val english = if (profilesJson != null) ankiProfile(profilesJson.optJSONObject("english")) else AnkiCardProfile()
+        val german = if (profilesJson != null) ankiProfile(profilesJson.optJSONObject("german")) else AnkiCardProfile()
+        val french = if (profilesJson != null) ankiProfile(profilesJson.optJSONObject("french")) else AnkiCardProfile()
+        val spanish = if (profilesJson != null) ankiProfile(profilesJson.optJSONObject("spanish")) else AnkiCardProfile()
 
         return AnkiDroidConfig(
             enabled = prefs.getBoolean("anki_enabled", true),
@@ -427,13 +456,13 @@ internal class AnkiDroidStore(
             }
         }
         val profiles = JSONObject().apply {
-            put("chinese", serializeProfile(config.chinese))
-            put("korean", serializeProfile(config.korean))
-            put("japanese", serializeProfile(config.japanese))
-            put("english", serializeProfile(config.english))
-            put("german", serializeProfile(config.german))
-            put("french", serializeProfile(config.french))
-            put("spanish", serializeProfile(config.spanish))
+            put("chinese", ankiProfileJson(config.chinese))
+            put("korean", ankiProfileJson(config.korean))
+            put("japanese", ankiProfileJson(config.japanese))
+            put("english", ankiProfileJson(config.english))
+            put("german", ankiProfileJson(config.german))
+            put("french", ankiProfileJson(config.french))
+            put("spanish", ankiProfileJson(config.spanish))
         }
         prefs.edit {
             putBoolean("anki_enabled", config.enabled)
@@ -511,13 +540,7 @@ internal class AnkiDroidStore(
 
     fun queryDecks(): List<AnkiDeckInfo> {
         val out = mutableListOf<AnkiDeckInfo>()
-        context.contentResolver.query(
-            decksUri,
-            arrayOf("deck_id", "deck_name"),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
+        checkNotNull(gateway.query(decksUri, arrayOf("deck_id", "deck_name"), null)) { ANKI_NOT_ANSWERING }.use { cursor ->
             val idIdx = cursor.getColumnIndex("deck_id")
             val nameIdx = cursor.getColumnIndex("deck_name")
             if (idIdx >= 0 && nameIdx >= 0) {
@@ -533,13 +556,7 @@ internal class AnkiDroidStore(
 
     fun queryModels(): List<AnkiModelInfo> {
         val out = mutableListOf<AnkiModelInfo>()
-        context.contentResolver.query(
-            modelsUri,
-            arrayOf("_id", "name", "field_names"),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
+        checkNotNull(gateway.query(modelsUri, arrayOf("_id", "name", "field_names"), null)) { ANKI_NOT_ANSWERING }.use { cursor ->
             val idIdx = cursor.getColumnIndex("_id")
             val nameIdx = cursor.getColumnIndex("name")
             val fieldsIdx = cursor.getColumnIndex("field_names")
@@ -564,7 +581,7 @@ internal class AnkiDroidStore(
      */
     private fun searchNotes(columns: Array<String>, search: String): Cursor =
         gateway.query(notesUri, columns, search) ?: run {
-            checkNotNull(gateway.query(decksUri, arrayOf("deck_id"), null)) { "AnkiDroid notes unavailable" }.close()
+            checkNotNull(gateway.query(decksUri, arrayOf("deck_id"), null)) { ANKI_NOT_ANSWERING }.close()
             MatrixCursor(columns, 0)
         }
 
@@ -761,26 +778,22 @@ internal class AnkiDroidStore(
     internal fun mediaFileUri(file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
 
-    /** [storeMedia] for a sound: `[sound:<filename>]`. */
-    fun addMediaFile(file: File, preferredBaseName: String): String? =
-        storeMedia(file, preferredBaseName)?.let { "[sound:$it]" }
-
     /**
-     * Copy [file] (must live under `cacheDir/anki-audio/`) into AnkiDroid's collection.media via
+     * Copy [file] (must live in a folder of `res/xml/update_paths.xml`) into AnkiDroid's collection.media via
      * ContentProvider (`addMediaFromUri` protocol) and return the name it got there.
      */
     fun storeMedia(file: File, preferredBaseName: String): String? {
         if (!file.isFile || file.length() <= 0L || connectionState() != AnkiConnectionState.Ready) return null
         return runCatching {
             val uri = mediaFileUri(file)
-            context.grantUriPermission("com.ichi2.anki", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.grantUriPermission(ANKIDROID_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             val stem = preferredBaseName.substringBeforeLast('.').ifBlank { preferredBaseName }
             val safeName = stem.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "yedu_audio" }
             val values = ContentValues().apply {
                 put("file_uri", uri.toString())
                 put("preferred_name", safeName)
             }
-            val inserted = context.contentResolver.insert(mediaUri, values)
+            val inserted = gateway.insert(mediaUri, values)
             inserted?.lastPathSegment?.takeIf { it.isNotBlank() }
         }.onFailure { android.util.Log.w("AnkiDroidStore", "Couldn't give AnkiDroid ${file.name}", it) }.getOrNull()
     }
@@ -791,8 +804,10 @@ internal class AnkiDroidStore(
         fields: List<String>,
         forceDuplicate: Boolean = false,
     ): AnkiAddResult {
-        if (connectionState() != AnkiConnectionState.Ready) {
-            return AnkiAddResult.Failed("Grant AnkiDroid database access first.")
+        when (connectionState()) {
+            AnkiConnectionState.Ready -> {}
+            AnkiConnectionState.NotAnswering -> return AnkiAddResult.Failed("$ANKI_NOT_ANSWERING.", openAnki = true)
+            else -> return AnkiAddResult.Failed("Grant AnkiDroid database access first.")
         }
         val firstVal = fields.firstOrNull()?.trim().orEmpty()
         if (firstVal.isEmpty()) return AnkiAddResult.Failed("First field cannot be empty.")
@@ -864,6 +879,43 @@ internal class AnkiDroidStore(
         )
         return addNoteFields(profile, model, fields)
     }
+}
+
+internal fun ankiProfile(obj: JSONObject?): AnkiCardProfile {
+    if (obj == null) return AnkiCardProfile()
+    val fArr = obj.optJSONArray("fields") ?: JSONArray()
+    val fields = buildList {
+        for (i in 0 until fArr.length()) {
+            val item = fArr.optJSONObject(i) ?: continue
+            val name = item.optString("name")
+            if (name.isNotEmpty()) add(name to item.optString("template"))
+        }
+    }
+    return AnkiCardProfile(
+        deckId = obj.optLong("deck_id", -1L),
+        deckName = obj.optString("deck_name"),
+        modelId = obj.optLong("model_id", -1L),
+        modelName = obj.optString("model_name"),
+        fields = fields,
+        tags = obj.optString("tags", "yedu"),
+        duplicateScope = AnkiDuplicateScope.fromKey(obj.optString("duplicate_scope", "deck")),
+        checkAllModels = obj.optBoolean("check_all_models", false),
+        allowDuplicates = obj.optBoolean("allow_duplicates", false),
+        quickAdd = obj.optBoolean("quick_add", true),
+    )
+}
+
+internal fun ankiProfileJson(profile: AnkiCardProfile): JSONObject = JSONObject().apply {
+    put("deck_id", profile.deckId)
+    put("deck_name", profile.deckName)
+    put("model_id", profile.modelId)
+    put("model_name", profile.modelName)
+    put("fields", JSONArray(profile.fields.map { (name, tmpl) -> JSONObject().put("name", name).put("template", tmpl) }))
+    put("tags", profile.tags)
+    put("duplicate_scope", profile.duplicateScope.key)
+    put("check_all_models", profile.checkAllModels)
+    put("allow_duplicates", profile.allowDuplicates)
+    put("quick_add", profile.quickAdd)
 }
 
 private fun ankiQuote(text: String) = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

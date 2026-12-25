@@ -76,6 +76,9 @@ internal fun AnkiSettingsScreen(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (offlineLibrary.ankiWaiting.isNotEmpty()) {
+            AnkiWaitingCards(offlineLibrary.ankiWaiting, offlineLibrary::refreshAnkiConnection, offlineLibrary::deleteWaitingAnkiCard)
+        }
         SectionHeading("AnkiDroid")
         when (anki.connection) {
             AnkiConnectionState.Unavailable -> {
@@ -96,6 +99,7 @@ internal fun AnkiSettingsScreen(
                     Text("Grant AnkiDroid access")
                 }
             }
+            AnkiConnectionState.NotAnswering -> AnkiNotAnswering(offlineLibrary::refreshAnkiConnection)
             AnkiConnectionState.Ready -> {
                 val cardShape = RoundedCornerShape(16.dp)
                 AnalysisCheckRow(

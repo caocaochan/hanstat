@@ -781,9 +781,9 @@ impl Snapshot {
     }
     /// The same snapshot with the cards of a book's words first in each deck,
     /// the most frequent ones leading.
-    pub fn first(&self, b: &shelf::Book) -> Self {
+    pub fn first(&self, terms: &shelf::Terms) -> Self {
         let uses = |c: &New| {
-            let n = c.words.iter().filter_map(|w| b.terms.get(w));
+            let n = c.words.iter().filter_map(|w| terms.get(w.as_str()));
             std::cmp::Reverse(n.map(|t| t.count).max().unwrap_or(0))
         };
         let mut s = Self {

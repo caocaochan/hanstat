@@ -384,7 +384,7 @@ pub(super) fn command(x: &Ctx, s: Option<&Shelf>, cmd: &Value) -> Result<Option<
                 .words
                 .iter()
                 .filter(|(_, e)| !e.name && e.count > 0)
-                .map(|(k, e)| (-(e.count as f64), vec![k.clone()]))
+                .map(|(k, e)| (-(e.count as f64), vec![k.to_string()]))
                 .collect::<Vec<_>>();
             if all.is_empty() {
                 return Err("No analysed books to count.".into());
@@ -495,8 +495,8 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         let st = standing(&k, &e.keys);
         let mut tokens = 0;
         for key in &e.keys {
-            if let Some((key, w)) = u.words.get_key_value(key).filter(|w| !w.1.name)
-                && ranked.insert(key.as_str())
+            if let Some((key, w)) = u.words.get_key_value(key.as_str()).filter(|w| !w.1.name)
+                && ranked.insert(&**key)
             {
                 tokens += w.count
             }
@@ -575,8 +575,8 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         let shown = |e: &Entry| {
             e.keys
                 .iter()
-                .find_map(|w| u.words.get(w))
-                .map_or(e.keys[0].clone(), |w| w.shown.clone())
+                .find_map(|w| u.words.get(w.as_str()))
+                .map_or(e.keys[0].clone(), |w| w.shown.to_string())
         };
         if !inside.is_empty() {
             rows.push(buttons(vec![
@@ -668,7 +668,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     for (w, e) in u
         .words
         .iter()
-        .filter(|(w, e)| !e.name && !ranked.contains(w.as_str()))
+        .filter(|(w, e)| !e.name && !ranked.contains(&***w))
     {
         kinds += 1;
         rest[0] += e.count;
@@ -763,8 +763,8 @@ fn common(
         let st = standing(k, &e.keys);
         let mut tokens = 0;
         for key in &e.keys {
-            if let Some((key, w)) = u.words.get_key_value(key).filter(|w| !w.1.name)
-                && ranked.insert(key.as_str())
+            if let Some((key, w)) = u.words.get_key_value(key.as_str()).filter(|w| !w.1.name)
+                && ranked.insert(&**key)
             {
                 tokens += w.count
             }

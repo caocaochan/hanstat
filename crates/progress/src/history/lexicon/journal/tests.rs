@@ -324,7 +324,7 @@ fn progress_journal_finish_needs_its_reading() -> Result<()> {
     // Every shelf book has 100 running characters.
     let long = |s: &mut Shelf, id: &str, n: u64| {
         let i = s.find(id).unwrap();
-        s.books[i].terms.get_mut("山").unwrap().count = n;
+        s.books[i].length = n as i64 + 10;
         s.books[i].counted.known = n;
         s.books[i].counted.total = n + 10;
     };
@@ -962,6 +962,8 @@ fn progress_every_link_opens() -> Result<()> {
             });
         format!("{tab} {}", parts.collect::<Vec<_>>().join(","))
     };
+    let tab_of = |q: &Value| q["tab"].as_str().unwrap_or_default().to_owned();
+    let mut offered = vec![];
     let mut kinds = Set::new();
     let (mut seen, mut tabs) = (Set::new(), Map::<String, usize>::new());
     while let Some((depth, way, q)) = queue.pop_front() {
@@ -971,6 +973,21 @@ fn progress_every_link_opens() -> Result<()> {
         let page =
             m.db.view(q.clone(), Some(&shelf))
                 .map_err(|e| format!("{way}: {e}\n{q}"))?;
+        // The Filters button opens choices, and never leads away from the page.
+        if let Some(f) = page["board"].get("filters") {
+            let menu = f["menu"].as_array().ok_or(format!("{way}: {f}"))?;
+            assert!(menu.iter().any(|b| b["on"] == true), "{way}: {f}");
+            for b in menu.iter().filter(|b| b["off"] != true) {
+                let p = b["patch"].as_object().ok_or(format!("{way}: {b}"))?;
+                assert!(
+                    !p.contains_key("more") && !p.contains_key("tab"),
+                    "{way}: {b}"
+                )
+            }
+            if depth == 0 {
+                offered.push(tab_of(&q));
+            }
+        }
         let said = page["rows"].to_string();
         assert!(
             page["rows"].as_array().unwrap().len() > 1,
@@ -998,6 +1015,17 @@ fn progress_every_link_opens() -> Result<()> {
         }
     }
     println!("{} pages {tabs:?}", seen.len());
+    println!("Filters on {offered:?}");
+    for tab in [
+        "Vocabulary",
+        "Cohorts",
+        "Pace",
+        "Coverage",
+        "Unlocked",
+        "Mining",
+    ] {
+        assert!(offered.iter().any(|t| t == tab), "{tab}: {offered:?}")
+    }
     assert!(seen.len() > 300);
     Ok(())
 }

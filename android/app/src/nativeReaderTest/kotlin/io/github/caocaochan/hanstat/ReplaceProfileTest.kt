@@ -39,6 +39,10 @@ class ReplaceProfileTest {
             goalHistory = listOf(GoalHistoryEntry(day - 10, 10, 0), GoalHistoryEntry(day + 1, minutes, 0)),
         ))
         check(prefs("book_finished_dates").edit().clear().putLong(book, (day + 2) * 86_400).putLong("${book}_at", 5L).commit())
+        BookStarts(app).run {
+            clear()
+            set(book, day)
+        }
         SavedWordsStore(app).run {
             mergeSyncJson(JSONObject("""{"items":[{"word":"$word","book_id":"$book","fields_json":"{}","updated_at":1728043200000}]}"""))
             close()
@@ -52,6 +56,7 @@ class ReplaceProfileTest {
             "removed" to lookupRemovedMap(),
             "seconds" to allBookSeconds(),
             "finished" to prefs("book_finished_dates").all.toSortedMap(),
+            "started" to BookStarts(app).days,
             "saved" to SavedWordsStore(app).list().map { it.word },
         )
         close()

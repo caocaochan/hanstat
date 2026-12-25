@@ -1281,7 +1281,7 @@ impl YeduApp {
                 if marked_read {
                     "Edit reading dates…"
                 } else {
-                    "Mark as read"
+                    "Mark as read or started…"
                 },
                 Some(if marked_read {
                     Icon::CheckCircle
@@ -1401,7 +1401,12 @@ impl YeduApp {
                 .get(&book_id)
                 .is_some_and(|b| !b.days.is_empty() || b.finished.is_some())
         });
-        let menu_h = (if menu.in_library { 126.0 } else { 52.0 } + if marked { 36.0 } else { 0.0 })
+        let menu_h = (if menu.in_library { 162.0 } else { 52.0 }
+            + if marked && !menu.in_library {
+                36.0
+            } else {
+                0.0
+            })
             * th.ui_scale;
         let min_top = 52.0_f32 * th.ui_scale;
         let left_px = f32::from(menu.position.x)
@@ -1438,12 +1443,16 @@ impl YeduApp {
                 )
                 .child(divider_h(&th));
         }
-        if marked {
+        if marked || menu.in_library {
             let edit_id = book_id.clone();
             pop = pop.child(
                 menu_row(
                     "sb-edit-dates",
-                    "Edit reading dates…",
+                    if marked {
+                        "Edit reading dates…"
+                    } else {
+                        "Mark as read or started…"
+                    },
                     Some(Icon::CheckCircle),
                     None,
                     &th,

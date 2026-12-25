@@ -569,10 +569,6 @@ fn board(
     out.set("period", json!({"label":if kind=="Day" {format!("{} {}",ymd(a).2,journal::month_name(a).split(' ').next().unwrap_or_default())} else {name(a,b)},
         "prev":go("",a-1),"next":if b<x.today {go("",(b+(b-a)+1).min(x.today))} else {Value::Null},
         "menu":(["Day","Week","Month"].iter().map(|k| button(k,json!({"span":k,"at":null,"page":0}),*k==kind)).chain((b<x.today).then(|| go("Today",x.today))).collect::<Vec<_>>())}));
-    out.set(
-        "filters",
-        button("Filters", json!({"more":true}), hide != 0),
-    );
     out.put("top", json!({"value":format!("{} total",if total>0{minutes(total)}else{"0 min".into()}),"right":when,"tone":"accent",
         "sub":format!("{} active · {} listening only",if total>d.ms[2]{minutes(total-d.ms[2])}else{"0 min".into()},if d.ms[2]>0{minutes(d.ms[2])}else{"0 min".into()})}));
     let parts = (0..5)

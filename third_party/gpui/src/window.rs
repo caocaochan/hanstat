@@ -678,6 +678,7 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
+    pub(crate) kept_cursor: Option<HitboxId>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(feature = "inspector", debug_assertions))]
@@ -724,6 +725,7 @@ impl Frame {
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
+            kept_cursor: None,
 
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
@@ -746,6 +748,7 @@ impl Frame {
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
+        self.kept_cursor = None;
         self.hitboxes.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
@@ -3594,7 +3597,19 @@ impl Window {
         subscription
     }
 
+    /// Leaves the cursor as it is while the pointer is over the hitbox: the
+    /// native view that shows through there chooses it. Only during paint.
+    pub fn keep_cursor(&mut self, hitbox: &Hitbox) {
+        self.invalidator.debug_assert_paint();
+        self.next_frame.kept_cursor = Some(hitbox.id);
+    }
+
     fn reset_cursor_style(&self, cx: &mut App) {
+        if let Some(hitbox) = self.rendered_frame.kept_cursor
+            && hitbox.is_hovered(self)
+        {
+            return;
+        }
         // Set the cursor only if we're the active window.
         if self.is_window_hovered() {
             let style = self

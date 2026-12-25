@@ -332,6 +332,18 @@ impl Lookup {
     pub fn matched(&self) -> usize {
         self.groups.first().map_or(0, |g| g.matched)
     }
+
+    /// Without the words no dictionary has ([`Group::unlisted`]), unless
+    /// there is nothing else.
+    pub fn without_unlisted(self: Arc<Self>) -> Arc<Self> {
+        let unlisted = self.groups.iter().filter(|g| g.is_unlisted()).count();
+        if unlisted == 0 || unlisted == self.groups.len() {
+            return self;
+        }
+        let mut l = Arc::unwrap_or_clone(self);
+        l.groups.retain(|g| !g.is_unlisted());
+        Arc::new(l)
+    }
 }
 
 impl Group {

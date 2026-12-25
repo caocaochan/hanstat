@@ -6,6 +6,20 @@ fn error(e: impl ToString) -> ReaderError {
         detail: e.to_string(),
     }
 }
+/// Work on the whole Library gets a stack of its own size, as on the desktop.
+/// Those of Android's workers are about 1 MB, and running out of one closes
+/// the app without a word.
+fn roomy<T: Send>(work: impl FnOnce() -> Result<T, ReaderError> + Send) -> Result<T, ReaderError> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("progress-page".into())
+            .stack_size(16 << 20)
+            .spawn_scoped(s, work)
+            .map_err(error)?
+            .join()
+            .unwrap_or_else(|_| Err(error("This page could not be worked out")))
+    })
+}
 #[uniffi::export]
 pub fn progress_overview(
     snapshot: String,
@@ -40,10 +54,12 @@ pub fn progress_range(
 /// Only called on Android's IO worker. Keep the private DB out of native tracker storage.
 #[uniffi::export]
 pub fn progress_history(directory: String, request: String) -> Result<String, ReaderError> {
-    let path = std::path::Path::new(&directory).join("progress.sqlite");
-    let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
-    let input = serde_json::from_str(&request).map_err(error)?;
-    Ok(store.apply(input).map_err(error)?.to_string())
+    roomy(|| {
+        let path = std::path::Path::new(&directory).join("progress.sqlite");
+        let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
+        let input = serde_json::from_str(&request).map_err(error)?;
+        Ok(store.apply(input).map_err(error)?.to_string())
+    })
 }
 
 /// A pinned number of words leads the Overview, as on the desktop.
@@ -156,7 +172,7 @@ pub fn progress_span(
 }
 
 /// One Library book, for the sections that need its analysis.
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct ShelfBook {
     pub id: String,
     pub title: String,
@@ -185,6 +201,24 @@ impl ProgressShelf {
         lang: String,
         matcher: std::sync::Arc<crate::vocab::VocabMatcher>,
     ) -> Result<std::sync::Arc<Self>, ReaderError> {
+        roomy(|| Self::read(directory, books, lang, matcher)).map(std::sync::Arc::new)
+    }
+    pub fn request(&self, directory: String, request: String) -> Result<String, ReaderError> {
+        let path = std::path::Path::new(&directory).join("progress.sqlite");
+        roomy(|| {
+            let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
+            let input = serde_json::from_str(&request).map_err(error)?;
+            Ok(store.view(input, Some(&self.0)).map_err(error)?.to_string())
+        })
+    }
+}
+impl ProgressShelf {
+    fn read(
+        directory: String,
+        books: Vec<ShelfBook>,
+        lang: String,
+        matcher: std::sync::Arc<crate::vocab::VocabMatcher>,
+    ) -> Result<Self, ReaderError> {
         use hanstat_progress::history::shelf::{Authors, Edition, Places, Shelf};
         use rayon::prelude::*;
         let lang = hanstat_reading_core::lang::Lang::from_code(&lang)
@@ -192,20 +226,28 @@ impl ProgressShelf {
         let fold = lang.is_zh() && matcher.matches_script_variants();
         let mut authors =
             Authors::open(&std::path::Path::new(&directory).join("progress-books.json"));
-        let loaded = books
-            .into_par_iter()
-            .map(|b| {
-                let path = std::path::PathBuf::from(&b.profile);
-                let profile = crate::library::load_profile(&path);
-                let places = profile
-                    .is_some()
-                    .then(|| crate::library::load_positions(&path))
-                    .flatten();
-                (b, profile, places)
-            })
-            .collect::<Vec<_>>();
-        let mut shelf = Shelf::default();
-        for (b, profile, places) in loaded {
+        // A few books at once: a phone cannot hold a large Library as a whole.
+        const CHUNK: usize = 4;
+        let mut loaded = std::collections::VecDeque::new();
+        let mut shelf = Shelf::in_folder(std::path::Path::new(&directory));
+        for (i, b) in books.iter().enumerate() {
+            if i % CHUNK == 0 {
+                loaded = books[i..books.len().min(i + CHUNK)]
+                    .par_iter()
+                    .map(|b| {
+                        let path = std::path::PathBuf::from(&b.profile);
+                        let profile = crate::library::load_profile(&path)?;
+                        Some((profile, crate::library::load_positions(&path)))
+                    })
+                    .collect::<Vec<_>>()
+                    .into();
+                // What was read from the files so far outlives a closed app.
+                if i % (CHUNK * 8) == 0 {
+                    authors.save()
+                }
+            }
+            let book = loaded.pop_front().flatten();
+            let b = b.clone();
             let mut info = Edition {
                 id: b.id,
                 title: b.title,
@@ -220,7 +262,7 @@ impl ProgressShelf {
                 ..Default::default()
             };
             authors.fill(&mut info, std::path::Path::new(&b.document), b.guess);
-            let Some(profile) = profile else {
+            let Some((profile, places)) = book else {
                 shelf.missing(info);
                 continue;
             };
@@ -243,13 +285,7 @@ impl ProgressShelf {
             );
         }
         authors.save();
-        Ok(std::sync::Arc::new(Self(shelf)))
-    }
-    pub fn request(&self, directory: String, request: String) -> Result<String, ReaderError> {
-        let path = std::path::Path::new(&directory).join("progress.sqlite");
-        let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
-        let input = serde_json::from_str(&request).map_err(error)?;
-        Ok(store.view(input, Some(&self.0)).map_err(error)?.to_string())
+        Ok(Self(shelf))
     }
 }
 

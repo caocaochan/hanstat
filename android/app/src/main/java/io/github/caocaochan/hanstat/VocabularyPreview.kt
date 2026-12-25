@@ -61,6 +61,7 @@ private enum class VocabularyTab(val label: String) {
     Levels("Levels"),
     Lists("Word lists"),
     Saved("Saved words"),
+    Notes("Notes"),
     Names("Names & terms"),
 }
 
@@ -69,6 +70,7 @@ private enum class VocabularySection(val label: String, val pages: List<Vocabula
     Words("Words", listOf(VocabularyTab.Known, VocabularyTab.Learned, VocabularyTab.LookedUp, VocabularyTab.Saved)),
     Levels("Levels", listOf(VocabularyTab.Levels, VocabularyTab.Lists)),
     Names("Names", listOf(VocabularyTab.Names)),
+    Notes("Notes", listOf(VocabularyTab.Notes)),
 }
 
 private enum class KnownFilter(val label: String) {
@@ -108,6 +110,7 @@ private enum class CurriculumChoice(val label: String, val kind: CurriculumKind,
 internal fun VocabularyScreen(
     offlineLibrary: OfflineLibraryModel,
     selectedLang: BookLanguage = BookLanguage.Simplified,
+    onOpenSaved: (ImportedBook, ReaderSavedItem) -> Unit = { _, _ -> },
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -270,6 +273,10 @@ internal fun VocabularyScreen(
             SavedWordsManager(offlineLibrary, selectedLang)
             return@Column
         }
+        if (tab == VocabularyTab.Notes) {
+            SavedNotesScreen(offlineLibrary.books, selectedLang, onOpenSaved)
+            return@Column
+        }
         val cachedMatches = remember(tab, query, selectedLang, filter, vocabVersion) {
             if (tab == VocabularyTab.Known && filter != KnownFilter.MarkedUnknown) {
                 offlineLibrary.peekKnownWordsSearch(query, selectedLang, filter == KnownFilter.Marked, 5000)
@@ -347,7 +354,7 @@ internal fun VocabularyScreen(
                 }
             }
             when (tab) {
-                VocabularyTab.Saved -> Unit
+                VocabularyTab.Saved, VocabularyTab.Notes -> Unit
                 VocabularyTab.Known -> {
                     item(key = "known-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

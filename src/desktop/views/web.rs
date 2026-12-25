@@ -19,7 +19,6 @@ use hanstat_comics::web;
 use hanstat_reading_core::lang::Lang;
 
 const BAR: f32 = 48.0;
-const BILIBILI: &str = hanstat_comics::bilibili::HOME;
 
 /// The parts of the tab, in the header of each.
 pub fn sections(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
@@ -29,9 +28,6 @@ pub fn sections(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div
         ("comics-bilibili", "Bilibili", Section::Bilibili),
         ("comics-web", "Web", Section::Web),
     ] {
-        if part == Section::Bilibili && !crate::web_view::INSIDE {
-            continue;
-        }
         let chosen = app.web.section == part;
         track =
             track.child(segmented_item(id, label, chosen, th).on_click(
@@ -160,13 +156,22 @@ pub fn render_page(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> 
     };
     let targets = app.reader_hover_targets.clone();
     let ent = cx.entity();
+    let painter = ent.clone();
     let mut room = room.child(
         canvas(
             move |bounds, window, cx| {
-                targets.register_comic(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                targets.register_comic(hitbox.clone());
                 ent.update(cx, |app, _| app.web.area = bounds);
+                hitbox
             },
-            move |bounds, (), window, _| {
+            move |bounds, hitbox, window, cx| {
+                painter.update(cx, |app, cx| {
+                    if let Some(page) = &app.web.page {
+                        page.view
+                            .paint(bounds, &hitbox, &app.focus_handle, window, cx);
+                    }
+                });
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                     paint_words(&words, &look, bounds.origin, scale, bounds, window);
                 });
@@ -641,11 +646,7 @@ fn render_start(
         )
         .child(icon(Icon::CaretRight, 14.0, false, th.muted))
         .on_click(cx.listener(|app, _, window, cx| {
-            if crate::web_view::INSIDE {
-                app.choose_section(Section::Bilibili, window, cx);
-            } else {
-                app.open_web(BILIBILI.into(), window, cx);
-            }
+            app.choose_section(Section::Bilibili, window, cx);
         }));
     let left = app.web_left_at().map(str::to_owned);
     let starting = app.web.opening.is_some();

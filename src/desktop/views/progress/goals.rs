@@ -137,16 +137,16 @@ impl Frame {
     pub fn ask(
         self,
         page: Value,
+        source: vocabulary::Source,
         shelf: &mut Option<vocabulary::SharedShelf>,
-        input: crate::stats_engine::ShelfInput,
     ) -> hanstat_progress::history::Result<Value> {
-        self.send(json!({"page":page}), shelf, input)
+        self.send(json!({"page":page}), source, shelf)
     }
     fn send(
         self,
         mut cmd: Value,
+        source: vocabulary::Source,
         shelf: &mut Option<vocabulary::SharedShelf>,
-        input: crate::stats_engine::ShelfInput,
     ) -> hanstat_progress::history::Result<Value> {
         db::flush();
         let Self {
@@ -191,7 +191,7 @@ impl Frame {
         cmd["known"] = json!(known);
         cmd["catalog"] = json!(catalog);
         cmd["unavailable"] = json!(rs::problem().is_some() || db::error().is_some());
-        vocabulary::request_with(cmd, shelf, input)
+        vocabulary::request_with(cmd, source, shelf)
     }
 }
 /// The goals a page worked out are the ones Home and the Overview show.
@@ -212,9 +212,10 @@ fn start(app: &mut YeduApp, cmd: Value, cx: &mut Context<YeduApp>) {
     let g = &mut app.progress.goals;
     g.job = true;
     g.requested = Some(key);
-    let (shelf_key, mut shelf, input) = vocabulary::shelf_source(app, lang);
+    let (shelf_key, source) = vocabulary::shelf_source(app, lang);
     let task = cx.background_executor().spawn(async move {
-        let result = frame.send(cmd, &mut shelf, input);
+        let mut shelf = None;
+        let result = vocabulary::apart(|| frame.send(cmd, source, &mut shelf));
         (result, shelf)
     });
     cx.spawn(async move |this, cx| {

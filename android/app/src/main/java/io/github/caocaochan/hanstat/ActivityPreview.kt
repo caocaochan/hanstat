@@ -123,6 +123,7 @@ internal fun ActivityPreview(
     onOpenBookInReaderById: ((String) -> Boolean)? = null,
     onWholeDay: ((Long) -> Unit)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
+    startedBooks: List<StartedBook> = emptyList(),
     dayStartHour: Int = 4,
     charGoal: Int = 0,
     goalListening: Boolean = false,
@@ -591,15 +592,21 @@ internal fun ActivityPreview(
             val seen = booksRead.mapTo(HashSet()) { it.bookId }
             periodFinishedBooks.filter { it.bookId !in seen }
         }
+        val startedById = remember(startedBooks) { startedBooks.associate { it.bookId to it.day } }
+        val startedOnlyInPeriod = remember(startedBooks, readBooks, booksRead, period, dayEpochSet) {
+            val seen = booksRead.mapTo(HashSet()) { it.bookId } + readBooks.map { it.bookId }
+            startedBooks.filter { it.bookId !in seen && (period == ActivityPeriod.AllTime || it.day in dayEpochSet) }
+        }
         var confirmDeleteBookStats by remember { mutableStateOf<ReaderBookAggregate?>(null) }
-        if (booksRead.isNotEmpty() || markedOnlyInPeriod.isNotEmpty()) {
-            SectionHeading("Books read (${booksRead.size + markedOnlyInPeriod.size})")
+        if (booksRead.isNotEmpty() || markedOnlyInPeriod.isNotEmpty() || startedOnlyInPeriod.isNotEmpty()) {
+            SectionHeading("Books read (${booksRead.size + markedOnlyInPeriod.size + startedOnlyInPeriod.size})")
             val compact = BuildConfig.EREADER_BUILD
             booksRead.forEach { b ->
                 val rb = readById[b.bookId]
                 val speedPart = if (b.seconds >= 60 && b.chars > 0) " · ${((b.chars * 60.0) / b.seconds).toInt()}/m" else ""
                 val datePart = buildList {
-                    rb?.started?.let { add("started ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
+                    // A mark in another period has its own dates.
+                    (if (rb != null) rb.started else startedById[b.bookId].takeIf { readBooks.none { it.bookId == b.bookId } })?.let { add("started ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
                     rb?.finished?.let { add("finished ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
                     if (rb != null) add("✓ Read")
                 }.joinToString(" · ")
@@ -696,6 +703,14 @@ internal fun ActivityPreview(
                     onClick = if (canOpen) { { onOpenBookById.invoke(rb.bookId) } } else null,
                 )
             }
+        }
+        startedOnlyInPeriod.forEach { b ->
+            ActionRow(
+                title = b.title,
+                detail = "started ${dateTitle.format(LocalDate.ofEpochDay(b.day))}",
+                showChevron = onOpenBookById != null,
+                onClick = onOpenBookById?.let { open -> { open(b.bookId) } },
+            )
         }
         confirmDeleteBookStats?.let { target ->
             val inLibrary = libraryBookIds != null && target.bookId in libraryBookIds

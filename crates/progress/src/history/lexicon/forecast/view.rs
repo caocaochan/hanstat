@@ -838,7 +838,7 @@ pub(super) fn reach(run: &Run, target: f64) -> Option<usize> {
 }
 /// The book's known share on each day of a run. Cards added from now on are
 /// taken from its most frequent words that have none.
-fn cover(s: &Snapshot, run: &Run, b: &shelf::Book, days: usize) -> Vec<f64> {
+fn cover(s: &Snapshot, run: &Run, b: &shelf::Book, terms: &shelf::Terms, days: usize) -> Vec<f64> {
     let learning = s
         .learning
         .iter()
@@ -856,11 +856,11 @@ fn cover(s: &Snapshot, run: &Run, b: &shelf::Book, days: usize) -> Vec<f64> {
             }
         }
     };
-    for (w, t) in b.terms.iter().filter(|(_, t)| !t.known) {
-        if let Some(&intro) = learning.get(w.as_str()) {
+    for (w, t) in terms.iter().filter(|(_, t)| !t.known) {
+        if let Some(&intro) = learning.get(&**w) {
             let age = s.day - intro;
             add(t, &|h| s.curve.within(age, h).unwrap_or(0.))
-        } else if let Some(&day) = run.starts.get(w) {
+        } else if let Some(&day) = run.starts.get(&**w) {
             let from = day - s.day;
             add(t, &|h| 1. - s.curve.waiting(h - from))
         } else if !t.name {
@@ -1024,12 +1024,15 @@ pub(in super::super) fn what_if(
             rows.push(line("Reading Library analysis…"));
             return Ok(board);
         }
-        (Some(l), _) => l
-            .find(followed)
-            .map(|i| &l.books[i])
-            .filter(|b| b.counted.total > 0),
+        (Some(l), _) => match l.find(followed).filter(|i| l.books[*i].counted.total > 0) {
+            Some(i) => Some((&l.books[i], l.terms(i)?)),
+            None => None,
+        },
     };
-    let reordered = book.filter(|_| wish.first).map(|b| s.first(b));
+    let reordered = book
+        .as_ref()
+        .filter(|_| wish.first)
+        .map(|(_, terms)| s.first(terms));
     let scenario = reordered.as_ref().unwrap_or(s);
     let then = scenario.run(&plan);
     let changed = wish.intro.is_some()
@@ -1138,7 +1141,7 @@ pub(in super::super) fn what_if(
         ))
     }
     rows.extend(why.into_iter().map(line));
-    if let Some(b) = book {
+    if let Some((b, terms)) = &book {
         rows.push(super::super::ui::book(
             &b.info.id,
             format!("{}\n{:.1}% known now", b.info.title, b.counted.pct()),
@@ -1156,7 +1159,7 @@ pub(in super::super) fn what_if(
         let n = LONGEST as usize;
         let paths = runs
             .iter()
-            .map(|(name, r)| (*name, cover(s, r, b, n)))
+            .map(|(name, r)| (*name, cover(s, r, b, terms, n)))
             .collect::<Vec<_>>();
         for (name, v) in &paths {
             let mut text = format!("{name} · {:.1}% by {end}", v[p.ahead as usize]);

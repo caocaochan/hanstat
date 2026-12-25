@@ -35,6 +35,47 @@ pub(super) enum PopupRow {
     },
 }
 
+impl PopupRow {
+    /// Which row this is, whatever is open or closed. Rises from row to row.
+    fn place(&self) -> (usize, usize, usize) {
+        match *self {
+            Self::GroupHeader { gi } => (gi, 0, 0),
+            Self::UnlistedBox { gi } => (gi, 0, 1),
+            Self::DictHeader { gi, ei, .. } => (gi, ei + 1, 0),
+            Self::GlossLine { gi, ei, li, .. } => (gi, ei + 1, li + 1),
+            Self::ShowMoreLines { gi, ei, .. } => (gi, ei + 1, usize::MAX),
+            Self::ShowMoreGroups { .. } => (usize::MAX, 0, 0),
+        }
+    }
+}
+
+/// Tells `list` that `old` rows became `new` ones. Rows in both keep their height, and the row at
+/// the top of the view stays there (the next one if it is gone).
+fn splice_popup_rows(list: &gpui::ListState, old: &[PopupRow], new: &[PopupRow]) {
+    // From the end, so that the places of the rows before stay right.
+    let (mut o, mut n) = (old.len(), new.len());
+    while o > 0 || n > 0 {
+        let (o_end, n_end) = (o, n);
+        while o > 0 || n > 0 {
+            let was = o.checked_sub(1).map(|i| old[i].place());
+            let is = n.checked_sub(1).map(|i| new[i].place());
+            if was == is {
+                break;
+            }
+            if was > is {
+                o -= 1;
+            } else {
+                n -= 1;
+            }
+        }
+        if o < o_end || n < n_end {
+            list.splice(o..o_end, n_end - n);
+        }
+        o = o.saturating_sub(1);
+        n = n.saturating_sub(1);
+    }
+}
+
 pub(super) struct PopupListCache {
     pub(super) lookup_rev: u64,
     pub(super) layout_rev: u64,
@@ -42,6 +83,31 @@ pub(super) struct PopupListCache {
     pub(super) list_state: gpui::ListState,
     /// Scrolls the rows when they are too few for the list.
     pub(super) scroll: gpui::ScrollHandle,
+}
+
+impl PopupListCache {
+    /// Shows `new` rows of the same lookup, after something opened or closed, without scrolling.
+    fn set_rows(&mut self, new: Arc<Vec<PopupRow>>) {
+        let was_list = self.rows.len() >= POPUP_LIST_ROWS;
+        let is_list = new.len() >= POPUP_LIST_ROWS;
+        if !was_list && is_list {
+            let ix = self.scroll.top_item();
+            let top = self.scroll.bounds().top() - self.scroll.offset().y;
+            self.list_state.scroll_to(gpui::ListOffset {
+                item_ix: ix,
+                offset_in_item: self
+                    .scroll
+                    .bounds_for_item(ix)
+                    .map_or(px(0.0), |b| (top - b.top()).max(px(0.0))),
+            });
+        }
+        splice_popup_rows(&self.list_state, &self.rows, &new);
+        if was_list && !is_list {
+            self.scroll
+                .set_offset(self.list_state.scroll_px_offset_for_scrollbar());
+        }
+        self.rows = new;
+    }
 }
 
 /// Rows from which on the popup is a virtual list.
@@ -439,6 +505,14 @@ pub(super) fn build_popup_rows(
     rows
 }
 
+/// The popup's own theme, or the pages'.
+fn popup_theme(app: &YeduApp) -> ReaderTheme {
+    crate::theme::popup_surface(
+        crate::theme::own_popup_theme(&app.dict_engine.config.popup_theme, &app.custom_themes)
+            .map_or_else(|| app.effective_reader_theme(), |(_, t)| t),
+    )
+}
+
 /// Isolated GPUI view entity for the Reader's popup dictionary stack (root + up to 2 nested child
 /// popups). Uses virtualized `gpui::list` per popup level so only visible lines are shaped/painted.
 pub struct DictPopupOverlay {
@@ -503,9 +577,7 @@ impl DictPopupOverlay {
             }
             Some(c) if c.lookup_rev == lrev => {
                 let new_rows = Arc::new(build_popup_rows(app, level, lookup));
-                let old_len = c.rows.len();
-                c.list_state.splice(0..old_len, new_rows.len());
-                c.rows = Arc::clone(&new_rows);
+                c.set_rows(Arc::clone(&new_rows));
                 c.layout_rev = vrev;
                 (new_rows, c.list_state.clone(), c.scroll.clone())
             }
@@ -548,7 +620,7 @@ impl gpui::Render for DictPopupOverlay {
             app.reader_hover_targets.clear_popup_gloss_level(lv);
             *slot = None;
         }
-        let rth = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+        let rth = popup_theme(app);
         let app_th = YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale());
         let vp = window.viewport_size();
 
@@ -738,7 +810,7 @@ pub fn popup_text_between(
     let (Some(lookup), Some(source)) = (lookup, app.popup_source()) else {
         return String::new();
     };
-    let rth = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+    let rth = popup_theme(app);
     let app_th = YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale());
     let mut pctx = popup_render_ctx(app, app_ent, level, lookup, &source, &rth, &app_th);
     let pieces = Rc::new(RefCell::new(Vec::new()));
@@ -1062,25 +1134,6 @@ pub(super) fn render_lookup_popup(
     rth: &ReaderTheme,
     app_th: &YeduTheme,
 ) -> impl IntoElement {
-    let pop_cfg_ref = &app.dict_engine.config;
-    let custom_pop_theme = if !pop_cfg_ref.popup_theme.is_empty()
-        && !matches!(pop_cfg_ref.popup_theme.as_str(), "pages" | "same")
-    {
-        Some(resolve_reader_theme(
-            &pop_cfg_ref.popup_theme,
-            &app.custom_themes,
-        ))
-    } else {
-        None
-    };
-    let rth: &ReaderTheme = custom_pop_theme.as_ref().unwrap_or(rth);
-    let pop_th_owned = YeduTheme::for_reader_theme(rth, app.store.settings.text_scale());
-    let app_th = if custom_pop_theme.is_some() {
-        &pop_th_owned
-    } else {
-        app_th
-    };
-
     let saved_size = app.dict_engine.config.popup_size;
     let [base_w, base_h] = saved_size.unwrap_or([400.0, 340.0]);
     let raw_w = if level == 0 {
@@ -1224,6 +1277,12 @@ pub(super) fn render_lookup_popup(
                 let pos = ev.position;
                 let mods = ev.modifiers;
                 app_nested_move.update(cx, |this, cx| {
+                    if this.popup_children.len() > level {
+                        let text = targets_move
+                            .hit_popup_gloss(Some(level), pos, false)
+                            .map(|hit| (hit.text.len(), hit.byte_idx));
+                        this.popup_pointer_moved(level, text, cx);
+                    }
                     if this.popup_resize_drag.is_some()
                         || this.popup_lookup_off()
                         || !this.dict_engine.modifier.is_held(&mods)
@@ -1710,4 +1769,75 @@ pub(super) fn gloss_span_highlight(
         style.font_style = Some(FontStyle::Italic);
     }
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(ei: usize) -> PopupRow {
+        PopupRow::DictHeader {
+            gi: 0,
+            ei,
+            is_collapsed: false,
+        }
+    }
+
+    fn line(ei: usize, li: usize) -> PopupRow {
+        PopupRow::GlossLine {
+            gi: 0,
+            ei,
+            li,
+            is_summary: false,
+            open_now: false,
+            fold_key: None,
+        }
+    }
+
+    /// Where the view starts after `old` rows, scrolled to `top`, became `new` ones.
+    fn top_after(old: &[PopupRow], new: &[PopupRow], top: usize) -> (usize, Pixels) {
+        let list = gpui::ListState::new(old.len(), gpui::ListAlignment::Top, px(96.0));
+        list.scroll_to(gpui::ListOffset {
+            item_ix: top,
+            offset_in_item: px(7.0),
+        });
+        splice_popup_rows(&list, old, new);
+        assert_eq!(list.item_count(), new.len());
+        let at = list.logical_scroll_top();
+        (at.item_ix, at.offset_in_item)
+    }
+
+    #[test]
+    fn opening_and_closing_keeps_the_scroll_place() {
+        let open = [
+            PopupRow::GroupHeader { gi: 0 },
+            header(0),
+            line(0, 0),
+            line(0, 1),
+            header(1),
+            line(1, 0),
+            line(1, 1),
+            line(1, 2),
+        ];
+        let first_closed = [&open[..2], &open[4..]].concat();
+        let last_closed = &open[..5];
+        // Below the top of the view, and on the row at the top itself.
+        assert_eq!(top_after(&open, last_closed, 3), (3, px(7.0)));
+        assert_eq!(top_after(last_closed, &open, 4), (4, px(7.0)));
+        // Above it: the same dictionary in an earlier group.
+        assert_eq!(top_after(&open, &first_closed, 5), (3, px(7.0)));
+        assert_eq!(top_after(&first_closed, &open, 3), (5, px(7.0)));
+        // The row at the top is gone.
+        assert_eq!(top_after(&open, &first_closed, 3), (2, px(0.0)));
+
+        // "Show more" at the top gives way to its lines.
+        let mut short = open[..6].to_vec();
+        short.push(PopupRow::ShowMoreLines {
+            gi: 0,
+            ei: 1,
+            expand_key: String::new(),
+            hidden_remaining: 2,
+        });
+        assert_eq!(top_after(&short, &open, 6), (6, px(0.0)));
+    }
 }

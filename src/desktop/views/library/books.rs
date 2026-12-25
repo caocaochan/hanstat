@@ -1925,7 +1925,7 @@ pub(super) fn render_books_tab(
                 if book.marked_read {
                     "Edit reading dates or unmark as read"
                 } else {
-                    "Mark as read — adds this book's frequent words to known vocabulary"
+                    "Mark as read — adds this book's frequent words to known vocabulary. Or only set when you started it"
                 },
                 th.dark,
             ))

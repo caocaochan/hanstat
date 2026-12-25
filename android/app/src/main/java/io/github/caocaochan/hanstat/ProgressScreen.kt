@@ -82,6 +82,7 @@ import io.github.caocaochan.hanstat.readerbridge.progressDirectory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -142,7 +143,7 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
     Column(Modifier.fillMaxWidth().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = if (leave == null) side + 1.dp else 6.dp, end = if (local) side - 6.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leave != null) Tap("Back", leave) { Icon("back", p.text, 22) }
-            val title = if (local) "Progress" else page?.takeIf { it.tab == x.tab }?.board?.str("title")?.ifEmpty { null } ?: titleOf(x.tab, x.language)
+            val title = if (local) "Progress" else page?.takeIf { it.tab == x.tab }?.board?.str("title")?.ifEmpty { null } ?: x.query.str("word").ifEmpty { titleOf(x.tab, x.language) }
             BoxWithConstraints(Modifier.weight(1f)) {
                 // A title that nearly fits is set a little smaller rather than on two lines.
                 val measure = androidx.compose.ui.text.rememberTextMeasurer()
@@ -155,7 +156,7 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
                 }
                 Say(title, size, p.text, Modifier.semantics { heading() }, FontWeight.SemiBold, lines = 2)
             }
-            if (local || page?.board == null && !x.query.str("word").isNotEmpty()) Languages(x, active, bare = true)
+            if (local || (page != null || x.message.isNotEmpty()) && page?.board == null && !x.query.str("word").isNotEmpty()) Languages(x, active, bare = true)
             if (!local) More(x, page)
         }
         if (local && room != Room.Wide) {
@@ -302,6 +303,21 @@ private fun below(page: ProgressPage, x: ProgressPanel): List<JSONObject> = page
     else if (x.query.yes("more") && !board.yes("own")) page.rows.filterNot { it.yes("nav") } else emptyList()
 }
 
+/** Where the figures of a page will stand while they are worked out. A quick page never shows it. */
+@Composable
+private fun Waiting(slow: Boolean) {
+    val p = LocalYedu.current
+    var on by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(120); on = true }
+    if (!on) return
+    Column(Modifier.widthIn(max = 1040.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.height(22.dp)) { if (slow) Say("Loading…", 14.5f, p.muted) }
+        listOf(230.dp to .13f, 54.dp to .1f, 54.dp to .07f).forEach { (tall, tint) ->
+            Box(Modifier.fillMaxWidth().height(tall).background(mix(p.muted, p.mantle, tint), RoundedCornerShape(12.dp)))
+        }
+    }
+}
+
 @Composable
 private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Room, active: Set<String> = emptySet()) {
     val p = LocalYedu.current
@@ -329,7 +345,7 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
                 }
             }
             if (page == null) {
-                if (x.message.isEmpty()) item("wait") { Box(Modifier.fillMaxWidth().height(220.dp), Alignment.Center) { if (x.working) Say("Loading reading history…", 14.5f, p.muted) } }
+                if (x.message.isEmpty()) item("wait") { Waiting(x.working) }
                 return@LazyColumn
             }
             val board = page.board

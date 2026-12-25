@@ -406,7 +406,6 @@ impl Page<'_> {
             json!({"label":filters.iter().find(|f| f.0==now).map_or("Active goals",|f| f.1),
             "menu":filters.map(|f| button(f.1,json!({"g_filter":f.0}),f.0==now))}),
         );
-        b.set("filters", json!({"label":"Filters","open":"scope"}));
         let late = shown.iter().filter(|r| troubled(r)).count();
         let ok = shown.len() - late;
         let word = |n: usize| match n {

@@ -35,12 +35,12 @@ pub(super) fn fill_window(wv: &WebView) {
 }
 
 /// Bring the window above the other apps' windows, active or not.
-pub(crate) fn bring_to_front(wv: &WebView) {
+pub(super) fn bring_to_front(wv: &WebView) {
     wv.ns_window().orderFrontRegardless();
 }
 
 /// Add Edit to the menu bar winit made.
-pub(crate) fn add_edit_menu() {
+pub(super) fn add_edit_menu() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };

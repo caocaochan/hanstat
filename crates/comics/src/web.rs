@@ -620,6 +620,32 @@ pub fn allowed(url: &str) -> bool {
     host(url).is_some()
 }
 
+/// Why a page did not load.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Trouble {
+    Certificate,
+    NoSuchSite,
+    Offline,
+    Slow,
+    Silent,
+}
+
+impl Trouble {
+    pub fn text(self) -> &'static str {
+        match self {
+            Trouble::Certificate => {
+                "This site’s security certificate is not valid, so someone else could be answering in its place. 夜读 did not open it."
+            }
+            Trouble::NoSuchSite => {
+                "There is no site at this address. Check the spelling and your connection."
+            }
+            Trouble::Offline => "This computer is not connected to the internet.",
+            Trouble::Slow => "The site took too long to answer.",
+            Trouble::Silent => "The site did not answer.",
+        }
+    }
+}
+
 /// The address of the page for computers, where the one for phones is of no
 /// use: Bilibili's draws a chapter into one canvas that never says where it
 /// is, and asks for the app.

@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,6 +56,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport
@@ -697,6 +701,17 @@ internal fun CollectionPreview(
 }
 
 /** "Words for 80% · 90% · 95% · 98%" of the running text (desktop "Words for 98%"). */
+/** The cover of a book in a list row. Without one an icon takes its width: a title tile is unreadable this small. */
+@Composable
+private fun SmallCover(book: LibraryBook) {
+    val file = book.imported?.coverFile
+    val there by produceState(file != null, file) {
+        value = withContext(Dispatchers.IO) { file?.isFile == true }
+    }
+    if (there) Cover(book, Modifier.width(36.dp))
+    else Box(Modifier.width(36.dp), Alignment.Center) { Symbol(Glyph.Books, LocalYedu.current.accent, 21) }
+}
+
 @Composable
 private fun CoverageNeeds(what: String, coverAt: List<ULong>) {
     if (coverAt.size < 4) return
@@ -806,6 +821,7 @@ internal fun ReadingPathPreview(
     var duChineseFilter by rememberSaveable { mutableStateOf(0) } // 0 = All, 1 = Hide DuChinese, 2 = Only DuChinese
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var expandedBook by rememberSaveable { mutableStateOf<String?>(null) }
+    var moreBook by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportBook by rememberSaveable { mutableStateOf<String?>(null) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
@@ -1143,31 +1159,19 @@ internal fun ReadingPathPreview(
                 }
                 itemsIndexed(path.steps, key = { _, step -> step.bookId }) { index, step ->
                     val book = booksById[step.bookId] ?: return@itemsIndexed
-                    val prefix = if (step.startedProgress > 0u) "Reading ${step.startedProgress}%" else "#${index + 1}"
-                    val detail = if (studyFirst) {
-                        val nowPct = step.nowCoveragePercent.roundToInt()
-                        val b = step.beforeCoveragePercent.roundToInt()
-                        val a = step.afterCoveragePercent.roundToInt()
-                        val covText = if (step.gainedWords > 0u && b != nowPct) {
-                            "Now $nowPct% → Reached $b% → $a%"
-                        } else {
-                            "$b% → $a%"
-                        }
-                        listOfNotNull(
-                            "$prefix · $covText · Study ${formatCount(step.wordsToStudy.toInt())} words",
-                            if (step.gainedWords > 0u) "+${formatCount(step.gainedWords.toInt())} from path" else null,
-                            if (step.wordsTaught > 0u) "+${formatCount(step.wordsTaught.toInt())} learned" else null,
-                            series[book.id],
-                        ).joinToString(" · ")
-                    } else {
-                        val b = step.beforeCoveragePercent.roundToInt()
-                        val a = step.afterCoveragePercent.roundToInt()
-                        listOfNotNull(
-                            "$prefix · Start $b% · Whole book $a% · +${formatCount(step.wordsTaught.toInt())} learned",
-                            if (step.lookups > 0u) "${formatCompactCount(step.lookups.toLong())} lookups" else null,
-                            series[book.id],
-                        ).joinToString(" · ")
-                    }
+                    val pct = { v: Float -> "${v.roundToInt()}%" }
+                    val more = listOfNotNull(
+                        if (step.startedProgress > 0u) "Read so far" to "${step.startedProgress}%" else "Place on the path" to "#${index + 1}",
+                        if (studyFirst) "Words to study" to formatCount(step.wordsToStudy.toInt()) else null,
+                        if (studyFirst && step.gainedWords > 0u) "Known now" to pct(step.nowCoveragePercent) else null,
+                        (if (studyFirst) "Known when you reach it" else "Known at the start") to pct(step.beforeCoveragePercent),
+                        (if (studyFirst) "Known after studying" else "Known of the whole book") to pct(step.afterCoveragePercent),
+                        if (studyFirst && step.gainedWords > 0u) "Words from earlier books" to "+${formatCount(step.gainedWords.toInt())}" else null,
+                        if (!studyFirst || step.wordsTaught > 0u) "Words learned" to "+${formatCount(step.wordsTaught.toInt())}" else null,
+                        if (!studyFirst && step.lookups > 0u) "Lookups" to formatCompactCount(step.lookups.toLong()) else null,
+                        series[book.id]?.let { "Series" to it },
+                    )
+                    val moreOpen = moreBook == book.id
                     val styleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
                     val styleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
                     val stepBand = effectiveDifficultyBand(
@@ -1178,7 +1182,7 @@ internal fun ReadingPathPreview(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                ActionRow(book.title, detail, Glyph.Books) {
+                                ActionRow(book.title, showChevron = false, picture = { SmallCover(book) }) {
                                     if (studyFirst) {
                                         expandedBook = if (expandedBook == book.id) null else book.id
                                     } else {
@@ -1186,44 +1190,79 @@ internal fun ReadingPathPreview(
                                     }
                                 }
                             }
-                            if (path.steps.size > 1) {
-                                TextButton(
-                                    enabled = index > 0,
-                                    onClick = { moveStepInManualOrder(orderedIds, index, -1) },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                                ) { Text("↑") }
-                                TextButton(
-                                    enabled = index < path.steps.lastIndex,
-                                    onClick = { moveStepInManualOrder(orderedIds, index, 1) },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                                ) { Text("↓") }
+                            GlyphButton(
+                                Glyph.Info,
+                                "Details of ${book.title}",
+                                Modifier.semantics { stateDescription = if (moreOpen) "Open" else "Closed" },
+                            ) { moreBook = if (moreOpen) null else book.id }
+                        }
+                        // Wraps when the buttons do not fit, so nothing takes width from the title.
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(start = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (stepBand != null) {
+                                    StatusBadge(stepBand.label, accent = difficultyBandColor(stepBand))
+                                }
+                                if (onOpenReader != null) {
+                                    androidx.compose.material3.OutlinedButton(
+                                        onClick = { onOpenReader(book) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) { Text("Read") }
+                                }
+                                book.imported?.let { imp ->
+                                    if (onMarkRead != null) {
+                                        TextButton(
+                                            onClick = { onMarkRead(imp) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) { Text("Mark read") }
+                                    }
+                                }
                             }
-                            GlyphButton(Glyph.Close, "Exclude ${book.title} from path") {
-                                offlineLibrary.updateReadingPathPlan {
-                                    it.withExcluded(lang, it.excluded(lang) + book.id)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (path.steps.size > 1) {
+                                    TextButton(
+                                        modifier = Modifier.width(40.dp).semantics { contentDescription = "Move ${book.title} up" },
+                                        enabled = index > 0,
+                                        onClick = { moveStepInManualOrder(orderedIds, index, -1) },
+                                        contentPadding = PaddingValues(4.dp),
+                                    ) { Text("↑") }
+                                    TextButton(
+                                        modifier = Modifier.width(40.dp).semantics { contentDescription = "Move ${book.title} down" },
+                                        enabled = index < path.steps.lastIndex,
+                                        onClick = { moveStepInManualOrder(orderedIds, index, 1) },
+                                        contentPadding = PaddingValues(4.dp),
+                                    ) { Text("↓") }
+                                }
+                                GlyphButton(Glyph.Close, "Exclude ${book.title} from path") {
+                                    offlineLibrary.updateReadingPathPlan {
+                                        it.withExcluded(lang, it.excluded(lang) + book.id)
+                                    }
                                 }
                             }
                         }
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (stepBand != null) {
-                                StatusBadge(stepBand.label, accent = difficultyBandColor(stepBand))
-                            }
-                            if (onOpenReader != null) {
-                                androidx.compose.material3.OutlinedButton(
-                                    onClick = { onOpenReader(book) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("Read") }
-                            }
-                            book.imported?.let { imp ->
-                                if (onMarkRead != null) {
-                                    TextButton(
-                                        onClick = { onMarkRead(imp) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) { Text("Mark read") }
+                        if (moreOpen) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(p.mantle)
+                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                more.forEach { (label, value) ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(label, Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            value,
+                                            Modifier.weight(1f),
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                            style = MaterialTheme.typography.bodyMedium.tabular(),
+                                        )
+                                    }
                                 }
                             }
                         }

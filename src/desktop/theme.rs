@@ -748,6 +748,32 @@ pub fn resolve_reader_theme(id: &str, customs: &[CustomThemeSpec]) -> ReaderThem
     *reader_theme_by_id(id)
 }
 
+/// The popup's own theme for its saved `choice`, and its name. `None`: it looks like the pages,
+/// also when the chosen custom theme is gone. Phones before 2026.12.25 sync a custom theme as
+/// `saved:` and its name.
+pub fn own_popup_theme(choice: &str, customs: &[CustomThemeSpec]) -> Option<(String, ReaderTheme)> {
+    let name = choice.strip_prefix("saved:");
+    if let Some(c) = customs
+        .iter()
+        .find(|t| t.id == choice || Some(t.name.as_str()) == name)
+    {
+        return Some((c.name.clone(), c.to_reader_theme()));
+    }
+    let t = hanstat_reading_core::theme::reader_theme_by_id_opt(choice)?;
+    Some((t.name.to_owned(), *t))
+}
+
+/// `t` as the dictionary popup shows it. A custom theme starts as a copy of a built-in one; if
+/// only its page was changed and not its *Bar / Popover* colour, the popup takes the page's, or
+/// it would still look like the built-in theme.
+pub fn popup_surface(mut t: ReaderTheme) -> ReaderTheme {
+    let mut same_bar = READER_THEMES.iter().filter(|b| b.bar == t.bar).peekable();
+    if t.id == "custom" && same_bar.peek().is_some() && same_bar.all(|b| b.page != t.page) {
+        t.bar = t.page;
+    }
+    t
+}
+
 /// Scaled pixel helper honoring user's UI text scale (`0.85..=1.40`).
 #[inline]
 pub fn sp(base_px: f32, scale: f32) -> Pixels {
@@ -782,6 +808,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn popup_theme_is_its_own_or_the_pages() {
+        let customs = [CustomThemeSpec {
+            id: "custom-ink".to_owned(),
+            name: "Ink".to_owned(),
+            bar: "#123456".to_owned(),
+            ..CustomThemeSpec::default()
+        }];
+        let bar = |choice| own_popup_theme(choice, &customs).map(|(_, t)| t.bar);
+        assert_eq!(bar("custom-ink"), Some(0x123456));
+        assert_eq!(bar("saved:Ink"), Some(0x123456));
+        assert_eq!(bar("nord"), Some(reader_theme_by_id("nord").bar));
+        for pages in ["pages", "same", "", "custom-deleted", "saved:Deleted"] {
+            assert_eq!(bar(pages), None, "{pages}");
+        }
+
+        let nord = reader_theme_by_id("nord");
+        let mut spec = CustomThemeSpec::from_reader_theme(nord, "custom-n", "N");
+        let popup_bar = |spec: &CustomThemeSpec| popup_surface(spec.to_reader_theme()).bar;
+        assert_eq!(popup_bar(&spec), nord.bar);
+        spec.page = "#fdf6e3".to_owned();
+        assert_eq!(popup_bar(&spec), 0xfdf6e3);
+        spec.bar = "#123456".to_owned();
+        assert_eq!(popup_bar(&spec), 0x123456);
+        assert_eq!(popup_surface(*nord).bar, nord.bar);
     }
 
     #[test]

@@ -229,7 +229,9 @@ internal class ProgressHistory(
             val availability = when {
                 !active -> "off"
                 !refreshed && state.snapshot.totalCount == 0 -> "off"
-                state.error != null || state.connection != AnkiConnectionState.Ready -> "failed"
+                state.error != null -> "failed"
+                // The statuses last read still count while AnkiDroid isn't answering.
+                state.connection != AnkiConnectionState.Ready && (refreshed || state.connection != AnkiConnectionState.NotAnswering) -> "failed"
                 else -> "ready"
             }
             io.github.caocaochan.hanstat.readerbridge.progressVocabulary(dir.absolutePath, input, stamp.toString(), availability, books.toString())

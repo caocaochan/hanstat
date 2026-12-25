@@ -639,6 +639,7 @@ impl YeduApp {
         if page == VocabPage::Saved {
             self.reload_saved_manager(cx);
         }
+        self.notes.reset();
         self.vocab_clear_armed = false;
         self.names_clear_armed = false;
         self.vocab_lang_menu_open = false;

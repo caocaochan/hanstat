@@ -276,7 +276,7 @@ fn compare(
             return Ok(Err("The book was replaced by another edition between these passes, and its text does not line up. They are not compared.".into()));
         }
     }
-    let shelf = s.find(id).map(|i| &s.books[i].terms);
+    let shelf = s.find(id).map(|i| s.terms(i)).transpose()?;
     let mut out = Compared {
         chapters: Map::new(),
         all: Default::default(),
@@ -346,7 +346,7 @@ fn compare(
         }
         for ((c, ..), w) in &words[0] {
             let key = known::key(x.l, w);
-            let term = shelf.and_then(|t| t.get(&key));
+            let term = shelf.as_ref().and_then(|t| t.get(key.as_str()));
             let (then, now) = (k.at(&key, start).is_some(), k.now(&key).is_some());
             // An unknown name is outside the count, as everywhere.
             let name = term.is_some_and(|t| t.name);

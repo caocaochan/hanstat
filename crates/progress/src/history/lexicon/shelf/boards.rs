@@ -586,7 +586,7 @@ pub(super) struct Study<'a> {
 }
 /// Where a word is first met, counted from one.
 pub(super) fn first_section(t: &Term) -> Option<u32> {
-    t.sections.first().map(|s| s.0 + 1)
+    t.first.map(|s| s + 1)
 }
 pub(super) fn prepare(x: &Ctx, s: &Shelf, d: Study) -> Value {
     let e = &s.books[d.i];
@@ -744,16 +744,21 @@ pub(super) struct Taught<'a> {
     pub met: Option<usize>,
     pub credited: usize,
     pub confirmed: usize,
-    pub gains: &'a Set<&'a str>,
-    /// Points gained in another book, and the book.
-    pub helped: Vec<(f64, usize)>,
+    /// Points gained in another book, the book, and the words that did it.
+    pub helped: Vec<(f64, usize, &'a Shared)>,
     pub others: Vec<usize>,
+}
+/// Gained words that another book uses too.
+#[derive(Default)]
+pub(super) struct Shared {
+    /// By their place among the gains.
+    pub words: Vec<usize>,
+    pub times: u64,
 }
 pub(super) fn transfer(s: &Shelf, d: Taught) -> Value {
     let e = &s.books[d.i];
     let mut b = Board::new("What this book taught me");
     books_menu(s, d.i, d.others.iter().copied(), &mut b);
-    b.set("filters", button("Filters", json!({"more":true}), false));
     let all = d.credited + d.confirmed;
     b.put("top", json!({"cover":e.info.id,"value":plural(all,"word"),"sub":format!("Gained while reading {}",e.info.title)}));
     b.put("meters", json!({"items":[
@@ -766,22 +771,15 @@ pub(super) fn transfer(s: &Shelf, d: Taught) -> Value {
         fact("Credited", count(d.credited as u64)),
         fact("Confirmed", count(d.confirmed as u64))]}),
     );
-    let mut reused = Set::new();
+    let mut reused = Set::<usize>::new();
     let mut uses = 0;
     let each = d
         .helped
         .iter()
-        .map(|(n, j)| {
-            let o = &s.books[*j];
-            let shared = d
-                .gains
-                .iter()
-                .filter_map(|k| o.terms.get_key_value(*k))
-                .collect::<Vec<_>>();
-            let times = shared.iter().map(|t| t.1.count).sum::<u64>();
-            reused.extend(shared.iter().map(|t| t.0.as_str()));
-            uses += times;
-            (*n, *j, shared.len(), times)
+        .map(|(n, j, shared)| {
+            reused.extend(&shared.words);
+            uses += shared.times;
+            (*n, *j, shared.words.len(), shared.times)
         })
         .collect::<Vec<_>>();
     let view = below(

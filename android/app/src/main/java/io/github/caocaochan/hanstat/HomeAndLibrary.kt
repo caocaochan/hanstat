@@ -761,7 +761,7 @@ private fun HomeBookMenu(
         }
         onToggleRead?.let { fn ->
             DropdownMenuItem(
-                text = { Text(if (isRead) "Unmark as read" else "Mark as read") },
+                text = { Text(if (isRead) "Unmark as read" else "Mark as read or started…") },
                 onClick = fn,
             )
         }
@@ -2298,6 +2298,8 @@ internal fun BookScreen(
     onVocabularyHistory: (() -> Unit)? = null,
     onBookWords: ((String) -> Unit)? = null,
     existingReadRecord: ReadBookRecord? = null,
+    startedDay: Long? = null,
+    onSetStarted: ((Long?) -> Unit)? = null,
     dayStartHour: Int = 4,
     loadBookReadingTotals: (suspend () -> BookReadingTotals)? = null,
     onPreviewMarkRead: (suspend (Int, Int) -> MarkReadPreview?)? = null,
@@ -2347,7 +2349,7 @@ internal fun BookScreen(
         readMinCount = existingReadRecord?.minCount ?: defaultReadMinCount
         readPercent = existingReadRecord?.percent ?: defaultReadPercent
         readNoWords = existingReadRecord?.noWords ?: false
-        readStarted = existingReadRecord?.started
+        readStarted = if (existingReadRecord != null) existingReadRecord.started else startedDay
         readFinished = existingReadRecord?.finished ?: existingReadRecord?.markedAt?.takeIf { it > 0 }
             ?.let { localReadingDayEpoch(dayStartHour, it) } ?: today
         startedTouched = false
@@ -2391,6 +2393,9 @@ internal fun BookScreen(
                         add(book.format)
                         if (!sourceBadge.isNullOrBlank()) add(sourceBadge)
                         if (isMarkedRead) add("✓ Read")
+                        else startedDay?.let {
+                            add("Started ${DateTimeFormatter.ofPattern("d MMM yyyy").format(LocalDate.ofEpochDay(it))}")
+                        }
                     }.joinToString(" · ")
                     Text(meta, color = p.accentText)
                 }
@@ -2418,7 +2423,7 @@ internal fun BookScreen(
                             onClick = ::openMarkReadDialog,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
-                        ) { Text("Mark as read (learn words)") }
+                        ) { Text("Mark as read or started…") }
                     }
                 }
             }
@@ -2660,6 +2665,12 @@ internal fun BookScreen(
                     ReadingDateFields(readStarted, readFinished, today,
                         onStart = { startedTouched = true; readStarted = it },
                         onEnd = { readFinished = it })
+                    if (!isMarkedRead && onSetStarted != null) {
+                        SaveStartOnly(readStarted, today, startedDay != null) {
+                            markReadOpen = false
+                            onSetStarted(it)
+                        }
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -2790,6 +2801,8 @@ internal fun QuickReadDialog(
     title: String,
     today: Long,
     loadStart: suspend () -> Long?,
+    hadStart: Boolean,
+    onStartOnly: (Long?) -> Unit,
     onMark: (Long?, Long?) -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -2807,6 +2820,10 @@ internal fun QuickReadDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(title)
                 ReadingDateFields(start, end, today, { touched = true; start = it }, { end = it })
+                SaveStartOnly(start, today, hadStart) {
+                    onStartOnly(it)
+                    dismiss()
+                }
             }
         },
         confirmButton = {

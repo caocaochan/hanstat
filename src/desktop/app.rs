@@ -359,6 +359,9 @@ pub struct YeduApp {
     pub popup_last_text_pos: Option<gpui::Point<gpui::Pixels>>,
     pub popup_auto_hide_seq: u64,
     pub popup_auto_hide_armed: bool,
+    /// The popup whose nested ones are about to close, as the pointer is back on it.
+    pub popup_child_hide: Option<usize>,
+    pub popup_child_hide_seq: u64,
     pub lookup_key_close: crate::dict_popup::LookupKeyCloseTracker,
     pub popup_scan_seq: u64,
     pub dict_scan_delay_input: Entity<TextInput>,
@@ -439,6 +442,7 @@ pub struct YeduApp {
     pub anki_model_search: Entity<TextInput>,
     pub backup: crate::backup::State,
     pub saved_manager: crate::views::vocab_modal::SavedManager,
+    pub notes: crate::views::notes::NotesPage,
     pub vocab_page: VocabPage,
     pub vocab_lang: Lang,
     pub vocab_lang_menu_open: bool,
@@ -1616,6 +1620,13 @@ impl YeduApp {
                                             &app.reader_watched,
                                             serde_json::json!({}),
                                         );
+                                        // A read mark has its own dates.
+                                        if app.store.known.read_book(&b.id).is_none()
+                                            && app.store.books.iter().any(|row| row.id == b.id)
+                                            && rs::start_with_tracking(&b.id)
+                                        {
+                                            let _ = rs::save();
+                                        }
                                     }
                                 }
                                 app.reader_timer.tick(
@@ -1954,6 +1965,8 @@ impl YeduApp {
             popup_last_text_pos: None,
             popup_auto_hide_seq: 0,
             popup_auto_hide_armed: false,
+            popup_child_hide: None,
+            popup_child_hide_seq: 0,
             lookup_key_close: crate::dict_popup::LookupKeyCloseTracker::default(),
             popup_scan_seq: 0,
             dict_scan_delay_input,
@@ -2030,6 +2043,7 @@ impl YeduApp {
             anki_model_search,
             backup: crate::backup::State::default(),
             saved_manager: crate::views::vocab_modal::SavedManager::new(cx),
+            notes: crate::views::notes::NotesPage::new(cx),
             vocab_page: VocabPage::Overview,
             vocab_lang: library_lang,
             vocab_lang_menu_open: false,

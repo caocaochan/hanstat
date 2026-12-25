@@ -7,12 +7,12 @@
 //! WebView2 calls back in the middle of anything, so every callback only puts
 //! an [`Event`] into a channel.
 
-use super::{Event, Role, Taken};
+use super::{Event, Photo, Role, Taken};
 use async_channel::{Receiver, Sender};
-use gpui::{Bounds, KeyDownEvent, Keystroke, Modifiers, Pixels};
-use hanstat_comics::web;
+use gpui::{App, Bounds, FocusHandle, Hitbox, KeyDownEvent, Keystroke, Modifiers, Pixels, Window};
+use hanstat_comics::web::{self, Trouble};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -65,25 +65,19 @@ impl raw_window_handle::HasWindowHandle for Parent {
     }
 }
 
-/// What a failed load says.
-fn reason(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<&'static str> {
+/// What a failed load says. `None`: it was stopped.
+fn trouble(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<Trouble> {
     Some(match status {
         COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED => return None,
         COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
         | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
         | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
         | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
-        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => {
-            "This site’s security certificate is not valid, so someone else could be answering in its place. 夜读 did not open it."
-        }
-        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => {
-            "There is no site at this address. Check the spelling and your connection."
-        }
-        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => {
-            "This computer is not connected to the internet."
-        }
-        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "The site took too long to answer.",
-        _ => "The site did not answer.",
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => Trouble::Certificate,
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => Trouble::NoSuchSite,
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => Trouble::Offline,
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => Trouble::Slow,
+        _ => Trouble::Silent,
     })
 }
 
@@ -321,8 +315,19 @@ impl WebPage {
         *self.holes.borrow_mut() = holes;
     }
 
-    /// The visible page as JPEG.
-    pub fn capture(&self) -> Receiver<Result<Vec<u8>, String>> {
+    /// Windows draws the page under the window.
+    pub fn paint(
+        &self,
+        _: Bounds<Pixels>,
+        _: &Hitbox,
+        _: &FocusHandle,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    /// The visible page.
+    pub fn capture(&self) -> Receiver<Result<Photo, String>> {
         let (send, answer) = async_channel::bounded(1);
         let failed = send.clone();
         // SAFETY: the stream is only read once WebView2 has written it.
@@ -332,7 +337,7 @@ impl WebPage {
                     SHCreateMemStream(None).ok_or_else(windows::core::Error::from_thread)?;
                 let written = stream.clone();
                 let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
-                    let read = || -> windows::core::Result<Vec<u8>> {
+                    let read = || -> windows::core::Result<Photo> {
                         result?;
                         let mut about = STATSTG::default();
                         written.Stat(&mut about, STATFLAG_NONAME)?;
@@ -340,7 +345,7 @@ impl WebPage {
                         written.Seek(0, STREAM_SEEK_SET, None)?;
                         let size = bytes.len() as u32;
                         written.Read(bytes.as_mut_ptr().cast(), size, None).ok()?;
-                        Ok(bytes)
+                        Ok(Photo::Jpeg(bytes))
                     };
                     let _ = send.try_send(read().map_err(|e| e.to_string()));
                     Ok(())
@@ -486,8 +491,10 @@ unsafe fn listen(
                     status = COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID;
                 }
                 // A site's own error page is a page.
-                let why = reason(status).filter(|_| !good.as_bool() && code < 400);
-                say(Event::Loaded(why.map_or(Ok(()), |w| Err(w.to_owned()))));
+                let why = trouble(status).filter(|_| !good.as_bool() && code < 400);
+                say(Event::Loaded(
+                    why.map_or(Ok(()), |w| Err(w.text().to_owned())),
+                ));
                 Ok(())
             })),
             &mut token,
@@ -609,7 +616,12 @@ fn key_name(key: u32) -> Option<String> {
 }
 
 /// The window of the app, for [`WebPage::new`].
-pub fn main_window(window: &gpui::Window) -> Option<isize> {
+/// Everything websites left here, while no page is open.
+pub fn clear_closed(profile: &Path) {
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+pub fn main_window(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(w) => Some(HWND(w.hwnd.get() as *mut _).0 as isize),
