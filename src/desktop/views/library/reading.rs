@@ -1352,7 +1352,7 @@ pub(super) fn render_reading_activity_stats(
                 .map(|m| m.start)
                 .or_else(|| activity.started.get(id).copied())
                 .map(rs::date)
-                .or_else(|| br.first_read.map(&fmt_short_ts))
+                .or_else(|| br.first_read.map(fmt_short_ts))
                 .unwrap_or_else(|| "—".to_owned());
             let finished_str = activity
                 .finish_day(id, br)

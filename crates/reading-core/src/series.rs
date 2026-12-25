@@ -89,7 +89,7 @@ pub fn from_opf(doc: &roxmltree::Document) -> Option<Meta> {
                 m.attribute("refines") == Some(want.as_str())
                     && m.attribute("property") == Some(prop)
             })
-            .map(&text)
+            .map(text)
     };
     // EPUB 3: the first collection of type `series` with a name.
     for m in &metas {
