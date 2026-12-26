@@ -181,6 +181,16 @@ pub(super) fn least(x: &Ctx) -> i64 {
     if x.l.is_latin() { 20_000 } else { 50_000 }
 }
 pub(super) fn all(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, roll: bool) -> Result<Vec<Kind>> {
+    all_with_finishes(x, s, f, data, roll, true)
+}
+pub(super) fn all_with_finishes(
+    x: &Ctx,
+    s: &Shelf,
+    f: &Facts,
+    data: &Data,
+    roll: bool,
+    include_finishes: bool,
+) -> Result<Vec<Kind>> {
     let mut out = vec![];
     let series = |m: Measure| -> Map<i32, i64> {
         let days: Vec<i32> = match m {
@@ -343,7 +353,11 @@ pub(super) fn all(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, roll: bool) -> Res
         )),
     });
     // Books.
-    let done = finishes(x, s, f)?;
+    let done = if include_finishes {
+        finishes(x, s, f)?
+    } else {
+        vec![]
+    };
     let of = |v: &Finish, value: f64, text: String| Best {
         value,
         from: v.first,

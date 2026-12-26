@@ -622,12 +622,7 @@ internal fun glossLookupQuery(
         return text.substring(start, end)
     }
     if (!hangul && !kana && !han) return null
-    var start = offset
-    if (hangul) {
-        while (start > 0 && isGlossHangul(text.codePointBefore(start))) {
-            start -= Character.charCount(text.codePointBefore(start))
-        }
-    }
+    val start = offset
     var end = start
     while (end < text.length && end - start < 16) {
         val next = text.codePointAt(end)

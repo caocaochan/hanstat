@@ -4608,6 +4608,45 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     /** New achievements in one line, until it was shown. */
     internal var achievement by mutableStateOf<String?>(null)
 
+    /** Release native Progress caches, cached Shelf, and cover/recap bitmaps under memory pressure or on tab exit. */
+    internal fun trimProgressMemory(releaseShelf: Boolean = true) {
+        progressPanels.trimMemory()
+        progressCovers.evictAll()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (releaseShelf) {
+                progressShelfLock.write {
+                    progressShelf?.second?.close()
+                    progressShelf = null
+                }
+            }
+            runCatching { io.github.caocaochan.hanstat.readerbridge.progressTrimMemory() }
+        }
+    }
+
+    /** Lightweight book metadata array for Calendar, Day, Timeline, Explore, Goals, and Awards. */
+    internal fun progressCatalog(code: String): JSONArray {
+        val hour = trackerSettings.dayStartHour
+        val finished = vocabulary.readBooks.filter { it.lang == code }.associate { b ->
+            b.bookId to (b.finished ?: b.markedAt.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it) })
+        }
+        val styles = loadBookStyleRatings()
+        val catalog = JSONArray()
+        val visible = books.filter { it.language.dictCode == code }
+        for (b in visible) {
+            val s = shelfSummaries[b.id]
+            val length = s?.let { if (b.language.isLatin) it.totalWords else it.totalCharacters }?.toLong() ?: 0L
+            catalog.put(JSONObject().put("id", b.id).put("title", b.title).put("author", b.author)
+                .put("series", b.series).put("finished", finished[b.id])
+                .put("read", (places[b.id]?.progress ?: 0) / 100.0)
+                .put("style", styles[b.id]).put("length", length))
+        }
+        val visibleIds = visible.map { it.id }.toSet()
+        for (id in finished.keys - visibleIds) {
+            catalog.put(JSONObject().put("id", id).put("finished", finished[id]))
+        }
+        return catalog
+    }
+
     /** Follows a session. Nothing here may disturb reading, so a failure waits for the next one. */
     internal fun checkAchievements(language: BookLanguage) {
         viewModelScope.launch {
@@ -4616,6 +4655,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     history.drain()
                     progressRequest(JSONObject().put("op", "awards").put("lang", language.dictCode).put("announce", true)
                         .put("today", localReadingDayEpoch(trackerSettings.dayStartHour))
+                        .put("catalog", progressCatalog(language.dictCode))
                         .put("tracker", trackerSettings.progressTracker()).put("clock", history.clock()), language.dictCode)
                 }.optString("say")
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -4629,18 +4669,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val hour = trackerSettings.dayStartHour
         val now = System.currentTimeMillis()
         val today = localReadingDayEpoch(hour, now)
-        val finished = vocabulary.readBooks.filter { it.lang == code }.associate { b ->
-            b.bookId to (b.finished ?: b.markedAt.takeIf { it > 0 }?.let { localReadingDayEpoch(hour, it) })
-        }
-        val catalog = JSONArray()
-        val visible = books.filter { it.language.dictCode == code }
-        for (b in visible) {
-            catalog.put(JSONObject().put("id", b.id).put("title", b.title).put("series", b.series)
-                .put("finished", finished[b.id]).put("read", (places[b.id]?.progress ?: 0) / 100.0))
-        }
-        for (id in finished.keys - visible.map { it.id }.toSet()) {
-            catalog.put(JSONObject().put("id", id).put("finished", finished[id]))
-        }
+        val catalog = progressCatalog(code)
         val input = JSONObject(command.toString()).put("op", "goals").put("today", today).put("lang", code)
             .put("clock", history.clock(now)).put("known", matcherInstance?.knownWordCount(code)?.toLong())
             .put("unavailable", history.problem != null).put("catalog", catalog)

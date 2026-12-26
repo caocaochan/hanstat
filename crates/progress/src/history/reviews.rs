@@ -186,8 +186,15 @@ pub(super) struct Active {
 }
 /// Decoded batches by content hash and refresh time. A long log takes much
 /// longer to decode than to use, and every page and goal reads it.
+#[cfg(target_os = "android")]
+const DECODED_CAP: usize = 1;
+#[cfg(not(target_os = "android"))]
+const DECODED_CAP: usize = 4;
 static DECODED: std::sync::Mutex<Vec<(String, i64, std::sync::Arc<Batch>)>> =
     std::sync::Mutex::new(Vec::new());
+pub(super) fn trim_memory() {
+    DECODED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 fn decode(
     f: &str,
     at: i64,
@@ -217,7 +224,7 @@ fn decode(
     }
     batch.scanned = batch.scanned.max(at);
     let batch = std::sync::Arc::new(batch);
-    if kept.len() == 4 {
+    while kept.len() >= DECODED_CAP {
         kept.remove(0);
     }
     kept.push((f.to_owned(), at, batch.clone()));
@@ -275,6 +282,66 @@ pub(super) fn active(c: &Connection, lang: &str) -> Result<BTreeMap<String, Acti
         }
     }
     Ok(out)
+}
+
+/// Daily review counts and latest scan day up to `today`, backed by the local
+/// `review_days` summary table so Calendar/Facts don't deserialize full Anki
+/// `Batch` JSON into native RAM on every visit.
+pub(super) fn daily_counts(
+    c: &Connection,
+    lang: &str,
+    today: i32,
+) -> Result<(BTreeMap<i32, i64>, i32)> {
+    let rev = c.query_row(
+        &format!(
+            "SELECT count(*),coalesce(max(seq),0),coalesce(sum(seq),0) FROM events WHERE {}",
+            rare("'review_commit','review_undo','review_refresh'")
+        ),
+        [lang],
+        |r| {
+            Ok(format!(
+                "{}/{}/{}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?
+            ))
+        },
+    )?;
+    let prefix = format!("{rev}/{}/", meta(c, "device")?);
+    let stored = meta(c, &format!("review_days_rev:{lang}"))?;
+    if let Some(rest) = stored.strip_prefix(&prefix)
+        && let Ok(until) = rest.parse::<i32>()
+    {
+        let mut out = BTreeMap::new();
+        let mut stmt = c.prepare("SELECT day,n FROM review_days WHERE lang=?1 AND day<=?2")?;
+        for row in stmt.query_map(params![lang, today], |r| {
+            Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?))
+        })? {
+            let (d, n) = row?;
+            out.insert(d, n);
+        }
+        return Ok((out, until));
+    }
+    let mut all = BTreeMap::<i32, i64>::new();
+    let mut until = 0i32;
+    for a in active(c, lang)?.values() {
+        until = until.max((a.batch.scanned / 86_400_000) as i32);
+        for r in a
+            .batch
+            .reviews
+            .iter()
+            .filter(|r| r.rating > 0 && r.kind < 4)
+        {
+            *all.entry(r.day).or_default() += 1;
+        }
+    }
+    queue_summary(SummaryWrite::ReviewDays {
+        lang: lang.to_owned(),
+        rev: format!("{prefix}{until}"),
+        rows: all.iter().map(|(&d, &n)| (d, n)).collect(),
+    });
+    all.retain(|&d, _| d <= today);
+    Ok((all, until))
 }
 
 pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {

@@ -102,10 +102,14 @@ pub(super) fn read(x: &Ctx, s: &Shelf, d: &Data, k: &known::Known) -> Result<All
     let mut met = std::collections::HashMap::<String, Vec<Met>>::new();
     // One spelling, one decision whether to look closer.
     let mut keys = std::collections::HashMap::<String, Option<String>>::new();
+    // Drive from `events` via `by_lang_kind_day_at` and probe `postings` by its
+    // PRIMARY KEY(event, word), avoiding a full-table scan across all languages.
     let mut stmt = x.c.prepare(
-        "SELECT p.event,p.word,length(p.offsets)-length(replace(p.offsets,',',''))+1 FROM postings p",
+        "SELECT p.event,p.word,length(p.offsets)-length(replace(p.offsets,',',''))+1 \
+         FROM events e CROSS JOIN postings p ON p.event=e.seq \
+         WHERE e.lang=?1 AND e.kind='encounter' AND e.day<=?2",
     )?;
-    let mut rows = stmt.query([])?;
+    let mut rows = stmt.query(params![x.lang, x.end])?;
     while let Some(r) = rows.next()? {
         let Some(e) = events.get(&r.get::<_, i64>(0)?) else {
             continue;

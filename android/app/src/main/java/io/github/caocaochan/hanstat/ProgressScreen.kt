@@ -207,7 +207,7 @@ private fun More(x: ProgressPanel, page: ProgressPage?) {
 /** The button for everything a page can say, when its own layout leaves something out. */
 private fun whole(page: ProgressPage, x: ProgressPanel): JSONObject? {
     val board = page.board ?: return null
-    if (board.yes("rows") || board.yes("own") || page.rows.none { !it.yes("nav") }) return null
+    if (board.yes("rows") || board.yes("own") || (page.rows.none { !it.yes("nav") } && !page.data.yes("has_rows"))) return null
     val more = x.query.yes("more")
     return json("label" to if (more) "Hide all figures and settings" else "All figures and settings", "patch" to json("more" to !more))
 }
@@ -276,7 +276,7 @@ private fun Chips(x: ProgressPanel, board: JSONObject, local: Boolean, room: Roo
 @Composable
 private fun ScopeChip(v: JSONObject, x: ProgressPanel, stretch: Boolean, modifier: Modifier) {
     val menu = if (v.opt("menu") is JSONArray) v.parts("menu") else remember(v, x.page) { bookChoices(x, v.str("key"), v.texts("books"), v.yes("many"), json("label" to "All books", "on" to v.texts("books").isEmpty())) }
-    val one = v.texts("books").singleOrNull()?.let { id -> x.host.books.firstOrNull { it.id == id }?.title?.let { if (it.length > 12) it.take(12) + "…" else it } }
+    val one = v.texts("books").singleOrNull()?.let { id -> x.host.book(id)?.title?.let { if (it.length > 12) it.take(12) + "…" else it } }
     Chip(one ?: v.str("label"), "", menu, x, stretch, modifier, one ?: v.str("label"), x.menu == "scope")
 }
 
@@ -510,7 +510,11 @@ internal class ProgressPanels(private val model: OfflineLibraryModel, private va
     }
     fun over(ask: Pair<BookLanguage, JSONObject>): ProgressPanel =
         over?.takeIf { it.first === ask }?.second ?: ProgressPanel(LibraryProgressHost(model, ctx), ask.first, ask.second, scope).also { over = ask to it }
-    fun closeOver() { over = null }
+    fun closeOver() { over?.second?.clearMemory(); over = null }
+    fun trimMemory() {
+        root?.clearMemory()
+        over?.second?.clearMemory()
+    }
 }
 
 /** Progress as a place of its own among those of the app. */
@@ -518,6 +522,9 @@ internal class ProgressPanels(private val model: OfflineLibraryModel, private va
 internal fun ProgressHome(model: OfflineLibraryModel, language: BookLanguage, active: Set<String>, spoke: (BookLanguage) -> Unit, go: (String, JSONObject) -> Unit, passage: suspend (JSONObject) -> Unit) {
     var kept by rememberSaveable { mutableStateOf<String?>(null) }
     val x = remember(model) { model.progressPanels.main(language, kept) }
+    androidx.compose.runtime.DisposableEffect(model) {
+        onDispose { model.trimProgressMemory(releaseShelf = true) }
+    }
     LaunchedEffect(x.query) { kept = x.query.toString() }
     LaunchedEffect(language) { if (language.dictCode != x.language.dictCode) x.show(language, json("tab" to x.tab, "restore" to true)) }
     x.spoke = spoke

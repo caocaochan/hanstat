@@ -132,27 +132,78 @@ pub(super) fn looks(
     x: &Ctx,
     aliases: &Map<String, String>,
 ) -> Result<(Vec<Look>, Map<String, Vec<Span>>)> {
+    looks_between(x, aliases, i32::MIN, x.end)
+}
+
+#[allow(clippy::type_complexity)]
+pub(super) fn looks_between(
+    x: &Ctx,
+    aliases: &Map<String, String>,
+    from: i32,
+    to: i32,
+) -> Result<(Vec<Look>, Map<String, Vec<Span>>)> {
+    // Query each kind via `by_lang_kind_day_at` without SQL ORDER BY so SQLite
+    // never temp-sorts JSON `payload` blobs; sort compact parsed structs in Rust.
+    struct RawLook {
+        at: i64,
+        seq: i64,
+        day: i32,
+        close: bool,
+        word: String,
+        book: String,
+        session: String,
+        occurrence: String,
+        duration: u32,
+        place: Option<Place>,
+    }
+    let lo = from.saturating_sub(1);
     let mut stmt = x.c.prepare(
-        "SELECT payload FROM events WHERE lang=? AND kind IN ('lookup','close') AND day<=? ORDER BY at_ms,seq",
+        "SELECT seq,payload FROM events WHERE lang=?1 AND kind=?2 AND day BETWEEN ?3 AND ?4",
     )?;
+    let mut raw_items: Vec<RawLook> = vec![];
+    for kind in ["lookup", "close"] {
+        let close = kind == "close";
+        for row in stmt.query_map(params![x.lang, kind, lo, to], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (seq, raw) = row?;
+            let f: events::Fact = serde_json::from_str(&raw)?;
+            raw_items.push(RawLook {
+                at: f.at,
+                seq,
+                day: f.day,
+                close,
+                word: f.word,
+                book: f.book,
+                session: f.session,
+                occurrence: f.extra.occurrence,
+                duration: f.extra.duration,
+                place: (!close && f.extra.end > f.extra.start).then_some((
+                    f.extra.chapter,
+                    f.extra.paragraph,
+                    f.extra.start,
+                )),
+            });
+        }
+    }
+    raw_items.sort_by_key(|r| (r.at, r.seq));
     let mut out: Vec<Look> = vec![];
     let mut popups = Map::<String, Vec<Span>>::new();
     // By occurrence, and the last time a word was open in a session.
     let mut by = Map::<String, usize>::new();
     let mut last = Map::<(String, String), (i64, usize)>::new();
     let mut seen = Set::new();
-    for raw in stmt.query_map(params![x.lang, x.end], |r| r.get::<_, String>(0))? {
-        let f: events::Fact = serde_json::from_str(&raw?)?;
+    for f in raw_items {
         let key = known::key(x.l, &f.word);
         let slot = (root(&f.session).to_owned(), key.clone());
-        if f.kind == "close" {
-            let ms = i64::from(f.extra.duration).min(OPEN);
-            let from = f.at - i64::from(f.extra.duration);
+        if f.close {
+            let ms = i64::from(f.duration).min(OPEN);
+            let from = f.at - i64::from(f.duration);
             popups
                 .entry(slot.0.clone())
                 .or_default()
                 .push((from, from + ms));
-            if let Some(&i) = by.get(&f.extra.occurrence) {
+            if let Some(&i) = by.get(&f.occurrence) {
                 out[i].open = Some(out[i].open.unwrap_or(0) + ms);
                 last.insert(slot, (f.at, i));
             }
@@ -162,11 +213,11 @@ pub(super) fn looks(
             && f.at - *at <= AGAIN
         {
             *at = f.at;
-            by.insert(f.extra.occurrence, *i);
+            by.insert(f.occurrence, *i);
             continue;
         }
         last.insert(slot.clone(), (f.at, out.len()));
-        by.insert(f.extra.occurrence, out.len());
+        by.insert(f.occurrence, out.len());
         out.push(Look {
             at: f.at,
             day: f.day,
@@ -175,11 +226,7 @@ pub(super) fn looks(
             word: f.word,
             book: aliases.get(&f.book).cloned().unwrap_or(f.book),
             root: slot.0,
-            place: (f.extra.end > f.extra.start).then_some((
-                f.extra.chapter,
-                f.extra.paragraph,
-                f.extra.start,
-            )),
+            place: f.place,
             open: None,
         });
     }
@@ -254,7 +301,14 @@ fn watched(x: &Ctx) -> Result<Map<String, (i64, i64)>> {
     }
     Ok(out)
 }
+#[cfg(target_os = "android")]
+const DATA_CAP: usize = 1;
+#[cfg(not(target_os = "android"))]
+const DATA_CAP: usize = 2;
 static KEPT: std::sync::Mutex<Vec<(String, std::sync::Arc<Data>)>> = std::sync::Mutex::new(vec![]);
+pub(super) fn trim_memory() {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 /// Every section reads these again for each filter, so the last ones are kept.
 pub(super) fn load(x: &Ctx, shelf: Option<&Shelf>) -> Result<std::sync::Arc<Data>> {
     let key = format!(
@@ -271,7 +325,7 @@ pub(super) fn load(x: &Ctx, shelf: Option<&Shelf>) -> Result<std::sync::Arc<Data
     }
     let d = std::sync::Arc::new(gather(x, shelf)?);
     let mut kept = lock();
-    if kept.len() >= 2 {
+    while kept.len() >= DATA_CAP {
         kept.remove(0);
     }
     kept.push((key, d.clone()));

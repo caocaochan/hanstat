@@ -18,6 +18,16 @@ internal fun JSONObject.objects(key: String) = optJSONArray(key)?.let { a -> Lis
 internal fun JSONObject.date(key: String) = if (isNull(key)) "" else LocalDate.ofEpochDay(getLong(key)).toString()
 private fun action(row: JSONObject, type: String) = JSONObject().put("action", type).put("id", row.getString("id"))
 
+/** Milliseconds until the next local reading-day boundary (at [dayStartHour]:00). */
+private fun msUntilNextReadingDay(dayStartHour: Int): Long {
+    val zone = java.time.ZoneId.systemDefault()
+    val now = java.time.ZonedDateTime.now(zone)
+    val hour = dayStartHour.coerceIn(0, 23)
+    var next = now.toLocalDate().atTime(hour, 0).atZone(zone)
+    if (!next.isAfter(now)) next = next.plusDays(1)
+    return (java.time.Duration.between(now, next).toMillis() + 1_000L).coerceAtLeast(60_000L)
+}
+
 /** The chosen goal on Home, in the card it has in Progress. */
 @Composable
 internal fun GoalHome(model: OfflineLibraryModel, language: BookLanguage) = key(language.dictCode) { HomeGoal(model, language) }
@@ -32,14 +42,16 @@ private fun HomeGoal(model: OfflineLibraryModel, language: BookLanguage) {
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     fun open(patch: JSONObject) { model.vocabularyHistory = language to patch.copy() }
-    LaunchedEffect(model.statsVersion, model.vocabVersion, model.books, model.history.goalVersion) {
+    LaunchedEffect(model.statsVersion, model.vocabVersion, model.books, model.history.goalVersion, model.trackerSettings.dayStartHour) {
         while (true) {
-            try {
+            val ok = try {
                 data = model.progressGoals(code, JSONObject())
                 error = null
+                true
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.told ?: "Goals unavailable" }
-            delay(60000)
+            catch (e: Exception) { error = e.told ?: "Goals unavailable"; false }
+            // Sleep until the next reading-day rollover instead of polling every 60s.
+            delay(if (ok) msUntilNextReadingDay(model.trackerSettings.dayStartHour) else 60_000L)
         }
     }
     val state = data

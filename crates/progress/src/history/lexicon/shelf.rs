@@ -14,7 +14,25 @@
 use super::*;
 use hanstat_reading_core::lang::Lang;
 use hanstat_stats::plan::{OPENING, need_tokens};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+/// Streams serialized bytes directly into SHA-256 with zero intermediate buffer.
+struct HashWriter(Sha256);
+impl std::io::Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+fn digest_json(v: &impl Serialize) -> String {
+    let mut w = HashWriter(Sha256::new());
+    let _ = serde_json::to_writer(&mut w, v);
+    w.0.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
 mod authors;
 pub(super) mod boards;
 mod store;
@@ -150,11 +168,13 @@ pub struct Shelf {
     made: Made,
     replayed: Mutex<Option<(String, Arc<Timeline>)>>,
     used: Used,
+    /// True when built from lightweight catalog metadata (no per-book word lists).
+    catalog_only: bool,
 }
 /// How often the whole Library uses each word and character.
 #[derive(Default)]
 pub(super) struct Used {
-    pub words: Map<Arc<str>, Use>,
+    pub words: HashMap<Arc<str>, Use>,
     /// Running words, without names that are not known.
     pub tokens: u64,
     /// By the character itself, or its simplified form in Chinese.
@@ -187,6 +207,40 @@ impl Shelf {
             lists: Lists::in_folder(dir),
             ..Default::default()
         }
+    }
+    /// Lightweight metadata-only shelf built from a client `catalog` array
+    /// (id, title, author, series, genre, finished, style, length) so Calendar,
+    /// Timeline, Day, Explore, and non-reread Awards never load word profiles.
+    pub(super) fn from_catalog(v: &Value) -> Option<Self> {
+        let arr = v.as_array()?;
+        let mut s = Self {
+            catalog_only: true,
+            ..Default::default()
+        };
+        for b in arr {
+            let Some(id) = b["id"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let info = Edition {
+                id: id.to_owned(),
+                title: b["title"].as_str().unwrap_or_default().to_owned(),
+                author: b["author"].as_str().unwrap_or_default().to_owned(),
+                series: b["series"].as_str().unwrap_or_default().to_owned(),
+                genre: b["genre"].as_str().unwrap_or_default().to_owned(),
+                finished: b["finished"].as_i64().and_then(|n| i32::try_from(n).ok()),
+                style: b["style"].as_f64().map(|n| n as f32),
+                ..Default::default()
+            };
+            s.books.push(Book {
+                info,
+                length: b["length"].as_i64().unwrap_or(0),
+                ..Default::default()
+            });
+        }
+        Some(s)
+    }
+    pub(super) fn is_catalog_only(&self) -> bool {
+        self.catalog_only
     }
     /// A Library book with no saved analysis. It stays visible in a set.
     pub fn missing(&mut self, info: Edition) {
@@ -233,7 +287,7 @@ impl Shelf {
             .map(|(i, (w, n))| (w, n, places.as_ref().map(|p| p.hits[i].as_slice())))
             .collect::<Vec<_>>();
         lines.sort();
-        b.content = digest(serde_json::to_vec(&lines).unwrap_or_default());
+        b.content = digest_json(&lines);
         let mut terms = Terms::new();
         for (i, (w, n)) in words.iter().enumerate() {
             if *n == 0 || (skip && *n == 1) {
@@ -283,10 +337,7 @@ impl Shelf {
             .filter(|(_, t)| t.name)
             .map(|(k, _)| &**k)
             .collect::<Vec<_>>();
-        b.settings += &format!(
-            " · names {}",
-            &digest(serde_json::to_vec(&names).unwrap_or_default())[..8]
-        );
+        b.settings += &format!(" · names {}", &digest_json(&names)[..8]);
         if !b.complete {
             terms.values_mut().for_each(|t| t.opening = 0)
         }
@@ -425,6 +476,14 @@ impl Shelf {
     /// The whole vocabulary, never the filters of another view. Kept until
     /// the language's evidence changes.
     pub(super) fn timeline(&self, c: &Connection, lang: &str, today: i32) -> Result<Arc<Timeline>> {
+        if self.catalog_only || self.books.iter().all(|b| !b.profiled) {
+            return Ok(Arc::new(Timeline {
+                first: today,
+                observed: false,
+                days: vec![Days::default(); self.books.len()],
+                ..Default::default()
+            }));
+        }
         let key = format!("{}/{today}", evidence(c, lang)?);
         let mut slot = self.replayed.lock().map_err(|_| "Coverage replay failed")?;
         if let Some((k, t)) = slot.as_ref()

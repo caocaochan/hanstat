@@ -43,19 +43,118 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
 };
+
+/// Derived local summary updates queued during a read transaction and flushed
+/// best-effort after commit (never upgrading a deferred reader or bumping `revision`).
+pub(super) enum SummaryWrite {
+    VocabDaily {
+        lang: String,
+        rev: String,
+        rows: Vec<(i32, i64, i64, i64, i64, bool)>,
+    },
+    ReviewDays {
+        lang: String,
+        rev: String,
+        rows: Vec<(i32, i64)>,
+    },
+}
+
+thread_local! {
+    static PENDING_SUMMARIES: RefCell<Vec<SummaryWrite>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn queue_summary(w: SummaryWrite) {
+    PENDING_SUMMARIES.with(|slot| slot.borrow_mut().push(w));
+}
+
+fn flush_summaries(c: &Connection) {
+    let pending: Vec<SummaryWrite> =
+        PENDING_SUMMARIES.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    if pending.is_empty() {
+        return;
+    }
+    let Ok(tx) = c.unchecked_transaction() else {
+        return;
+    };
+    for item in pending {
+        match item {
+            SummaryWrite::VocabDaily { lang, rev, rows } => {
+                if tx
+                    .execute("DELETE FROM vocab_daily WHERE lang=?", [&lang])
+                    .is_err()
+                {
+                    return;
+                }
+                let Ok(mut ins) = tx.prepare("INSERT INTO vocab_daily VALUES(?,?,?,?,?,?,?)")
+                else {
+                    return;
+                };
+                for (day, mature, net, fresh, matured, bulk) in rows {
+                    if ins
+                        .execute(params![
+                            lang,
+                            day,
+                            mature,
+                            net,
+                            fresh,
+                            matured,
+                            i64::from(bulk)
+                        ])
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                if set(&tx, &format!("vocab_daily_rev:{lang}"), rev).is_err() {
+                    return;
+                }
+            }
+            SummaryWrite::ReviewDays { lang, rev, rows } => {
+                if tx
+                    .execute("DELETE FROM review_days WHERE lang=?", [&lang])
+                    .is_err()
+                {
+                    return;
+                }
+                let Ok(mut ins) = tx.prepare("INSERT INTO review_days VALUES(?,?,?)") else {
+                    return;
+                };
+                for (day, n) in rows {
+                    if ins.execute(params![lang, day, n]).is_err() {
+                        return;
+                    }
+                }
+                if set(&tx, &format!("review_days_rev:{lang}"), rev).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+    let _ = tx.commit();
+}
 pub use targets::boards::lead;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("projections.sql"),
     include_str!("ranks.sql"),
+    include_str!("perf.sql"),
 ];
 const APP: i64 = 0x59445052;
+/// Release all in-memory Progress caches (decoded Anki batches, vocabulary
+/// replays, reading sessions, frequency/curriculum lists, status cache).
+pub fn trim_memory() {
+    reviews::trim_memory();
+    lexicon::trim_memory();
+    sync::trim_memory();
+}
+
 pub fn digest(bytes: impl AsRef<[u8]>) -> String {
     Sha256::digest(bytes.as_ref())
         .iter()
@@ -65,7 +164,18 @@ pub fn digest(bytes: impl AsRef<[u8]>) -> String {
 
 fn migrate(db: &mut Connection, sql: &[&str]) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch("PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;PRAGMA secure_delete=ON;")?;
+    // Keep SQLite temp B-trees on disk rather than native heap, and bound
+    // page cache + mmap on mobile so large queries never trigger SQLITE_NOMEM.
+    #[cfg(target_os = "android")]
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;PRAGMA secure_delete=ON;\
+         PRAGMA temp_store=FILE;PRAGMA cache_size=-4000;PRAGMA mmap_size=0;",
+    )?;
+    #[cfg(not(target_os = "android"))]
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;PRAGMA secure_delete=ON;\
+         PRAGMA temp_store=FILE;PRAGMA cache_size=-16000;",
+    )?;
     // A second connection may be serving a snapshot while the writer is busy.
     if db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APP
         && db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize == sql.len()
@@ -246,6 +356,10 @@ impl Store {
     pub fn detail(&self) -> Result<bool> {
         Ok(meta(&self.0, "detail")? == "1" && meta(&self.0, "paused")? != "1")
     }
+    /// Release unused SQLite page-cache memory on this connection.
+    pub fn shrink_memory(&self) {
+        let _ = self.0.execute_batch("PRAGMA shrink_memory;");
+    }
     /// Only offsets and dictionary keys cross the persistence boundary.
     pub fn span(
         &mut self,
@@ -253,59 +367,79 @@ impl Store {
         text: &str,
         segment: impl Fn(&str) -> Option<Vec<(String, u32)>>,
     ) -> Result<()> {
-        if text.is_empty() || !self.detail()? {
+        self.spans(vec![(v, text.to_owned())], segment)
+    }
+    /// Batch multiple paragraph spans (e.g., one page turn) into a single
+    /// transaction to avoid per-paragraph SQLite open/fsync overhead.
+    pub fn spans(
+        &mut self,
+        items: Vec<(Value, String)>,
+        segment: impl Fn(&str) -> Option<Vec<(String, u32)>>,
+    ) -> Result<()> {
+        if items.is_empty() || !self.detail()? {
             return Ok(());
         }
-        let units = v["extra"]["units"].as_u64().unwrap_or_default();
-        if units == 0 || v["session"].as_str().is_none_or(str::is_empty) {
-            return Ok(());
-        }
-        let rev = digest(text);
-        // Long pages yield several rows but keep exactly one page's units and duration.
-        let duration = v["extra"]["duration"].as_u64().unwrap_or_default();
-        let share =
-            |amount: u64, pos: usize| (amount as u128 * pos as u128 / text.len() as u128) as u64;
-        let mut base = 0;
-        while base < text.len() {
-            let mut end = (base + 4096).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1
+        let mut prepared = Vec::new();
+        for (v, text) in items {
+            if text.is_empty() {
+                continue;
             }
-            let slice = &text[base..end];
-            let words = segment(slice);
-            let mut event = v.clone();
-            let start = v["extra"]["start"].as_u64().unwrap_or_default();
-            event["extra"]["start"] = json!(start + base as u64);
-            event["extra"]["end"] = json!(start + end as u64);
-            event["extra"]["revision"] = json!(rev);
-            event["extra"]["units"] = json!(share(units, end) - share(units, base));
-            event["extra"]["duration"] = json!(share(duration, end) - share(duration, base));
-            event["extra"]["occurrence"] =
-                json!(format!("{}-{base}", digest(serde_json::to_vec(&v)?)));
-            let mut postings = std::collections::BTreeMap::new();
-            if let Some(words) = words {
-                for (w, offset) in words {
-                    if w.len() <= 1024 {
-                        postings.entry(w).or_insert_with(Vec::new).push(offset);
-                    }
+            let units = v["extra"]["units"].as_u64().unwrap_or_default();
+            if units == 0 || v["session"].as_str().is_none_or(str::is_empty) {
+                continue;
+            }
+            let rev = digest(&text);
+            let duration = v["extra"]["duration"].as_u64().unwrap_or_default();
+            let share = |amount: u64, pos: usize| {
+                (amount as u128 * pos as u128 / text.len() as u128) as u64
+            };
+            let mut base = 0;
+            while base < text.len() {
+                let mut end = (base + 4096).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end -= 1
                 }
-            } else {
-                event["extra"]["reason"] = json!("unsegmented");
+                let slice = &text[base..end];
+                let words = segment(slice);
+                let mut event = v.clone();
+                let start = v["extra"]["start"].as_u64().unwrap_or_default();
+                event["extra"]["start"] = json!(start + base as u64);
+                event["extra"]["end"] = json!(start + end as u64);
+                event["extra"]["revision"] = json!(rev);
+                event["extra"]["units"] = json!(share(units, end) - share(units, base));
+                event["extra"]["duration"] = json!(share(duration, end) - share(duration, base));
+                event["extra"]["occurrence"] =
+                    json!(format!("{}-{base}", digest(serde_json::to_vec(&v)?)));
+                let mut postings = std::collections::BTreeMap::new();
+                if let Some(words) = words {
+                    for (w, offset) in words {
+                        if w.len() <= 1024 {
+                            postings.entry(w).or_insert_with(Vec::new).push(offset);
+                        }
+                    }
+                } else {
+                    event["extra"]["reason"] = json!("unsegmented");
+                }
+                prepared.push((event, postings));
+                base = end;
             }
-            let tx = self
-                .0
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        }
+        if prepared.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (mut event, postings) in prepared {
             events::event(&tx, &event)?;
             if !postings.is_empty() {
                 event["kind"] = json!("encounter");
                 event["extra"]["postings"] = json!(postings);
                 events::event(&tx, &event)?;
             }
-            count_write(&tx)?;
-            tx.commit()?;
-            base = end;
-            // Original amounts remain unchanged across slices.
         }
+        count_write(&tx)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn apply(&mut self, request: Value) -> Result<Value> {
@@ -326,16 +460,19 @@ impl Store {
             ) => TransactionBehavior::Deferred,
             _ => TransactionBehavior::Immediate,
         };
+        PENDING_SUMMARIES.with(|slot| slot.borrow_mut().clear());
         let tx = self.0.transaction_with_behavior(behavior)?;
         let receiving = request["op"] == "receive";
         let before = writes(&tx)?;
         let mut result = match run(&tx, request, shelf) {
             Ok(value) => value,
             Err(error) if damaged(&*error) => {
+                PENDING_SUMMARIES.with(|slot| slot.borrow_mut().clear());
                 SUSPECT.store(true, Ordering::Relaxed);
                 return Err(error);
             }
             Err(error) if receiving => {
+                PENDING_SUMMARIES.with(|slot| slot.borrow_mut().clear());
                 tx.rollback()?;
                 // Never log the payload or an incoming word.
                 let _ = set(
@@ -345,7 +482,10 @@ impl Store {
                 );
                 return Err(error);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                PENDING_SUMMARIES.with(|slot| slot.borrow_mut().clear());
+                return Err(error);
+            }
         };
         if receiving {
             set(&tx, "sync_error", "")?;
@@ -354,6 +494,7 @@ impl Store {
             count_write(&tx)?
         }
         tx.commit()?;
+        flush_summaries(&self.0);
         if let Some(chosen) = result.as_object_mut().and_then(|r| r.remove("remember")) {
             // A busy writer only costs the remembered filters.
             let _ = set(

@@ -269,7 +269,7 @@ internal fun Turn(b: JSONObject?, icon: String, x: ProgressPanel) {
     }
 }
 
-private val covers = object : android.util.LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
+internal val progressCovers = object : android.util.LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
 }
 
@@ -277,11 +277,11 @@ private val covers = object : android.util.LruCache<String, ImageBitmap>(8 * 102
 @Composable
 internal fun BookCover(id: String, wide: Dp, x: ProgressPanel, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
-    val book = remember(id, x.page) { x.host.books.firstOrNull { it.id == id } }
+    val book = remember(id, x.page) { x.host.book(id) }
     val file: File? = book?.cover
     val key = file?.let { it.path + it.lastModified() }
-    val art by produceState(key?.let(covers::get), key) {
-        if (key != null && value == null) value = withContext(Dispatchers.IO) { decodeSampledCover(file.path, 320)?.also { covers.put(key, it) } }
+    val art by produceState(key?.let(progressCovers::get), key) {
+        if (key != null && value == null) value = withContext(Dispatchers.IO) { decodeSampledCover(file.path, 320)?.also { progressCovers.put(key, it) } }
     }
     val shape = RoundedCornerShape(if (wide < 40.dp) 4.dp else 6.dp)
     Box(modifier.width(wide).aspectRatio(2f / 3f).clip(shape).background(mix(p.accent, p.mantle, .25f)).then(if (p.isEInk) Modifier.border(1.dp, p.border, shape) else Modifier)) {
@@ -320,7 +320,7 @@ internal fun Item(v: JSONObject, last: Boolean, x: ProgressPanel, line: Boolean 
     val b = if (v.acts()) v else v.obj("button") ?: JSONObject()
     val plain = v.yes("plain")
     val cover = v.str("cover")
-    val book = if (cover.isEmpty()) null else remember(cover, x.page) { x.host.books.firstOrNull { it.id == cover } }
+    val book = if (cover.isEmpty()) null else remember(cover, x.page) { x.host.book(cover) }
     val title = v.str("title").ifEmpty { if (cover.isNotEmpty()) book?.title ?: "Removed book" else "" }
     val sub = v.str("sub").ifEmpty { if (cover.isEmpty() || book == null || v.has("sub")) "" else if (book.read) "Finished" else "${book.progress}% read" }
     val lead = listOf("cover", "emblem", "glyph", "icon", "mark").any { v.str(it).isNotEmpty() }

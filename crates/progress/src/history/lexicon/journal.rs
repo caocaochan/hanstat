@@ -104,6 +104,10 @@ pub(super) struct Facts {
     pub books: Map<String, Map<i32, Read>>,
     pub known: Map<i32, Vec<String>>,
     pub mature: Map<i32, Vec<String>>,
+    /// Compact per-day counts used by Calendar when word names aren't needed.
+    known_counts: Option<Map<i32, i64>>,
+    mature_counts: Option<Map<i32, i64>>,
+    first_any: Option<i32>,
     pub words_from: Option<i32>,
     pub reviews: Map<i32, i64>,
     pub reviewed: Option<(i32, i32)>,
@@ -119,13 +123,154 @@ pub(super) struct Facts {
 }
 impl Facts {
     pub fn load(x: &Ctx, s: &Shelf) -> Result<Self> {
+        Self::load_with_looks(x, s, None)
+    }
+    /// Lightweight loader for Calendar: only loads the selected measure and
+    /// reading/goal totals, avoiding full vocabulary/Anki/lookup/books loads.
+    pub fn load_calendar(x: &Ctx, s: &Shelf, measure: Measure) -> Result<Self> {
+        let t = &x.v["tracker"];
+        let mut days = Map::<i32, Read>::new();
+        let mut stmt = x.c.prepare(
+            "SELECT day,sum(ms),sum(listening),sum(units),sum(heard) FROM native \
+             WHERE lang=?1 AND session='' AND day<=?2 GROUP BY day",
+        )?;
+        for row in stmt.query_map(params![x.lang, x.today], |r| {
+            Ok((
+                r.get::<_, i32>(0)?,
+                Read {
+                    ms: r.get(1)?,
+                    heard_ms: r.get(2)?,
+                    units: r.get(3)?,
+                    heard: r.get(4)?,
+                },
+            ))
+        })? {
+            let (day, r) = row?;
+            if r.any() {
+                days.insert(day, r);
+            }
+        }
+        let mut everything = Map::<i32, Read>::new();
+        let mut stmt = x.c.prepare(
+            "SELECT day,sum(ms),sum(listening),sum(units),sum(heard) FROM native \
+             WHERE session='' AND day<=? GROUP BY day",
+        )?;
+        for row in stmt.query_map([x.today], |r| {
+            Ok((
+                r.get(0)?,
+                Read {
+                    ms: r.get(1)?,
+                    heard_ms: r.get(2)?,
+                    units: r.get(3)?,
+                    heard: r.get(4)?,
+                },
+            ))
+        })? {
+            let (day, r) = row?;
+            everything.insert(day, r);
+        }
+        let mut finished = Map::<i32, Vec<usize>>::new();
+        for (i, b) in s.books.iter().enumerate() {
+            if let Some(d) = b.info.finished.filter(|d| *d <= x.today) {
+                finished.entry(d).or_default().push(i)
+            }
+        }
+        let (known_counts, mature_counts, words_from) =
+            if matches!(measure, Measure::Known | Measure::Mature) {
+                let vd = vocab_daily(x.c, x.lang, x.today)?;
+                (Some(vd.fresh), Some(vd.matured), vd.first)
+            } else {
+                (None, None, None)
+            };
+        let (reviews, reviewed) = if measure == Measure::Reviews {
+            let (r, until) = reviews::daily_counts(x.c, x.lang, x.today)?;
+            let span = r.keys().next().map(|d| (*d, until.min(x.today)));
+            (r, span)
+        } else {
+            (Map::new(), None)
+        };
+        let lookups = if measure == Measure::Lookups {
+            let aliases = x.aliases()?;
+            let whole = Ctx { end: x.today, ..*x };
+            let mut m = Map::<i32, i64>::new();
+            for l in reading::looks(&whole, &aliases)?.0 {
+                *m.entry(l.day).or_default() += 1;
+            }
+            m
+        } else {
+            Map::new()
+        };
+        let cards = if measure == Measure::Cards {
+            mining::created(x.c, x.lang, x.today)?
+        } else {
+            Map::new()
+        };
+        let tracked = if matches!(measure, Measure::Lookups | Measure::Cards) {
+            x.c.query_row(
+                "SELECT min(day) FROM daily WHERE lang=? AND kind IN ('watch','lookup','save','card')",
+                [x.lang],
+                |r| r.get(0),
+            )?
+        } else {
+            None
+        };
+        let goals = if measure == Measure::Goals {
+            super::super::targets::reached(x.c, x.l, x.today)?
+        } else {
+            vec![]
+        };
+        let first_any: Option<i32> = x.c.query_row(
+            "SELECT min(day) FROM daily WHERE lang=? AND day<=?",
+            params![x.lang, x.today],
+            |r| r.get(0),
+        )?;
+        Ok(Self {
+            today: x.today,
+            listening: t["listening"] == true,
+            daily: t["goals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    Some(Goal {
+                        from_day: g[0].as_i64()?.try_into().ok()?,
+                        minutes: g[1].as_u64()?.try_into().ok()?,
+                        chars: g[2].as_u64()?,
+                    })
+                })
+                .collect(),
+            days,
+            everything,
+            books: Map::new(),
+            known: Map::new(),
+            mature: Map::new(),
+            known_counts,
+            mature_counts,
+            first_any,
+            words_from,
+            reviewed,
+            reviews,
+            lookups,
+            cards,
+            tracked,
+            finished,
+            goals,
+            k: Arc::new(Known::default()),
+            unit: x.l.spec().count_unit,
+        })
+    }
+    pub fn load_with_looks(
+        x: &Ctx,
+        s: &Shelf,
+        preloaded_looks: Option<&[reading::Look]>,
+    ) -> Result<Self> {
         let t = &x.v["tracker"];
         let k = Known::load(x.c, x.lang, x.today)?;
         let aliases = x.aliases()?;
         let mut days = Map::<i32, Read>::new();
         let mut books = Map::<String, Map<i32, Read>>::new();
         let mut stmt = x.c.prepare(
-            "SELECT book,day,ms,listening,units,heard FROM native_days WHERE lang=? AND day<=?",
+            "SELECT book,day,ms,listening,units,heard FROM native WHERE lang=? AND session='' AND day<=?",
         )?;
         for row in stmt.query_map(params![x.lang, x.today], |r| {
             Ok((
@@ -154,7 +299,7 @@ impl Facts {
         }
         let mut everything = Map::<i32, Read>::new();
         let mut stmt = x.c.prepare(
-            "SELECT day,sum(ms),sum(listening),sum(units),sum(heard) FROM native_days WHERE day<=? GROUP BY day",
+            "SELECT day,sum(ms),sum(listening),sum(units),sum(heard) FROM native WHERE session='' AND day<=? GROUP BY day",
         )?;
         for row in stmt.query_map([x.today], |r| {
             Ok((
@@ -177,23 +322,17 @@ impl Facts {
             }
             out
         };
-        let mut reviews = Map::<i32, i64>::new();
-        let mut until = 0;
-        for a in reviews::active(x.c, x.lang)?.values() {
-            until = until.max((a.batch.scanned / 86_400_000) as i32);
-            for r in a
-                .batch
-                .reviews
-                .iter()
-                .filter(|r| r.rating > 0 && r.kind < 4 && r.day <= x.today)
-            {
-                *reviews.entry(r.day).or_default() += 1
-            }
-        }
-        let whole = Ctx { end: x.today, ..*x };
+        let (reviews, until) = reviews::daily_counts(x.c, x.lang, x.today)?;
         let mut lookups = Map::<i32, i64>::new();
-        for l in reading::looks(&whole, &aliases)?.0 {
-            *lookups.entry(l.day).or_default() += 1
+        if let Some(loaded) = preloaded_looks {
+            for l in loaded {
+                *lookups.entry(l.day).or_default() += 1
+            }
+        } else {
+            let whole = Ctx { end: x.today, ..*x };
+            for l in reading::looks(&whole, &aliases)?.0 {
+                *lookups.entry(l.day).or_default() += 1
+            }
         }
         let mut finished = Map::<i32, Vec<usize>>::new();
         for (i, b) in s.books.iter().enumerate() {
@@ -221,6 +360,9 @@ impl Facts {
             books,
             known: by_day(k.fresh(i32::MIN, x.today).into_iter().map(|g| (g.0, g.1)).collect()),
             mature: by_day(k.matured_first()),
+            known_counts: None,
+            mature_counts: None,
+            first_any: None,
             words_from: k.first.map(|f| f.0),
             reviewed: reviews.keys().next().map(|d| (*d, until.min(x.today))),
             reviews,
@@ -245,6 +387,7 @@ impl Facts {
             self.reviewed.map(|r| r.0),
             self.tracked,
             self.finished.keys().next().copied(),
+            self.first_any,
         ]
         .into_iter()
         .flatten()
@@ -297,8 +440,14 @@ impl Facts {
             Time => self.time(self.read(day)),
             Volume => self.volume(self.read(day)),
             Listening => self.read(day).heard_ms,
-            Known => len(&self.known),
-            Mature => len(&self.mature),
+            Known => self
+                .known_counts
+                .as_ref()
+                .map_or_else(|| len(&self.known), |c| c.get(&day).copied().unwrap_or(0)),
+            Mature => self
+                .mature_counts
+                .as_ref()
+                .map_or_else(|| len(&self.mature), |c| c.get(&day).copied().unwrap_or(0)),
             Reviews => self.reviews.get(&day).copied().unwrap_or(0),
             Lookups => self.lookups.get(&day).copied().unwrap_or(0),
             Cards => self.cards.get(&day).copied().unwrap_or(0),
@@ -428,12 +577,15 @@ pub(super) fn show(
     out: &mut Value,
     rows: &mut Vec<Value>,
 ) -> Result<()> {
+    if tab == "Calendar" {
+        let m = Measure::parse(x.text("heat_by", ""));
+        let f = Facts::load_calendar(x, s, m)?;
+        calendar::show(x, &f, out, rows);
+        out["board"] = boards::calendar(x, &f)?;
+        return Ok(());
+    }
     let f = Facts::load(x, s)?;
     match tab {
-        "Calendar" => {
-            calendar::show(x, &f, out, rows);
-            out["board"] = boards::calendar(x, &f)?
-        }
         "Timeline" => timeline::show(x, s, &f, out, rows)?,
         "Records" => out["board"] = bests::show(x, s, &f, rows)?,
         "Recap" => recap::show(x, s, &f, out, rows)?,
@@ -443,8 +595,10 @@ pub(super) fn show(
 }
 /// The day opened over the current page.
 pub(super) fn day(x: &Ctx, s: &Shelf, day: i32, rows: &mut Vec<Value>) -> Result<Value> {
-    let f = Facts::load(x, s)?;
-    day::show(x, s, &f, day.clamp(0, x.today), rows)
+    let whole = Ctx { end: x.today, ..*x };
+    let data = reading::load(&whole, Some(s))?;
+    let f = Facts::load_with_looks(x, s, Some(&data.looks))?;
+    day::show(x, s, &f, &data, day.clamp(0, x.today), rows)
 }
 pub(super) fn command(x: &Ctx, cmd: &Value) -> Result<Option<Value>> {
     awards::command(x, cmd)

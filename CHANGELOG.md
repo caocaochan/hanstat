@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.26.01] - 2026-12-26
+
+### Changed
+
+- **Faster, lighter Progress on computer and Android.** Progress now keeps composite SQLite indexes and local daily vocabulary and review summaries so Overview, Calendar, Explore, and Goals load without replaying full histories into memory, and Android releases Progress caches and cover bitmaps when leaving the tab or under memory pressure.
+
+### Fixed
+
+- **Android: Korean particles and inner syllables could not be tapped for lookup** (for example `으로` in `계곡으로`). Tapping Hangul in books, comics, and dictionary popups now starts the lookup at the exact tapped syllable—matching the computer and Chinese/Japanese—while long-pressing still selects the whole eojeol.
+- **Review: FSRS rating intervals no longer jitter** by a millisecond when computing next-review choices.
+
 ## [2026.12.26.00] - 2026-12-26
 
 ### Added

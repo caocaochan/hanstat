@@ -1572,6 +1572,79 @@ class ReaderNativeTest {
     }
 
     @Test
+    fun koreanTapLookupSelectsExactSyllableIncludingParticles() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val chapter = ReaderChapter("계곡으로", listOf("계곡으로 걸어갔다."))
+        val laidOut = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Korean,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 1080,
+            heightPx = 1800,
+            density = 3f,
+            fontScale = 1f,
+            layout = ReaderLayout(fontSize = 24f),
+        )
+        val basePalette = YeduPalette(
+            dark = false,
+            base = androidx.compose.ui.graphics.Color(0xFFEFF1F5),
+            mantle = androidx.compose.ui.graphics.Color(0xFFE6E9EF),
+            crust = androidx.compose.ui.graphics.Color(0xFFDCE0E8),
+            surface = androidx.compose.ui.graphics.Color(0xFFCCD0DA),
+            border = androidx.compose.ui.graphics.Color(0xFFBCC0CC),
+            text = androidx.compose.ui.graphics.Color(0xFF302723),
+            muted = androidx.compose.ui.graphics.Color(0xFF5C5F77),
+            accent = androidx.compose.ui.graphics.Color(0xFF1E66F5),
+            onAccent = androidx.compose.ui.graphics.Color(0xFFEFF1F5),
+            teal = androidx.compose.ui.graphics.Color(0xFF179299),
+            mauve = androidx.compose.ui.graphics.Color(0xFF8839EF),
+            red = androidx.compose.ui.graphics.Color(0xFFD20F39),
+        )
+        val palette = ReaderTheme.Paper.palette(basePalette, "#F6EEE3", "#302723")
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val view = NativePageView(context)
+            view.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1800, android.view.View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 1080, 1800)
+            view.show(
+                chapter = laidOut,
+                sourceOffset = 0,
+                language = BookLanguage.Korean,
+                font = ReaderFont.Serif,
+                palette = palette,
+                match = null,
+                saved = emptyList(),
+                spoken = null,
+                vocabulary = VocabularyOverlay(),
+            )
+            val line = laidOut.pages.first().lines.first { it.utf16End > it.utf16Start && it.text.startsWith("계곡으로") }
+            val midY = laidOut.marginTop + line.baseline - line.fontSize * 0.4f
+            fun tapAt(charIdx: Int): ViewportSelection? {
+                val x = laidOut.marginLeft + line.x + (line.charOffsets[charIdx] + line.charOffsets[charIdx + 1]) * 0.5f
+                return view.buildTapLookupSelection(x, midY)
+            }
+
+            val tap0 = tapAt(0)
+            assertEquals(line.utf16Start + 0, tap0?.offset)
+            assertTrue(tap0?.text?.startsWith("계곡으로") == true)
+
+            val tap1 = tapAt(1)
+            assertEquals(line.utf16Start + 1, tap1?.offset)
+            assertTrue(tap1?.text?.startsWith("곡으로") == true)
+
+            val tap2 = tapAt(2)
+            assertEquals(line.utf16Start + 2, tap2?.offset)
+            assertTrue(tap2?.text?.startsWith("으로") == true)
+
+            val tap3 = tapAt(3)
+            assertEquals(line.utf16Start + 3, tap3?.offset)
+            assertTrue(tap3?.text?.startsWith("로") == true)
+        }
+    }
+
+    @Test
     fun fastRepeatedContinuousScrollNeverResetsToTopOnRecomposition() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val paragraphs = List(60) { i ->
@@ -2297,7 +2370,9 @@ class ReaderNativeTest {
         assertEquals(true, tapReq?.isLatinTap)
         assertEquals(true, tapReq?.isExampleLine)
         assertEquals("dict-de", tapReq?.sourceDictId)
-        assertEquals("먹었어요", glossLookupQuery("• 먹었어요!", 4))
+        assertEquals("먹었어요", glossLookupQuery("• 먹었어요!", 2))
+        assertEquals("어요", glossLookupQuery("• 먹었어요!", 4))
+        assertEquals("으로", glossLookupQuery("• 계곡으로!", 4))
         assertEquals("𠀀山", glossLookupQuery("看𠀀山！", 1))
         assertEquals("渡口", glossLookupQuery("ferry", 4, listOf(GlossLinkRange(0, 5, "渡口"))))
         assertEquals(3, MAX_NESTED_LOOKUP_DEPTH)

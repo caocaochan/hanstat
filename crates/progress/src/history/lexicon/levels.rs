@@ -41,10 +41,19 @@ pub(super) struct Entry {
     pub shown: &'static str,
     pub keys: Vec<String>,
 }
+static ENTRIES_KEPT: Mutex<Vec<(Curriculum, Arc<Vec<Entry>>)>> = Mutex::new(vec![]);
+#[allow(clippy::type_complexity)]
+static RULES_KEPT: Mutex<Vec<(Lang, Vec<(String, String)>)>> = Mutex::new(vec![]);
+pub(super) fn trim_memory() {
+    ENTRIES_KEPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    RULES_KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 /// The unique entries of a list, each at its lowest level.
 pub(super) fn entries(l: Lang, c: Curriculum) -> Arc<Vec<Entry>> {
-    static KEPT: Mutex<Vec<(Curriculum, Arc<Vec<Entry>>)>> = Mutex::new(vec![]);
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = ENTRIES_KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, v)) = kept.iter().find(|x| x.0 == c) {
         return v.clone();
     }
@@ -166,9 +175,7 @@ fn span(c: Curriculum, from: u8, to: u8) -> String {
 /// The rules the goal editor offers: every level of the first list, up to it,
 /// and the others whole.
 pub(in super::super) fn rules(l: Lang) -> Vec<(String, String)> {
-    #[allow(clippy::type_complexity)]
-    static KEPT: Mutex<Vec<(Lang, Vec<(String, String)>)>> = Mutex::new(vec![]);
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = RULES_KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, v)) = kept.iter().find(|x| x.0 == l) {
         return v.clone();
     }

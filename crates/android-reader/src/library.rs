@@ -232,9 +232,11 @@ fn save_positions(profile_path: &Path, pos: &hanstat_stats::plan::BookPositions)
 }
 
 pub(crate) fn load_positions(profile_path: &Path) -> Option<hanstat_stats::plan::BookPositions> {
-    let raw = fs::read(positions_sidecar_path(profile_path)).ok()?;
-    let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
-    let p: PersistedPositions = serde_json::from_slice(&decoded).ok()?;
+    // Stream-decompress directly into serde_json to avoid holding both the raw
+    // compressed file and a full uncompressed JSON Vec<u8> in native RAM.
+    let file = fs::File::open(positions_sidecar_path(profile_path)).ok()?;
+    let decoder = zstd::stream::read::Decoder::new(std::io::BufReader::new(file)).ok()?;
+    let p: PersistedPositions = serde_json::from_reader(decoder).ok()?;
     if p.version != PROFILE_VERSION {
         return None;
     }
@@ -249,9 +251,9 @@ pub(crate) fn load_positions(profile_path: &Path) -> Option<hanstat_stats::plan:
 }
 
 pub(crate) fn load_profile(path: &Path) -> Option<PersistedProfile> {
-    let raw = fs::read(path).ok()?;
-    let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
-    let profile: PersistedProfile = serde_json::from_slice(&decoded).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let decoder = zstd::stream::read::Decoder::new(std::io::BufReader::new(file)).ok()?;
+    let profile: PersistedProfile = serde_json::from_reader(decoder).ok()?;
     (profile.version == PROFILE_VERSION).then_some(profile)
 }
 

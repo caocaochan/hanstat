@@ -74,32 +74,39 @@ impl Pass {
 }
 /// The text read in each book, by session.
 fn read(x: &Ctx, only: Option<&str>) -> Result<Map<String, Vec<Atom>>> {
+    // Scan via `by_lang_kind_day_at` without SQL ORDER BY (avoids temp B-tree
+    // sorting rows before json_extract); sort compact Pieces by (at, seq) in Rust.
     let mut stmt = x.c.prepare(
-        "SELECT e.origin,e.id,e.session,e.day,e.at_ms,e.book,coalesce(a.book,e.book),
+        "SELECT e.seq,e.origin,e.id,e.session,e.day,e.at_ms,e.book,coalesce(a.book,e.book),
          json_extract(payload,'$.extra.chapter'),json_extract(payload,'$.extra.paragraph'),
          json_extract(payload,'$.extra.start'),json_extract(payload,'$.extra.end'),json_extract(payload,'$.extra.units')
          FROM events e LEFT JOIN aliases a ON a.old=e.book
          WHERE e.lang=?1 AND e.kind='span' AND e.day<=?2 AND (?3 IS NULL OR coalesce(a.book,e.book)=?3)
-         AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session) ORDER BY e.at_ms,e.seq",
+         AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)",
     )?;
-    let mut out = Map::<String, Vec<Atom>>::new();
-    let mut slot = Map::<(String, String), usize>::new();
+    let mut fetched = Vec::new();
     for row in stmt.query_map(params![x.lang, x.end, only], |r| {
         Ok((
-            r.get::<_, String>(6)?,
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(7)?,
             Piece {
-                event: (r.get(0)?, r.get(1)?),
-                root: root(&r.get::<_, String>(2)?).to_owned(),
-                day: r.get(3)?,
-                at: r.get(4)?,
-                edition: r.get(5)?,
-                place: (r.get(7)?, r.get(8)?),
-                range: (r.get(9)?, r.get(10)?),
-                units: r.get(11)?,
+                event: (r.get(1)?, r.get(2)?),
+                root: root(&r.get::<_, String>(3)?).to_owned(),
+                day: r.get(4)?,
+                at: r.get(5)?,
+                edition: r.get(6)?,
+                place: (r.get(8)?, r.get(9)?),
+                range: (r.get(10)?, r.get(11)?),
+                units: r.get(12)?,
             },
         ))
     })? {
-        let (book, p) = row?;
+        fetched.push(row?);
+    }
+    fetched.sort_by_key(|x| (x.2.at, x.0));
+    let mut out = Map::<String, Vec<Atom>>::new();
+    let mut slot = Map::<(String, String), usize>::new();
+    for (_, book, p) in fetched {
         let atoms = out.entry(book.clone()).or_default();
         let i = *slot.entry((book, p.root.clone())).or_insert_with(|| {
             atoms.push(Atom {

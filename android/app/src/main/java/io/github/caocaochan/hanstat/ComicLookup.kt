@@ -100,7 +100,7 @@ internal class ComicLookup(private val model: OfflineLibraryModel, private val s
         state.updateUnlisted(whole, ReaderPosition(page, start), word.end.toInt(), listOf(entry) + found)
     }
 
-    /** Alphabetic and Korean words from their first letter, others from the one under the finger. */
+    /** Alphabetic words from their first letter, CJK and Hangul from the character under the finger. */
     private fun wordStart(text: String, tapped: Int): Int? {
         val seen = { at: Int -> at in text.indices && NativePageView.isLookupChar(text.codePointAt(at)) }
         var at = listOf(tapped, tapped - 1, tapped + 1).firstOrNull(seen) ?: return null

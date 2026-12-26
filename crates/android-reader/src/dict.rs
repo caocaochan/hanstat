@@ -666,22 +666,18 @@ impl DictionaryEngine {
             && let Some(bw) = matcher
                 .as_ref()
                 .and_then(|m| m.korean_word_around(paragraph.clone(), utf16_offset))
+                .filter(|bw| bw.start == utf16_offset)
         {
-            // The word from the tap on, to the end of its endings. Tapped
-            // inside, it gets no entry of its own here: the reader looks it
-            // up from its start.
+            // Only apply Kiwi's lemma when the tap starts at the morpheme's
+            // start (matching desktop's `segmented_word_at`). Tapping inside a
+            // morpheme or on a particle falls through to exact-offset lookup.
             let len = paragraph[byte_off..utf16_to_byte(&paragraph, bw.end as usize)]
                 .chars()
                 .count();
             let mut l = self.loaded.lock().unwrap();
-            let (found, _) = l.engine.lookup_korean_lemma(
-                clean,
-                &bw.word,
-                len,
-                bw.start == utf16_offset,
-                MAX_LOOKUP_GROUPS,
-                true,
-            );
+            let (found, _) =
+                l.engine
+                    .lookup_korean_lemma(clean, &bw.word, len, true, MAX_LOOKUP_GROUPS, true);
             return convert(&l, &found, clean, lang, None);
         }
         self.lookup_in_book(slice.to_owned(), matcher)
@@ -2248,6 +2244,124 @@ mod tests {
         assert_eq!(nested.resolved_lang, "ko");
         assert_eq!(nested.groups.len(), 1);
         assert_eq!(nested.groups[0].term, "-었-");
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn korean_paragraph_lookup_respects_exact_offset_and_particles() {
+        use crate::korean::{KiwiToken, KoreanMorphology, set_korean_morphology};
+        use crate::vocab::{VocabMatcher, VocabSnapshotInput};
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct FakeKiwi;
+        impl KoreanMorphology for FakeKiwi {
+            fn analyze(
+                &self,
+                _: Vec<String>,
+                paragraphs: Vec<String>,
+            ) -> Result<Vec<Vec<KiwiToken>>, crate::ReaderError> {
+                if paragraphs.as_slice() != ["계곡으로"] {
+                    return Err(crate::ReaderError::Open {
+                        detail: "unhandled paragraph".into(),
+                    });
+                }
+                Ok(vec![vec![
+                    KiwiToken {
+                        form: "계곡".into(),
+                        tag: 1, // NNG
+                        position: 0,
+                        length: 2,
+                        sentence: 0,
+                    },
+                    KiwiToken {
+                        form: "으로".into(),
+                        tag: 43, // JKB
+                        position: 2,
+                        length: 2,
+                        sentence: 0,
+                    },
+                ]])
+            }
+        }
+        struct ResetKiwi;
+        impl Drop for ResetKiwi {
+            fn drop(&mut self) {
+                set_korean_morphology(None);
+            }
+        }
+        set_korean_morphology(Some(Arc::new(FakeKiwi)));
+        let _reset = ResetKiwi;
+
+        let root = std::env::temp_dir().join(format!("hanstat-ko-para-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            z.write_all(
+                br#"{"title":"KRDICT EN","revision":"1","format":3,"sourceLanguage":"ko","targetLanguage":"en"}"#,
+            )
+            .unwrap();
+            z.start_file("term_bank_1.json", opts).unwrap();
+            z.write_all(
+                r#"[
+                    ["계곡","","n","n",0,["valley"],1,""],
+                    ["곡","","n","n",0,["tune"],2,""],
+                    ["으로","","pn","",0,["toward; by means of"],3,""],
+                    ["로","","pn","",0,["toward"],4,""]
+                ]"#
+                .as_bytes(),
+            )
+            .unwrap();
+            z.finish().unwrap();
+        }
+        engine
+            .install_bytes(&buf.into_inner(), "krdict.zip", None)
+            .unwrap();
+        engine.set_book_language("ko".into());
+        let matcher = VocabMatcher::new(VocabSnapshotInput::default());
+
+        // Offset 0 ('계'): morpheme start -> matches 계곡 (len 2).
+        let at_start = engine.lookup_in_paragraph_context(
+            "계곡으로".into(),
+            0,
+            "ko".into(),
+            Some(matcher.clone()),
+        );
+        assert_eq!(at_start[0].term, "계곡");
+        assert_eq!(at_start[0].matched_length, 2);
+
+        // Offset 1 ('곡'): middle of 계곡 -> exact-offset lookup (곡, NOT 계곡 with len 1).
+        let at_inner = engine.lookup_in_paragraph_context(
+            "계곡으로".into(),
+            1,
+            "ko".into(),
+            Some(matcher.clone()),
+        );
+        assert_eq!(at_inner[0].term, "곡");
+        assert_eq!(at_inner[0].matched_length, 1);
+
+        // Offset 2 ('으'): attached particle 으로 is directly selectable.
+        let at_particle = engine.lookup_in_paragraph_context(
+            "계곡으로".into(),
+            2,
+            "ko".into(),
+            Some(matcher.clone()),
+        );
+        assert_eq!(at_particle[0].term, "으로");
+        assert_eq!(at_particle[0].matched_length, 2);
+
+        // Offset 3 ('로'): second syllable of particle.
+        let at_last =
+            engine.lookup_in_paragraph_context("계곡으로".into(), 3, "ko".into(), Some(matcher));
+        assert_eq!(at_last[0].term, "로");
+        assert_eq!(at_last[0].matched_length, 1);
 
         drop(engine);
         let _ = fs::remove_dir_all(&root);

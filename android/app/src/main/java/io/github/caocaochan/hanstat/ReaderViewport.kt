@@ -2684,7 +2684,7 @@ internal class NativePageView(context: Context) : View(context) {
             }
         }
         val cp = line.text.codePointAt(idx)
-        // For ASCII/Hangul words, start from the start of the word; for CJK start at tapped char.
+        // For Latin/numeric words, start from the start of the word; for CJK and Hangul start at tapped char.
         val startOffset = if (isWordToken(cp)) {
             var s = idx
             while (s > 0) {
@@ -2835,18 +2835,18 @@ internal class NativePageView(context: Context) : View(context) {
         val idx = (hitOffset - line.utf16Start).coerceIn(0, (line.text.length - 1).coerceAtLeast(0))
         val cp = line.text.codePointAt(idx)
         val cpLen = Character.charCount(cp)
-        // Expand ASCII/Hangul word tokens; for CJK take up to 2 contiguous ideographs for quick lookup.
-        if (isWordToken(cp)) {
+        // Expand Latin/numeric/Hangul word tokens on long-press; for CJK take up to 2 contiguous ideographs for quick lookup.
+        if (isWordToken(cp) || isHangul(cp)) {
             var s = idx
             while (s > 0) {
                 val prev = line.text.codePointBefore(s)
-                if (!isWordToken(prev)) break
+                if (!isWordToken(prev) && !isHangul(prev)) break
                 s -= Character.charCount(prev)
             }
             var e = idx + cpLen
             while (e < line.text.length) {
                 val next = line.text.codePointAt(e)
-                if (!isWordToken(next)) break
+                if (!isWordToken(next) && !isHangul(next)) break
                 e += Character.charCount(next)
             }
             return (line.utf16Start + s) to (line.utf16Start + e)
@@ -2941,19 +2941,22 @@ internal class NativePageView(context: Context) : View(context) {
         }
 
         internal fun isWordToken(cp: Int): Boolean =
-            !isHanOrKana(cp) && (
+            !isHanOrKana(cp) && !isHangul(cp) && (
                 Character.isLetterOrDigit(cp) ||
                     Character.getType(cp) == Character.NON_SPACING_MARK.toInt() ||
-                    cp == 0x00AD ||
-                    cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F
+                    cp == 0x00AD
                 )
+
+        internal fun isHangul(cp: Int): Boolean =
+            cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F ||
+                cp in 0xA960..0xA97F || cp in 0xD7B0..0xD7FF
 
         private fun isHanOrKana(cp: Int): Boolean =
             cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x323AF ||
                 cp in 0xF900..0xFAFF || cp in 0x3040..0x30FF || cp in 0x31F0..0x31FF ||
                 cp in 0xFF66..0xFF9F || cp == 0x3005 || cp == 0x3006 || cp == 0x3007 || cp == 0x303B
 
-        internal fun isLookupChar(cp: Int): Boolean = isHanOrKana(cp) || isWordToken(cp)
+        internal fun isLookupChar(cp: Int): Boolean = isHanOrKana(cp) || isHangul(cp) || isWordToken(cp)
 
         /**
          * Returns the code-point start index whose visual glyph box `[offsets[i], offsets[i + len])`

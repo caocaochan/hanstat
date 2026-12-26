@@ -373,7 +373,19 @@ pub(in super::super::super) fn check(
     if !st.on {
         return Ok(json!({"on":false}));
     }
-    let Some(s) = shelf else {
+    // Only the hidden reread achievement needs word profiles, and only if
+    // detailed `span` events actually exist for this language.
+    let has_spans: i64 = c
+        .query_row(
+            "SELECT coalesce(sum(n),0) FROM daily WHERE lang=? AND kind='span'",
+            [lang],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let catalog = (shelf.is_none() && has_spans == 0)
+        .then(|| Shelf::from_catalog(&v["catalog"]))
+        .flatten();
+    let Some(s) = shelf.or(catalog.as_ref()) else {
         return Ok(json!({"on":true,"need":"shelf"}));
     };
     let x = Ctx {

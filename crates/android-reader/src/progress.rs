@@ -1,24 +1,127 @@
 //! One call per refresh, no callback across the bridge for each day.
 use crate::ReaderError;
 use hanstat_progress::{ProgressScope, Snapshot};
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, mpsc};
+
 fn error(e: impl ToString) -> ReaderError {
     ReaderError::Open {
         detail: e.to_string(),
     }
 }
-/// Work on the whole Library gets a stack of its own size, as on the desktop.
-/// Those of Android's workers are about 1 MB, and running out of one closes
-/// the app without a word.
+
+type StoreTask =
+    Box<dyn FnOnce(&mut hanstat_progress::history::Store) -> Result<(), ReaderError> + Send>;
+
+/// One reusable Progress worker thread (4 MB stack) holding a persistent
+/// SQLite `Store` connection so requests never spawn 16 MB stacks or reopen
+/// `progress.sqlite` and rebuild its page cache on every call.
+enum WorkerMsg {
+    Run(PathBuf, StoreTask),
+    Trim(mpsc::Sender<()>),
+}
+
+fn worker() -> &'static mpsc::Sender<WorkerMsg> {
+    static WORKER: OnceLock<mpsc::Sender<WorkerMsg>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        std::thread::Builder::new()
+            .name("progress-worker".into())
+            .stack_size(4 << 20)
+            .spawn(move || {
+                let mut open: Option<(PathBuf, hanstat_progress::history::Store)> = None;
+                for msg in rx {
+                    match msg {
+                        WorkerMsg::Trim(done) => {
+                            if let Some((_, store)) = open.take() {
+                                store.shrink_memory();
+                                drop(store);
+                            }
+                            hanstat_progress::history::trim_memory();
+                            let _ = done.send(());
+                        }
+                        WorkerMsg::Run(path, job) => {
+                            let need_open = open.as_ref().is_none_or(|(p, _)| *p != path);
+                            if need_open {
+                                open = None;
+                                match hanstat_progress::history::Store::open(&path) {
+                                    Ok(store) => open = Some((path.clone(), store)),
+                                    Err(e) => {
+                                        // Let the caller receive the open error cleanly by
+                                        // running a dummy pathless handler? No — signal via panic-safe closure below.
+                                        // Handled in `with_store` via Result channel.
+                                        let _ = (e, job);
+                                        continue;
+                                    }
+                                }
+                            }
+                            if let Some((_, store)) = open.as_mut()
+                                && job(store).is_err()
+                            {
+                                // Drop cached handle on error so next call opens cleanly.
+                                open = None;
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("progress worker thread");
+        tx
+    })
+}
+
+/// Run `work` on the reusable Progress worker thread with a persistent `Store`.
+fn with_store<T: Send + 'static>(
+    directory: &str,
+    work: impl FnOnce(&mut hanstat_progress::history::Store) -> Result<T, ReaderError> + Send + 'static,
+) -> Result<T, ReaderError> {
+    let path = Path::new(directory).join("progress.sqlite");
+    let (res_tx, res_rx) = mpsc::channel::<Result<T, ReaderError>>();
+    let path_for_err = path.clone();
+    worker()
+        .send(WorkerMsg::Run(
+            path,
+            Box::new(move |store| {
+                let out = work(store);
+                let ok = out.is_ok();
+                let _ = res_tx.send(out);
+                if ok { Ok(()) } else { Err(error("reset")) }
+            }),
+        ))
+        .map_err(error)?;
+    match res_rx.recv() {
+        Ok(res) => res,
+        Err(_) => {
+            // Opening the store failed on the worker thread; open directly to surface the exact error.
+            hanstat_progress::history::Store::open(&path_for_err).map_err(error)?;
+            Err(error("This page could not be worked out"))
+        }
+    }
+}
+
+/// Dedicated 4 MB stack scope for non-SQLite heavy work (`ProgressShelf::new`)
+/// so it does not block SQLite writes on `progress-worker` or reserve 16 MB.
 fn roomy<T: Send>(work: impl FnOnce() -> Result<T, ReaderError> + Send) -> Result<T, ReaderError> {
     std::thread::scope(|s| {
         std::thread::Builder::new()
-            .name("progress-page".into())
-            .stack_size(16 << 20)
+            .name("progress-shelf".into())
+            .stack_size(4 << 20)
             .spawn_scoped(s, work)
             .map_err(error)?
             .join()
             .unwrap_or_else(|_| Err(error("This page could not be worked out")))
     })
+}
+
+/// Release all in-memory Progress caches and drop the cached SQLite connection.
+#[uniffi::export]
+pub fn progress_trim_memory() {
+    let (tx, rx) = mpsc::channel();
+    if worker().send(WorkerMsg::Trim(tx)).is_ok() {
+        let _ = rx.recv();
+    } else {
+        hanstat_progress::history::trim_memory();
+    }
 }
 #[uniffi::export]
 pub fn progress_overview(
@@ -54,9 +157,7 @@ pub fn progress_range(
 /// Only called on Android's IO worker. Keep the private DB out of native tracker storage.
 #[uniffi::export]
 pub fn progress_history(directory: String, request: String) -> Result<String, ReaderError> {
-    roomy(|| {
-        let path = std::path::Path::new(&directory).join("progress.sqlite");
-        let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
+    with_store(&directory, move |store| {
         let input = serde_json::from_str(&request).map_err(error)?;
         Ok(store.apply(input).map_err(error)?.to_string())
     })
@@ -86,57 +187,62 @@ pub fn progress_vocabulary(
     anki: String,
     books: String,
 ) -> Result<(), ReaderError> {
-    use hanstat_progress::history::{Store, anki_groups, vocabulary};
+    use hanstat_progress::history::{anki_groups, vocabulary};
     use hanstat_reading_core::lang::{Lang, PerLang};
     use serde_json::{Value, json};
-    let mut store =
-        Store::open(&std::path::Path::new(&directory).join("progress.sqlite")).map_err(error)?;
-    let clock: Value = serde_json::from_str(&clock).map_err(error)?;
-    let books: Value = serde_json::from_str(&books).map_err(error)?;
-    let mut per = PerLang::default();
-    for bucket in &input.per_lang {
-        if let Some(l) = Lang::from_code(&bucket.lang) {
-            per[l] = bucket.clone();
-        }
-    }
-    let anki_words = (anki == "ready").then(|| crate::vocab::anki_words(&per));
-    for l in Lang::ALL {
-        let b = &per[l];
-        let levels = if l.is_zh() {
-            vec![
-                ("hsk", &input.hsk2025_levels),
-                ("2021", &input.hsk2021_levels),
-                ("hsk2", &input.hsk2_levels),
-                ("tocfl", &input.tocfl_levels),
-            ]
-        } else {
-            vec![(l.tag(), &b.curriculum_levels)]
-        };
-        let mut sources=vec![
- ("manual",json!([{"status":"Listed","words":b.marked_known},{"status":"Unknown","words":b.marked_unknown}])),
- ("levels",Value::Array(levels.into_iter().map(|(code,levels)|json!({"status":"Listed","curriculum":code,"levels":levels})).collect())),
- ("lists",books[l.tag()]["lists"].clone()),
- ("books",books[l.tag()]["books"].clone()),
- ("across",json!([{"status":"Listed","words":books[l.tag()]["across"]}])),
- ("taken_back",json!([{"status":"Excluded","words":b.taken_back}]))];
-        if anki != "off" {
-            sources.push((
-                "anki:ankidroid",
-                anki_words
-                    .as_ref()
-                    .map(|w| anki_groups(w[l].iter().map(|(k, s)| (k, s))))
-                    .unwrap_or_default(),
-            ));
-        }
-        for mut v in vocabulary(l.tag(), input.match_script_variants, clock.clone(), sources) {
-            if v["source"] == "anki:ankidroid" {
-                v["threshold"] = clock["threshold"].clone();
-                v["selection"] = clock["selections"][l.tag()].clone();
+    with_store(&directory, move |store| {
+        let clock: Value = serde_json::from_str(&clock).map_err(error)?;
+        let books: Value = serde_json::from_str(&books).map_err(error)?;
+        let mut per = PerLang::default();
+        let mut active_langs = Vec::new();
+        for bucket in &input.per_lang {
+            if let Some(l) = Lang::from_code(&bucket.lang) {
+                per[l] = bucket.clone();
+                if !active_langs.contains(&l) {
+                    active_langs.push(l);
+                }
             }
-            store.apply(v).map_err(error)?;
         }
-    }
-    Ok(())
+        let anki_words = (anki == "ready").then(|| crate::vocab::anki_words(&per));
+        for l in active_langs {
+            let b = &per[l];
+            let levels = if l.is_zh() {
+                vec![
+                    ("hsk", &input.hsk2025_levels),
+                    ("2021", &input.hsk2021_levels),
+                    ("hsk2", &input.hsk2_levels),
+                    ("tocfl", &input.tocfl_levels),
+                ]
+            } else {
+                vec![(l.tag(), &b.curriculum_levels)]
+            };
+            let mut sources = vec![
+                ("manual", json!([{"status":"Listed","words":b.marked_known},{"status":"Unknown","words":b.marked_unknown}])),
+                ("levels", Value::Array(levels.into_iter().map(|(code, levels)| json!({"status":"Listed","curriculum":code,"levels":levels})).collect())),
+                ("lists", books[l.tag()]["lists"].clone()),
+                ("books", books[l.tag()]["books"].clone()),
+                ("across", json!([{"status":"Listed","words":books[l.tag()]["across"]}])),
+                ("taken_back", json!([{"status":"Excluded","words":b.taken_back}])),
+            ];
+            if anki != "off" {
+                sources.push((
+                    "anki:ankidroid",
+                    anki_words
+                        .as_ref()
+                        .map(|w| anki_groups(w[l].iter().map(|(k, s)| (k, s))))
+                        .unwrap_or_default(),
+                ));
+            }
+            for mut v in vocabulary(l.tag(), input.match_script_variants, clock.clone(), sources) {
+                if v["source"] == "anki:ankidroid" {
+                    v["threshold"] = clock["threshold"].clone();
+                    v["selection"] = clock["selections"][l.tag()].clone();
+                }
+                store.apply(v).map_err(error)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 #[uniffi::export]
@@ -146,29 +252,50 @@ pub fn progress_span(
     text: String,
     cutter: Option<std::sync::Arc<crate::cut::ChineseCutter>>,
 ) -> Result<(), ReaderError> {
-    let v: serde_json::Value = serde_json::from_str(&request).map_err(error)?;
-    let lang = hanstat_reading_core::lang::Lang::from_code(v["lang"].as_str().unwrap_or_default())
-        .ok_or_else(|| error("Unknown language"))?;
-    let mut s = hanstat_progress::history::Store::open(
-        &std::path::Path::new(&directory).join("progress.sqlite"),
+    progress_spans(directory, vec![request], vec![text], cutter)
+}
+
+/// Batch all paragraphs of a page turn into one FFI call and one SQLite transaction.
+#[uniffi::export]
+pub fn progress_spans(
+    directory: String,
+    requests: Vec<String>,
+    texts: Vec<String>,
+    cutter: Option<std::sync::Arc<crate::cut::ChineseCutter>>,
+) -> Result<(), ReaderError> {
+    if requests.is_empty() || requests.len() != texts.len() {
+        return Ok(());
+    }
+    let items: Vec<(serde_json::Value, String)> = requests
+        .into_iter()
+        .zip(texts)
+        .map(|(req, text)| Ok((serde_json::from_str(&req).map_err(error)?, text)))
+        .collect::<Result<_, ReaderError>>()?;
+    let lang = hanstat_reading_core::lang::Lang::from_code(
+        items[0].0["lang"].as_str().unwrap_or_default(),
     )
-    .map_err(error)?;
-    let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
-    s.span(v, &text, |t| {
-        hanstat_analysis::encounters::words(
-            t,
-            lang,
-            cutter.as_ref().map(|z| &z.0),
-            ja.as_deref(),
-            |t| {
-                let mut items =
-                    crate::korean::analyzer(crate::korean::morphology()?, &[])(&[t.to_owned()])
-                        .ok()?;
-                items.pop()
-            },
-        )
+    .ok_or_else(|| error("Unknown language"))?;
+    with_store(&directory, move |store| {
+        let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
+        store
+            .spans(items, |t| {
+                hanstat_analysis::encounters::words(
+                    t,
+                    lang,
+                    cutter.as_ref().map(|z| &z.0),
+                    ja.as_deref(),
+                    |t| {
+                        let mut items =
+                            crate::korean::analyzer(crate::korean::morphology()?, &[])(&[
+                                t.to_owned()
+                            ])
+                            .ok()?;
+                        items.pop()
+                    },
+                )
+            })
+            .map_err(error)
     })
-    .map_err(error)
 }
 
 /// One Library book, for the sections that need its analysis.
@@ -191,7 +318,7 @@ pub struct ShelfBook {
 }
 /// The Library's saved analysis, read once and kept until it changes.
 #[derive(uniffi::Object)]
-pub struct ProgressShelf(hanstat_progress::history::shelf::Shelf);
+pub struct ProgressShelf(std::sync::Arc<hanstat_progress::history::shelf::Shelf>);
 #[uniffi::export]
 impl ProgressShelf {
     #[uniffi::constructor]
@@ -204,11 +331,10 @@ impl ProgressShelf {
         roomy(|| Self::read(directory, books, lang, matcher)).map(std::sync::Arc::new)
     }
     pub fn request(&self, directory: String, request: String) -> Result<String, ReaderError> {
-        let path = std::path::Path::new(&directory).join("progress.sqlite");
-        roomy(|| {
-            let mut store = hanstat_progress::history::Store::open(&path).map_err(error)?;
+        let shelf = self.0.clone();
+        with_store(&directory, move |store| {
             let input = serde_json::from_str(&request).map_err(error)?;
-            Ok(store.view(input, Some(&self.0)).map_err(error)?.to_string())
+            Ok(store.view(input, Some(&shelf)).map_err(error)?.to_string())
         })
     }
 }
@@ -227,7 +353,10 @@ impl ProgressShelf {
         let mut authors =
             Authors::open(&std::path::Path::new(&directory).join("progress-books.json"));
         // A few books at once: a phone cannot hold a large Library as a whole.
-        const CHUNK: usize = 4;
+        #[cfg(target_pointer_width = "32")]
+        const CHUNK: usize = 1;
+        #[cfg(not(target_pointer_width = "32"))]
+        const CHUNK: usize = 2;
         let mut loaded = std::collections::VecDeque::new();
         let mut shelf = Shelf::in_folder(std::path::Path::new(&directory));
         for (i, b) in books.iter().enumerate() {
@@ -285,7 +414,7 @@ impl ProgressShelf {
             );
         }
         authors.save();
-        Ok(Self(shelf))
+        Ok(Self(std::sync::Arc::new(shelf)))
     }
 }
 

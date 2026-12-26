@@ -128,8 +128,24 @@ internal class MainActivity : ComponentActivity() {
     override fun onStop() {
         offlineLibrary.lan.onAppBackground()
         offlineLibrary.dropbox.onAppBackground()
-        if (!isChangingConfigurations) AppIcon.applyPending(this)
+        if (!isChangingConfigurations) {
+            offlineLibrary.trimProgressMemory(releaseShelf = true)
+            AppIcon.applyPending(this)
+        }
         super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            offlineLibrary.trimProgressMemory(releaseShelf = true)
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        offlineLibrary.trimProgressMemory(releaseShelf = true)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

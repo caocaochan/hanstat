@@ -72,47 +72,62 @@ pub(super) fn cohort(x: &Ctx) -> Result<Cohort> {
     let mut events = Map::<String, Vec<Mined>>::new();
     let mut notes = HashSet::new();
     let mut words = HashSet::new();
+    // Query per kind via `by_lang_kind_day_at` without SQL ORDER BY so SQLite
+    // never temp-sorts JSON payloads; sort compact per-word events in Rust.
     let mut stmt = x.c.prepare(
-        "SELECT day,at_ms,kind,word,book,payload FROM events WHERE lang=? AND day<=? AND kind IN ('lookup','save','card','attempt') ORDER BY at_ms,seq",
+        "SELECT seq,day,at_ms,word,book,CASE WHEN kind IN ('card','attempt') THEN payload ELSE '' END \
+         FROM events WHERE lang=?1 AND kind=?2 AND day<=?3",
     )?;
-    let mut rows = stmt.query(params![x.lang, x.today])?;
-    while let Some(r) = rows.next()? {
-        let (day, at): Moment = (r.get(0)?, r.get(1)?);
-        let kind = r.get_ref(2)?.as_str()?;
-        let word: String = r.get(3)?;
-        let book: String = r.get(4)?;
-        let key = known::key(x.l, &word);
-        let inside = (from..=to).contains(&day);
-        let extra = if matches!(kind, "card" | "attempt") {
-            serde_json::from_str::<events::Fact>(r.get_ref(5)?.as_str()?)?.extra
-        } else {
-            Default::default()
-        };
-        if kind == "attempt" {
-            if inside {
-                *(if extra.reason == "exists" {
-                    &mut out.exists
-                } else {
-                    &mut out.failed
-                }) += 1
+    let mut keyed: Vec<(i64, i64, String, Mined)> = vec![];
+    for kind in ["lookup", "save", "card", "attempt"] {
+        let mut rows = stmt.query(params![x.lang, kind, x.today])?;
+        while let Some(r) = rows.next()? {
+            let seq: i64 = r.get(0)?;
+            let (day, at): Moment = (r.get(1)?, r.get(2)?);
+            let word: String = r.get(3)?;
+            let book: String = r.get(4)?;
+            let key = known::key(x.l, &word);
+            let inside = (from..=to).contains(&day);
+            let extra = if matches!(kind, "card" | "attempt") {
+                serde_json::from_str::<events::Fact>(r.get_ref(5)?.as_str()?)?.extra
+            } else {
+                Default::default()
+            };
+            if kind == "attempt" {
+                if inside {
+                    *(if extra.reason == "exists" {
+                        &mut out.exists
+                    } else {
+                        &mut out.failed
+                    }) += 1
+                }
+                continue;
             }
-            continue;
+            if kind == "card" && inside {
+                out.cards += usize::from(extra.note == 0 || notes.insert(extra.note));
+                words.insert(key.clone());
+            }
+            keyed.push((
+                at,
+                seq,
+                key,
+                Mined {
+                    at: (day, at),
+                    stage: match kind {
+                        "lookup" => 1,
+                        "save" => 2,
+                        _ => CARD,
+                    },
+                    word,
+                    book: aliases.get(&book).cloned().unwrap_or(book),
+                    dict: extra.dict,
+                },
+            ));
         }
-        if kind == "card" && inside {
-            out.cards += usize::from(extra.note == 0 || notes.insert(extra.note));
-            words.insert(key.clone());
-        }
-        events.entry(key).or_default().push(Mined {
-            at: (day, at),
-            stage: match kind {
-                "lookup" => 1,
-                "save" => 2,
-                _ => CARD,
-            },
-            word,
-            book: aliases.get(&book).cloned().unwrap_or(book),
-            dict: extra.dict,
-        })
+    }
+    keyed.sort_by_key(|x| (x.0, x.1));
+    for (_, _, key, m) in keyed {
+        events.entry(key).or_default().push(m);
     }
     out.for_words = words.len();
     // Notes and reviews by word, from every active source.

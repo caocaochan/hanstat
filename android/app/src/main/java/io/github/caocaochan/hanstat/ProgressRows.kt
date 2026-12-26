@@ -54,11 +54,11 @@ internal class RowHost(
 
 @Composable
 internal fun CoverImage(file: File?) {
-    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file) {
-        value = withContext(Dispatchers.IO) {
-            file?.takeIf { it.isFile }?.let {
-                BitmapFactory.decodeFile(it.path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
-            }
+    val existing = file?.takeIf { it.isFile }
+    val key = existing?.let { it.path + it.lastModified() }
+    val image by produceState(key?.let(progressCovers::get), key) {
+        if (key != null && existing != null && value == null) value = withContext(Dispatchers.IO) {
+            decodeSampledCover(existing.path, 320)?.also { progressCovers.put(key, it) }
         }
     }
     val shape = Modifier.size(44.dp, 64.dp).clip(RoundedCornerShape(4.dp)).background(LocalYedu.current.border)
@@ -88,7 +88,7 @@ internal fun RowPlot(row: JSONObject, activate: (JSONObject) -> Unit) {
     val colors = seriesColors().let { c -> List(c.size) { c[(it + first) % c.size] } }
     val labels = plot.strings("labels")
     if (labels.isEmpty()) return
-    var chosen by remember(plot.toString()) { mutableIntStateOf(labels.lastIndex) }
+    var chosen by remember(plot, labels.size, plot.optString("range")) { mutableIntStateOf(labels.lastIndex) }
     val series = plot.objects("series").withIndex().filter { it.value.optBoolean("on", true) }
     val bars = plot.optBoolean("bars")
     val pick = plot.optJSONArray("picks")?.optJSONObject(chosen)

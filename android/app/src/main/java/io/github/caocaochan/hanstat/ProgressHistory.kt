@@ -84,10 +84,12 @@ internal class ProgressHistory(
             val end = to.coerceIn(start, text.length)
             val language = book.language.dictCode
             val zh = if (language == "zh") cutter?.invoke(book.imported) else null
-            // One row per paragraph, so the same text read again on other pages lines up.
+            // One row per paragraph, batched into one FFI call and one SQLite transaction.
             val parts = if (audio != null) listOf(start to audio) else slices(text, entry.source?.starts, start, end)
             val total = parts.sumOf { it.second.length }.coerceAtLeast(1)
             var done = 0
+            val requests = ArrayList<String>(parts.size)
+            val texts = ArrayList<String>(parts.size)
             for ((at, slice) in parts) {
                 val before = units * done / total
                 done += slice.length
@@ -97,8 +99,10 @@ internal class ProgressHistory(
                     .put("extra", JSONObject().put("chapter", chapter).put("paragraph", paragraph)
                         .put("start", offset).put("units", units * done / total - before).put("duration", duration)
                         .put("reason", if (audio == null) "read" else "audio"))
-                io.github.caocaochan.hanstat.readerbridge.progressSpan(dir.absolutePath, input.toString(), slice, zh)
+                requests.add(input.toString())
+                texts.add(slice)
             }
+            io.github.caocaochan.hanstat.readerbridge.progressSpans(dir.absolutePath, requests, texts, zh)
         }
     }
 
@@ -204,6 +208,8 @@ internal class ProgressHistory(
             .put("word", word).put("book", book).put("session", session).put("extra", extra))
     }
 
+    private val lastVocabStamp = mutableMapOf<String, Int>()
+
     fun vocabulary(v: VocabularyState, state: AnkiDroidState, refreshed: Boolean = false) {
         val stamp = clock()
         queue {
@@ -214,18 +220,6 @@ internal class ProgressHistory(
                 .put("selections", JSONObject().apply {
                     ALL_VOCAB_LANGS.forEach { put(it, "${config.source(it)}/${config.includeSuspended}") }
                 })
-            val input = v.toSnapshotInput(if (active) state.snapshot else AnkiCardSnapshot())
-            input.perLang.forEach { bucket ->
-                val code = bucket.lang
-                val credits = v.readBooks.filter { it.lang == code && !it.noWords }.map {
-                    JSONObject().put("id", it.bookId).put("status", "Listed").put("words", JSONArray(it.words))
-                }
-                val lists = v.wordLists.filter { it.lang == code && it.enabled }.map {
-                    JSONObject().put("id", it.id.ifBlank { it.name }).put("status", "Listed").put("words", JSONArray(it.words))
-                }
-                books.put(code, JSONObject().put("books", JSONArray(credits)).put("lists", JSONArray(lists))
-                    .put("across", JSONArray(v.acrossByLang[code].orEmpty())))
-            }
             val availability = when {
                 !active -> "off"
                 !refreshed && state.snapshot.totalCount == 0 -> "off"
@@ -234,7 +228,35 @@ internal class ProgressHistory(
                 state.connection != AnkiConnectionState.Ready && (refreshed || state.connection != AnkiConnectionState.NotAnswering) -> "failed"
                 else -> "ready"
             }
-            io.github.caocaochan.hanstat.readerbridge.progressVocabulary(dir.absolutePath, input, stamp.toString(), availability, books.toString())
+            val full = v.toSnapshotInput(if (active) state.snapshot else AnkiCardSnapshot())
+            val changed = full.perLang.filter { bucket ->
+                val code = bucket.lang
+                val credits = v.readBooks.filter { it.lang == code && !it.noWords }
+                val lists = v.wordLists.filter { it.lang == code && it.enabled }
+                val across = v.acrossByLang[code].orEmpty()
+                val sig = listOf(
+                    bucket, full.matchScriptVariants, availability,
+                    if (code == "zh") listOf(full.hsk2025Levels, full.hsk2021Levels, full.hsk2Levels, full.tocflLevels) else emptyList<Any>(),
+                    config.source(code), config.includeSuspended, config.matureByStability, config.matureStabilityDays,
+                    credits.map { it.bookId to it.words.size },
+                    lists.map { Triple(it.id, it.name, it.words.size) },
+                    across.size, across.hashCode(),
+                ).hashCode()
+                if (lastVocabStamp[code] == sig) return@filter false
+                lastVocabStamp[code] = sig
+                val creditJson = credits.map {
+                    JSONObject().put("id", it.bookId).put("status", "Listed").put("words", JSONArray(it.words))
+                }
+                val listJson = lists.map {
+                    JSONObject().put("id", it.id.ifBlank { it.name }).put("status", "Listed").put("words", JSONArray(it.words))
+                }
+                books.put(code, JSONObject().put("books", JSONArray(creditJson)).put("lists", JSONArray(listJson))
+                    .put("across", JSONArray(across)))
+                true
+            }
+            if (changed.isEmpty()) return@queue
+            val filtered = full.copy(perLang = changed)
+            io.github.caocaochan.hanstat.readerbridge.progressVocabulary(dir.absolutePath, filtered, stamp.toString(), availability, books.toString())
         }
     }
 

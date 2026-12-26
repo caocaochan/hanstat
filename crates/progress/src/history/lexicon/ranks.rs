@@ -188,9 +188,17 @@ pub(super) fn parse(l: Lang, text: &str, numbers: &str) -> Result<Parsed> {
     }
     Ok(out)
 }
+static BUNDLED_KEPT: Mutex<Vec<(Lang, Arc<Vec<Entry>>)>> = Mutex::new(vec![]);
+static OPEN_KEPT: Mutex<Option<(String, Arc<Vec<Entry>>)>> = Mutex::new(None);
+pub(super) fn trim_memory() {
+    BUNDLED_KEPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    *OPEN_KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 /// Lists that come with the app.
 fn bundled(l: Lang) -> Option<Source> {
-    static KEPT: Mutex<Vec<(Lang, Arc<Vec<Entry>>)>> = Mutex::new(vec![]);
     let (name, note) = match l {
         Lang::Ja => ("Jiten, novels", "Jiten novel ranks, bundled"),
         Lang::En | Lang::De | Lang::Es => (
@@ -203,7 +211,7 @@ fn bundled(l: Lang) -> Option<Source> {
         ),
         _ => return None,
     };
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = BUNDLED_KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let words = match kept.iter().find(|x| x.0 == l) {
         Some((_, w)) => w.clone(),
         None => {
@@ -245,7 +253,6 @@ fn saved(x: &Ctx) -> Result<Vec<(String, String, String)>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 fn open_(x: &Ctx, id: &str) -> Result<Option<Source>> {
-    static KEPT: Mutex<Option<(String, Arc<Vec<Entry>>)>> = Mutex::new(None);
     if id == "bundled" {
         return Ok(bundled(x.l));
     }
@@ -259,7 +266,7 @@ fn open_(x: &Ctx, id: &str) -> Result<Option<Source>> {
     let Some((name, note, version)) = row else {
         return Ok(None);
     };
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = OPEN_KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let words = match kept.as_ref().filter(|k| k.0 == version) {
         Some((_, w)) => w.clone(),
         None => {
@@ -380,7 +387,7 @@ pub(super) fn command(x: &Ctx, s: Option<&Shelf>, cmd: &Value) -> Result<Option<
         }
         "ranks_library" => {
             let u = s.ok_or("Library analysis is still loading")?.used();
-            let all = u
+            let mut all = u
                 .words
                 .iter()
                 .filter(|(_, e)| !e.name && e.count > 0)
@@ -389,6 +396,7 @@ pub(super) fn command(x: &Ctx, s: Option<&Shelf>, cmd: &Value) -> Result<Option<
             if all.is_empty() {
                 return Err("No analysed books to count.".into());
             }
+            all.sort_by(|a, b| a.1.cmp(&b.1));
             let note = format!(
                 "{} running words in {}, counted {}. New books do not change it",
                 count(u.tokens),

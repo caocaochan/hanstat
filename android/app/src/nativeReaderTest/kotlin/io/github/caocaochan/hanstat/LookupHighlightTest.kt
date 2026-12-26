@@ -141,7 +141,7 @@ class LookupHighlightTest {
 
     @Test
     fun wordTokenRecognizesAccentedLatinWhileSeparatingPunctuationAndCjk() {
-        for (ch in listOf('M', 'é', 'ç', 'ü', 'ß', 'ñ', 'œ', '0', '먹', '\u0301', '\u00AD')) {
+        for (ch in listOf('M', 'é', 'ç', 'ü', 'ß', 'ñ', 'œ', '0', '\u0301', '\u00AD')) {
             assertTrue("expected word token: $ch", NativePageView.isWordToken(ch.code))
             assertTrue("expected lookup char: $ch", NativePageView.isLookupChar(ch.code))
         }
@@ -149,9 +149,12 @@ class LookupHighlightTest {
             assertFalse("expected non-word token: $ch", NativePageView.isWordToken(ch.code))
             assertFalse("expected non-lookup char: $ch", NativePageView.isLookupChar(ch.code))
         }
-        for (ch in listOf('汉', '座', 'り', 'カ', 'ー', '々')) {
-            assertFalse("CJK should not walk as word token: $ch", NativePageView.isWordToken(ch.code))
-            assertTrue("CJK should be lookup char: $ch", NativePageView.isLookupChar(ch.code))
+        for (ch in listOf('汉', '座', 'り', 'カ', 'ー', '々', '먹', '으', '로')) {
+            assertFalse("CJK/Hangul should not walk back as word token: $ch", NativePageView.isWordToken(ch.code))
+            assertTrue("CJK/Hangul should be lookup char: $ch", NativePageView.isLookupChar(ch.code))
+        }
+        for (ch in listOf('먹', '으', '로', 'ㄱ')) {
+            assertTrue("expected Hangul: $ch", NativePageView.isHangul(ch.code))
         }
     }
 }

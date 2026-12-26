@@ -54,6 +54,7 @@ internal class ProgressAnswer(val data: JSONObject, val note: String = "")
 /** What Progress needs from the app around it. Everything here may take its time. */
 internal interface ProgressHost {
     val books: List<ShownBook>
+    fun book(id: String): ShownBook? = books.firstOrNull { it.id == id }
 
     /** Changes with what the pages are made from. */
     val revision: Any
@@ -130,6 +131,9 @@ internal class ProgressPanel(
     val typed = mutableMapOf<String, String>()
     var picture by mutableStateOf<android.graphics.Bitmap?>(null)
         private set
+    fun clearMemory() {
+        picture = null
+    }
     var repairing by mutableStateOf(false)
         private set
     val list = LazyListState()
@@ -518,11 +522,35 @@ internal fun phoneWords(v: Any?) {
 /** Progress of the app's own Library and records. */
 internal class LibraryProgressHost(private val model: OfflineLibraryModel, private val ctx: Context) : ProgressHost {
     private val history get() = model.history
-    override val books: List<ShownBook>
-        get() = model.books.map { b ->
-            val at = model.places[b.id]
-            ShownBook(b.id, b.title, at?.progress ?: 0, b.read, at?.openedAt?.takeIf { it > 0 }, b.coverFile)
+    private var cachedBooksKey: Pair<Any, Any>? = null
+    private var cachedBooksList: List<ShownBook> = emptyList()
+    private var cachedBooksMap: Map<String, ShownBook> = emptyMap()
+
+    private fun ensureBooksCache() {
+        val b = model.books
+        val p = model.places
+        val key = b to p
+        val prev = cachedBooksKey
+        if (prev != null && prev.first === b && prev.second === p) return
+        val list = b.map { book ->
+            val at = p[book.id]
+            ShownBook(book.id, book.title, at?.progress ?: 0, book.read, at?.openedAt?.takeIf { it > 0 }, book.coverFile)
         }
+        cachedBooksList = list
+        cachedBooksMap = list.associateBy { it.id }
+        cachedBooksKey = key
+    }
+
+    override val books: List<ShownBook>
+        get() {
+            ensureBooksCache()
+            return cachedBooksList
+        }
+
+    override fun book(id: String): ShownBook? {
+        ensureBooksCache()
+        return cachedBooksMap[id]
+    }
 
     fun of(language: BookLanguage) = model.books.filter { it.language.dictCode == language.dictCode }
     private fun today() = localReadingDayEpoch(model.trackerSettings.dayStartHour)
@@ -566,6 +594,10 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
         q.obj("command")?.put("clock", history.clock())
         if (tab in GOAL_PAGES) return ProgressAnswer(model.progressGoals(lang, json("page" to q)))
         q.put("op", "lexicon").put("lang", lang).put("today", today())
+        if (!q.yes("more")) q.put("compact", true)
+        if (tab in setOf("Calendar", "Timeline", "Explore", "Achievements") || q.num("day") != null) {
+            q.put("catalog", model.progressCatalog(lang))
+        }
         if (tab == "Achievements") q.put("clock", history.clock())
         if (tab in setOf("Privacy", "Remove history", "Overview")) q.put("sync", shared())
         if (tab == "Overview" || q.has("restore")) { q.put("sync", shared()); q.put("shelf_size", of(language).size) }

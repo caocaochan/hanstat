@@ -29,6 +29,7 @@ pub(super) fn show(
     x: &Ctx,
     s: &Shelf,
     f: &Facts,
+    data: &reading::Data,
     day: i32,
     rows: &mut Vec<Value>,
 ) -> Result<Value> {
@@ -100,8 +101,7 @@ pub(super) fn show(
         rows.push(json!({"label":format!("Achievement · {}",a.name()),"buttons":[button("Achievements",json!({"tab":"Achievements","day":null,"page":0}),false)]}))
     }
     let whole = Ctx { end: x.today, ..*x };
-    let data = reading::load(&whole, Some(s))?;
-    let kinds = bests::all(&whole, s, f, &data, false)?;
+    let kinds = bests::all_with_finishes(&whole, s, f, data, false, f.finished.contains_key(&day))?;
     for b in kinds.iter().filter(|b| b.daily) {
         if let Some((i, v)) = b.list.iter().enumerate().find(|(_, v)| v.to == day) {
             let last = i + 1 == b.list.len();
@@ -223,5 +223,5 @@ pub(super) fn show(
         rows.push(head("Words"));
         rows.append(&mut found)
     }
-    boards::day(x, s, f, day, &data, &mine, &kinds)
+    boards::day(x, s, f, day, data, &mine, &kinds)
 }

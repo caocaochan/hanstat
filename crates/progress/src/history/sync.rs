@@ -233,6 +233,10 @@ pub(super) fn receive(c: &Connection, v: &Value, category: u8) -> Result<Value> 
     Ok(json!({"ack":hash,"cursor":p.cursor}))
 }
 
+static STATUS_KEPT: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
+pub(super) fn trim_memory() {
+    *STATUS_KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {
     match required(v, "op")? {
         "cloud" => {
@@ -302,9 +306,11 @@ pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {
             }
             let lang = required(v, "lang")?;
             // Some of these read every page of text ever recorded.
-            static KEPT: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
             let key = format!("{}/{lang}/{}", stamp(c)?, v["postings"]);
-            if let Some((k, v)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            if let Some((k, v)) = STATUS_KEPT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
                 && *k == key
             {
                 return Ok(v.clone());
@@ -333,7 +339,7 @@ pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {
             if v["postings"] == true {
                 out["postings"] = json!(n("SELECT count(*) FROM encounters WHERE lang=?")?)
             }
-            *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, out.clone()));
+            *STATUS_KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, out.clone()));
             return Ok(out);
         }
         "page" | "receive" => {

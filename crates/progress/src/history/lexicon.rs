@@ -80,52 +80,69 @@ fn observations(
     today: i32,
     study: &Study,
 ) -> Result<(Vec<Change>, usize)> {
-    let mut stmt=c.prepare("SELECT payload FROM events WHERE lang=? AND day<=? AND kind IN ('baseline','change','normalize','failed') ORDER BY day,at_ms,origin,id")?;
-    let mut all = vec![];
+    // Query each kind via `by_lang_kind_day_at(lang, kind, day, at_ms, origin, id)`
+    // so SQLite streams straight from the index with zero temp B-tree sorting of
+    // large `payload` blobs, then merge-sort the 4 already-sorted runs in Rust.
+    let mut stmt = c.prepare(
+        "SELECT payload FROM events WHERE lang=?1 AND kind=?2 AND day<=?3 ORDER BY day,at_ms,origin,id",
+    )?;
+    let mut raw_changes: Vec<(i32, i64, String, i64, Change)> = vec![];
     let mut failures = 0;
-    let mut anchor = None;
+    let mut anchor: Option<(i32, i64)> = None;
     // A selected deck has no comparable whole-collection observation.
     let scoped = study.scoped;
-    for r in stmt.query_map(params![lang, today], |r| r.get::<_, String>(0))? {
-        let f: events::Fact = serde_json::from_str(&r?)?;
-        if f.kind == "failed" {
-            failures += 1;
-            continue;
-        }
-        if f.source.starts_with("anki:") {
-            if scoped {
+    for kind in ["baseline", "change", "normalize", "failed"] {
+        for r in stmt.query_map(params![lang, kind, today], |r| r.get::<_, String>(0))? {
+            let f: events::Fact = serde_json::from_str(&r?)?;
+            if f.kind == "failed" {
+                failures += 1;
                 continue;
             }
-            anchor.get_or_insert((f.day, f.at));
+            if f.source.starts_with("anki:") {
+                if scoped {
+                    continue;
+                }
+                let pt = (f.day, f.at);
+                anchor = Some(anchor.map_or(pt, |a| a.min(pt)));
+            }
+            let reason = match f.kind.as_str() {
+                "normalize" => "Normalization changed",
+                "baseline" => "Imported baseline",
+                _ if f.extra.reason == "selection" => "Source selection",
+                _ if f.extra.reason == "threshold" => "Threshold changed",
+                _ if f.extra.reason == "segmentation" => "Segmentation changed",
+                _ if f.source.starts_with("lists") || f.source.starts_with("levels") => {
+                    "Source selection"
+                }
+                _ if f.source == "taken_back"
+                    || f.extra.after == "Unknown"
+                    || f.extra.before == "Unknown" =>
+                {
+                    "Correction"
+                }
+                _ if f.extra.after.is_empty() && f.source != "manual" => "Source removed",
+                _ => "",
+            };
+            let (day, at, origin, id) = (f.day, f.at, f.origin, f.id);
+            raw_changes.push((
+                day,
+                at,
+                origin,
+                id,
+                Change {
+                    day,
+                    at,
+                    source: f.source,
+                    word: f.word,
+                    form: f.extra.display,
+                    status: f.extra.after,
+                    reason: reason.into(),
+                },
+            ));
         }
-        let reason = match f.kind.as_str() {
-            "normalize" => "Normalization changed",
-            "baseline" => "Imported baseline",
-            _ if f.extra.reason == "selection" => "Source selection",
-            _ if f.extra.reason == "threshold" => "Threshold changed",
-            _ if f.extra.reason == "segmentation" => "Segmentation changed",
-            _ if f.source.starts_with("lists") || f.source.starts_with("levels") => {
-                "Source selection"
-            }
-            _ if f.source == "taken_back"
-                || f.extra.after == "Unknown"
-                || f.extra.before == "Unknown" =>
-            {
-                "Correction"
-            }
-            _ if f.extra.after.is_empty() && f.source != "manual" => "Source removed",
-            _ => "",
-        };
-        all.push(Change {
-            day: f.day,
-            at: f.at,
-            source: f.source,
-            word: f.word,
-            form: f.extra.display,
-            status: f.extra.after,
-            reason: reason.into(),
-        });
     }
+    raw_changes.sort_by(|a, b| (a.0, a.1, &a.2, a.3).cmp(&(b.0, b.1, &b.2, b.3)));
+    let mut all: Vec<Change> = raw_changes.into_iter().map(|x| x.4).collect();
     let mut simulated = Map::new();
     for x in &study.changes {
         if anchor.is_some_and(|a| (x.day, x.at) >= a) {
@@ -264,6 +281,13 @@ pub(super) type Series = (Map<i32, i64>, Map<i32, i64>);
 pub(super) type Guesses = Option<std::sync::Arc<[(crate::MetricId, forecast::view::Guess); 2]>>;
 /// The last answer of [`goal_series`]. Home and Goals ask on every refresh.
 static KEPT: std::sync::Mutex<Option<(String, (Series, Guesses))>> = std::sync::Mutex::new(None);
+pub(super) fn trim_memory() {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    known::trim_memory();
+    reading::trim_memory();
+    ranks::trim_memory();
+    levels::trim_memory();
+}
 /// Changes with any evidence about words.
 fn revision(c: &Connection, lang: &str, today: i32) -> Result<String> {
     Ok(c.query_row(
@@ -301,6 +325,86 @@ pub(super) fn goal_series(c: &Connection, lang: &str, today: i32) -> Result<(Ser
     let out = ((mature, net), guesses);
     *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, out.clone()));
     Ok(out)
+}
+
+/// Compact per-day vocabulary summary backed by `vocab_daily` so Explore and
+/// Calendar can read daily counts without loading `Known` or replaying events.
+pub(super) struct VocabDaily {
+    pub first: Option<i32>,
+    pub fresh: Map<i32, i64>,
+    pub matured: Map<i32, i64>,
+}
+
+pub(super) fn vocab_daily(c: &Connection, lang: &str, today: i32) -> Result<VocabDaily> {
+    let prefix = format!("{}/{}/", revision(c, lang, today)?, meta(c, "device")?);
+    let stored = meta(c, &format!("vocab_daily_rev:{lang}"))?;
+    if let Some(rest) = stored.strip_prefix(&prefix) {
+        let first = rest.parse::<i32>().ok();
+        let mut fresh = Map::new();
+        let mut matured = Map::new();
+        let mut stmt =
+            c.prepare("SELECT day,fresh,matured FROM vocab_daily WHERE lang=?1 AND day<=?2")?;
+        for row in stmt.query_map(params![lang, today], |r| {
+            Ok((
+                r.get::<_, i32>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })? {
+            let (d, f, m) = row?;
+            if f > 0 {
+                fresh.insert(d, f);
+            }
+            if m > 0 {
+                matured.insert(d, m);
+            }
+        }
+        return Ok(VocabDaily {
+            first,
+            fresh,
+            matured,
+        });
+    }
+    let k = known::Known::load(c, lang, today)?;
+    let mut fresh = Map::<i32, i64>::new();
+    for (_, d, _, _) in k.fresh(i32::MIN, today) {
+        *fresh.entry(d).or_default() += 1;
+    }
+    let mut matured = Map::<i32, i64>::new();
+    for (_, d) in k.matured_first() {
+        *matured.entry(d).or_default() += 1;
+    }
+    let mut days = Set::new();
+    days.extend(fresh.keys().copied());
+    days.extend(matured.keys().copied());
+    days.extend(k.bulk.iter().copied());
+    let rows = days
+        .into_iter()
+        .map(|d| {
+            (
+                d,
+                0,
+                0,
+                fresh.get(&d).copied().unwrap_or(0),
+                matured.get(&d).copied().unwrap_or(0),
+                k.bulk.contains(&d),
+            )
+        })
+        .collect();
+    let first = k.first.map(|f| f.0);
+    queue_summary(SummaryWrite::VocabDaily {
+        lang: lang.to_owned(),
+        rev: format!(
+            "{prefix}{}",
+            first.map_or_else(String::new, |d| d.to_string())
+        ),
+        rows,
+    });
+    Ok(VocabDaily {
+        first,
+        fresh,
+        matured,
+    })
 }
 fn num(v: &Value, key: &str, default: i32) -> i32 {
     v[key]
@@ -871,7 +975,9 @@ fn navigation(tab: &str, lang: &str) -> Vec<Value> {
 }
 /// Filters worth keeping between visits. Pages, selections of one word or book
 /// and open confirmations are not.
-const PASSING: [&str; 85] = [
+const PASSING: [&str; 87] = [
+    "catalog",
+    "compact",
     "shelf_size",
     "rm_keep",
     "rm_from",
@@ -1023,6 +1129,7 @@ pub(super) fn command(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>) -
         }
     }
     q["command"] = Value::Null;
+    let compact = v["compact"] == true && v["more"] != true;
     let mut out = render(c, &q, shelf, &mut need)?;
     let aside = meta(c, "aside")?;
     if let Some(rows) = out["rows"].as_array_mut()
@@ -1036,6 +1143,21 @@ pub(super) fn command(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>) -
         );
         if let Some(panel) = out["panel"].as_u64() {
             out["panel"] = json!(panel + 2)
+        }
+    }
+    // When a board client asks for a compact response (and is not expanding
+    // "All figures and settings"), drop unused legacy rows while keeping any
+    // rows that carry `image` / `excerpt` payloads or an `aside` warning.
+    if compact
+        && aside.is_empty()
+        && let Some(board) = out["board"].as_object()
+        && board.get("rows") != Some(&json!(true))
+        && let Some(rows) = out["rows"].as_array_mut()
+    {
+        let had_content = rows.iter().any(|r| r["nav"] != true);
+        rows.retain(|r| r["image"].is_object() || r["excerpt"].is_object());
+        if had_content {
+            out["has_rows"] = json!(true);
         }
     }
     if need {
@@ -1066,12 +1188,22 @@ fn render(
     shelf: Option<&shelf::Shelf>,
     need: &mut bool,
 ) -> Result<Value> {
-    let mut out = page(c, v, shelf, need)?;
-    filters::offer(&mut out);
+    let compact_day = v["compact"] == true && v["more"] != true && v["day"].as_i64().is_some();
+    let mut out = if compact_day {
+        json!({"rows": []})
+    } else {
+        let mut p = page(c, v, shelf, need)?;
+        filters::offer(&mut p);
+        p
+    };
     let Some(day) = v["day"].as_i64().and_then(|d| i32::try_from(d).ok()) else {
         return Ok(out);
     };
-    let Some(s) = shelf else {
+    let catalog = shelf
+        .is_none()
+        .then(|| shelf::Shelf::from_catalog(&v["catalog"]))
+        .flatten();
+    let Some(s) = shelf.or(catalog.as_ref()) else {
         *need = true;
         return Ok(out);
     };
@@ -1086,6 +1218,12 @@ fn render(
         today,
         end: today,
     };
+    // Only require full word-profile Shelf when a book was actually finished on
+    // this exact day (needed for the "Hardest book" starting-coverage record).
+    if s.is_catalog_only() && s.books.iter().any(|b| b.info.finished == Some(day)) {
+        *need = true;
+        return Ok(out);
+    }
     let mut rows = vec![];
     let board = journal::day(&x, s, day, &mut rows)?;
     let page = out["rows"].as_array_mut().ok_or("Missing rows")?;
@@ -1124,12 +1262,15 @@ fn page(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>, need: &mut bool
             today,
             end,
         };
+        let catalog = (tab == "Explore" && shelf.is_none())
+            .then(|| shelf::Shelf::from_catalog(&v["catalog"]))
+            .flatten();
         let board = match tab {
             "Overview" => board::overview(&x)?,
             "Dates" => board::dates(&x)?,
             "Activity" => board::activity(&x)?,
             "Filters" => board::filters(&x)?,
-            _ => board::explore(&x, shelf)?,
+            _ => board::explore(&x, shelf.or(catalog.as_ref()))?,
         };
         return Ok(json!({"rows":[],"board":board}));
     }
@@ -1168,7 +1309,12 @@ fn page(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>, need: &mut bool
             today,
             end,
         };
-        let Some(s) = shelf else {
+        // Calendar and Timeline only need book metadata (titles & finish dates),
+        // never per-book word profiles.
+        let catalog = (matches!(tab, "Calendar" | "Timeline") && shelf.is_none())
+            .then(|| shelf::Shelf::from_catalog(&v["catalog"]))
+            .flatten();
+        let Some(s) = shelf.or(catalog.as_ref()) else {
             *need = true;
             rows.push(line("Reading Library analysis…"));
             return Ok(json!({"rows":rows}));
@@ -1203,7 +1349,12 @@ fn page(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>, need: &mut bool
             today,
             end,
         };
-        let Some(s) = shelf else {
+        // Calendar and Timeline only need book metadata (titles & finish dates),
+        // never per-book word profiles.
+        let catalog = (matches!(tab, "Calendar" | "Timeline") && shelf.is_none())
+            .then(|| shelf::Shelf::from_catalog(&v["catalog"]))
+            .flatten();
+        let Some(s) = shelf.or(catalog.as_ref()) else {
             *need = true;
             rows.push(line("Reading Library analysis…"));
             return Ok(json!({"rows":rows}));

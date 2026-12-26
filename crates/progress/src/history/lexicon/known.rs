@@ -79,7 +79,14 @@ pub(super) struct Known {
     pub bulk: Set<i32>,
 }
 /// One entry per basis, and the pages ask for two or three of them.
+#[cfg(target_os = "android")]
+const KNOWN_CAP: usize = 2;
+#[cfg(not(target_os = "android"))]
+const KNOWN_CAP: usize = 4;
 static KEPT: Mutex<Vec<(String, Arc<Known>)>> = Mutex::new(vec![]);
+pub(super) fn trim_memory() {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 /// The key one word is counted under, whatever its spelling in a book.
 pub(super) fn key(l: hanstat_reading_core::lang::Lang, w: &str) -> String {
     if l.is_latin() {
@@ -164,7 +171,7 @@ impl Known {
         }
         let s = Arc::new(s);
         let mut kept = lock();
-        if kept.len() >= 4 {
+        while kept.len() >= KNOWN_CAP {
             kept.remove(0);
         }
         kept.push((id, s.clone()));

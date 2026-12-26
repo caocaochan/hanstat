@@ -336,13 +336,14 @@ struct Log {
     first: Option<i32>,
 }
 impl Log {
-    fn read(x: &Ctx) -> Result<Self> {
-        let first = x.c.query_row(
-            "SELECT min(day) FROM native_days WHERE lang=? AND ms+listening>0",
+    fn first_day(x: &Ctx) -> Result<Option<i32>> {
+        Ok(x.c.query_row(
+            "SELECT min(day) FROM native WHERE lang=? AND session='' AND ms+listening>0",
             [x.lang],
             |r| r.get::<_, Option<i32>>(0),
-        )?;
-        let s = Scope::read(x, "ov", first.unwrap_or(x.today));
+        )?)
+    }
+    fn read_window(x: &Ctx, from: i32, to: i32, first: Option<i32>, s: &Scope) -> Result<Self> {
         let aliases = x.aliases()?;
         let mut out = Self {
             days: Map::new(),
@@ -350,10 +351,19 @@ impl Log {
             each: Map::new(),
             first,
         };
+        // Single range scan over `by_native_lang_day(lang, day, book, session)` —
+        // eliminates the two correlated subqueries per row of `native_days`.
         let mut stmt = x.c.prepare(
-            "SELECT n.book,n.day,n.ms,n.listening,n.units,n.heard,(SELECT count(DISTINCT session) FROM native s WHERE s.book=n.book AND s.day=n.day AND s.session!='') FROM native_days n WHERE lang=? AND day<=?",
+            "SELECT book,day,\
+             sum(CASE WHEN session='' THEN ms ELSE 0 END),\
+             sum(CASE WHEN session='' THEN listening ELSE 0 END),\
+             sum(CASE WHEN session='' THEN units ELSE 0 END),\
+             sum(CASE WHEN session='' THEN heard ELSE 0 END),\
+             count(DISTINCT CASE WHEN session!='' THEN session END) \
+             FROM native WHERE lang=?1 AND day BETWEEN ?2 AND ?3 \
+             GROUP BY book,day HAVING sum(CASE WHEN session='' THEN 1 ELSE 0 END)>0",
         )?;
-        for row in stmt.query_map(params![x.lang, x.today], |r| {
+        for row in stmt.query_map(params![x.lang, from, to], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i32>(1)?,
@@ -391,6 +401,27 @@ impl Log {
                 .add(&one)
         }
         Ok(out)
+    }
+    fn read(x: &Ctx) -> Result<Self> {
+        let first = Self::first_day(x)?;
+        let s = Scope::read(x, "ov", first.unwrap_or(x.today));
+        // Only fetch the active scope plus its comparison window instead of all time.
+        let n = (s.to - s.from + 1).max(1);
+        let prev_from = match x.text("ov_range", "week") {
+            "all" => first.unwrap_or(s.from),
+            "week" => s.from - 7,
+            "month" => time::period("Month", s.from - 1).0,
+            "year" => time::period("Year", s.from - 1).0,
+            _ => s.from - n,
+        };
+        let min_day = prev_from.min(s.from).max(0);
+        let max_day = s.to.min(x.today);
+        Self::read_window(x, min_day, max_day, first, &s)
+    }
+    fn read_span(x: &Ctx, from: i32, to: i32) -> Result<Self> {
+        let first = Self::first_day(x)?;
+        let s = Scope::read(x, "ov", first.unwrap_or(x.today));
+        Self::read_window(x, from.max(0), to.min(x.today), first, &s)
     }
     fn sum(&self, a: i32, b: i32) -> Reading {
         let mut r = Reading::default();
@@ -841,7 +872,7 @@ pub(super) fn activity(x: &Ctx) -> Result<Value> {
         "foot",
         json!({"narrow":true,"title":"","sub":format!("{label} · {}",hm(r.ms)),"button":way}),
     );
-    let looks = reading::looks(x, &x.aliases()?)?
+    let looks = reading::looks_between(x, &x.aliases()?, a, z)?
         .0
         .iter()
         .filter(|l| (a..=z).contains(&l.day))
@@ -1005,7 +1036,7 @@ fn items(v: &Value) -> &[Value] {
 }
 /// A form. Nothing changes until Apply.
 pub(super) fn filters(x: &Ctx) -> Result<Value> {
-    let first = Log::read(x)?.first.unwrap_or(x.today);
+    let first = Log::first_day(x)?.unwrap_or(x.today);
     let s = Scope::read(x, "draft", first);
     let v = |k: &str| {
         let d = &x.v[format!("draft_{k}")];
@@ -1143,7 +1174,7 @@ pub(super) fn explore(x: &Ctx, shelf: Option<&shelf::Shelf>) -> Result<Value> {
             .map(|s| button(s.label,json!({"find_in":s.id}),s.id==inside))).collect::<Vec<_>>()}));
     let last = time::period("Month", x.today).0 - 1;
     let first = time::period("Month", last).0;
-    let log = Log::read(x)?;
+    let log = Log::read_span(x, first, last)?;
     let mut facts = vec![fact("Reading", hm(log.sum(first, last).ms))];
     if let Some(s) = shelf {
         facts.push(fact(
@@ -1156,12 +1187,10 @@ pub(super) fn explore(x: &Ctx, shelf: Option<&shelf::Shelf>) -> Result<Value> {
     } else {
         facts.push(fact("Active days", log.active(first, last)))
     }
-    let known = known::Known::load(x.c, x.lang, x.today)?;
-    if known.first.is_some_and(|f| f.0 <= last) {
-        facts.push(fact(
-            "New words",
-            format!("+{}", count(known.fresh(first, last).len() as u64)),
-        ))
+    let vocab = vocab_daily(x.c, x.lang, x.today)?;
+    if vocab.first.is_some_and(|f| f <= last) {
+        let gained: i64 = vocab.fresh.range(first..=last).map(|(_, &n)| n).sum();
+        facts.push(fact("New words", format!("+{}", count(gained as u64))))
     }
     b.side(
         ("star", "Quick access"),
