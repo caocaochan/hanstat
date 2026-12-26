@@ -526,7 +526,9 @@ internal fun SetupWizardScreen(
                     )
                     SetupWizardStep.AnkiAndSync -> WizardAnkiSyncBody(
                         isAddLang = mode is SetupWizardMode.AddLanguages,
+                        review = offlineLibrary.review,
                         anki = offlineLibrary.anki,
+                        onAnki = { on -> offlineLibrary.updateAnkiConfig { it.copy(enabled = on) } },
                         onRequestAnkiPermission = { ankiPermissionLauncher.launch(ANKI_READ_WRITE_PERMISSION) },
                         onRefreshAnki = offlineLibrary::refreshAnkiConnection,
                         dropboxConnected = offlineLibrary.dropbox.config.connected,
@@ -694,16 +696,12 @@ internal fun SetupWizardScreen(
                                 done -> p.green
                                 else -> p.muted
                             }
-                            if (!done && step == SetupWizardStep.AnkiAndSync) {
-                                AnkiIcon(18.dp, railColor)
-                            } else {
-                                Symbol(
-                                    glyph = if (done) Glyph.CheckCircle else step.glyph,
-                                    color = railColor,
-                                    size = 18,
-                                    filled = active || done,
-                                )
-                            }
+                            Symbol(
+                                glyph = if (done) Glyph.Complete else step.glyph,
+                                color = railColor,
+                                size = 18,
+                                filled = active || done,
+                            )
                             Text(
                                 step.label,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -799,7 +797,7 @@ private fun WizardConsentRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Symbol(
-                    glyph = if (consent == DownloadConsent.Yes) Glyph.CheckCircle else Glyph.Import,
+                    glyph = if (consent == DownloadConsent.Yes) Glyph.Complete else Glyph.Download,
                     color = if (consent == DownloadConsent.Yes) p.accentText else p.muted,
                     size = 22,
                     filled = consent == DownloadConsent.Yes,
@@ -817,7 +815,7 @@ private fun WizardConsentRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Symbol(
-                    glyph = if (consent == DownloadConsent.No) Glyph.CheckCircle else Glyph.Close,
+                    glyph = if (consent == DownloadConsent.No) Glyph.Complete else Glyph.Close,
                     color = if (consent == DownloadConsent.No) p.accentText else p.muted,
                     size = 22,
                     filled = consent == DownloadConsent.No,
@@ -946,7 +944,7 @@ private fun WizardLanguagesBody(
                                     color = if (selected) p.accentText else p.text,
                                 )
                                 if (selected) {
-                                    Symbol(Glyph.CheckCircle, p.accentText, size = 18, filled = true)
+                                    Symbol(Glyph.Complete, p.accentText, size = 18, filled = true)
                                 }
                             }
                             Text(lang.groupLabel, style = MaterialTheme.typography.bodyMedium, color = p.text)
@@ -994,7 +992,7 @@ private fun WizardModelsBody(
     if (euNames.isNotEmpty()) {
         YeduCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Symbol(Glyph.CheckCircle, p.green, size = 20, filled = true)
+                Symbol(Glyph.Complete, p.green, size = 20, filled = true)
                 Text(
                     "Built-in analysers are already included for ${euNames.joinToString(", ")} — no downloads needed.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1021,7 +1019,7 @@ private fun WizardModelsBody(
     if (missing.isEmpty()) {
         YeduCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Symbol(Glyph.CheckCircle, p.green, size = 20, filled = true)
+                Symbol(Glyph.Complete, p.green, size = 20, filled = true)
                 Text("All analysis models for your languages are already installed.", color = p.text)
             }
         }
@@ -1057,7 +1055,7 @@ private fun WizardModelsBody(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Symbol(
-                        glyph = if (checked) Glyph.CheckCircle else Glyph.Add,
+                        glyph = if (checked) Glyph.Complete else Glyph.Add,
                         color = if (installed) p.green else if (checked) p.accentText else p.muted,
                         size = 20,
                         filled = checked,
@@ -1155,7 +1153,7 @@ private fun WizardDictRow(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Symbol(
-                glyph = if (checked) Glyph.CheckCircle else Glyph.Add,
+                glyph = if (checked) Glyph.Complete else Glyph.Add,
                 color = if (installed) p.green else if (checked) p.accentText else p.muted,
                 size = 20,
                 filled = checked,
@@ -1259,7 +1257,7 @@ private fun WizardFontRow(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Symbol(
-                    glyph = if (checked) Glyph.CheckCircle else Glyph.Add,
+                    glyph = if (checked) Glyph.Complete else Glyph.Add,
                     color = if (installed) p.green else if (checked) p.accentText else p.muted,
                     size = 20,
                     filled = checked,
@@ -1396,7 +1394,9 @@ private fun WizardVocabularyBody(
 @Composable
 private fun WizardAnkiSyncBody(
     isAddLang: Boolean,
+    review: ReviewTab,
     anki: AnkiDroidState,
+    onAnki: (Boolean) -> Unit,
     onRequestAnkiPermission: () -> Unit,
     onRefreshAnki: () -> Unit,
     dropboxConnected: Boolean,
@@ -1404,63 +1404,13 @@ private fun WizardAnkiSyncBody(
     onOpenLanSync: () -> Unit,
 ) {
     val p = LocalYedu.current
-    WizardStepHeader(
-        kicker = if (isAddLang) "ANKIDROID" else "ANKI & SYNC",
-        title = if (isAddLang) "Connect AnkiDroid for this language?" else "Connect AnkiDroid and cross-device sync?",
-        subtitle = "Optional — sync your known cards from AnkiDroid, add flashcards from the reader, or sync books with a computer.",
-    )
-
-    YeduCard(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnkiIcon(22.dp, p.blueText)
-                Text("AnkiDroid", style = MaterialTheme.typography.titleMedium, color = p.text)
-            }
-            StatusBadge(
-                text = when (anki.connection) {
-                    AnkiConnectionState.Ready -> "Connected"
-                    AnkiConnectionState.PermissionNeeded -> "Permission"
-                    AnkiConnectionState.NotAnswering -> "Not answering"
-                    AnkiConnectionState.Unavailable -> "Not found"
-                },
-                accent = when (anki.connection) {
-                    AnkiConnectionState.Ready -> p.green
-                    AnkiConnectionState.PermissionNeeded, AnkiConnectionState.NotAnswering -> p.peach
-                    AnkiConnectionState.Unavailable -> p.muted
-                },
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        when (anki.connection) {
-            AnkiConnectionState.Ready -> {
-                Text(
-                    if (anki.snapshot.totalCount > 0) "${formatCount(anki.snapshot.totalCount)} cards synced from AnkiDroid. You can fine-tune decks & card templates anytime in Settings → Anki."
-                    else "AnkiDroid access granted! You can choose decks and card templates anytime in Settings → Anki.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.muted,
-                )
-            }
-            AnkiConnectionState.PermissionNeeded -> {
-                Text(
-                    "Grant permission so 夜读 can read your card maturity and create flashcards from the popup dictionary.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.muted,
-                )
-                Spacer(Modifier.height(10.dp))
-                Button(onClick = onRequestAnkiPermission) { Text("Grant AnkiDroid access") }
-            }
-            AnkiConnectionState.NotAnswering -> AnkiNotAnswering(onRefreshAnki)
-            AnkiConnectionState.Unavailable -> {
-                Text(
-                    "AnkiDroid isn't installed on this device yet. If you install it later, connect it in Settings → Anki.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.muted,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = onRefreshAnki) { Text("Check again") }
-            }
-        }
+    if (isAddLang) {
+        WizardStepHeader("ANKIDROID", "Connect AnkiDroid for this language?", "Optional. You can change this later in Settings.")
+    } else {
+        WizardStepHeader("CARDS & SYNC", "Flashcards", "Repeat words so that they stay. Both are optional.")
+        WizardReview(review)
     }
+    WizardAnki(anki, onAnki, onRequestAnkiPermission, onRefreshAnki)
 
     if (!isAddLang) {
         YeduCard(Modifier.fillMaxWidth()) {

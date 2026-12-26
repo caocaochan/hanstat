@@ -42,10 +42,16 @@ pub(super) fn render_reader_context_menu(
     open: &crate::store::OpenBook,
     ch_idx: usize,
     viewport: gpui::Size<Pixels>,
+    own_cards: bool,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
+    let make_card = if own_cards {
+        "Make a card"
+    } else {
+        "Create Anki card"
+    };
     let mw = (224.0_f32 * app_th.ui_scale).round();
     let mh = (196.0_f32 * app_th.ui_scale).round();
     let min_top = (50.0_f32 * app_th.ui_scale).round();
@@ -119,7 +125,7 @@ pub(super) fn render_reader_context_menu(
             )),
         )
         .child(
-            row("rctx-tts", "Read aloud from here", Icon::Play).on_click(cx.listener(
+            row("rctx-tts", "Read aloud from here", Icon::ReadAloud).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.reader_context_menu = None;
                     this.start_reader_tts_from_para(para_idx, cx);
@@ -127,7 +133,7 @@ pub(super) fn render_reader_context_menu(
             )),
         )
         .child(
-            row("rctx-tr", "Translate passage", Icon::Lightbulb).on_click(cx.listener(
+            row("rctx-tr", "Translate passage", Icon::Translate).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.reader_context_menu = None;
                     this.translate_reader_sentence(
@@ -141,7 +147,7 @@ pub(super) fn render_reader_context_menu(
             )),
         )
         .child(
-            row("rctx-ps", "Save passage", Icon::BookBookmark).on_click(cx.listener(
+            row("rctx-ps", "Save passage", Icon::SavePassage).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.reader_context_menu = None;
                     let (start_off, end_off) = this
@@ -189,7 +195,7 @@ pub(super) fn render_reader_context_menu(
             )),
         )
         .child(
-            row("rctx-anki", "Create Anki card", Icon::Cards).on_click(cx.listener(
+            row("rctx-anki", make_card, Icon::AddCard).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.reader_context_menu = None;
                     this.create_anki_card_from_text(
@@ -292,7 +298,7 @@ pub(super) fn render_note_editor_modal(
                                     this.reader_note_editor = None;
                                     cx.notify();
                                 }))
-                                .child(icon(Icon::X, 14.0, false, rth.muted())),
+                                .child(icon(Icon::Close, 14.0, false, rth.muted())),
                         ),
                 )
                 .child(
@@ -435,7 +441,7 @@ pub(super) fn render_delete_confirm_modal(
                             button(
                                 "del-conf-ok",
                                 "Delete",
-                                Some(Icon::Trash),
+                                Some(Icon::Delete),
                                 ButtonVariant::Danger,
                                 false,
                                 app_th,
@@ -545,7 +551,7 @@ pub(super) fn render_translation_card(
                 this.dismiss_reader_translation();
                 cx.notify();
             }))
-            .child(icon(Icon::X, 13.0, false, rth.subtle())),
+            .child(icon(Icon::Close, 13.0, false, rth.subtle())),
     );
 
     let mut content = div()

@@ -151,14 +151,14 @@ fn live(f: &Value, cx: &mut Context<YeduApp>) -> Entity<TextInput> {
         String::new()
     };
     let icon = if find {
-        Some(crate::icons::Icon::MagnifyingGlass)
+        Some(crate::icons::Icon::Find)
     } else {
         None
     };
     let trailing = match (find, f["kind"] == "date") {
         (true, _) => None,
         (_, true) => Some(crate::icons::Icon::Calendar),
-        _ => Some(crate::icons::Icon::Pencil),
+        _ => Some(crate::icons::Icon::Edit),
     };
     let unit = f["unit"].as_str().unwrap_or_default().to_owned();
     let value = f["value"].as_str().unwrap_or_default().to_owned();

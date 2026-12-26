@@ -290,7 +290,7 @@ internal class LanSyncModel(
     private suspend fun reviewOf(manifest: LanManifest, host: String): LanState.Review {
         val booksSnapshot = withContext(Dispatchers.Main) { library.books }
         val engine = library.dictStore.openEngine()
-        val dictionaries = LanPeerSyncPrefs(dictBundles = true)
+        val dictionaries = LanPeerSyncPrefs(dictBundles = true, reviewMedia = true)
         val ours = syncFiles.offers(engine, dictionaries, pack = manifest.wire == 0)
             .map(SyncFiles.Local::offer).filter { it.kind == "dict_bundle" }
         val theirs = manifest.assets.filter { it.kind == "dict_bundle" }
@@ -1005,10 +1005,17 @@ internal class LanSyncModel(
             have,
             pairing?.first,
             pairing?.second ?: 0L,
+            prefs.reviewMask(library.review.enabled),
         )
         val plan = session.confirm(proposal)
         onConfirmed()
         if (plan.progress != 0) session.exchangeProgress(plan.progress, library.history)
+        val (reviewItems, reviewMedia) = if (plan.review != 0) {
+            session.exchangeReview(plan.review, appContext.filesDir)
+        } else 0 to 0
+        if (plan.review != 0) {
+            withContext(Dispatchers.Main) { library.review.onSynced() }
+        }
 
         var done = 0L
         var total = plan.download.sumOf { choice ->
@@ -1154,6 +1161,7 @@ internal class LanSyncModel(
         fun receipt(errors: List<String>) = LanReceipt(
             stored, relocated, errors, updated, shelfUpdated,
             appliedSettings, savedUpdated, appliedSessions, audioStored, assetsStored,
+            reviewItems, reviewMedia,
         )
         session.downloaded(receipt(errors.take(MaxLanBooks)))
 

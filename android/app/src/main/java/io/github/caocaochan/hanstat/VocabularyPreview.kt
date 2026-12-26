@@ -628,6 +628,8 @@ internal fun VocabularyScreen(
                         }
                         items(rows, key = { "lookedup/${it.key}" }) { row ->
                             val known = remember(row.word, selectedLang, vocabVersion) { offlineLibrary.isWordKnown(row.word, selectedLang) }
+                            val maker = LocalCardMaker.current
+                            val cardScope = rememberCoroutineScope()
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(row.word, style = MaterialTheme.typography.titleMedium)
@@ -638,6 +640,23 @@ internal fun VocabularyScreen(
                                         color = p.muted,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
+                                }
+                                if (maker != null) {
+                                    GlyphButton(Glyph.AddCard, "Make a card") {
+                                        cardScope.launch {
+                                            val group = offlineLibrary.lookupWord(row.word, selectedLang)
+                                                .firstOrNull { it.term == row.word }
+                                            maker.make(
+                                                AnkiCardContext(
+                                                    word = row.word,
+                                                    language = selectedLang,
+                                                    bookTitle = "",
+                                                    group = group,
+                                                ),
+                                                selectedLang,
+                                            )
+                                        }
+                                    }
                                 }
                                 TextButton(onClick = { offlineLibrary.setWordKnown(row.word, selectedLang, !known) }) {
                                     Text(if (known) "✓ Known" else "Mark known")

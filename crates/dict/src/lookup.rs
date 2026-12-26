@@ -882,6 +882,18 @@ impl Engine {
 
         let limit = max_groups.clamp(1, MAX_GROUPS);
 
+        // 1a. Hyphenated Korean grammar ending (e.g. "-으면", "-었-", "-(으)면", "-아/어요")
+        if first == '-' {
+            let slice = line_text[start_byte..].trim();
+            if slice.chars().any(hangul::is_hangul) {
+                if !self.has_term_dicts(Lang::Ko) {
+                    return empty(Lang::Ko);
+                }
+                let found = self.lookup_korean_ending_label(slice, limit, skip_form_strip);
+                return (found, Lang::Ko);
+            }
+        }
+
         // 1. Hangul -> Korean
         if hangul::is_hangul(first) {
             if !self.has_term_dicts(Lang::Ko) {
@@ -2076,6 +2088,183 @@ impl Engine {
             out.push(g);
         }
         Lookup { text, groups: out }
+    }
+
+    /// Look up a Korean grammar label (e.g. `"-(으)면"`, `"-았/었-"`, `"-아/어요"`,
+    /// `"-는 (contracted)"`) in enabled Korean dictionaries using normalized
+    /// ending/particle headword queries.
+    pub fn lookup_korean_ending_label(
+        &mut self,
+        label: &str,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Arc<Lookup> {
+        let queries = hanstat_reading_core::ko_grammar::dict_queries_for_label(label);
+        self.lookup_korean_ending(&queries, max_groups, skip_form_strip)
+    }
+
+    /// Look up a Korean grammar ending or contracted particle across enabled
+    /// Korean dictionaries by probing `queries` as exact headwords (no
+    /// deinflection). Hyphenated ending keys (`-으면`, `-었-`) are tried first;
+    /// unhyphenated fallback keys require empty/particle rule flags so they
+    /// never collide with ordinary nouns (e.g. `면` "noodle" for `-면`).
+    pub fn lookup_korean_ending(
+        &mut self,
+        queries: &[String],
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Arc<Lookup> {
+        let text = queries.first().cloned().unwrap_or_default();
+        if queries.is_empty() || !self.has_term_dicts(Lang::Ko) {
+            return Arc::new(Lookup {
+                text,
+                groups: Vec::new(),
+            });
+        }
+        let limit = max_groups.clamp(1, MAX_GROUPS);
+        let has_hyphenated = queries.iter().any(|q| q.starts_with('-'));
+
+        // (store, term, query_rank)
+        let mut found: Vec<(usize, TermRef, usize)> = Vec::new();
+        let mut seen: HashSet<(usize, u64)> = HashSet::new();
+        let mut buf = Vec::new();
+
+        let mut probe_keys = |keys: &[(usize, &str)], filter_non_lexical: bool| -> bool {
+            let before = found.len();
+            for &(qrank, q) in keys {
+                let key = xxh64::key(q);
+                let clen = q.chars().count();
+                for (si, s) in self.stores.iter().enumerate() {
+                    if s.lang != Lang::Ko || !s.meta.has_terms() || clen > s.meta.max_len as usize {
+                        continue;
+                    }
+                    buf.clear();
+                    s.terms(q, key, &mut buf);
+                    for t in &buf {
+                        let Some(r) = s.record(*t) else {
+                            continue;
+                        };
+                        if filter_non_lexical {
+                            let flags = ko::term_flags(r.rules);
+                            // Endings and particles in KRDICT/STDICT have empty rules (or `pn` for particles).
+                            let allowed = r.rules.trim().is_empty()
+                                || (!has_hyphenated && (flags & ko::class::PN != 0));
+                            if !allowed {
+                                continue;
+                            }
+                        }
+                        if seen.insert((si, t.offset)) {
+                            found.push((si, *t, qrank));
+                        }
+                    }
+                }
+            }
+            found.len() > before
+        };
+
+        if has_hyphenated {
+            let hyph: Vec<(usize, &str)> = queries
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.starts_with('-'))
+                .map(|(i, q)| (i, q.as_str()))
+                .collect();
+            let matched_hyphenated = probe_keys(&hyph, false);
+
+            // Only fall back to bare keys (stripped of hyphens) if no hyphenated ending matched,
+            // and filter to non-lexical (empty-rule) entries to avoid noun homographs.
+            if !matched_hyphenated {
+                let mut bare_owned: Vec<(usize, String)> = Vec::new();
+                for (i, q) in queries.iter().enumerate() {
+                    let b = q.trim_matches('-');
+                    if !b.is_empty() && !bare_owned.iter().any(|(_, prev)| prev == b) {
+                        bare_owned.push((i, b.to_owned()));
+                    }
+                }
+                let bare_refs: Vec<(usize, &str)> =
+                    bare_owned.iter().map(|(i, s)| (*i, s.as_str())).collect();
+                probe_keys(&bare_refs, true);
+            }
+        } else {
+            let all: Vec<(usize, &str)> = queries
+                .iter()
+                .enumerate()
+                .map(|(i, q)| (i, q.as_str()))
+                .collect();
+            probe_keys(&all, true);
+        }
+
+        let mut groups: Vec<Group> = Vec::new();
+        let mut by_key: HashMap<(String, String), usize> = HashMap::new();
+        let mut members: Vec<Vec<(usize, TermRef, u64)>> = Vec::new();
+        let mut best_rank: Vec<usize> = Vec::new();
+
+        for (si, t, qrank) in found {
+            let Some(r) = self.stores[si].record(t) else {
+                continue;
+            };
+            let k = (r.expr.to_owned(), reading_key(r.reading));
+            let gi = *by_key.entry(k).or_insert_with(|| {
+                groups.push(Group {
+                    headword: r.expr.to_owned(),
+                    reading: r.reading.to_owned(),
+                    matched: r.expr.chars().count(),
+                    gap: 0,
+                    picked: None,
+                    folded: false,
+                    trace: Vec::new(),
+                    trace_note: None,
+                    extra_spans: Vec::new(),
+                    gender: None,
+                    compound_parts: Vec::new(),
+                    pron: Vec::new(),
+                    pitch: Vec::new(),
+                    freqs: Vec::new(),
+                    parts: Vec::new(),
+                    forms: Vec::new(),
+                });
+                members.push(Vec::new());
+                best_rank.push(qrank);
+                groups.len() - 1
+            });
+            best_rank[gi] = best_rank[gi].min(qrank);
+            members[gi].push((si, t, r.order));
+        }
+
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            let first = members[i]
+                .iter()
+                .map(|m| (m.0, m.2))
+                .min()
+                .unwrap_or((usize::MAX, u64::MAX));
+            let score = members[i]
+                .iter()
+                .filter_map(|&(si, t, _)| self.stores[si].record(t).map(|r| r.score))
+                .max()
+                .unwrap_or(0);
+            (best_rank[i], first.0, std::cmp::Reverse(score), first.1)
+        });
+
+        let mut out = Vec::with_capacity(order.len().min(limit));
+        let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+        for i in order {
+            if out.len() >= limit {
+                break;
+            }
+            let parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
+            if parts.is_empty() {
+                continue;
+            }
+            let mut g = taken[i].take().unwrap();
+            g.freqs = self.freqs(&g.headword, &g.reading);
+            g.pron = self.pron(&g.headword);
+            g.parts = parts;
+            g.forms = forms_of(&g.parts, &g.headword);
+            out.push(g);
+        }
+
+        Arc::new(Lookup { text, groups: out })
     }
 
     /// Look up Japanese text: its prefixes longest first, each as written
@@ -3780,5 +3969,51 @@ mod latin_tests {
         );
         assert!(res.groups.is_empty());
         assert_eq!(lang, Lang::Zh);
+    }
+
+    #[test]
+    fn korean_ending_lookup_matches_hyphenated_endings_and_avoids_nouns() {
+        let (_dir, mut eng) = engine_with(
+            Lang::Ko,
+            "ko",
+            &[
+                ("-으면", "", "", "if; when (connective ending)"),
+                ("면", "", "n", "noodle; face"),
+                ("-었-", "", "", "past tense prefinal ending"),
+                ("는", "", "", "topic particle"),
+                ("는", "", "n", "fake noun collision"),
+            ],
+        );
+
+        let res = eng.lookup_korean_ending_label("-(으)면", 3, false);
+        assert_eq!(res.groups.len(), 1);
+        assert_eq!(res.groups[0].headword, "-으면");
+
+        let past = eng.lookup_korean_ending_label("-았/었-", 3, false);
+        assert_eq!(past.groups.len(), 1);
+        assert_eq!(past.groups[0].headword, "-었-");
+
+        let topic = eng.lookup_korean_ending_label("-는 (contracted)", 3, false);
+        assert_eq!(topic.groups.len(), 1);
+        assert_eq!(topic.groups[0].headword, "는");
+        assert_eq!(topic.groups[0].parts[0].glossaries.len(), 1);
+
+        // Nested popup lookup on a hyphenated Korean ending works seamlessly.
+        let (nested, lang) = eng.lookup_in_popup_context(
+            "-(으)면",
+            0,
+            PopupLookupCtx {
+                primary_lang: Lang::Ko,
+                is_explicit_link: true,
+                ..Default::default()
+            },
+            |_, _, _| None,
+            |_| None,
+            3,
+            false,
+        );
+        assert_eq!(lang, Lang::Ko);
+        assert_eq!(nested.groups.len(), 1);
+        assert_eq!(nested.groups[0].headword, "-으면");
     }
 }

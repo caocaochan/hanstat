@@ -232,6 +232,14 @@ impl YeduApp {
         if !profile_wants_picture(self.dict_engine.config.anki.profile(lang)) {
             return None;
         }
+        self.found_picture(chapter_idx, para_idx)
+    }
+
+    pub fn found_picture(
+        &self,
+        chapter_idx: Option<usize>,
+        para_idx: Option<usize>,
+    ) -> Option<CardPicture> {
         let (page, bubble) = (chapter_idx?, para_idx?);
         if let Some(comic) = self.comic_shown() {
             return comic.card_picture(page, bubble);
@@ -240,7 +248,7 @@ impl YeduApp {
     }
 
     /// Where a card's audio and picture come from.
-    fn card_place(
+    pub(super) fn card_place(
         &self,
         data: &AnkiCardData,
         chapter_idx: Option<usize>,
@@ -483,6 +491,7 @@ impl YeduApp {
         lang: Lang,
         cx: &mut Context<Self>,
     ) {
+        self.check_card_words(&items, lang, cx);
         let anki = &self.dict_engine.config.anki;
         if !anki.enabled || !anki.profile(lang).configured() || items.is_empty() {
             return;

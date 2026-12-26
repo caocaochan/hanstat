@@ -130,21 +130,28 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                     Text(value)
                 }
                 OutlinedTextField(note, { note = it }, label = { Text("Personal note / custom definition") })
+                val cards = LocalCardMaker.current?.takeIf { it.goes(language) != Goes.Anki }
                 OutlinedButton({ scope.launch {
-                    status = runCatching { model.quickAddAnkiCard(AnkiCardContext(
-                        word = entry.fields["headword"] ?: entry.word,
+                    val word = entry.fields["headword"] ?: entry.word
+                    val definition = note.ifBlank { entry.fields["definition"].orEmpty() }
+                    status = runCatching { model.review.maker.make(AnkiCardContext(
+                        word = word,
                         language = language, bookTitle = entry.fields["book"].orEmpty(),
-                        cloze = AnkiSentenceCloze(body = entry.fields["sentence"].orEmpty()),
+                        cloze = clozeAround(entry.fields["sentence"].orEmpty(), word, entry.word),
+                        // Only the word is known: the rest is looked up.
+                        group = if (cards == null) null else model.lookupWord(word, language).firstOrNull { it.term == word },
                         typedReading = entry.fields["reading"] ?: entry.fields["pronunciation"].orEmpty(),
-                        typedDefinition = note.ifBlank { entry.fields["definition"].orEmpty() },
+                        typedDefinition = definition,
+                        plainMeaningFallback = if (cards == null) "" else definition,
                         bookId = entry.bookId,
                     ), language).let { result -> when (result) {
                         is AnkiAddResult.Added -> "Added to Anki" + result.warning?.let { " ($it)" }.orEmpty() + "."
                         AnkiAddResult.Duplicate -> "Already in Anki."
                         AnkiAddResult.Waiting -> "$ANKI_NOT_ANSWERING. The card waits: open AnkiDroid once, then come back."
                         is AnkiAddResult.Failed -> result.message
+                        AnkiAddResult.Settled -> { detail = null; null }
                     } } }.getOrElse { it.message }
-                } }) { Text("Send to Anki") }
+                } }) { Text(if (cards != null) "Make a card" else "Send to Anki") }
                 TextButton({ scope.launch {
                     withContext(Dispatchers.IO) { if (model.savedWordsStore.deleteWord(entry.word)) model.history.event("remove", language.dictCode, entry.word, entry.bookId) }
                     model.notifySavedWordsChanged()
@@ -161,3 +168,11 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
     }
 }
 
+/** The sentence with the word marked in it, as it is written there. */
+private fun clozeAround(sentence: String, vararg words: String): AnkiSentenceCloze {
+    for (word in words) {
+        val at = if (word.isEmpty()) -1 else sentence.indexOf(word)
+        if (at >= 0) return AnkiSentenceCloze(sentence.substring(0, at), word, sentence.substring(at + word.length))
+    }
+    return AnkiSentenceCloze(body = sentence)
+}

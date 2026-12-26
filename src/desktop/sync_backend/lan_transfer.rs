@@ -594,6 +594,7 @@ pub(super) fn build_transfer_plan(
     revisions: &mut Revisions,
     proposal: &Proposal,
     prefs: PeerSyncPrefs,
+    review_enabled: bool,
     peer_name: &str,
 ) -> (
     TransferPlan,
@@ -871,6 +872,7 @@ pub(super) fn build_transfer_plan(
         hanstat::dict::bundle::wanted(&ours, &theirs, &tombstones, &proposal.tombstones);
     let plan = TransferPlan {
         progress: prefs.progress_mask() & proposal.progress,
+        review: prefs.review_mask(review_enabled) & proposal.review,
         download: proposal.download.clone(),
         upload,
         download_settings,
@@ -907,14 +909,19 @@ pub(super) fn apply_lan_transfer(
         tombstones: incoming_tombstones,
         audio_files_stored,
         assets_stored,
+        review_items,
+        review_media,
     } = applied;
     let mut desktop = Receipt {
         errors,
         audio_files: audio_files_stored,
         assets: assets_stored.len() as u32,
+        review_items,
+        review_media,
         ..Receipt::default()
     };
     out.need_dict_reload |= assets_stored.iter().any(|a| a.kind == "dict_bundle");
+    out.need_review_reload |= review_items > 0 || review_media > 0 || plan.review != 0;
 
     let mut tombstones = LocalSyncTombstones::load();
     let mut forgotten = Vec::new();

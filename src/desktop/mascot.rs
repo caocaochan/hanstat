@@ -1943,15 +1943,23 @@ fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8])
         .unwrap_or(day[0])
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SpeechWhy {
+    Click,
+    Cheer,
+    Reminder(hanstat_reading_core::reminders::Kind),
+}
+
 struct Speech {
     id: u64,
     text: String,
     since: Instant,
     /// Upper bound on when the voice ends; pulled forward as soon as `voice.done()` is true.
     until: Instant,
+    /// Minimum time the bubble stays visible (10 s for reminders even if the clip is shorter or silent).
+    min_until: Option<Instant>,
     voice: Option<Arc<MascotVoice>>,
-    /// Today's reading goal met: arms up, hopping repeatedly.
-    cheer: bool,
+    why: SpeechWhy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2036,7 +2044,50 @@ impl MascotState {
     }
 
     pub fn is_cheering(&self) -> bool {
-        self.speech.as_ref().is_some_and(|s| s.cheer)
+        self.speech
+            .as_ref()
+            .is_some_and(|s| s.why == SpeechWhy::Cheer)
+    }
+
+    /// True when the mascot comes out even if *Show mascot in Reader* is off
+    /// (daily goal cheer or break reminder).
+    pub fn comes_out(&self) -> bool {
+        self.speech
+            .as_ref()
+            .is_some_and(|s| matches!(s.why, SpeechWhy::Cheer | SpeechWhy::Reminder(_)))
+    }
+
+    pub fn is_reminding(&self) -> bool {
+        self.speech
+            .as_ref()
+            .is_some_and(|s| matches!(s.why, SpeechWhy::Reminder(_)))
+    }
+
+    pub fn is_speaking(&self) -> bool {
+        self.speech.is_some()
+    }
+
+    pub fn is_speaking_aloud(&self) -> bool {
+        self.speech.as_ref().is_some_and(|s| s.voice.is_some())
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// End an active break reminder early (voice and bubble). Returns true if one was active.
+    pub fn dismiss_reminder(&mut self) -> bool {
+        if !self.is_reminding() {
+            return false;
+        }
+        if let Some(prev) = self.speech.take()
+            && let Some(v) = prev.voice
+        {
+            v.stop();
+        }
+        self.last_render_key = None;
+        self.quiet_since = Instant::now();
+        true
     }
 
     pub fn set_dragging(&mut self, dragging: bool) {
@@ -2046,10 +2097,10 @@ impl MascotState {
         self.dragging = dragging;
     }
 
-    /// Stop non-cheer speech when the mascot is hidden (e.g., entering Reader with mascot off).
+    /// Stop click speech when the mascot is hidden (e.g., entering Reader with mascot off).
     pub fn hush(&mut self) {
         if let Some(s) = &self.speech
-            && !s.cheer
+            && !matches!(s.why, SpeechWhy::Cheer | SpeechWhy::Reminder(_))
         {
             if let Some(v) = &s.voice {
                 v.stop();
@@ -2200,7 +2251,9 @@ impl MascotState {
                 }
                 s.voice = None;
             }
-            if now > s.until + Duration::from_secs_f64(LINGER) {
+            let past_linger = now > s.until + Duration::from_secs_f64(LINGER);
+            let past_min = s.min_until.is_none_or(|m| now >= m);
+            if past_linger && past_min {
                 self.speech = None;
                 self.quiet_since = now;
             }
@@ -2250,19 +2303,20 @@ impl MascotState {
             let t = now.saturating_duration_since(s.since).as_secs_f64();
             speech_elapsed = t;
             speech_id = s.id;
-            cheering = s.cheer;
+            let is_cheer = s.why == SpeechWhy::Cheer;
+            cheering = is_cheer;
             let m = s
                 .voice
                 .as_ref()
                 .and_then(|v| v.level())
                 .map_or(0, mouth_for_level);
-            let row = if s.cheer {
+            let row = if is_cheer {
                 Row::Cheer as usize + m
             } else {
                 Row::Talk as usize + m
             };
             let frame = (t * FAST_FPS * 0.8) as usize % FRAMES;
-            let (hops, high) = if s.cheer { (5.0, 4.0) } else { (1.0, 3.0) };
+            let (hops, high) = if is_cheer { (5.0, 4.0) } else { (1.0, 3.0) };
             let h = t / 0.8;
             let wait = if h < hops {
                 up = ((h.fract() * std::f64::consts::PI).sin() * high).round() as i32;
@@ -2367,8 +2421,44 @@ impl MascotState {
             text,
             since: now,
             until: now + Duration::from_secs_f64(secs.max(1.5) + 0.6),
+            min_until: None,
             voice,
-            cheer: true,
+            why: SpeechWhy::Cheer,
+        });
+        self.quiet_since = now;
+        let _ = self.advance(settings);
+    }
+
+    pub fn trigger_reminder(
+        &mut self,
+        kind: hanstat_reading_core::reminders::Kind,
+        text: String,
+        secs: f64,
+        voice: Option<Arc<MascotVoice>>,
+        settings: &Settings,
+    ) {
+        if let Some(prev) = self.speech.take()
+            && let Some(v) = prev.voice
+        {
+            v.stop();
+        }
+        let now = Instant::now();
+        let id = self.next_speech_id;
+        self.next_speech_id = self.next_speech_id.wrapping_add(1).max(1);
+        let until = if voice.is_some() {
+            now + Duration::from_secs_f64(secs.max(0.4) + 0.6)
+        } else {
+            now
+        };
+        let min_until = now + Duration::from_secs(hanstat_reading_core::reminders::DISPLAY_SECS);
+        self.speech = Some(Speech {
+            id,
+            text,
+            since: now,
+            until,
+            min_until: Some(min_until),
+            voice,
+            why: SpeechWhy::Reminder(kind),
         });
         self.quiet_since = now;
         let _ = self.advance(settings);
@@ -2414,8 +2504,9 @@ impl MascotState {
             text,
             since: now,
             until: now + Duration::from_secs_f64(secs + 0.6),
+            min_until: None,
             voice,
-            cheer: false,
+            why: SpeechWhy::Click,
         });
         self.quiet_since = now;
         let _ = self.advance(settings);
@@ -2707,18 +2798,34 @@ impl gpui::Render for MascotOverlayView {
         let Some(parent_entity) = self.parent.upgrade() else {
             return div().into_any_element();
         };
-        let (settings, hat, reduce_motion, mascot_th) = {
+        let (settings, hat, reduce_motion, mascot_th, remind_cat, web_mascot_above, has_web_page) = {
             let app = parent_entity.read(cx);
             let in_reader = app.is_reading();
             let mascot_above_settings = app.active_modal == Some(crate::app::ActiveModal::Settings);
             let settings = &app.store.settings;
+            app.web.mascot_above.borrow_mut().clear();
+            let has_web_page = app.web.page.is_some();
             if !settings.mascot
                 || (app.active_modal.is_some() && !mascot_above_settings)
                 || (in_reader
                     && !mascot_above_settings
                     && !settings.mascot_in_reader
-                    && !self.state.is_cheering())
+                    && !self.state.comes_out())
             {
+                if has_web_page {
+                    let parent_weak = self.parent.clone();
+                    return canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            if let Some(p) = parent_weak.upgrade() {
+                                p.update(cx, |app, _| app.sync_mascot_web_holes(window));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_0()
+                    .into_any_element();
+                }
                 return div().into_any_element();
             }
             let mascot_th = if in_reader && !mascot_above_settings {
@@ -2732,6 +2839,9 @@ impl gpui::Render for MascotOverlayView {
                 app.seasonal_effects().hat,
                 app.reduce_motion,
                 mascot_th,
+                hanstat::reading_stats::with(|st| st.settings.remind_cat),
+                app.web.mascot_above.clone(),
+                has_web_page,
             )
         };
         match render_mascot_overlay_inner(
@@ -2739,6 +2849,9 @@ impl gpui::Render for MascotOverlayView {
             &settings,
             hat,
             reduce_motion,
+            remind_cat,
+            web_mascot_above,
+            has_web_page,
             window,
             &mascot_th,
             self.parent.clone(),
@@ -2959,11 +3072,15 @@ fn paint_sparks(window: &mut Window, ox: f32, oy: f32, sprite_px: f32, t: f64, c
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_mascot_overlay_inner(
     mascot: &mut MascotState,
     settings: &Settings,
     hat: bool,
     reduce_motion: bool,
+    remind_cat: hanstat_reading_core::reminders::ReminderCat,
+    web_mascot_above: crate::web_tab::Above,
+    has_web_page: bool,
     window: &mut Window,
     th: &YeduTheme,
     parent: gpui::WeakEntity<crate::app::YeduApp>,
@@ -2971,7 +3088,10 @@ fn render_mascot_overlay_inner(
     let cheering = mascot.is_cheering();
     let night = mascot.ensure_loaded(settings, window);
     let image = mascot.current_image()?;
-    let bubble = mascot.speech.as_ref().map(|s| (s.id, s.text.clone()));
+    let bubble = mascot
+        .speech
+        .as_ref()
+        .map(|s| (s.id, s.text.clone(), s.why));
 
     let dpr = window.scale_factor().max(0.5);
     let phys_scale = physical_scale(settings, dpr);
@@ -3001,10 +3121,23 @@ fn render_mascot_overlay_inner(
         .w(px(sprite_w))
         .h(px(sprite_h));
 
-    if let Some((speech_id, text)) = bubble {
-        let bubble_w = estimate_bubble_width(&text);
+    if let Some((speech_id, text, why)) = bubble {
+        let reminder_kind = match why {
+            SpeechWhy::Reminder(k) => Some(k),
+            _ => None,
+        };
+        let bubble_w = if reminder_kind.is_some() {
+            (estimate_bubble_width(&text) + 66.0).clamp(180.0, 324.0)
+        } else {
+            estimate_bubble_width(&text)
+        };
         let tail_h = 12.0_f32;
-        let place_above = top_px >= 106.0;
+        let place_above = top_px
+            >= if reminder_kind.is_some() {
+                124.0
+            } else {
+                106.0
+            };
         let mascot_center_x = left_px + sprite_w * 0.5;
 
         // Center bubble over the mascot, clamped cleanly inside viewport edges.
@@ -3062,7 +3195,27 @@ fn render_mascot_overlay_inner(
         .absolute()
         .inset_0();
 
+        let content = if let Some(kind) = reminder_kind {
+            let mut row = div().relative().flex().items_center().gap(px(10.0));
+            if let Some(icon_img) =
+                crate::app::reminders::reminder_icon_image(remind_cat, kind, 56.0, dpr, th.dark)
+            {
+                row = row.child(
+                    img(icon_img)
+                        .flex_none()
+                        .w(px(56.0))
+                        .h(px(56.0))
+                        .object_fit(ObjectFit::Contain),
+                );
+            }
+            row.child(div().flex_1().min_w_0().child(text))
+        } else {
+            div().relative().child(text)
+        };
+
         let mut b = div()
+            .id("yedu-mascot-bubble")
+            .occlude()
             .absolute()
             .left(px(rel_left))
             .w(px(bubble_w))
@@ -3072,7 +3225,32 @@ fn render_mascot_overlay_inner(
             .font_weight(FontWeight::MEDIUM)
             .text_color(th.text)
             .child(bubble_bg)
-            .child(div().relative().child(text));
+            .child(content);
+
+        if reminder_kind.is_some() {
+            let p_dismiss = parent.clone();
+            b = b.cursor(CursorStyle::PointingHand).on_mouse_down(
+                MouseButton::Left,
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = p_dismiss.update(cx, |this, cx| {
+                        this.dismiss_mascot_reminder(cx);
+                    });
+                },
+            );
+        }
+
+        if has_web_page {
+            let above = web_mascot_above.clone();
+            b = b.child(
+                canvas(
+                    move |bounds, _, _| above.borrow_mut().push((bounds, 12.0)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
 
         if place_above {
             b = b
@@ -3092,7 +3270,8 @@ fn render_mascot_overlay_inner(
 
     let p_down = parent.clone();
     let p_move = parent.clone();
-    let p_up = parent;
+    let p_up = parent.clone();
+    let p_holes = parent;
     let mut sprite_box = div()
         .id("yedu-mascot-sprite")
         .occlude()
@@ -3117,6 +3296,22 @@ fn render_mascot_overlay_inner(
                 this.finish_mascot_drag(cx);
             });
         });
+
+    if has_web_page {
+        let above = web_mascot_above;
+        sprite_box = sprite_box.child(
+            canvas(
+                move |bounds, _, _| above.borrow_mut().push((bounds, 12.0)),
+                move |_, (), window, cx| {
+                    if let Some(p) = p_holes.upgrade() {
+                        p.update(cx, |app, _| app.sync_mascot_web_holes(window));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
 
     // Night fireflies (囊萤夜读) painted behind the sprite, anchored to the resting position.
     if night && mascot.flies_amount > 0.0 {
@@ -3291,8 +3486,9 @@ mod tests {
             text: "加油！".into(),
             since: t0,
             until: t0 + Duration::from_secs(2),
+            min_until: None,
             voice: Some(voice.clone()),
-            cheer: false,
+            why: SpeechWhy::Click,
         });
 
         // At elapsed 450 ms inside levels -> loud (0.9) -> Talk mouth 2 (row 4).

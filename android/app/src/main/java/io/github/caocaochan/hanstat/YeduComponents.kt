@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,15 +35,16 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -58,11 +61,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -70,9 +73,10 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -83,38 +87,6 @@ private val coverCache = object : LruCache<String, ImageBitmap>(
     if (BuildConfig.EREADER_BUILD) 4 * 1024 * 1024 else 12 * 1024 * 1024,
 ) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
-}
-
-internal enum class Glyph(val code: String) {
-    Eye("\ue220"), Sliders("\ue434"), Pencil("\ue3b4"),
-    Comic("\ue6d6"), Folder("\ue256"), Trash("\ue4a6"),
-    EyeSlash("\ue224"), Home("\ue2c2"), Books("\ue758"), Vocabulary("\ue0f8"), Settings("\ue270"),
-    Back("\ue058"), Next("\ue13a"), Previous("\ue138"), Search("\ue30c"),
-    CaretDown("\ue136"), CaretUp("\ue13c"),
-    Open("\ue0e6"), Add("\ue3d4"), Sync("\ue036"), Contents("\ue2f0"),
-    Play("\ue3d0"), Pause("\ue39e"), SkipForward("\ue5a6"), SkipBack("\ue5a4"), Bookmark("\ue0e4"), Today("\ue10a"),
-    Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
-    Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
-    Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"), History("\ue1a0"),
-    Star("\ue46a"), Lock("\ue308"), NoRegion("\ue286"), SignOut("\ue42a"), Warning("\ue4e2"),
-    Fire("\ue242"), Hourglass("\ue2b2"), Palette("\ue6c8"), Medal("\ue320"),
-}
-
-internal val Phosphor = FontFamily(Font(R.font.phosphor))
-internal val PhosphorFill = FontFamily(Font(R.font.phosphor_fill))
-
-@Composable
-internal fun Symbol(glyph: Glyph, color: Color, size: Int = 22, filled: Boolean = false) {
-    Text(
-        glyph.code,
-        color = color,
-        style = MaterialTheme.typography.bodyMedium.copy(
-            fontFamily = if (filled) PhosphorFill else Phosphor,
-            fontSize = size.sp,
-            lineHeight = size.sp,
-        ),
-        modifier = Modifier.clearAndSetSemantics {},
-    )
 }
 
 /**
@@ -141,7 +113,10 @@ internal fun GlyphButton(glyph: Glyph, description: String, modifier: Modifier =
     }
 }
 
-/** An icon button that is on or off: filled in the accent colour when on. */
+/** Opens Settings from the top of a tab, when the bar below has no place for it. */
+internal val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** Active toggles use Reed's stronger weight and the accent colour. */
 @Composable
 internal fun GlyphToggle(glyph: Glyph, on: Boolean, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = LocalYedu.current
@@ -366,10 +341,10 @@ internal fun AppearancePicker(appearance: Appearance, onSelect: (Appearance) -> 
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Symbol(Glyph.Palette, p.accentText, 20)
+            Symbol(Glyph.Theme, p.accentText, 20)
             Text("App theme", color = p.text, style = MaterialTheme.typography.titleSmall)
             Text(appearance.title, Modifier.weight(1f), color = p.accentText, style = MaterialTheme.typography.labelLarge)
-            Symbol(Glyph.CaretDown, p.muted, 16)
+            Symbol(Glyph.Expand, p.muted, 16)
         }
         DropdownMenu(
             expanded = expanded,
@@ -396,7 +371,7 @@ internal fun AppearancePicker(appearance: Appearance, onSelect: (Appearance) -> 
                         }
                     },
                     trailingIcon = {
-                        if (active) Symbol(Glyph.Check, p.accentText, 18) else Spacer(Modifier.size(18.dp))
+                        if (active) Symbol(Glyph.Confirm, p.accentText, 18) else Spacer(Modifier.size(18.dp))
                     },
                     onClick = {
                         expanded = false
@@ -455,7 +430,7 @@ internal fun YeduDropdown(
                         )
                     },
                     trailingIcon = if (isSelected) {
-                        { Symbol(Glyph.Check, p.accent, 18) }
+                        { Symbol(Glyph.Confirm, p.accent, 18) }
                     } else {
                         null
                     },
@@ -517,7 +492,7 @@ internal fun <T> YeduKeyedDropdown(
                         )
                     },
                     trailingIcon = if (isSelected) {
-                        { Symbol(Glyph.Check, p.accent, 18) }
+                        { Symbol(Glyph.Confirm, p.accent, 18) }
                     } else {
                         null
                     },
@@ -603,7 +578,7 @@ internal fun YeduLanguageChip(
             },
             trailingIcon = {
                 Symbol(
-                    if (expanded) Glyph.CaretUp else Glyph.CaretDown,
+                    if (expanded) Glyph.Collapse else Glyph.Expand,
                     if (surface.eink) p.onAccent else p.accentText,
                     14,
                 )
@@ -644,7 +619,7 @@ internal fun YeduLanguageChip(
                         )
                     },
                     trailingIcon = if (isSelected) {
-                        { Symbol(Glyph.Check, p.accentText, 18) }
+                        { Symbol(Glyph.Confirm, p.accentText, 18) }
                     } else {
                         null
                     },
@@ -671,7 +646,7 @@ internal fun YeduLanguageChip(
                             )
                         },
                         trailingIcon = if (isSelected) {
-                            { Symbol(Glyph.Check, p.accentText, 18) }
+                            { Symbol(Glyph.Confirm, p.accentText, 18) }
                         } else {
                             null
                         },
@@ -742,7 +717,7 @@ internal fun YeduLanguageDropdown(
                         )
                     },
                     trailingIcon = if (isSelected) {
-                        { Symbol(Glyph.Check, p.accentText, 18) }
+                        { Symbol(Glyph.Confirm, p.accentText, 18) }
                     } else {
                         null
                     },
@@ -769,7 +744,7 @@ internal fun YeduLanguageDropdown(
                             )
                         },
                         trailingIcon = if (isSelected) {
-                            { Symbol(Glyph.Check, p.accentText, 18) }
+                            { Symbol(Glyph.Confirm, p.accentText, 18) }
                         } else {
                             null
                         },
@@ -804,10 +779,24 @@ internal fun Metric(value: String, label: String, modifier: Modifier = Modifier,
     }
 }
 
+/** Never smaller on the screen than 10.5 sp, whatever the interface scale. */
+@Composable
 private fun fitSize(style: TextStyle): TextAutoSize {
     val max: TextUnit = if (style.fontSize.isSp) style.fontSize else 14.sp
-    val min = if (max.value <= 10.5f) max else 10.5.sp
+    val scale = (LocalDensity.current.density / LocalBaseDensity.current.density).coerceAtLeast(1f)
+    val least = 10.5f / scale
+    val min = if (max.value <= least) max else least.sp
     return TextAutoSize.StepBased(minFontSize = min, maxFontSize = max, stepSize = 0.5.sp)
+}
+
+/** A sheet from below in the size chosen in Settings: a window of its own forgets it. [whole]: never opens halfway. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun YeduSheet(close: () -> Unit, color: Color = LocalYedu.current.mantle, whole: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val size = LocalDensity.current
+    val inside: @Composable ColumnScope.() -> Unit = { CompositionLocalProvider(LocalDensity provides size) { content() } }
+    if (whole) ModalBottomSheet(close, containerColor = color, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)), content = inside)
+    else ModalBottomSheet(close, containerColor = color, content = inside)
 }
 
 /**
@@ -834,7 +823,7 @@ internal fun BrandedTitle() {
     val p = LocalYedu.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(35.dp).clip(RoundedCornerShape(11.dp)).background(p.accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-            Symbol(Glyph.Open, p.accent, 20)
+            Symbol(Glyph.Reader, p.accent, 20)
         }
         Spacer(Modifier.width(10.dp))
         Text("夜读", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })

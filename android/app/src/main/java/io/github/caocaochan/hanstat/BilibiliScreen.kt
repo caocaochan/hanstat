@@ -176,10 +176,10 @@ internal fun SitePicture(url: String, modifier: Modifier, radius: Int = 8, alone
 }
 
 private fun BiliMark.glyph() = when (this) {
-    BiliMark.PERSON -> Glyph.Person
-    BiliMark.LOCK -> Glyph.Lock
-    BiliMark.REGION -> Glyph.NoRegion
-    BiliMark.WARNING -> Glyph.Warning
+    BiliMark.PERSON -> Glyph.Account
+    BiliMark.LOCK -> Glyph.Locked
+    BiliMark.REGION -> Glyph.RegionLock
+    BiliMark.WARNING -> Glyph.Error
 }
 
 /** A message in place of what was asked for, and what can be done about it. */
@@ -230,18 +230,18 @@ private fun Waiting() = Box(Modifier.fillMaxWidth().padding(vertical = 80.dp), A
 internal fun BiliBarActions(bili: BiliTab, searching: Boolean, onSearch: (Boolean) -> Unit, onOpen: (BiliOpen) -> Unit) {
     val p = LocalYedu.current
     if (!bili.noted) return Box(Modifier.size(48.dp))
-    GlyphButton(if (searching) Glyph.Close else Glyph.Search, if (searching) "End the search" else "Search Bilibili Manga") {
+    GlyphButton(if (searching) Glyph.Close else Glyph.Find, if (searching) "End the search" else "Search Bilibili Manga") {
         if (searching && bili.view?.screen is BiliScreen.Search) bili.back()
         onSearch(!searching)
     }
     var menu by remember { mutableStateOf(false) }
     val signedIn = bili.view?.signedIn == true
     Box {
-        GlyphToggle(Glyph.Person, signedIn, if (signedIn) "Your Bilibili account" else "Sign in to Bilibili") {
+        GlyphToggle(Glyph.Account, signedIn, if (signedIn) "Your Bilibili account" else "Sign in to Bilibili") {
             if (signedIn) menu = true else onOpen(BiliOpen(signIn = true))
         }
         DropdownMenu(menu, { menu = false }, containerColor = p.mantle) {
-            BiliMenuRow("My shelf", Glyph.Star) { menu = false; bili.go(BiliScreen.Shelf) }
+            BiliMenuRow("My shelf", Glyph.Rating) { menu = false; bili.go(BiliScreen.Shelf) }
             BiliMenuRow("Sign out", Glyph.SignOut) { menu = false; bili.signOut() }
         }
     }
@@ -314,7 +314,7 @@ private fun BiliSearch(shown: String, onSearch: (String) -> Unit) {
     LaunchedEffect(Unit) { if (shown.isEmpty()) focus.requestFocus() }
     OutlinedTextField(
         typed, { typed = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp).focusRequester(focus),
-        placeholder = { Text("Search Bilibili Manga") }, leadingIcon = { Symbol(Glyph.Search, LocalYedu.current.muted, 20) },
+        placeholder = { Text("Search Bilibili Manga") }, leadingIcon = { Symbol(Glyph.Find, LocalYedu.current.muted, 20) },
         singleLine = true, shape = RoundedCornerShape(12.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions {
             if (typed.isNotBlank()) {
@@ -449,7 +449,7 @@ private fun Picked(label: String, onClick: () -> Unit) {
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
     ) {
         Text(label, color = p.muted, style = MaterialTheme.typography.labelLarge)
-        Symbol(Glyph.CaretDown, p.muted, 14)
+        Symbol(Glyph.Expand, p.muted, 14)
     }
 }
 
@@ -614,7 +614,7 @@ private fun BiliComic(bili: BiliTab, model: OfflineLibraryModel, onSignIn: () ->
             GlyphButton(Glyph.Back, "Back", onClick = onBack)
             Box(Modifier.weight(1f))
             if (shows != null) {
-                GlyphToggle(Glyph.Star, shows.followed, "On your shelf on Bilibili") {
+                GlyphToggle(Glyph.Rating, shows.followed, "On your shelf on Bilibili") {
                     if (view.signedIn == false) onSignIn() else bili.press(BiliPress.Follow(!shows.followed))
                 }
             }
@@ -622,9 +622,9 @@ private fun BiliComic(bili: BiliTab, model: OfflineLibraryModel, onSignIn: () ->
             Box {
                 GlyphButton(Glyph.More, "More") { menu = true }
                 DropdownMenu(menu, { menu = false }, containerColor = p.mantle) {
-                    BiliMenuRow("Load again", Glyph.Restart) { menu = false; bili.again() }
-                    BiliMenuRow("Open the original page", Glyph.Open) { menu = false; onWebsite(bili.original()) }
-                    if (all?.begun == true && shows != null) BiliMenuRow("Remove from reading history", Glyph.Trash) { menu = false; bili.forget(shows.card.id) }
+                    BiliMenuRow("Load again", Glyph.Refresh) { menu = false; bili.again() }
+                    BiliMenuRow("Open the original page", Glyph.GoToSource) { menu = false; onWebsite(bili.original()) }
+                    if (all?.begun == true && shows != null) BiliMenuRow("Remove from reading history", Glyph.Delete) { menu = false; bili.forget(shows.card.id) }
                 }
             }
         }
@@ -677,7 +677,7 @@ private fun BiliChapterGrid(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Heading("Chapters")
                     Text("  ${rows.size}", Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodyMedium)
-                    if (rows.size > 12) GlyphButton(if (finding != null) Glyph.Close else Glyph.Search, if (finding != null) "End the search" else "Find a chapter") {
+                    if (rows.size > 12) GlyphButton(if (finding != null) Glyph.Close else Glyph.Find, if (finding != null) "End the search" else "Find a chapter") {
                         asked = finding == null
                         onFind(if (finding != null) null else "")
                     }
@@ -704,8 +704,8 @@ private fun BiliChapterGrid(
         val missing = rows.any { it.read == BiliRead.Unavailable }
         if (locked || missing) item("legend", wide, "legend") {
             FlowRow(Modifier.padding(top = 6.dp), Arrangement.spacedBy(18.dp)) {
-                if (locked) Legend(Glyph.Lock, "Locked on Bilibili")
-                if (missing) Legend(Glyph.NoRegion, "Not available in your region")
+                if (locked) Legend(Glyph.Locked, "Locked on Bilibili")
+                if (missing) Legend(Glyph.RegionLock, "Not available in your region")
             }
         }
     }
@@ -827,10 +827,10 @@ private fun BiliChapterCell(bili: BiliTab, n: Int, row: BiliRow, here: Boolean, 
             val read = row.read
             when {
                 opening && !BuildConfig.EREADER_BUILD -> CircularProgressIndicator(Modifier.size(16.dp), color = p.accent, strokeWidth = 2.dp)
-                read is BiliRead.Unavailable -> Symbol(Glyph.NoRegion, p.muted, 16)
+                read is BiliRead.Unavailable -> Symbol(Glyph.RegionLock, p.muted, 16)
                 read is BiliRead.Partly -> ProgressLine(read.part, p.accent, Modifier.width(26.dp))
-                read is BiliRead.Done -> Symbol(Glyph.Check, p.green, 16)
-                row.locked -> Symbol(Glyph.Lock, p.muted, 16)
+                read is BiliRead.Done -> Symbol(Glyph.Confirm, p.green, 16)
+                row.locked -> Symbol(Glyph.Locked, p.muted, 16)
                 row.new -> Text(
                     "New", Modifier.background(p.accent, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 1.dp), color = p.onAccent,
                     style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
@@ -838,7 +838,7 @@ private fun BiliChapterCell(bili: BiliTab, n: Int, row: BiliRow, here: Boolean, 
             }
         }
         DropdownMenu(menu, { menu = false }, containerColor = p.mantle) {
-            BiliMenuRow(if (done) "Mark as unread" else "Mark as read", if (done) Glyph.Restart else Glyph.CheckCircle) { menu = false; bili.markRead(n, !done) }
+            BiliMenuRow(if (done) "Mark as unread" else "Mark as read", if (done) Glyph.Undo else Glyph.Complete) { menu = false; bili.markRead(n, !done) }
         }
     }
 }

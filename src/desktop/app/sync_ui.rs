@@ -22,13 +22,26 @@ impl YeduApp {
         {
             self.lan_error = Some(e);
         }
+        let review_on = self.store.settings.review;
         cx.spawn(async move |this, cx| {
-            let sizes = cx
+            let (sizes, rev_media) = cx
                 .background_executor()
-                .spawn(async { hanstat::dict::bundle::list(&hanstat::dict::root()) })
+                .spawn(async move {
+                    let dicts = hanstat::dict::bundle::list(&hanstat::dict::root());
+                    let rev = if review_on {
+                        let places =
+                            hanstat_review::desk::Places::within(&hanstat::models::app_dir());
+                        let r = hanstat_review::storage::summary(&places);
+                        (r.media_files as usize, r.media_bytes)
+                    } else {
+                        (0, 0)
+                    };
+                    (dicts, rev)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.sync_dictionaries = Some((sizes.len(), sizes.iter().map(|d| d.bytes).sum()));
+                app.sync_review_media = Some(rev_media);
                 cx.notify();
             });
         })
@@ -855,6 +868,9 @@ impl YeduApp {
         }
         if outcome.need_comics_reload {
             self.comics_synced(cx);
+        }
+        if outcome.need_review_reload {
+            self.review_synced(cx);
         }
         if outcome.need_saved_words_reload {
             self.saved_words = crate::saved_words::words().unwrap_or_default();

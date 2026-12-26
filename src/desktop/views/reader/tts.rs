@@ -13,7 +13,7 @@ pub(super) fn render_tts_mini_bar(
     let (s_idx, s_total, _) = app.tts.sentence_progress();
     let sleep_badge = app.tts.sleep_timer_badge();
     let hover = with_alpha(rth.muted(), 0.16);
-    let btn = |id: &'static str, lbl: &str| {
+    let btn = |id: &'static str, symbol, color| {
         div()
             .id(id)
             .h(app_th.sz(26.0))
@@ -24,10 +24,7 @@ pub(super) fn render_tts_mini_bar(
             .justify_center()
             .cursor(CursorStyle::PointingHand)
             .hover(move |s| s.bg(hover))
-            .text_size(gpui::rems(12.0 / 16.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rth.text())
-            .child(lbl.to_owned())
+            .child(icon(symbol, 14.0, false, color))
     };
     let count_pill = if s_total > 0 {
         format!("{}/{} · {spd:.2}×", s_idx + 1, s_total)
@@ -58,23 +55,26 @@ pub(super) fn render_tts_mini_bar(
                 .items_center()
                 .gap(px(4.0))
                 .child(
-                    btn("rtts-mini-prev", "‹")
+                    btn("rtts-mini-prev", Icon::Previous, rth.text())
                         .tooltip(tip("Previous sentence", app_th.dark))
                         .on_click(cx.listener(|this, _, _, _| this.tts.step_sentence(-1))),
                 )
                 .child(
-                    btn("rtts-mini-restart", "↻")
+                    btn("rtts-mini-restart", Icon::Replay, rth.text())
                         .tooltip(tip("Restart current sentence", app_th.dark))
                         .on_click(cx.listener(|this, _, _, _| this.tts.restart_sentence())),
                 )
                 .child(
-                    btn("rtts-mini-toggle", if playing { "⏸" } else { "▶" })
-                        .text_color(rth.accent())
-                        .tooltip(tip(if playing { "Pause" } else { "Play" }, app_th.dark))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_tts(cx))),
+                    btn(
+                        "rtts-mini-toggle",
+                        if playing { Icon::Pause } else { Icon::Play },
+                        rth.accent(),
+                    )
+                    .tooltip(tip(if playing { "Pause" } else { "Play" }, app_th.dark))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_tts(cx))),
                 )
                 .child(
-                    btn("rtts-mini-next", "›")
+                    btn("rtts-mini-next", Icon::Next, rth.text())
                         .tooltip(tip("Next sentence", app_th.dark))
                         .on_click(cx.listener(|this, _, _, _| this.tts.step_sentence(1))),
                 )
@@ -138,8 +138,7 @@ pub(super) fn render_tts_mini_bar(
                         ),
                 )
                 .child(
-                    btn("rtts-mini-stop", "■")
-                        .text_color(rth.muted())
+                    btn("rtts-mini-stop", Icon::Stop, rth.muted())
                         .tooltip(tip("Stop Read aloud", app_th.dark))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tts.stop();
@@ -192,6 +191,11 @@ pub(super) fn render_tts_popover(
         .as_ref()
         .map(|b| (b.label.clone(), b.snapshot()));
 
+    let primary_ink = if rth.dark {
+        hex(0x11111b)
+    } else {
+        hex(0xffffff)
+    };
     let r_btn = |id: &'static str, lbl: &str, primary: bool| {
         div()
             .id(id)
@@ -208,16 +212,8 @@ pub(super) fn render_tts_popover(
             .text_size(gpui::rems(11.5 / 16.0))
             .whitespace_nowrap()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if primary {
-                if rth.dark {
-                    hex(0x11111b)
-                } else {
-                    hex(0xffffff)
-                }
-            } else {
-                rth.text()
-            })
-            .child(lbl.to_owned())
+            .text_color(if primary { primary_ink } else { rth.text() })
+            .when(!lbl.is_empty(), |d| d.child(lbl.to_owned()))
     };
 
     let panel = div()
@@ -304,7 +300,7 @@ pub(super) fn render_tts_popover(
                                 .justify_center()
                                 .when(checked, |d| {
                                     d.bg(with_alpha(accent, 0.16)).child(icon(
-                                        Icon::Check,
+                                        Icon::Confirm,
                                         12.0,
                                         true,
                                         accent,
@@ -489,7 +485,7 @@ pub(super) fn render_tts_popover(
                                     this.close_reader_overlays();
                                     this.open_settings(SettingsPage::Audio, cx);
                                 }))
-                                .child(icon(Icon::Gear, 12.5, false, rth.subtle()))
+                                .child(icon(Icon::Settings, 12.5, false, rth.subtle()))
                                 .child("Voices…"),
                         )
                         .child(
@@ -508,7 +504,7 @@ pub(super) fn render_tts_popover(
                                     this.tts_picker = None;
                                     cx.notify();
                                 }))
-                                .child(icon(Icon::X, 13.0, false, rth.muted())),
+                                .child(icon(Icon::Close, 13.0, false, rth.muted())),
                         ),
                 ),
         )
@@ -553,14 +549,17 @@ pub(super) fn render_tts_popover(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(r_btn("rtts-prev", "‹", false).on_click(cx.listener(
-                            |this, _, _, _| {
-                                this.tts.step_sentence(-1);
-                            },
-                        )))
+                        .child(
+                            r_btn("rtts-prev", "", false)
+                                .child(icon(Icon::Previous, 14., false, rth.text()))
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.tts.step_sentence(-1);
+                                })),
+                        )
                         .when(active, |d| {
                             d.child(
-                                r_btn("rtts-restart", "↻", false)
+                                r_btn("rtts-restart", "", false)
+                                    .child(icon(Icon::Replay, 14., false, rth.text()))
                                     .tooltip(tip("Restart current sentence", app_th.dark))
                                     .on_click(cx.listener(|this, _, _, _| {
                                         this.tts.restart_sentence();
@@ -568,27 +567,33 @@ pub(super) fn render_tts_popover(
                             )
                         })
                         .child(
-                            r_btn(
-                                "rtts-play",
-                                if playing {
-                                    "⏸ Pause"
+                            r_btn("rtts-play", "", true)
+                                .gap(px(4.0))
+                                .child(icon(
+                                    if playing { Icon::Pause } else { Icon::Play },
+                                    14.0,
+                                    false,
+                                    primary_ink,
+                                ))
+                                .child(if playing {
+                                    "Pause"
                                 } else if active {
-                                    "▶ Resume"
+                                    "Resume"
                                 } else {
-                                    "▶ Play"
-                                },
-                                true,
-                            )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_reader_tts(cx);
-                            })),
+                                    "Play"
+                                })
+                                .flex_1()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_reader_tts(cx);
+                                })),
                         )
-                        .child(r_btn("rtts-next", "›", false).on_click(cx.listener(
-                            |this, _, _, _| {
-                                this.tts.step_sentence(1);
-                            },
-                        )))
+                        .child(
+                            r_btn("rtts-next", "", false)
+                                .child(icon(Icon::Next, 14., false, rth.text()))
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.tts.step_sentence(1);
+                                })),
+                        )
                         .when(active, |d| {
                             d.child(r_btn("rtts-stop", "Stop", false).on_click(cx.listener(
                                 |this, _, _, cx| {
@@ -910,7 +915,7 @@ pub(super) fn render_tts_popover(
                                 .justify_center()
                                 .when(app.hbook_export_include_book, |d| {
                                     d.bg(with_alpha(rth.accent(), 0.18)).child(icon(
-                                        Icon::Check,
+                                        Icon::Confirm,
                                         10.0,
                                         true,
                                         rth.accent(),

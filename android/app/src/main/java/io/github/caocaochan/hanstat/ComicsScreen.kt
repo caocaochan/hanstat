@@ -163,16 +163,16 @@ internal fun ComicsBarActions(tab: ComicsTab, searching: Boolean, onSearch: (Boo
     }
     var adding by remember { mutableStateOf(false) }
     if (tab.list?.comics?.isNotEmpty() == true) {
-        GlyphButton(if (searching) Glyph.Close else Glyph.Search, if (searching) "End the search" else "Search comics") {
+        GlyphButton(if (searching) Glyph.Close else Glyph.Find, if (searching) "End the search" else "Search comics") {
             if (searching) tab.find("")
             onSearch(!searching)
         }
     }
     Box {
-        GlyphButton(Glyph.Add, "Add comics") { adding = true }
+        GlyphButton(Glyph.AddBooks, "Add comics") { adding = true }
         DropdownMenu(adding, { adding = false }, containerColor = LocalYedu.current.mantle) {
             MenuRow("Choose files…", Glyph.Import) { adding = false; actions.addFiles() }
-            MenuRow("Choose a folder…", Glyph.Books) { adding = false; actions.addFolder() }
+            MenuRow("Choose a folder…", Glyph.Folder) { adding = false; actions.addFolder() }
         }
     }
 }
@@ -280,7 +280,7 @@ private fun SearchField(tab: ComicsTab) {
     LaunchedEffect(Unit) { if (tab.find.isEmpty()) focus.requestFocus() }
     OutlinedTextField(
         tab.find, tab::find, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text("Search comics") },
-        leadingIcon = { Symbol(Glyph.Search, LocalYedu.current.muted, 20) }, singleLine = true, shape = RoundedCornerShape(12.dp),
+        leadingIcon = { Symbol(Glyph.Find, LocalYedu.current.muted, 20) }, singleLine = true, shape = RoundedCornerShape(12.dp),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { keyboard.clearFocus() },
     )
 }
@@ -303,14 +303,14 @@ private fun ShelfHeading(tab: ComicsTab, list: ComicList, finding: Boolean) {
                     Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
                 ) {
                     Text(sorts.firstOrNull { it.first == tab.sort }?.second ?: "Recent", color = p.muted, style = MaterialTheme.typography.labelLarge)
-                    Symbol(Glyph.CaretDown, p.muted, 14)
+                    Symbol(Glyph.Expand, p.muted, 14)
                 }
                 DropdownMenu(sorting, { sorting = false }, containerColor = p.mantle) {
                     sorts.forEach { (tag, label) ->
                         val on = tag == tab.sort
                         DropdownMenuItem(
                             { Text(label, color = if (on) p.accentText else p.text) }, { sorting = false; tab.sortBy(tag) },
-                            trailingIcon = if (on) ({ Symbol(Glyph.Check, p.accentText, 18) }) else null,
+                            trailingIcon = if (on) ({ Symbol(Glyph.Confirm, p.accentText, 18) }) else null,
                         )
                     }
                 }
@@ -432,12 +432,12 @@ private fun CardMenu(
     val begun = chosen.comics.any { it.opened != null || it.finished != null }
     DropdownMenu(open, onClose, containerColor = LocalYedu.current.mantle) {
         val read = if (done) "Read again" else if (chosen.next.opened != null) "Continue" else "Read"
-        MenuRow(read, Glyph.Open) { onClose(); actions.open(chosen.next.id) }
-        if (!done) MenuRow("Mark as finished", Glyph.CheckCircle) { onClose(); tab.finish(chosen.comics, true) }
-        if (begun) MenuRow("Mark as not started", Glyph.Restart) { onClose(); tab.finish(chosen.comics, false) }
-        if (chosen.comics.size == 1) MenuRow("Details", Glyph.Pencil) { onClose(); actions.details(chosen.next.id) }
+        MenuRow(read, Glyph.Reader) { onClose(); actions.open(chosen.next.id) }
+        if (!done) MenuRow("Mark as finished", Glyph.Complete) { onClose(); tab.finish(chosen.comics, true) }
+        if (begun) MenuRow("Mark as not started", Glyph.Undo) { onClose(); tab.finish(chosen.comics, false) }
+        if (chosen.comics.size == 1) MenuRow("Details", Glyph.Edit) { onClose(); actions.details(chosen.next.id) }
         HorizontalDivider(color = LocalYedu.current.border)
-        MenuRow(if (chosen.comics.size == 1) "Remove from Comics" else "Remove the series", Glyph.Trash) { onClose(); onRemove(chosen) }
+        MenuRow(if (chosen.comics.size == 1) "Remove from Comics" else "Remove the series", Glyph.Delete) { onClose(); onRemove(chosen) }
     }
 }
 
@@ -492,7 +492,7 @@ private fun Elsewhere(comics: List<ComicEntry>) {
             Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
         ) {
             Text("On your other devices  ${comics.size}", color = p.muted, style = MaterialTheme.typography.labelLarge)
-            Symbol(if (open) Glyph.CaretDown else Glyph.Next, p.muted, 14)
+            Symbol(if (open) Glyph.Expand else Glyph.Next, p.muted, 14)
         }
         if (open) {
             Text("Add the same file here, and it opens where you stopped.", color = p.muted, style = MaterialTheme.typography.bodySmall)
@@ -625,9 +625,9 @@ internal fun ComicDetailsScreen(tab: ComicsTab, id: String, onDone: () -> Unit) 
                 onClick = { tab.keepCopy(comic) }.takeIf { free },
             )
             if (tab.missing != id) ActionRow(
-                "Add a text file", "A .mokuro file with the text of these pages.", Glyph.Contents, onClick = { text.launch(arrayOf("*/*")) }.takeIf { free },
+                "Add a text file", "A .mokuro file with the text of these pages.", Glyph.TextFile, onClick = { text.launch(arrayOf("*/*")) }.takeIf { free },
             )
-            ActionRow("Remove from Comics", null, Glyph.Trash, onClick = { removing = true }.takeIf { free })
+            ActionRow("Remove from Comics", null, Glyph.Delete, onClick = { removing = true }.takeIf { free })
         }
     }
     if (removing) RemoveComics(Chosen(comic.title, listOf(comic), comic), { removing = false }) { tab.remove(listOf(comic)); onDone() }

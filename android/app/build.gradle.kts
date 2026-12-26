@@ -3,6 +3,8 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 import javax.inject.Inject
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 import org.gradle.process.ExecOperations
 
 plugins {
@@ -22,6 +24,62 @@ val abiSplits = providers.gradleProperty("yedu.abiSplits").map { it.toBoolean() 
 // -Pyedu.scratch installs beside the preview app with data of its own, for tests that write or delete.
 val scratch = providers.gradleProperty("yedu.scratch").isPresent
 val ndkRevision = "30.0.16248370"
+
+// Compile the shared 24-unit drawings into path data, without runtime file I/O.
+abstract class GenerateReedIcons : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: DirectoryProperty
+    @get:OutputDirectory abstract val kotlinOutput: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val dir = source.get().asFile
+        val xml = DocumentBuilderFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }.newDocumentBuilder()
+        val names = sortedMapOf<String, String>()
+        val entries = dir.listFiles()!!.filter { it.extension == "svg" }.sorted().map { file ->
+            val stem = file.nameWithoutExtension
+            require(stem.matches(Regex("[a-z]+(-[a-z]+)*"))) { file }
+            val id = stem.split('-').joinToString("") { it.replaceFirstChar(Char::uppercaseChar) }
+            names[stem] = id
+            val svg = xml.parse(file).documentElement
+            require(svg.getAttribute("viewBox") == "0 0 24 24") { file }
+            val nodes = svg.childNodes
+            val paths = (0 until nodes.length).mapNotNull { nodes.item(it) as? Element }.map { path ->
+                require(path.tagName == "path" && !path.hasAttribute("transform")) { file }
+                val data = path.getAttribute("d")
+                require(data.matches(Regex("[MmLlHhVvCcSsQqTtAaZz0-9., +\\-]+"))) { file }
+                val width = if (path.getAttribute("fill") == "currentColor") 0f else {
+                    require(path.getAttribute("stroke") == "currentColor" && path.getAttribute("fill") == "none") { file }
+                    path.getAttribute("stroke-width").toFloat()
+                }
+                "ReedPath(\"$data\", ${width}f)"
+            }
+            require(paths.isNotEmpty()) { file }
+            "    $id(${paths.joinToString()})"
+        }
+        dir.resolve("aliases.txt").forEachLine { line ->
+            val (alias, stem) = line.split(' ')
+            require(names.put(alias, names.getValue(stem)) == null) { line }
+        }
+        val target = kotlinOutput.file("Glyph.kt").get().asFile
+        target.parentFile.mkdirs()
+        target.printWriter().use { out ->
+            out.println("package io.github.caocaochan.hanstat")
+            out.println("internal enum class Glyph(vararg val paths: ReedPath) {")
+            out.println(entries.joinToString(",\n") + ";")
+            out.println("    companion object { fun named(key: String) = when (key) {")
+            names.forEach { (key, id) -> out.println("        \"$key\" -> $id") }
+            out.println("        else -> Pending\n    } }\n}")
+        }
+    }
+}
+
+val reedIcons = tasks.register<GenerateReedIcons>("generateReedIcons") {
+    source.set(desktopAssets.dir("icons/reed"))
+    kotlinOutput.set(layout.buildDirectory.dir("generated/reed/kotlin"))
+}
 
 abstract class GenerateBrandAssets : DefaultTask() {
     @get:InputFiles
@@ -148,6 +206,10 @@ android {
     sourceSets.named("androidTest") {
         kotlin.directories.add("src/nativeReaderTest/kotlin")
     }
+    // The screens that show and measure test data, there without the slowness of a debug build.
+    sourceSets.named("benchmark") {
+        kotlin.directories.add("src/debug/java")
+    }
 }
 
 composeCompiler {
@@ -170,6 +232,7 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
             repoDir.dir("crates/dict"), repoDir.dir("crates/hanconv"), repoDir.dir("crates/comics"), repoDir.dir("crates/ocr"),
             repoDir.dir("crates/reader-bindgen"),
             repoDir.dir("crates/sync"), repoDir.dir("crates/stats"), repoDir.dir("crates/progress"), repoDir.dir("crates/media"),
+            repoDir.dir("crates/review"),
             repoDir.file("data/CEDICT-words.txt"), repoDir.file("data/chengyu.txt"), repoDir.file("data/extra-words.txt"),
             repoDir.file("data/normative-words.txt"), repoDir.file("data/Korean-curriculum-grammar.tsv"),
             repoDir.file("data/TSCharacters.txt"), repoDir.file("data/STCharacters.txt"), repoDir.file("data/STPhrases.txt"),
@@ -177,6 +240,7 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
             repoDir.file("data/TOCFL-2024.tsv"), repoDir.file("data/Korean-curriculum-words.tsv"),
             repoDir.file("data/JLPT-Waller.tsv"), repoDir.file("data/Jiten-Novel.tsv.gz"), repoDir.file("data/Kanji-grades.tsv"),
             repoDir.file("data/separable-words.txt"),
+            repoDir.file("data/Characters-zh.txt"), repoDir.file("data/Characters-ja.txt"),
             repoDir.file("data/Duru-catalogue.tsv"), repoDir.file("data/Slow-Chinese-timings.json"),
             repoDir.file("android/app/src/main/assets/jjwxc/glyf_map.json"),
         )
@@ -273,18 +337,21 @@ val unpackOnnxRuntime = tasks.register<UnpackOnnxRuntime>("unpackOnnxRuntimeAndr
 val nativeReaderTasks = mutableMapOf<String, TaskProvider<BuildNativeReader>>()
 
 androidComponents.onVariants { variant ->
+    variant.sources.kotlin?.addGeneratedSourceDirectory(reedIcons, GenerateReedIcons::kotlinOutput)
     val brand = tasks.register<GenerateBrandAssets>("generate${variant.name.replaceFirstChar { it.uppercase() }}BrandAssets") {
         inputsToBundle.from(
             rootProject.layout.projectDirectory.file("../CHANGELOG.md"),
+            rootProject.layout.projectDirectory.file("../data/Review-NOTICE.txt"),
+            rootProject.layout.projectDirectory.file("../data/Strokes-NOTICE.txt"),
             desktopAssets.dir("vn").asFileTree.matching { include("*.webp") },
             desktopAssets.file("lastingtales.png"),
             desktopAssets.dir("achievements").asFileTree.matching { include("*/*.svg") },
             desktopAssets.dir("fonts").asFileTree.matching {
-                include("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")
+                include("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-LICENSE.txt")
             },
         )
-        resOutput.set(layout.buildDirectory.dir("generated/yedu/${variant.name}/res"))
-        assetOutput.set(layout.buildDirectory.dir("generated/yedu/${variant.name}/assets"))
+        resOutput.set(layout.buildDirectory.dir("generated/brand/${variant.name}/res"))
+        assetOutput.set(layout.buildDirectory.dir("generated/brand/${variant.name}/assets"))
     }
     variant.sources.res?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::resOutput)
     // Launcher icons (Settings > Appearance > App icon), used as they are:

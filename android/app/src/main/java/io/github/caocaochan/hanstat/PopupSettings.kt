@@ -526,7 +526,7 @@ internal fun PopupDictionarySettingsSection(
         ActionRow(
             title = "Popup theme",
             detail = popupThemeName ?: "Match reader",
-            glyph = Glyph.Layout,
+            glyph = Glyph.Theme,
             onClick = { pickTheme = true },
         )
     }

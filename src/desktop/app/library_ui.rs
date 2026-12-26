@@ -1293,6 +1293,13 @@ impl YeduApp {
         if route == Route::Comics && !self.store.settings.comics {
             return;
         }
+        if route == Route::Review && !self.store.settings.review {
+            return;
+        }
+        if self.route == Route::Review && route != Route::Review && self.review.return_to.is_none()
+        {
+            self.leave_study(cx);
+        }
         if self.vn_auto.running && route != Route::Reader {
             self.stop_vn_auto();
         }
@@ -1312,7 +1319,7 @@ impl YeduApp {
             self.reader_return_route = self.route;
             self.reader_bar_hovered = false;
             self.reader_timer.reset();
-            if !self.reader_timer.paused {
+            if !self.reader_timer.paused && self.review.return_to.is_none() {
                 let prog = self.current_open_book_progress();
                 self.reader_timer
                     .ensure_started(crate::store::now_unix(), prog);
@@ -1322,6 +1329,9 @@ impl YeduApp {
             self.route = route;
             self.route_epoch += 1;
             self.comics.home_is_old |= route == Route::Home;
+            if route == Route::Review {
+                self.maybe_offer_catch_up(cx);
+            }
             if route == Route::Progress {
                 crate::views::progress::vocabulary::entered(self, cx)
             }

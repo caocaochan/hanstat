@@ -83,7 +83,39 @@ class LookupPopupTest {
         val modern = sense("现代汉语词典", line(span("用语言表达意思:这人不爱说话儿。"), marker = "1."), line(span("闲谈:找他说话儿去。"), marker = "2."),
             *Array(12) { line(span("例句${it + 1}:感动得说不出话来,只好坐在那里听别人说话。"), marker = "•") })
         val freqs = listOf(DictionaryFreqBadge("BLCU", "412", 412), DictionaryFreqBadge("SUBTLEX", "287", 287))
+        val krdictAnida = sense(
+            "KRDICT EN",
+            line(span("형용사", GlossPill.PART_OF_SPEECH)),
+            line(span("be not; no — Used to negate a preceding noun or statement."), marker = "1."),
+            line(span("어떤 사실이나 내용을 부정하는 뜻을 나타내는 말.", muted = true)),
+        )
         return when (case) {
+            "ko" -> listOf(
+                DictionaryLookupGroup(
+                    term = "아니다",
+                    matchedLength = 4,
+                    readings = emptyList(),
+                    freqs = listOf(DictionaryFreqBadge("KRDICT", "18", 18)),
+                    senses = listOf(krdictAnida),
+                    pronunciations = listOf("아니다"),
+                    trace = listOf("-고요"),
+                    vocabWord = "아니다",
+                    written = "아니고요",
+                ),
+            )
+            "ko2" -> listOf(
+                DictionaryLookupGroup(
+                    term = "아니다",
+                    matchedLength = 4,
+                    readings = emptyList(),
+                    freqs = listOf(DictionaryFreqBadge("KRDICT", "18", 18)),
+                    senses = listOf(krdictAnida),
+                    pronunciations = listOf("아니다"),
+                    trace = listOf("-(으)라고"),
+                    vocabWord = "아니다",
+                    written = "아니라고",
+                ),
+            )
             "long" -> listOf(DictionaryLookupGroup("装双窗床", matchedLength = 4, readings = listOf("zhuāngshuāngchuāngchuáng", "zhuàngshuāngchuāngchuáng"), freqs = freqs, senses = listOf(cedict), forms = listOf("裝雙窗牀")),
                 DictionaryLookupGroup("不见棺材不落泪不到黄河心不死", matchedLength = 14, readings = listOf("bùjiànguāncaibùluòlèibùdàoHuánghéxīnbùsǐ"), freqs = emptyList(), senses = listOf(cedict)))
             "ja" -> listOf(DictionaryLookupGroup("話す", matchedLength = 2, readings = listOf("はなす"), freqs = freqs, senses = listOf(sense("JMdict", line(span("to talk; to speak"), marker = "1."))), pitch = listOf(2, 0), trace = listOf("polite", "past"),
@@ -107,12 +139,49 @@ class LookupPopupTest {
         val args = InstrumentationRegistry.getArguments()
         val hold = args.getString("hold")?.toLong() ?: return
         val case = args.getString("case").orEmpty()
-        val language = when (case) { "ja" -> BookLanguage.Japanese; "de" -> BookLanguage.German; else -> BookLanguage.Simplified }
+        val language = when (case) {
+            "ja" -> BookLanguage.Japanese
+            "de" -> BookLanguage.German
+            "ko", "ko2" -> BookLanguage.Korean
+            else -> BookLanguage.Simplified
+        }
         val groups = groups(case)
         val word = args.getString("word")?.toFloat() ?: 600f
+        val koStoreDirName = "ko-gram-preview-store"
+        val koStore: YomitanDictionaryStore? = if (language == BookLanguage.Korean) {
+            val dir = java.io.File(inst.targetContext.cacheDir, "ko-gram-preview-dict").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            java.io.File(inst.targetContext.filesDir, koStoreDirName).deleteRecursively()
+            val zip = java.io.File(dir, "krdict.zip")
+            java.util.zip.ZipOutputStream(zip.outputStream()).use { z ->
+                z.putNextEntry(java.util.zip.ZipEntry("index.json"))
+                z.write("""{"title":"KRDICT EN","revision":"1","format":3,"sourceLanguage":"ko","targetLanguage":"en"}""".toByteArray())
+                z.closeEntry()
+                z.putNextEntry(java.util.zip.ZipEntry("term_bank_1.json"))
+                z.write(
+                    """[
+                        ["아니다","","adj","adj",0,["be not; no"],1,""],
+                        ["-고","","","",0,["A connective ending used to list two or more facts or actions; with -요, softly ends or adds onto a polite utterance."],2,""],
+                        ["-라고","","","",0,["An ending used to quote a copular statement or command, or to emphatically repeat what one has already said."],3,""]
+                    ]""".toByteArray(),
+                )
+                z.closeEntry()
+            }
+            YomitanDictionaryStore(inst.targetContext, koStoreDirName).also { s ->
+                s.setBookLanguage("ko")
+                s.importZipFile(zip)
+            }
+        } else null
         val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val clipboard = activity.getSystemService(ClipboardManager::class.java)
         fun log(what: String) = Log.i("YeduPreview", what.replace("\n", "⏎"))
+        val sampleText = if (language == BookLanguage.Korean) {
+            "“어제 카페에 갔던 건 제가 아니고요, 민수한테도 몇 번이나 내가 아니라고 말했어요.”\n\n".repeat(12)
+        } else {
+            "他们一边走一边说话。\n".repeat(40)
+        }
         inst.runOnMainSync {
             clipboard.addPrimaryClipChangedListener { log("clip: " + clipboard.primaryClip?.getItemAt(0)?.text) }
             activity.setContent {
@@ -121,9 +190,9 @@ class LookupPopupTest {
                     var playing by remember { mutableStateOf(false) }
                     var known by remember { mutableStateOf(false) }
                     Box(Modifier.fillMaxSize().background(LocalYedu.current.base).clickable { open = true }.safeDrawingPadding()) {
-                        Text("他们一边走一边说话。\n".repeat(40), color = LocalYedu.current.text)
+                        Text(sampleText, color = LocalYedu.current.text)
                         ReaderLookupSheet(
-                            visible = open, groups = groups, selectedText = groups.firstOrNull()?.term ?: "凵凵", language = language, sample = false,
+                            visible = open, groups = groups, selectedText = groups.firstOrNull()?.written?.ifBlank { groups.firstOrNull()?.term } ?: "凵凵", language = language, sample = false,
                             knownWords = emptySet(), hasDictionaries = true, vocabVersion = if (known) 1 else 0,
                             knowledgeStatus = { w, _ -> if (w == "说") WordKnowledgeStatus.ANKI_MATURE else if (known) WordKnowledgeStatus.KNOWN_LISTED else WordKnowledgeStatus.UNKNOWN },
                             onMarkKnown = { _, _, on -> known = on; log("known $on") },
@@ -135,7 +204,13 @@ class LookupPopupTest {
                                 LookupPlayback(playing, { playing = !playing; log("play") }, { log("replay") }, { log("next") }),
                             onTools = { log("tools") }, performance = remember { ReaderPerformance() }, performanceId = null,
                             onDismiss = { open = false; log("dismiss") }, wordSpan = word..(word + 60f), wordX = args.getString("x")?.toFloat() ?: 300f,
-                            onNestedLookup = { r, l -> log("nested ${r.text} ${r.utf16Offset}"); PopupLookupResult(groups("short"), l) },
+                            onNestedLookup = { r, l ->
+                                log("nested ${r.text} ${r.utf16Offset}")
+                                koStore?.lookupInPopup(r, l) ?: PopupLookupResult(groups("short"), l)
+                            },
+                            onExplainKoreanGrammar = koStore?.let { s ->
+                                { surface, headword, trace -> s.explainKoreanGrammar(surface, headword, trace) }
+                            },
                         )
                     }
                 }
@@ -144,6 +219,8 @@ class LookupPopupTest {
         inst.waitForIdleSync()
         log("shown")
         Thread.sleep(hold * 1000)
+        koStore?.close()
+        if (koStore != null) java.io.File(inst.targetContext.filesDir, koStoreDirName).deleteRecursively()
         activity.finish()
     }
 }

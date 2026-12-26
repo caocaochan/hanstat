@@ -212,7 +212,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
                         }
                         Text(label, color = if (selected) palette.accentText else palette.text,
                             style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(vertical = 3.dp))
-                        if (id in imports) GlyphButton(Glyph.Trash, "Delete $label", onClick = { confirmDelete = id to label })
+                        if (id in imports) GlyphButton(Glyph.Delete, "Delete $label", onClick = { confirmDelete = id to label })
                     }
                 }
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }

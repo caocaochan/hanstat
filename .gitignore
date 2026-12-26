@@ -19,6 +19,8 @@
 /dicts/
 # Plans and notes in docs/ stay local (docs/screenshot.png is published)
 /docs/
+# Local release announcement artwork
+/release-art/
 # Local Android experiments (separate APKs built with an opt-in Gradle init script)
 /android/experiments/
 CLAUDE.local.md

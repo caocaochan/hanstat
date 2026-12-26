@@ -180,8 +180,11 @@ internal fun ComicLookupPopup(
         cachedLookup = { model.cachedLookup(it, language) },
         lookupWord = { model.lookupWord(it, language) },
         lookupInPopup = { request, lang -> model.lookupInPopup(request, lang) },
+        explainKoreanGrammar = { surface, headword, trace -> model.explainKoreanGrammar(surface, headword, trace) },
         ankiState = model.anki,
-        onQuickAddAnkiCard = { context, lang -> model.quickAddAnkiCard(context.copy(picture = panel()), lang) },
+        onQuickAddAnkiCard = { context, lang ->
+            model.review.maker.make(context.copy(picture = panel(), offset = lookup.bubble?.second, chapterSpine = lookup.bubble?.first ?: context.chapterSpine, comic = true), lang)
+        },
         onCheckAnkiDuplicate = { word, lang -> model.hasAnkiDuplicate(word, lang) },
         lookupPerformance = lookup.performance,
         popupSettings = model.popupSettings,

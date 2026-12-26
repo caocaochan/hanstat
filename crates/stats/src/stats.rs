@@ -566,6 +566,7 @@ pub struct TimerTickResult {
     pub active_ms: u64,
     pub listen_ms: u64,
     pub trimmed_now: bool,
+    pub trimmed_ms: u64,
     pub idle_paused: bool,
 }
 
@@ -641,6 +642,7 @@ impl SessionTimerCore {
                 active_ms: self.active_ms,
                 listen_ms: self.listen_ms,
                 trimmed_now: false,
+                trimmed_ms: 0,
                 idle_paused: false,
             };
         }
@@ -652,6 +654,7 @@ impl SessionTimerCore {
                 active_ms: self.active_ms,
                 listen_ms: self.listen_ms,
                 trimmed_now: false,
+                trimmed_ms: 0,
                 idle_paused: self.idle_paused,
             };
         }
@@ -669,6 +672,7 @@ impl SessionTimerCore {
                 active_ms: self.active_ms,
                 listen_ms: self.listen_ms,
                 trimmed_now: true,
+                trimmed_ms: trim,
                 idle_paused: true,
             };
         }
@@ -682,6 +686,7 @@ impl SessionTimerCore {
             active_ms: self.active_ms,
             listen_ms: self.listen_ms,
             trimmed_now: false,
+            trimmed_ms: 0,
             idle_paused: self.idle_paused,
         }
     }

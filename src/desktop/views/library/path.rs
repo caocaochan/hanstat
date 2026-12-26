@@ -110,7 +110,7 @@ pub(super) fn render_path_tab(
                         button(
                             "path-opts-toggle",
                             "Options",
-                            Some(Icon::Gear),
+                            Some(Icon::Settings),
                             if app.plan_options_open {
                                 ButtonVariant::Primary
                             } else {
@@ -301,7 +301,7 @@ pub(super) fn render_path_tab(
                                 "po-series",
                                 "Keep series together",
                                 if ps.keep_series {
-                                    Some(Icon::Check)
+                                    Some(Icon::Confirm)
                                 } else {
                                     None
                                 },
@@ -329,7 +329,7 @@ pub(super) fn render_path_tab(
                                     Some(d) => format!("Repeats words from the last {d} days"),
                                     None => "Repeat recently learned words…".to_owned(),
                                 },
-                                reinforced.map(|_| Icon::Check),
+                                reinforced.map(|_| Icon::Confirm),
                                 if reinforced.is_some() {
                                     ButtonVariant::Primary
                                 } else {
@@ -360,7 +360,7 @@ pub(super) fn render_path_tab(
                                     } else {
                                         "Reset manual order"
                                     },
-                                    Some(Icon::ArrowCounterClockwise),
+                                    Some(Icon::Undo),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -458,7 +458,7 @@ pub(super) fn render_path_tab(
                                         button(
                                             "po-fixed",
                                             format!("Fixed {fixed_val} words"),
-                                            if ps.fixed { Some(Icon::Check) } else { None },
+                                            if ps.fixed { Some(Icon::Confirm) } else { None },
                                             if ps.fixed {
                                                 ButtonVariant::Primary
                                             } else {
@@ -534,7 +534,7 @@ pub(super) fn render_path_tab(
                                         "po-incid",
                                         format!("Incidental ≥{inc_v}×"),
                                         if ps.incidental_on {
-                                            Some(Icon::Check)
+                                            Some(Icon::Confirm)
                                         } else {
                                             None
                                         },
@@ -897,7 +897,7 @@ pub(super) fn render_path_tab(
                             button(
                                 ("path-save-study", i),
                                 "TXT",
-                                Some(Icon::FloppyDisk),
+                                Some(Icon::SaveFile),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -955,7 +955,7 @@ pub(super) fn render_path_tab(
                         button(
                             ("path-prepare", i),
                             "Prepare",
-                            Some(Icon::Books),
+                            Some(Icon::Library),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -973,7 +973,7 @@ pub(super) fn render_path_tab(
                         button(
                             ("path-mark", i),
                             "Mark read",
-                            Some(Icon::Check),
+                            Some(Icon::Confirm),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -993,7 +993,7 @@ pub(super) fn render_path_tab(
                         button(
                             ("path-read", i),
                             "Read",
-                            Some(Icon::Play),
+                            Some(Icon::Reader),
                             if i == 0 {
                                 ButtonVariant::Primary
                             } else {
@@ -1013,7 +1013,7 @@ pub(super) fn render_path_tab(
                         button(
                             ("path-leave-out", i),
                             "Leave out",
-                            Some(Icon::EyeSlash),
+                            Some(Icon::Hidden),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -1031,7 +1031,7 @@ pub(super) fn render_path_tab(
         }
     } else if !app.lib_stats_loading {
         list = list.child(placeholder_message(
-            Icon::BookOpen,
+            Icon::Reader,
             "No unread analysed books on the path",
             "Restore left-out books below, or add and analyse books to build your reading order.",
             None,
@@ -1055,7 +1055,7 @@ pub(super) fn render_path_tab(
                 button(
                     ("restore-left-out", i),
                     format!("Restore “{}”", b.title),
-                    Some(Icon::ArrowUUpLeft),
+                    Some(Icon::Undo),
                     ButtonVariant::Secondary,
                     false,
                     th,

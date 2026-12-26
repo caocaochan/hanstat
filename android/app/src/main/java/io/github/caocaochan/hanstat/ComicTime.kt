@@ -40,6 +40,7 @@ internal class ComicTime(private val model: OfflineLibraryModel) {
         val now = System.currentTimeMillis()
         val day = localReadingDayEpoch(settings.dayStartHour, now).toInt()
         val done = clock.tick(open, now, day, settings.idleMinutes.toUInt(), settings.autoStartTimer)
+        model.breakReminders.reportComicTick(clock.lastCounted(), clock.lastTakenBackMs().toLong())
         for (s in done) model.recordSession(
             ReadingSessionRecord(
                 id = s.id, bookId = s.book, bookTitle = s.title, korean = s.language == "ko",
@@ -57,6 +58,10 @@ internal class ComicTime(private val model: OfflineLibraryModel) {
         show()
     }
 
+    fun reportBlocked(blocked: Boolean) {
+        model.breakReminders.reportScreenBlocked(blocked)
+    }
+
     private fun show() {
         summary = clock.summary()
         running = clock.running()
@@ -65,17 +70,25 @@ internal class ComicTime(private val model: OfflineLibraryModel) {
 
 /** Measures while the comic is on the screen. [open] says what of it is, or `null` for nothing to count. */
 @Composable
-internal fun ReadsComic(time: ComicTime, open: () -> ComicOpen?) {
+internal fun ReadsComic(
+    time: ComicTime,
+    blocked: () -> Boolean = { false },
+    open: () -> ComicOpen?,
+) {
     val now by rememberUpdatedState(open)
+    val isBlocked by rememberUpdatedState(blocked)
     val lifecycle = LocalLifecycleOwner.current
     LaunchedEffect(time, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 while (true) {
+                    time.reportBlocked(isBlocked())
                     delay(1000)
+                    time.reportBlocked(isBlocked())
                     time.tick(now())
                 }
             } finally {
+                time.reportBlocked(false)
                 time.tick(null)
             }
         }

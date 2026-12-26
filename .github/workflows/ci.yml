@@ -104,7 +104,7 @@ jobs:
         run: cargo test --release --locked
 
       - name: Test shared reading core and comics
-        run: cargo test --release --locked -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr
+        run: cargo test --release --locked -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr -p hanstat-review
 
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
@@ -125,7 +125,7 @@ jobs:
           Copy-Item data/OpenCC-LICENSE.txt "$dir/LICENSE-OpenCC-data.txt"
           Copy-Item data/HSK-LICENSE.txt "$dir/LICENSE-HSK-data.txt"
           Copy-Item data/CEDICT-LICENSE.txt "$dir/LICENSE-CEDICT-data.txt"
-          Copy-Item data/Korean-curriculum-LICENSE.txt, data/Kiwi-NOTICE.txt, data/Duru-catalogue-NOTICE.txt, data/JLPT-LICENSE.txt, data/Jiten-LICENSE.txt, data/Kanji-LICENSE.txt, data/Sudachi-NOTICE.txt, data/EDRDG-NOTICE.txt, data/European-vocab-LICENSE.txt $dir
+          Copy-Item data/Korean-curriculum-LICENSE.txt, data/Kiwi-NOTICE.txt, data/Duru-catalogue-NOTICE.txt, data/JLPT-LICENSE.txt, data/Jiten-LICENSE.txt, data/Kanji-LICENSE.txt, data/Sudachi-NOTICE.txt, data/EDRDG-NOTICE.txt, data/European-vocab-LICENSE.txt, data/Comics-NOTICE.txt, data/Review-NOTICE.txt, data/Strokes-NOTICE.txt $dir
           Copy-Item assets/fonts/LXGWWenKai-LICENSE.txt "$dir/LICENSE-LXGWWenKai-font.txt"
           Compress-Archive -Path $dir -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
@@ -163,6 +163,9 @@ jobs:
       - name: Test
         run: cargo test --release --locked
 
+      - name: Test review crate
+        run: cargo test --release --locked -p hanstat-review --lib --tests
+
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
 
@@ -199,8 +202,8 @@ jobs:
       # (src/jjwxc/web_gtk.rs) and the pages of the Comics section
       # (src/web_page/gtk.rs) link WebKitGTK 6.0 and GTK 4; the first is
       # tested under Xvfb.
-      - name: ALSA, WebKitGTK, and GPUI Vulkan/Wayland/X11 headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libwebkitgtk-6.0-dev libgtk-4-dev xvfb libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libxcursor-dev libxi-dev clang
+      - name: ALSA, WebKitGTK, udev, and GPUI Vulkan/Wayland/X11 headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev libwebkitgtk-6.0-dev libgtk-4-dev xvfb libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libxcursor-dev libxi-dev clang
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -219,6 +222,9 @@ jobs:
 
       - name: Test
         run: cargo test --release --locked
+
+      - name: Test review crate
+        run: cargo test --release --locked -p hanstat-review --lib --tests
 
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored

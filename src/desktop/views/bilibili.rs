@@ -296,7 +296,7 @@ fn render_header(
             _ => "Back to the lists (Esc)",
         };
         left = left.gap(px(12.0)).child(
-            icon_button("bili-back", Icon::ArrowLeft, false, None, th)
+            icon_button("bili-back", Icon::Back, false, None, th)
                 .tooltip(tip(to, th.dark))
                 .on_click(cx.listener(|app, _, _, cx| app.bili_back(cx))),
         );
@@ -334,13 +334,13 @@ fn render_header(
                 Some(false) => button(
                     "bili-sign-in",
                     if narrow { "" } else { "Sign in" },
-                    Some(Icon::User),
+                    Some(Icon::Account),
                     ButtonVariant::Secondary,
                     false,
                     th,
                 )
                 .on_click(cx.listener(|app, _, _, cx| app.sign_in_to_bilibili(cx))),
-                _ => icon_button("bili-account", Icon::User, false, None, th)
+                _ => icon_button("bili-account", Icon::Account, false, None, th)
                     .w(th.sz(34.0))
                     .h(th.sz(34.0))
                     .when(app.bili.panel.is_none(), |b| {
@@ -353,7 +353,7 @@ fn render_header(
                     })),
             })
             .child(
-                icon_button("bili-more", Icon::DotsThree, false, None, th)
+                icon_button("bili-more", Icon::More, false, None, th)
                     .w(th.sz(34.0))
                     .h(th.sz(34.0))
                     .when(app.bili.panel.is_none(), |b| {
@@ -458,7 +458,7 @@ fn render_account(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> O
         let signed_in = app.bili.browse.signed_in() == Some(true);
         menu = if signed_in {
             menu.child(
-                menu_row("bili-shelf", "My shelf", Some(Icon::Star), None, th)
+                menu_row("bili-shelf", "My shelf", Some(Icon::Rating), None, th)
                     .on_click(cx.listener(|app, _, _, cx| app.bili_go(Screen::Shelf, cx))),
             )
             .child(
@@ -467,30 +467,25 @@ fn render_account(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> O
             )
         } else {
             menu.child(
-                menu_row("bili-sign-in-2", "Sign in", Some(Icon::User), None, th)
+                menu_row("bili-sign-in-2", "Sign in", Some(Icon::Account), None, th)
                     .on_click(cx.listener(|app, _, _, cx| app.sign_in_to_bilibili(cx))),
             )
         };
     } else {
         menu = menu
             .child(
-                menu_row(
-                    "bili-again",
-                    "Reload",
-                    Some(Icon::ArrowClockwise),
-                    Some("F5"),
-                    th,
-                )
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.bili.panel = None;
-                    app.bili_again(cx);
-                })),
+                menu_row("bili-again", "Reload", Some(Icon::Refresh), Some("F5"), th).on_click(
+                    cx.listener(|app, _, _, cx| {
+                        app.bili.panel = None;
+                        app.bili_again(cx);
+                    }),
+                ),
             )
             .child(
                 menu_row(
                     "bili-original",
                     "Open the original page",
-                    Some(Icon::Globe),
+                    Some(Icon::GoToSource),
                     None,
                     th,
                 )
@@ -504,7 +499,7 @@ fn render_account(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> O
                 menu_row(
                     "bili-forget",
                     "Remove from reading history",
-                    Some(Icon::Trash),
+                    Some(Icon::Delete),
                     None,
                     th,
                 )
@@ -703,10 +698,10 @@ fn big(text: &'static str, color: gpui::Hsla) -> Div {
 
 fn mark(mark: Mark) -> Icon {
     match mark {
-        Mark::Person => Icon::User,
-        Mark::Lock => Icon::Lock,
-        Mark::Region => Icon::GlobeX,
-        Mark::Warning => Icon::WarningCircle,
+        Mark::Person => Icon::Account,
+        Mark::Lock => Icon::Locked,
+        Mark::Region => Icon::RegionLock,
+        Mark::Warning => Icon::Error,
     }
 }
 
@@ -933,7 +928,7 @@ fn render_top(
                 .gap(px(14.0))
                 .child(picture)
                 .child(words)
-                .child(icon(Icon::CaretRight, 13.0, false, th.subtext1))
+                .child(icon(Icon::Next, 13.0, false, th.subtext1))
                 .on_click(cx.listener(move |app, _, _, cx| app.go_on_with(&going, cx))),
         );
     }
@@ -1043,7 +1038,7 @@ fn render_featured(
                             button(
                                 "bili-read",
                                 "Read",
-                                Some(Icon::BookOpen),
+                                Some(Icon::Reader),
                                 ButtonVariant::Primary,
                                 false,
                                 th,
@@ -1104,7 +1099,7 @@ fn render_popular(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
                 "bili-all",
                 "See all",
                 None,
-                Some(Icon::CaretRight),
+                Some(Icon::Next),
                 false,
                 false,
                 th,
@@ -1295,7 +1290,7 @@ fn render_comic_top(
             button(
                 "bili-go-on",
                 label,
-                Some(Icon::BookOpen),
+                Some(Icon::Reader),
                 ButtonVariant::Primary,
                 none || app.bili.awaiting.is_some(),
                 th,
@@ -1308,7 +1303,11 @@ fn render_comic_top(
             button(
                 "bili-follow",
                 if followed { "Following" } else { "Follow" },
-                Some(if followed { Icon::Check } else { Icon::Star }),
+                Some(if followed {
+                    Icon::Confirm
+                } else {
+                    Icon::Rating
+                }),
                 ButtonVariant::Secondary,
                 false,
                 th,
@@ -1412,7 +1411,7 @@ fn render_chapter_bar(
                     "Oldest first"
                 },
                 None,
-                Some(Icon::Repeat),
+                Some(Icon::Sort),
                 false,
                 false,
                 th,
@@ -1462,14 +1461,14 @@ fn chapter_cell(
         small("Opening…", th.mauve_ink).into_any_element()
     } else {
         match row.read {
-            Read::Done => icon(Icon::Check, 15.0, false, th.green_ink).into_any_element(),
+            Read::Done => icon(Icon::Confirm, 15.0, false, th.green_ink).into_any_element(),
             Read::Partly(part) => div()
                 .w(px(54.0))
                 .child(progress_bar(part.max(0.04), 5.0, th.mauve, th.lavender, th))
                 .into_any_element(),
-            Read::Unavailable => icon(Icon::GlobeX, 15.0, false, th.muted).into_any_element(),
+            Read::Unavailable => icon(Icon::RegionLock, 15.0, false, th.muted).into_any_element(),
             Read::Not if row.chapter.locked => {
-                icon(Icon::Lock, 15.0, false, th.muted).into_any_element()
+                icon(Icon::Locked, 15.0, false, th.muted).into_any_element()
             }
             Read::Not if row.new => {
                 pill_badge("New", th.mauve, th.mauve_ink, th.dark).into_any_element()
@@ -1542,10 +1541,10 @@ fn render_legend(app: &YeduApp, th: &YeduTheme) -> Div {
             .child(small(text, th.muted))
     };
     if rows.iter().any(|r| r.chapter.locked) {
-        legend = legend.child(mark(Icon::Lock, "Locked on Bilibili"));
+        legend = legend.child(mark(Icon::Locked, "Locked on Bilibili"));
     }
     if rows.iter().any(|r| r.read == Read::Unavailable) {
-        legend = legend.child(mark(Icon::GlobeX, "Not available in your region"));
+        legend = legend.child(mark(Icon::RegionLock, "Not available in your region"));
     }
     if app.bili.shown.is_empty() {
         let none = if rows.is_empty() {
@@ -1589,7 +1588,7 @@ fn render_sign_in(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduA
         .gap(px(10.0))
         .when(elsewhere, |d| {
             d.child(
-                icon_button("bili-form-back", Icon::ArrowLeft, false, None, &th)
+                icon_button("bili-form-back", Icon::Back, false, None, &th)
                     .tooltip(tip("Back to Bilibili’s form", th.dark))
                     .on_click(cx.listener(|app, _, window, cx| app.web_back(window, cx))),
             )
@@ -1608,11 +1607,7 @@ fn render_sign_in(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduA
                 .items_center()
                 .gap(px(7.0))
                 .child(icon(
-                    if safe {
-                        Icon::ShieldCheck
-                    } else {
-                        Icon::Warning
-                    },
+                    if safe { Icon::SafeSite } else { Icon::Warning },
                     15.0,
                     false,
                     if safe { th.subtext1 } else { th.peach_ink },
@@ -1620,7 +1615,7 @@ fn render_sign_in(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduA
                 .child(small(host, th.subtext1)),
         )
         .child(
-            icon_button("bili-form-close", Icon::X, false, None, &th)
+            icon_button("bili-form-close", Icon::Close, false, None, &th)
                 .tooltip(tip("Close (Esc)", th.dark))
                 .on_click(cx.listener(|app, _, _, cx| app.cancel_sign_in(cx))),
         );
@@ -1896,7 +1891,7 @@ fn render_end(
                         button(
                             "bili-end-next",
                             "Next chapter",
-                            Some(Icon::BookOpen),
+                            Some(Icon::NextChapter),
                             ButtonVariant::Primary,
                             false,
                             th,
@@ -1979,7 +1974,7 @@ fn render_chapter_top(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    bar_button("bili-exit", None, Some(Icon::ArrowLeft), false, rth, th)
+                    bar_button("bili-exit", None, Some(Icon::Back), false, rth, th)
                         .tooltip(tip("All chapters (Esc)", th.dark))
                         .on_click(cx.listener(|app, _, _, cx| app.close_chapter(cx))),
                 )
@@ -2016,12 +2011,12 @@ fn render_chapter_top(
                     bar_button(
                         "bili-lang",
                         (!small_window).then_some(lang.spec().native),
-                        Some(Icon::Globe),
+                        Some(Icon::Languages),
                         c.panel == Some(Panel::Account),
                         rth,
                         th,
                     )
-                    .child(icon(Icon::CaretDown, 11.0, false, rth.subtle()))
+                    .child(icon(Icon::Expand, 11.0, false, rth.subtle()))
                     .tooltip(tip("The language of this comic", th.dark))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.toggle_chapter_panel(Panel::Account, cx);
@@ -2031,7 +2026,11 @@ fn render_chapter_top(
                     bar_button(
                         "bili-words",
                         (!small_window).then_some("Unknown words"),
-                        Some(if words { Icon::Eye } else { Icon::EyeSlash }),
+                        Some(if words {
+                            Icon::MarkUnknown
+                        } else {
+                            Icon::Hidden
+                        }),
                         words,
                         rth,
                         th,
@@ -2043,7 +2042,7 @@ fn render_chapter_top(
                     bar_button(
                         "bili-chapters",
                         None,
-                        Some(Icon::List),
+                        Some(Icon::Contents),
                         c.panel == Some(Panel::Chapters),
                         rth,
                         th,
@@ -2057,7 +2056,7 @@ fn render_chapter_top(
                     bar_button(
                         "bili-view",
                         None,
-                        Some(Icon::Sliders),
+                        Some(Icon::PageLayout),
                         c.panel == Some(Panel::Settings),
                         rth,
                         th,
@@ -2072,9 +2071,9 @@ fn render_chapter_top(
                         "bili-full",
                         None,
                         Some(if full {
-                            Icon::CornersIn
+                            Icon::ExitFullScreen
                         } else {
-                            Icon::CornersOut
+                            Icon::FullScreen
                         }),
                         false,
                         rth,
@@ -2202,7 +2201,7 @@ fn render_chapter_bottom(
             bar_button(
                 "bili-prev-chapter",
                 None,
-                Some(Icon::SkipBack),
+                Some(Icon::PrevChapter),
                 false,
                 rth,
                 th,
@@ -2212,7 +2211,7 @@ fn render_chapter_bottom(
             .on_click(cx.listener(|app, _, _, cx| app.next_chapter(false, cx))),
         )
         .child(
-            bar_button("bili-prev", None, Some(Icon::CaretLeft), false, rth, th)
+            bar_button("bili-prev", None, Some(Icon::Previous), false, rth, th)
                 .tooltip(tip("Turn left (←)", th.dark))
                 .on_click(cx.listener(|app, _, _, cx| app.turn_chapter(-1, true, cx))),
         )
@@ -2226,7 +2225,7 @@ fn render_chapter_bottom(
                 .child(label),
         )
         .child(
-            bar_button("bili-next", None, Some(Icon::CaretRight), false, rth, th)
+            bar_button("bili-next", None, Some(Icon::Next), false, rth, th)
                 .tooltip(tip("Turn right (→)", th.dark))
                 .on_click(cx.listener(|app, _, _, cx| app.turn_chapter(1, true, cx))),
         )
@@ -2240,7 +2239,7 @@ fn render_chapter_bottom(
                 th,
             )
             .when(!next, |d| d.opacity(0.35))
-            .child(icon(Icon::CaretRight, 12.0, false, rth.subtle()))
+            .child(icon(Icon::NextChapter, 12.0, false, rth.subtle()))
             .on_click(cx.listener(|app, _, _, cx| app.next_chapter(true, cx))),
         )
 }
@@ -2292,7 +2291,11 @@ fn render_languages(
             menu_row(
                 ("bili-lang", lang as usize),
                 lang.spec().native,
-                Some(if chosen { Icon::Check } else { Icon::Globe }),
+                Some(if chosen {
+                    Icon::Confirm
+                } else {
+                    Icon::Languages
+                }),
                 None,
                 th,
             )
@@ -2358,7 +2361,7 @@ fn render_chapter_list(
                                 .child(label.clone()),
                         )
                         .when(*locked, |d| {
-                            d.child(icon(Icon::Lock, 13.0, false, th.muted))
+                            d.child(icon(Icon::Locked, 13.0, false, th.muted))
                         })
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.tell_chapter(&Do::OpenChapter(n));
@@ -2425,7 +2428,7 @@ fn render_settings(
                 menu_row(
                     "bili-chapter-again",
                     "Reload the chapter",
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     Some("F5"),
                     th,
                 )
@@ -2435,7 +2438,7 @@ fn render_settings(
                 menu_row(
                     "bili-chapter-original",
                     "Open the original page",
-                    Some(Icon::Globe),
+                    Some(Icon::GoToSource),
                     None,
                     th,
                 )
@@ -2445,7 +2448,7 @@ fn render_settings(
                 menu_row(
                     "bili-chapter-ocr",
                     "Text recognition settings",
-                    Some(Icon::Gear),
+                    Some(Icon::Settings),
                     None,
                     th,
                 )

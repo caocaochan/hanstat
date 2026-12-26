@@ -1205,6 +1205,8 @@ pub struct ReaderSessionTimer {
     pub idle_ticked_secs: f64,
     pub paused: bool,
     pub idle_paused: bool,
+    pub last_counted: bool,
+    pub last_taken_back_ms: u64,
     pub counted_pages: HashSet<(usize, usize)>,
     pub char_debt: u64,
     pub scroll_high_water: HashMap<usize, usize>,
@@ -1252,6 +1254,8 @@ impl ReaderSessionTimer {
             idle_ticked_secs: 0.0,
             paused: !auto_start,
             idle_paused: false,
+            last_counted: false,
+            last_taken_back_ms: 0,
             counted_pages: HashSet::new(),
             char_debt: 0,
             scroll_high_water: HashMap::new(),
@@ -1423,7 +1427,9 @@ impl ReaderSessionTimer {
         let since_activity = now
             .saturating_duration_since(self.last_activity)
             .as_secs_f64();
-        let (reset_activity, _) = hanstat_stats::stats::tick_option_a_secs(
+        let prev_active = self.active_secs;
+        let prev_listen = self.listen_secs;
+        let (reset_activity, trimmed) = hanstat_stats::stats::tick_option_a_secs(
             &mut self.active_secs,
             &mut self.listen_secs,
             &mut self.idle_ticked_secs,
@@ -1434,6 +1440,12 @@ impl ReaderSessionTimer {
             tts_playing,
             idle_mins,
         );
+        self.last_counted = self.active_secs > prev_active || self.listen_secs > prev_listen;
+        self.last_taken_back_ms = if trimmed {
+            ((prev_active - self.active_secs).max(0.0) * 1000.0).round() as u64
+        } else {
+            0
+        };
         if reset_activity {
             self.last_activity = now;
         }

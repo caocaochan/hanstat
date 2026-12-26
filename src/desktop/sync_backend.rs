@@ -95,6 +95,7 @@ pub struct LanPollOutcome {
     pub need_bookmarks_reload: bool,
     pub need_saved_words_reload: bool,
     pub need_comics_reload: bool,
+    pub need_review_reload: bool,
     pub need_custom_themes_reload: bool,
     pub need_tts_reload: bool,
     pub import_paths: Vec<PathBuf>,
@@ -602,11 +603,18 @@ impl LanSyncServer {
         reply: mpsc::Sender<TransferPlan>,
     ) {
         let books = shelf_rows(store);
+        let review_enabled = store.settings.review;
         let slot = Arc::clone(&self.active);
         std::thread::spawn(move || {
             let shelf = collect_shelf(books);
-            let (plan, expected, conflicts, resolved) =
-                build_transfer_plan(&shelf, &mut Revisions::load(), &proposal, prefs, &peer_name);
+            let (plan, expected, conflicts, resolved) = build_transfer_plan(
+                &shelf,
+                &mut Revisions::load(),
+                &proposal,
+                prefs,
+                review_enabled,
+                &peer_name,
+            );
             *slot.lock().unwrap() = Some(ActiveSyncCtx {
                 offered,
                 upload: proposal.upload,

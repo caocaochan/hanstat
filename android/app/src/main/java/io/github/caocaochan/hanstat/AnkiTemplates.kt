@@ -62,6 +62,11 @@ internal data class AnkiCardContext(
     val bookId: String? = null,
     val chapterSpine: Int? = null,
     val picture: CardPicture? = null,
+    /** UTF-16 units into the chapter; in a comic which bubble of the page. */
+    val offset: Int? = null,
+    val comic: Boolean = false,
+    /** The user wants to see the card before it is added. */
+    val preview: Boolean = false,
 ) {
     /** Stands in a field until the picture is in AnkiDroid. Without it the card gets none. */
     val pictureTag: String get() = if (picture != null) PICTURE_TAG else ""
@@ -89,6 +94,11 @@ internal class CardPicture(private val make: suspend () -> ByteArray) {
 /** Expand a Yomitan template via shared `hanstat_reading_core::anki_template::expand_template_for_card`. */
 internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
     if (!template.contains('{')) return template
+    return ankiExpandTemplate(template, ankiInput(ctx))
+}
+
+/** Everything a card of 夜读 or Anki is made from. */
+internal fun ankiInput(ctx: AnkiCardContext): AnkiTemplateInput {
     val group = ctx.group
     val word = group?.term?.ifBlank { ctx.word } ?: ctx.word
     val unlisted = group?.unlisted == true
@@ -142,7 +152,7 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
     val resolvedScripts = if (ctx.language.isChinese) {
         ankiResolveScripts(word, group?.forms.orEmpty(), langCode)
     } else null
-    val input = AnkiTemplateInput(
+    return AnkiTemplateInput(
         headword = word,
         bookWord = ctx.word,
         reading = reading,
@@ -168,7 +178,6 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         sentenceAudioTag = ctx.sentenceAudioTag,
         pictureTag = ctx.pictureTag,
     )
-    return ankiExpandTemplate(template, input)
 }
 
 /** Returns `(needsWordAudio, needsSentenceAudio)` for [profile]'s active templates. */

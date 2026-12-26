@@ -93,6 +93,9 @@ impl Usage {
                     "models" => "Downloaded models and fonts",
                     "tts" | "gpui-tts-cache" | "voice-previews" => "Audio",
                     "duchinese" | "jjwxc" | "duru" | "slow-chinese" => "Catalogues",
+                    "review.db" | "review.db-wal" | "review.db-shm" => "Review cards",
+                    "review-media" => "Review media",
+                    "review-backups" => "Review backups",
                     _ => "Profile and other files",
                 });
             if meta.is_dir() {

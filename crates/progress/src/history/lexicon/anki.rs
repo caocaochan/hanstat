@@ -15,6 +15,9 @@ pub(super) fn clock(ms: i64) -> String {
 }
 /// What a reader calls a collection: its decks, not its identity.
 pub(super) fn name(b: &Batch) -> String {
+    if let Some(n) = b.source_name.as_deref().filter(|s| !s.trim().is_empty()) {
+        return n.to_owned();
+    }
     let tops = b
         .cards
         .iter()
@@ -522,7 +525,7 @@ pub(super) fn mining(x: &Ctx, d: Funnel) -> Value {
         facts.insert(0, fact("Made outside 夜读", count(d.outside as u64)))
     }
     b.side(
-        ("cards", "Card creation"),
+        ("add-card", "Card creation"),
         made,
         "Got a card, from this group",
         facts,

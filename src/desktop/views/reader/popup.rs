@@ -11,6 +11,9 @@ pub(super) enum PopupRow {
     UnlistedBox {
         gi: usize,
     },
+    KoreanGrammar {
+        gi: usize,
+    },
     DictHeader {
         gi: usize,
         ei: usize,
@@ -41,6 +44,7 @@ impl PopupRow {
         match *self {
             Self::GroupHeader { gi } => (gi, 0, 0),
             Self::UnlistedBox { gi } => (gi, 0, 1),
+            Self::KoreanGrammar { gi } => (gi, 0, 2),
             Self::DictHeader { gi, ei, .. } => (gi, ei + 1, 0),
             Self::GlossLine { gi, ei, li, .. } => (gi, ei + 1, li + 1),
             Self::ShowMoreLines { gi, ei, .. } => (gi, ei + 1, usize::MAX),
@@ -419,6 +423,14 @@ pub(super) fn build_popup_rows(
         if g.unlisted {
             rows.push(PopupRow::UnlistedBox { gi });
         }
+        if lookup.lang.is_ko() && !g.trace.is_empty() {
+            let gkey = format!("ko-gram/{level}/{gi}");
+            if app.popup_open_folds.get(&gkey).copied().unwrap_or(false)
+                && app.popup_ko_grammar.contains_key(&gkey)
+            {
+                rows.push(PopupRow::KoreanGrammar { gi });
+            }
+        }
         for (ei, entry) in g.entries.iter().enumerate() {
             if entry.kanji && !app.dict_engine.config.show_kanji {
                 continue;
@@ -506,7 +518,7 @@ pub(super) fn build_popup_rows(
 }
 
 /// The popup's own theme, or the pages'.
-fn popup_theme(app: &YeduApp) -> ReaderTheme {
+pub fn popup_theme(app: &YeduApp) -> ReaderTheme {
     crate::theme::popup_surface(
         crate::theme::own_popup_theme(&app.dict_engine.config.popup_theme, &app.custom_themes)
             .map_or_else(|| app.effective_reader_theme(), |(_, t)| t),
@@ -880,7 +892,7 @@ pub(super) fn render_popup_menu(
             )
         })
         .child(
-            row("popup-select-all", "Select all", Icon::Check).on_click(move |_, _, cx| {
+            row("popup-select-all", "Select all", Icon::Confirm).on_click(move |_, _, cx| {
                 all.update(cx, |this, cx| this.select_all_popup_text(Some(level), cx));
             }),
         )
@@ -1277,20 +1289,23 @@ pub(super) fn render_lookup_popup(
                 let pos = ev.position;
                 let mods = ev.modifiers;
                 app_nested_move.update(cx, |this, cx| {
+                    if !this.popup_level_hovered(level) {
+                        this.set_popup_hovered(level, true, cx);
+                    }
+                    let hit = targets_move.hit_popup_gloss(Some(level), pos, false);
                     if this.popup_children.len() > level {
-                        let text = targets_move
-                            .hit_popup_gloss(Some(level), pos, false)
-                            .map(|hit| (hit.text.len(), hit.byte_idx));
+                        let text = hit.as_ref().map(|h| (h.text.len(), h.byte_idx));
                         this.popup_pointer_moved(level, text, cx);
                     }
                     if this.popup_resize_drag.is_some()
                         || this.popup_lookup_off()
                         || !this.dict_engine.modifier.is_held(&mods)
                     {
+                        this.cancel_child_popup_scan();
                         return;
                     }
-                    if let Some(hit) = targets_move.hit_popup_gloss(Some(level), pos, false) {
-                        this.open_child_popup(
+                    if let Some(hit) = hit {
+                        this.schedule_or_open_child_popup(
                             hit.level,
                             &hit.text,
                             hit.byte_idx,
@@ -1300,6 +1315,8 @@ pub(super) fn render_lookup_popup(
                             pos,
                             cx,
                         );
+                    } else {
+                        this.cancel_child_popup_scan();
                     }
                 });
             })
@@ -1308,6 +1325,7 @@ pub(super) fn render_lookup_popup(
             let app = app_ent.clone();
             move |ev: &MouseDownEvent, _, cx| {
                 app.update(cx, |this, cx| {
+                    this.cancel_child_popup_scan();
                     this.popup_select.menu = Some((level, ev.position));
                     this.notify_dict_popup(cx);
                 });
@@ -1319,6 +1337,7 @@ pub(super) fn render_lookup_popup(
             let mods = ev.modifiers;
             let clicks = ev.click_count;
             app_dismiss.update(cx, |this, cx| {
+                this.cancel_child_popup_scan();
                 if level < 2
                     && this.dict_engine.modifier.is_modifier_held(&mods)
                     && let Some(hit) = targets_down.hit_popup_gloss(Some(level), pos, true)
@@ -1346,7 +1365,13 @@ pub(super) fn render_lookup_popup(
             });
             cx.stop_propagation();
         })
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel({
+            let app = app_ent.clone();
+            move |_, _, cx| {
+                app.update(cx, |this, _| this.cancel_child_popup_scan());
+                cx.stop_propagation();
+            }
+        })
         .child(crate::views::web::lies_above(app, 12.0))
         .child({
             let chrome_hover = with_alpha(rth.muted(), 0.20);
@@ -1395,7 +1420,9 @@ pub(super) fn render_lookup_popup(
                                             this.tts.restart_sentence();
                                         });
                                     })
-                                    .child("↻ Replay"),
+                                    .gap(px(3.0))
+                                    .child(icon(Icon::Replay, 13.0, false, rth.muted()))
+                                    .child("Replay"),
                             )
                             .child(
                                 div()
@@ -1421,7 +1448,12 @@ pub(super) fn render_lookup_popup(
                                             this.toggle_reader_tts(cx);
                                         });
                                     })
-                                    .child(if tts_playing { "⏸" } else { "▶" }),
+                                    .child(icon(
+                                        if tts_playing { Icon::Pause } else { Icon::Play },
+                                        13.0,
+                                        false,
+                                        rth.accent(),
+                                    )),
                             )
                             .child(
                                 div()
@@ -1444,7 +1476,9 @@ pub(super) fn render_lookup_popup(
                                             this.tts.step_sentence(1);
                                         });
                                     })
-                                    .child("Next ›"),
+                                    .gap(px(3.0))
+                                    .child("Next")
+                                    .child(icon(Icon::Next, 13.0, false, rth.muted())),
                             )
                             .when_some(jmp_para, |r, p_idx| {
                                 r.child(
@@ -1500,7 +1534,7 @@ pub(super) fn render_lookup_popup(
                                             this.open_settings(SettingsPage::Dictionary, cx);
                                         });
                                     })
-                                    .child(icon(Icon::Gear, 12.0, false, rth.muted())),
+                                    .child(icon(Icon::Settings, 12.0, false, rth.muted())),
                             )
                         })
                         .child(
@@ -1522,13 +1556,14 @@ pub(super) fn render_lookup_popup(
                                             this.close_all_popups();
                                         } else {
                                             this.popup_children.truncate(level - 1);
+                                            this.cancel_child_popup_scan();
                                         }
                                         this.popup_dismissed_at = Instant::now();
                                         this.notify_dict_popup(cx);
                                         cx.notify();
                                     });
                                 })
-                                .child(icon(Icon::X, 12.0, false, rth.muted())),
+                                .child(icon(Icon::Close, 12.0, false, rth.muted())),
                         ),
                 )
         })
@@ -1549,6 +1584,7 @@ pub(super) fn render_lookup_popup(
                 MouseButton::Left,
                 move |ev: &MouseDownEvent, _, cx| {
                     app.update(cx, |this, _| {
+                        this.cancel_child_popup_scan();
                         this.popup_resize_drag = Some(PopupResizeDrag {
                             start_mouse: ev.position,
                             edges,
@@ -1628,7 +1664,7 @@ pub(super) fn render_lookup_popup(
                 .flex()
                 .items_end()
                 .justify_end()
-                .child(icon(Icon::Notches, 17.0, false, rth.muted())),
+                .child(icon(Icon::Resize, 17.0, false, rth.muted())),
             );
     }
 
@@ -1668,7 +1704,7 @@ pub(super) fn blend_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
     .into()
 }
 
-pub(super) fn gloss_pill_colors(
+pub(crate) fn gloss_pill_colors(
     span: &GlossSpan,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
@@ -1715,7 +1751,7 @@ pub(super) fn gloss_pill_colors(
     }
 }
 
-pub(super) fn gloss_span_highlight(
+pub(crate) fn gloss_span_highlight(
     span: &GlossSpan,
     is_summary: bool,
     rth: &ReaderTheme,

@@ -14,14 +14,14 @@ internal sealed interface SetupWizardMode {
 
 internal enum class SetupWizardStep(val label: String, val glyph: Glyph) {
     Welcome("Welcome", Glyph.Home),
-    Languages("Languages", Glyph.Books),
-    Models("Analysis models", Glyph.Import),
-    Dictionaries("Dictionaries", Glyph.Bookmark),
-    Fonts("Reader fonts", Glyph.Open),
+    Languages("Languages", Glyph.Languages),
+    Models("Analysis models", Glyph.Models),
+    Dictionaries("Dictionaries", Glyph.Dictionary),
+    Fonts("Reader fonts", Glyph.Type),
     Vocabulary("Vocabulary", Glyph.Vocabulary),
-    AnkiAndSync("Anki & Sync", Glyph.Sync),
-    Personalize("Personalize", Glyph.Layout),
-    Finish("Finish", Glyph.CheckCircle),
+    AnkiAndSync("Cards & Sync", Glyph.Review),
+    Personalize("Personalize", Glyph.Theme),
+    Finish("Finish", Glyph.Complete),
 }
 
 internal enum class DownloadConsent {

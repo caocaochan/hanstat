@@ -60,6 +60,17 @@ pub fn render_modal_overlay(
     let modal = app.active_modal?;
     let th = app.theme();
     let reduce = app.reduce_motion;
+    if modal == ActiveModal::CardEditor {
+        return super::review::edit::overlay(app, &th, window, cx);
+    }
+    if modal == ActiveModal::CardImport {
+        let view = app.review.import.clone()?;
+        return Some(super::review::parts::overlay(app, view.into()));
+    }
+    if modal == ActiveModal::CardDeck {
+        let view = app.review.deck.clone()?;
+        return Some(super::review::parts::overlay(app, view.into()));
+    }
 
     let dialog = match modal {
         ActiveModal::Settings => render_settings_modal(app, &th, window, cx),
@@ -79,6 +90,10 @@ pub fn render_modal_overlay(
             crate::views::extra_modals::render_catalogues_modal(app, &th, window, cx)
         }
         ActiveModal::WhatsNew => crate::views::extra_modals::render_whats_new_modal(app, &th, cx),
+        ActiveModal::ReviewOffer => super::review::offer::render(app, &th, cx),
+        ActiveModal::ReviewChoose => super::review::choose::render(app, &th, cx),
+        ActiveModal::ReviewCatchUp => super::review::catchup::render(app, &th, cx),
+        ActiveModal::ReviewPrepare => super::review::prepare::render_prepare_modal(app, &th, cx),
         ActiveModal::CustomThemeEditor => {
             crate::views::extra_modals::render_custom_theme_modal(app, &th, window, cx)
         }
@@ -118,7 +133,7 @@ pub fn render_modal_overlay(
                     )
                     .on_click(cx.listener(|app, _, _, cx| app.resolve_comic_epub(true, cx))),
                 );
-            let close = icon_button("comic-epub-close", Icon::X, false, None, &th).on_click(
+            let close = icon_button("comic-epub-close", Icon::Close, false, None, &th).on_click(
                 cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)),
             );
             modal_frame(
@@ -132,6 +147,7 @@ pub fn render_modal_overlay(
                 &th,
             )
         }
+        ActiveModal::CardEditor | ActiveModal::CardImport | ActiveModal::CardDeck => return None,
         ActiveModal::ComicDetails => crate::views::comics::render_details(app, &th, window, cx)?,
         ActiveModal::RemoveComics => crate::views::comics::render_removing(app, &th, cx)?,
         ActiveModal::DuplicateBook => {
@@ -177,7 +193,7 @@ pub fn render_modal_overlay(
                     )
                     .on_click(cx.listener(|app, _, _, cx| app.resolve_duplicate(true, cx))),
                 );
-            let close = icon_button("dup-close", Icon::X, false, None, &th).on_click(
+            let close = icon_button("dup-close", Icon::Close, false, None, &th).on_click(
                 cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)),
             );
             modal_frame(
@@ -194,7 +210,7 @@ pub fn render_modal_overlay(
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         ActiveModal::DeleteBooksConfirm => app.render_delete_books_confirm_dialog(cx),
         ActiveModal::DeleteFileConfirm => app.render_delete_file_dialog(cx),
-        ActiveModal::SetupWizard => crate::views::wizard::render_wizard_modal(app, &th, cx),
+        ActiveModal::SetupWizard => crate::views::wizard::render_wizard_modal(app, &th, window, cx),
         ActiveModal::SessionSummary => {
             crate::views::session_summary::render_session_summary_modal(app, &th, cx)
         }
@@ -247,12 +263,13 @@ pub fn render_modal_overlay(
     )
 }
 
-fn setting_row(
+pub(crate) fn setting_row(
     title: impl Into<gpui::SharedString>,
     desc: impl Into<gpui::SharedString>,
     control: impl IntoElement,
     th: &YeduTheme,
 ) -> Div {
+    let desc = desc.into();
     div()
         .w_full()
         .min_w_0()
@@ -279,13 +296,13 @@ fn setting_row(
                         .text_color(th.text)
                         .child(title.into()),
                 )
-                .child(
+                .children((!desc.is_empty()).then(|| {
                     div()
                         .w_full()
                         .text_size(th.sz(12.0))
                         .text_color(th.muted)
-                        .child(desc.into()),
-                ),
+                        .child(desc)
+                })),
         )
         .child(div().flex_none().max_w_full().child(control))
 }
@@ -358,46 +375,47 @@ const SETTINGS_PAGES: &[(Option<&str>, SettingsPage, &str, Icon)] = &[
         Some("INTERFACE"),
         SettingsPage::Appearance,
         "Appearance",
-        Icon::Palette,
+        Icon::Theme,
     ),
-    (None, SettingsPage::Shortcuts, "Shortcuts", Icon::Star),
+    (None, SettingsPage::Shortcuts, "Shortcuts", Icon::Shortcuts),
     (
         Some("READING & STUDY"),
         SettingsPage::Reading,
         "Reading",
-        Icon::BookOpen,
+        Icon::Goal,
     ),
-    (None, SettingsPage::Reader, "Reader", Icon::Columns),
+    (None, SettingsPage::Reader, "Reader", Icon::Reader),
     (
         None,
         SettingsPage::Dictionary,
         "Dictionary",
-        Icon::MagnifyingGlass,
+        Icon::Dictionary,
     ),
-    (None, SettingsPage::Audio, "Read aloud", Icon::Play),
-    (None, SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
-    (None, SettingsPage::Path, "Reading path", Icon::ListChecks),
-    (None, SettingsPage::Comics, "Comics", Icon::Comic),
+    (None, SettingsPage::Audio, "Read aloud", Icon::ReadAloud),
+    (None, SettingsPage::Analysis, "Analysis", Icon::BookAnalysis),
+    (None, SettingsPage::Path, "Reading path", Icon::ReadingPath),
+    (None, SettingsPage::Comics, "Comics", Icon::Comics),
+    (None, SettingsPage::Review, "Review", Icon::Review),
     (
         Some("INTEGRATIONS"),
         SettingsPage::Anki,
         "Anki",
-        Icon::Cards,
+        Icon::Flashcard,
     ),
     #[cfg(feature = "lastingtales")]
     (
         None,
         SettingsPage::LastingTales,
         "LastingTales",
-        Icon::BookBookmark,
+        Icon::Bookmark,
     ),
     (
         Some("APP"),
         SettingsPage::Storage,
         "Storage & models",
-        Icon::FloppyDisk,
+        Icon::Storage,
     ),
-    (None, SettingsPage::System, "System", Icon::Gear),
+    (None, SettingsPage::System, "System", Icon::Settings),
     (None, SettingsPage::About, "About & updates", Icon::Info),
 ];
 
@@ -527,12 +545,13 @@ fn render_settings_modal(
         SettingsPage::Analysis => render_settings_analysis(app, th, cx),
         SettingsPage::Path => render_settings_path(app, th, window, cx),
         SettingsPage::Comics => render_settings_comics(app, th, cx),
+        SettingsPage::Review => super::review::settings::render(app, th, window, cx),
         SettingsPage::Shortcuts => render_settings_shortcuts(app, th, cx),
         #[cfg(feature = "lastingtales")]
         SettingsPage::LastingTales => {
             crate::lastingtales::render_settings_lastingtales(app, th, cx)
         }
-        SettingsPage::Storage => render_settings_storage(app, th, cx),
+        SettingsPage::Storage => render_settings_storage(app, th, window, cx),
         SettingsPage::System => render_settings_system(app, th, cx),
         SettingsPage::About => render_settings_about(app, th, cx),
     };
@@ -543,7 +562,7 @@ fn render_settings_modal(
         rail.into_any_element(),
         page_title,
         None,
-        icon_button("settings-close-x", Icon::X, false, None, th)
+        icon_button("settings-close-x", Icon::Close, false, None, th)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_active_modal(Some(window), cx);
             }))

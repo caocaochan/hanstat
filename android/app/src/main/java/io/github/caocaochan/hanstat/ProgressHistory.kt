@@ -32,7 +32,7 @@ internal const val ProgressBackup = "progress.jsonl"
 internal class ProgressHistory(
     context: Context,
     private val stats: ReadingStatsStore,
-    private val dir: java.io.File = context.noBackupFilesDir,
+    internal val dir: java.io.File = context.noBackupFilesDir,
 ) : AutoCloseable {
     override fun close() {
         writer.shutdown()

@@ -134,7 +134,7 @@ pub(super) fn render_more_popover(
                 } else {
                     "Bookmark chapter".to_owned()
                 },
-                Icon::BookBookmark,
+                Icon::Bookmark,
                 Some("B"),
                 is_bookmarked,
             )
@@ -166,7 +166,7 @@ pub(super) fn render_more_popover(
                 } else {
                     "Focus mode (auto-hide bar)".to_owned()
                 },
-                Icon::EyeSlash,
+                Icon::Focus,
                 Some("F"),
                 autohide,
             )
@@ -355,7 +355,7 @@ pub(super) fn render_stats_popover(
                                     this.reader_stats_open = false;
                                     cx.notify();
                                 }))
-                                .child(icon(Icon::X, 13.0, false, rth.muted())),
+                                .child(icon(Icon::Close, 13.0, false, rth.muted())),
                         ),
                 ),
         )

@@ -147,6 +147,25 @@ pub(super) fn render_stage(
         } else {
             find_search_byte_ranges_for_lang(&rendered, &search_raw_q, &search_norm_q, open.lang)
         };
+        let review_sent_range = app
+            .review
+            .return_to
+            .as_ref()
+            .filter(|r| {
+                r.book_id == open.id && r.chapter == ch_idx && !r.sentence.trim().is_empty()
+            })
+            .and_then(|r| {
+                let needle = r.sentence.trim();
+                rendered
+                    .find(needle)
+                    .map(|s| s..s + needle.len())
+                    .or_else(|| {
+                        let short: String = needle.chars().take(18).collect();
+                        (!short.is_empty())
+                            .then(|| rendered.find(&short).map(|s| s..s + short.len()))
+                            .flatten()
+                    })
+            });
         let search_active_range = active_search_hit
             .as_ref()
             .filter(|(p, _)| *p == idx)
@@ -161,7 +180,8 @@ pub(super) fn render_stage(
                     && rendered.is_char_boundary(rel_s)
                     && rendered.is_char_boundary(rel_e))
                 .then_some(rel_s..rel_e)
-            });
+            })
+            .or(review_sent_range);
         let selection_range = active_selection
             .as_ref()
             .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx)
@@ -510,6 +530,43 @@ pub(super) fn render_stage(
             || page_idx + 1 >= total_pages
             || (app.reader_layout == ReaderLayoutMode::TwoPageSpread
                 && page_idx + 2 >= total_pages));
+    let is_chapter_end = ch_idx + 1 < total_chapters
+        && (page_idx + 1 >= total_pages
+            || (app.reader_layout == ReaderLayoutMode::TwoPageSpread
+                && page_idx + 2 >= total_pages));
+    let prepare_next_banner = || {
+        let next_ch = ch_idx + 1;
+        let bid = open.id.clone();
+        div()
+            .pt(px(12.0))
+            .flex()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("reader-prepare-next-ch")
+                    .px(px(14.0))
+                    .py(px(7.0))
+                    .rounded(px(999.0))
+                    .border_1()
+                    .border_color(with_alpha(rth.accent(), 0.4))
+                    .bg(with_alpha(rth.accent(), 0.1))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(with_alpha(rth.accent(), 0.18)))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rth.accent())
+                    .child(icon(Icon::Review, 14.0, false, rth.accent()))
+                    .child("Prepare next chapter")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_chapter_prepare(bid.clone(), next_ch, cx);
+                    })),
+            )
+    };
     let book_already_read = app
         .store
         .books
@@ -546,6 +603,8 @@ pub(super) fn render_stage(
             }
             if is_book_end {
                 body = body.child(finish_banner());
+            } else if is_chapter_end && app.store.settings.review {
+                body = body.child(prepare_next_banner());
             }
             let single_w = app
                 .reader_prefs
@@ -597,6 +656,15 @@ pub(super) fn render_stage(
             let reader_font_c = reader_font.clone();
             let slot_fonts_c = slot_fonts.clone();
             let book_id_c = open.id.clone();
+            let app_review_on = app.store.settings.review;
+            let review_return_sent_c: Option<String> = app
+                .review
+                .return_to
+                .as_ref()
+                .filter(|r| {
+                    r.book_id == open.id && r.chapter == ch_idx && !r.sentence.trim().is_empty()
+                })
+                .map(|r| r.sentence.trim().to_owned());
             let bookmarks_c = app.bookmarks.clone();
             let show_ruby_c = show_ruby;
             let hl_underline_c = app.reader_prefs.highlight_underline;
@@ -741,6 +809,22 @@ pub(super) fn render_stage(
                                         scroll_lang,
                                     )
                                 };
+                                let review_sent_range =
+                                    review_return_sent_c.as_deref().and_then(|needle| {
+                                        rendered.find(needle).map(|s| s..s + needle.len()).or_else(
+                                            || {
+                                                let short: String =
+                                                    needle.chars().take(18).collect();
+                                                (!short.is_empty())
+                                                    .then(|| {
+                                                        rendered
+                                                            .find(&short)
+                                                            .map(|s| s..s + short.len())
+                                                    })
+                                                    .flatten()
+                                            },
+                                        )
+                                    });
                                 let search_active_range = active_search_hit_c
                                     .as_ref()
                                     .filter(|(p, _)| *p == p_idx)
@@ -751,7 +835,8 @@ pub(super) fn render_stage(
                                             && rendered.is_char_boundary(a)
                                             && rendered.is_char_boundary(b))
                                         .then_some(a..b)
-                                    });
+                                    })
+                                    .or(review_sent_range);
                                 let selection_range = active_selection_c
                                     .as_ref()
                                     .filter(|s| s.chapter_idx == ch_idx && s.para_idx == p_idx)
@@ -987,6 +1072,35 @@ pub(super) fn render_stage(
                                 })
                                 .child("← Previous chapter"),
                         )
+                        .when(app_review_on && ch_idx + 1 < total_chapters, |row| {
+                            let ent_prep = entity_c.clone();
+                            let prep_book_id = book_id_c.clone();
+                            let prep_next = ch_idx + 1;
+                            row.child(
+                                div()
+                                    .id("scroll-prepare-next-ch")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(with_alpha(rth_c.accent(), 0.10))
+                                    .border_1()
+                                    .border_color(with_alpha(rth_c.accent(), 0.35))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_size(gpui::rems(12.5 / 16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rth_c.accent())
+                                    .on_click(move |_, _, cx| {
+                                        ent_prep.update(cx, |this, cx| {
+                                            this.open_chapter_prepare(
+                                                prep_book_id.clone(),
+                                                prep_next,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child("Prepare next chapter"),
+                            )
+                        })
                         .child(
                             div()
                                 .id("scroll-next-ch")
@@ -1104,6 +1218,8 @@ pub(super) fn render_stage(
             }
             if is_book_end {
                 right_col = right_col.child(finish_banner());
+            } else if is_chapter_end && app.store.settings.review {
+                right_col = right_col.child(prepare_next_banner());
             }
 
             div()
@@ -1485,11 +1601,11 @@ pub(super) fn render_stage(
                             .child(match (id, ic) {
                                 ("vn-auto", Icon::Pause) => "Pause",
                                 ("vn-auto", _) => "Auto",
-                                (_, Icon::List) => "Backlog",
-                                (_, Icon::Play) => "Replay",
+                                (_, Icon::Backlog) => "Backlog",
+                                (_, Icon::Replay) => "Replay",
                                 (_, Icon::Pause) => "Pause",
-                                (_, Icon::Lightbulb) => "Translate",
-                                (_, Icon::EyeSlash) => "Hide",
+                                (_, Icon::Translate) => "Translate",
+                                (_, Icon::Hidden) => "Hide",
                                 _ => "",
                             })
                     })
@@ -1820,7 +1936,7 @@ pub(super) fn render_stage(
                             .child(
                                 micro_btn(
                                     "vn-btn-backlog",
-                                    Icon::List,
+                                    Icon::Backlog,
                                     "Backlog (L)",
                                     app.vn_backlog_open,
                                 )
@@ -1836,7 +1952,7 @@ pub(super) fn render_stage(
                             .child(
                                 micro_btn(
                                     "vn-btn-replay",
-                                    Icon::Play,
+                                    Icon::Replay,
                                     "Speak / Replay this line (R)",
                                     false,
                                 )
@@ -1849,7 +1965,7 @@ pub(super) fn render_stage(
                             .child(
                                 micro_btn(
                                     "vn-btn-trans",
-                                    Icon::Lightbulb,
+                                    Icon::Translate,
                                     if has_spoilers {
                                         "Toggle translation spoiler (T)"
                                     } else {
@@ -1864,18 +1980,11 @@ pub(super) fn render_stage(
                                 )),
                             )
                             .child(
-                                micro_btn(
-                                    "vn-btn-hide",
-                                    Icon::EyeSlash,
-                                    "Hide text card (H)",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                micro_btn("vn-btn-hide", Icon::Hidden, "Hide text card (H)", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.vn_card_hidden = true;
                                         cx.notify();
-                                    },
-                                )),
+                                    })),
                             ),
                     );
                 let micro_bar = micro_bar.child(
@@ -1908,10 +2017,9 @@ pub(super) fn render_stage(
                             })),
                         )
                         .child(
-                            micro_btn("vn-prev", Icon::CaretLeft, "Previous slide", false)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.step_reader_page(-1, cx)),
-                                ),
+                            micro_btn("vn-prev", Icon::Previous, "Previous slide", false).on_click(
+                                cx.listener(|this, _, _, cx| this.step_reader_page(-1, cx)),
+                            ),
                         )
                         .child(
                             div()
@@ -1920,7 +2028,7 @@ pub(super) fn render_stage(
                                 .child(format!("{} / {}", page_idx + 1, total_pages)),
                         )
                         .child(
-                            micro_btn("vn-next", Icon::CaretRight, "Next slide", false)
+                            micro_btn("vn-next", Icon::Next, "Next slide", false)
                                 .on_click(cx.listener(|this, _, _, cx| this.vn_advance(cx))),
                         ),
                 );
@@ -2104,6 +2212,8 @@ pub(super) fn render_stage(
                             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(finish_banner()),
                     );
+                } else if is_chapter_end && app.store.settings.review {
+                    col = col.child(prepare_next_banner());
                 }
 
                 col = col.child(micro_bar).child(
@@ -2288,7 +2398,7 @@ pub(super) fn render_stage(
                 )
                 .child(nav_arrow(
                     "reader-left-arrow",
-                    Icon::CaretLeft,
+                    Icon::Previous,
                     left_ok,
                     left_delta,
                 )),
@@ -2342,7 +2452,7 @@ pub(super) fn render_stage(
                 )
                 .child(nav_arrow(
                     "reader-right-arrow",
-                    Icon::CaretRight,
+                    Icon::Next,
                     right_ok,
                     right_delta,
                 )),

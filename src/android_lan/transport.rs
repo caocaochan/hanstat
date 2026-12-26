@@ -116,6 +116,8 @@ pub struct AppliedTransfer {
     pub tombstones: SyncTombstones,
     pub audio_files_stored: u32,
     pub assets_stored: Vec<lan::AssetOffer>,
+    pub review_items: u32,
+    pub review_media: u32,
 }
 
 pub struct PendingPeer {
@@ -962,6 +964,27 @@ fn run_exchange(
             crate::progress_history::request(v).map_err(io::Error::other)
         })?;
     }
+    let mut review_items = 0u32;
+    let mut review_media = 0u32;
+    if plan.review != 0 {
+        if plan.review & !proposal.review != 0 {
+            return Err(io::Error::other("Unselected review transfer"));
+        }
+        let places = hanstat_review::desk::Places::within(&crate::models::app_dir());
+        if let Some(parent) = places.cards.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut rstore = hanstat_review::Store::open(&places.cards).map_err(io::Error::other)?;
+        let out = hanstat_review::sync::exchange_lan(
+            &mut rstore,
+            &places.media,
+            plan.review,
+            true,
+            stream,
+        )?;
+        review_items = out.total_items();
+        review_media = out.media_downloaded as u32;
+    }
 
     let total: u64 = outgoing.iter().map(|f| f.bytes).sum();
     let mut done = 0;
@@ -1306,6 +1329,8 @@ fn run_exchange(
         tombstones: proposal.tombstones,
         audio_files_stored,
         assets_stored,
+        review_items,
+        review_media,
     })));
     let desktop = wait(stream, new, &applied, "saving")?;
     write_frame(stream, &desktop)?;
@@ -1769,6 +1794,158 @@ fn exchange_progress(
         }
     }
     Ok(())
+}
+
+#[test]
+fn review_lan_exchange_with_two_stores_and_legacy_peer() {
+    use hanstat_review::day::Today;
+    use hanstat_review::memory::Models;
+    use hanstat_review::own::Own;
+    use hanstat_review::rules::Decks;
+    use hanstat_review::schedule;
+    use hanstat_review::store::{Card, Note, Review, Store};
+    use hanstat_review::sync;
+    use std::sync::mpsc;
+
+    struct Pipe {
+        rx: mpsc::Receiver<Vec<u8>>,
+        tx: mpsc::Sender<Vec<u8>>,
+        buf: Vec<u8>,
+        pos: usize,
+    }
+    impl Read for Pipe {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.buf.len() {
+                self.buf = self
+                    .rx
+                    .recv()
+                    .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+                self.pos = 0;
+            }
+            let n = dst.len().min(self.buf.len() - self.pos);
+            dst[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    impl Write for Pipe {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.tx
+                .send(b.to_vec())
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let mut a = Store::open(&dir_a.path().join("review.db")).unwrap();
+    let mut b = Store::open(&dir_b.path().join("review.db")).unwrap();
+
+    // Legacy peer (mask == 0) sends nothing and leaves stores untouched.
+    let (tx1, rx2) = mpsc::channel();
+    let (_tx2, rx1) = mpsc::channel();
+    let mut s_legacy = Pipe {
+        rx: rx1,
+        tx: tx1,
+        buf: vec![],
+        pos: 0,
+    };
+    let legacy = sync::exchange_lan(&mut a, dir_a.path(), 0, true, &mut s_legacy).unwrap();
+    assert!(!legacy.any());
+    assert!(rx2.try_recv().is_err());
+
+    // Seed a shared card + PNG media on A, sync once to B, then study offline on both.
+    let png = b"\x89PNG\r\n\x1a\nlan-test-image";
+    let (card_id, media_hash) = a
+        .quietly(|act| {
+            let deck = act.add_deck("Deck", None, Some(hanstat_reading_core::lang::Lang::Zh))?;
+            let kind = Own::Word.ready(act)?;
+            let stored = hanstat_review::media::put(act, &dir_a.path().join("m"), "pic.png", png)?;
+            let mut note = Note::new(
+                kind.id,
+                Some(hanstat_reading_core::lang::Lang::Zh),
+                vec![
+                    "水".into(),
+                    "shuǐ".into(),
+                    "water".into(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    "<img src=\"pic.png\">".into(),
+                    String::new(),
+                ],
+            );
+            note.media.insert("pic.png".into(), stored.hash.clone());
+            act.put_note(note.clone())?;
+            let card = Card::new(note.id, 0, deck.id);
+            act.put_card(&card)?;
+            Ok((card.id, stored.hash))
+        })
+        .unwrap();
+
+    let run_exchange = |a: &mut Store, b: &mut Store, media_a: &Path, media_b: &Path| {
+        let (tx1, rx2) = mpsc::channel();
+        let (tx2, rx1) = mpsc::channel();
+        let mut pa = Pipe {
+            rx: rx1,
+            tx: tx1,
+            buf: vec![],
+            pos: 0,
+        };
+        let mut pb = Pipe {
+            rx: rx2,
+            tx: tx2,
+            buf: vec![],
+            pos: 0,
+        };
+        let mb = media_b.to_path_buf();
+        std::thread::scope(|s| {
+            let h = s.spawn(move || sync::exchange_lan(b, &mb, 3, false, &mut pb).unwrap());
+            let oa = sync::exchange_lan(a, media_a, 3, true, &mut pa).unwrap();
+            let ob = h.join().unwrap();
+            (oa, ob)
+        })
+    };
+
+    let ma = dir_a.path().join("m");
+    let mb = dir_b.path().join("m");
+    let (_, ob) = run_exchange(&mut a, &mut b, &ma, &mb);
+    assert_eq!(ob.media_downloaded, 1);
+    assert_eq!(
+        sync::read_media_bytes(&mb, &media_hash).unwrap().as_deref(),
+        Some(&png[..])
+    );
+
+    // Study offline on both A and B.
+    let answer = |store: &mut Store, at_ms: i64| {
+        store
+            .act("Answer", |act| {
+                let decks = Decks::read(act)?;
+                let models = Models::read(act)?;
+                let card = Card::read(act, card_id)?.unwrap();
+                let note = Note::read(act, card.note)?.unwrap();
+                let today = Today::new(at_ms, decks.rules.day_starts, |_| 0);
+                let choices = schedule::choices(&decks, models.of(note.lang), &card, &today)?;
+                let (after, rev) = schedule::answer(&card, &choices, 3, 1500, &today)?;
+                act.answer(&after, &rev)?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    answer(&mut a, 1_750_000_010_000);
+    answer(&mut b, 1_750_086_420_000);
+
+    run_exchange(&mut a, &mut b, &ma, &mb);
+    assert_eq!(Review::of_card(&a, card_id).unwrap().len(), 2);
+    assert_eq!(Review::of_card(&b, card_id).unwrap().len(), 2);
+    assert_eq!(
+        Card::read(&a, card_id).unwrap().unwrap().memory,
+        Card::read(&b, card_id).unwrap().unwrap().memory
+    );
 }
 
 #[test]
@@ -2272,6 +2449,7 @@ mod tests {
                 audio_files: 1,
                 assets: 0,
                 errors: Vec::new(),
+                ..Default::default()
             };
             write_frame(&mut stream, &phone_receipt).unwrap();
 
@@ -2374,6 +2552,7 @@ mod tests {
                             audio_files: 1,
                             assets: 0,
                             errors: Vec::new(),
+                            ..Default::default()
                         })
                         .unwrap();
                 }

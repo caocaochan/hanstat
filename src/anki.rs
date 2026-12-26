@@ -754,6 +754,26 @@ fn sync_copy(path: &Path, dir: &Path) -> Result<CopyReport, String> {
     })
 }
 
+/// A copy of the collection in `dir`, a new folder, for a reader that keeps
+/// it for a while. Anki may be open.
+pub fn copy_into(collection: &Path, dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    sync_copy(collection, dir)?;
+    Ok(dir.join(DB_FILE))
+}
+
+/// Cards in the kept copy of a collection, if there is one and nobody is
+/// using it. Copies nothing.
+pub fn cards_in_copy(collection: &Path) -> Option<u32> {
+    let kept = kept_dir(&copies_root(), collection);
+    let db = kept.join(DB_FILE);
+    db.is_file().then_some(())?;
+    let _lock = take_kept(&kept).ok()??;
+    let db = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    db.query_row("SELECT count(*) FROM cards", [], |r| r.get(0))
+        .ok()
+}
+
 /// Locks the kept copy's folder for this process; `None` if another copy of
 /// hanstat is using it.
 fn take_kept(dir: &Path) -> Result<Option<std::fs::File>, String> {

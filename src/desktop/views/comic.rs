@@ -249,7 +249,7 @@ fn notice(rth: &ReaderTheme, title: &str, why: String, at: (Pixels, Pixels)) -> 
         .items_center()
         .gap(px(6.0))
         .text_center()
-        .child(icon(Icon::WarningCircle, 22.0, false, rth.muted()))
+        .child(icon(Icon::Error, 22.0, false, rth.muted()))
         .child(
             div()
                 .text_size(gpui::rems(14.0 / 16.0))
@@ -683,7 +683,7 @@ fn render_top(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    bar_button("comic-back", None, Some(Icon::ArrowLeft), false, rth, th)
+                    bar_button("comic-back", None, Some(Icon::Back), false, rth, th)
                         .tooltip(tip("Back (Esc)", th.dark))
                         .on_click(cx.listener(|this, _, _, cx| this.exit_comic(cx))),
                 )
@@ -718,12 +718,12 @@ fn render_top(
                     bar_button(
                         "comic-lang",
                         (!small).then_some(c.lang.spec().native),
-                        Some(Icon::Globe),
+                        Some(Icon::Languages),
                         c.menu == Some(Menu::Language),
                         rth,
                         th,
                     )
-                    .child(icon(Icon::CaretDown, 11.0, false, rth.subtle()))
+                    .child(icon(Icon::Expand, 11.0, false, rth.subtle()))
                     .tooltip(tip("The language this comic is in", th.dark))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_comic_menu(Menu::Language, cx);
@@ -733,7 +733,11 @@ fn render_top(
                     bar_button(
                         "comic-words",
                         (!small).then_some("Unknown words"),
-                        Some(if words { Icon::Eye } else { Icon::EyeSlash }),
+                        Some(if words {
+                            Icon::MarkUnknown
+                        } else {
+                            Icon::Hidden
+                        }),
                         words,
                         rth,
                         th,
@@ -742,7 +746,7 @@ fn render_top(
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_comic_words(cx))),
                 )
                 .child(
-                    bar_button("comic-text", None, Some(Icon::List), c.panel, rth, th)
+                    bar_button("comic-text", None, Some(Icon::TextFile), c.panel, rth, th)
                         .tooltip(tip("Text on this page (C)", th.dark))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_comic_panel(cx))),
                 )
@@ -750,7 +754,7 @@ fn render_top(
                     bar_button(
                         "comic-view",
                         None,
-                        Some(Icon::Sliders),
+                        Some(Icon::PageLayout),
                         c.menu == Some(Menu::View),
                         rth,
                         th,
@@ -765,9 +769,9 @@ fn render_top(
                         "comic-full",
                         None,
                         Some(if full {
-                            Icon::CornersIn
+                            Icon::ExitFullScreen
                         } else {
-                            Icon::CornersOut
+                            Icon::FullScreen
                         }),
                         false,
                         rth,
@@ -878,7 +882,7 @@ fn render_bottom(
         .items_center()
         .gap(px(12.0))
         .child(
-            bar_button("comic-prev", None, Some(Icon::CaretLeft), false, rth, th)
+            bar_button("comic-prev", None, Some(Icon::Previous), false, rth, th)
                 .tooltip(tip("Turn left (←)", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| this.comic_side(false, cx))),
         )
@@ -892,7 +896,7 @@ fn render_bottom(
                 .child(c.page_label()),
         )
         .child(
-            bar_button("comic-next", None, Some(Icon::CaretRight), false, rth, th)
+            bar_button("comic-next", None, Some(Icon::Next), false, rth, th)
                 .tooltip(tip("Turn right (→)", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| this.comic_side(true, cx))),
         )
@@ -900,7 +904,7 @@ fn render_bottom(
             let id = next.id.clone();
             d.child(
                 bar_button("comic-volume", Some("Next volume"), None, at_end, rth, th)
-                    .child(icon(Icon::CaretRight, 12.0, false, rth.subtle()))
+                    .child(icon(Icon::NextChapter, 12.0, false, rth.subtle()))
                     .tooltip(tip(next.title.clone(), th.dark))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_comic(&id, cx))),
             )
@@ -939,9 +943,9 @@ fn render_languages(
                 ("comic-lang", lang as usize),
                 lang.spec().native,
                 Some(if now == Some(lang) {
-                    Icon::Check
+                    Icon::Confirm
                 } else {
-                    Icon::Globe
+                    Icon::Languages
                 }),
                 None,
                 th,
@@ -1047,7 +1051,7 @@ fn render_view_menu(
             menu_row(
                 "comic-settings",
                 "Text recognition settings",
-                Some(Icon::Gear),
+                Some(Icon::Settings),
                 None,
                 th,
             )
@@ -1278,24 +1282,17 @@ fn render_panel(
                     .child(text)
                     .when(chosen && editing.is_none() && b.corrected, |d| {
                         d.child(
-                            bar_button(
-                                "comic-undo",
-                                None,
-                                Some(Icon::ArrowCounterClockwise),
-                                false,
-                                rth,
-                                th,
-                            )
-                            .tooltip(tip("Use the text that was read", th.dark))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.correct_comic(None, cx);
-                            })),
+                            bar_button("comic-undo", None, Some(Icon::Undo), false, rth, th)
+                                .tooltip(tip("Use the text that was read", th.dark))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.correct_comic(None, cx);
+                                })),
                         )
                     })
                     .when(chosen && editing.is_none(), |d| {
                         d.child(
-                            bar_button("comic-edit", None, Some(Icon::Pencil), false, rth, th)
+                            bar_button("comic-edit", None, Some(Icon::Edit), false, rth, th)
                                 .tooltip(tip("Correct this text", th.dark))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
@@ -1352,7 +1349,7 @@ fn render_panel(
                         .on_click(cx.listener(|this, _, _, cx| this.copy_comic_text(cx))),
                 )
                 .child(
-                    bar_button("comic-panel-close", None, Some(Icon::X), false, rth, th)
+                    bar_button("comic-panel-close", None, Some(Icon::Close), false, rth, th)
                         .tooltip(tip("Close", th.dark))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_comic_panel(cx))),
                 ),

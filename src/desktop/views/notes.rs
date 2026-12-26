@@ -33,17 +33,14 @@ impl NotesPage {
     pub fn new(cx: &mut Context<YeduApp>) -> Self {
         let parent = cx.entity().downgrade();
         let search = cx.new(|cx| {
-            TextInput::new(
-                "Search notes, passages and books…",
-                Some(Icon::MagnifyingGlass),
-                cx,
+            TextInput::new("Search notes, passages and books…", Some(Icon::Find), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent.update(cx, |app, cx| {
+                        app.notes.shown = PAGE;
+                        cx.notify();
+                    });
+                },
             )
-            .on_change(move |_, _, cx| {
-                let _ = parent.update(cx, |app, cx| {
-                    app.notes.shown = PAGE;
-                    cx.notify();
-                });
-            })
         });
         let parent = cx.entity().downgrade();
         let note = cx.new(|cx| {
@@ -405,8 +402,43 @@ fn row(
                         }),
                 )
                 .when(!editing, |d| {
-                    d.child(
-                        icon_button(("notes-edit", n), Icon::Pencil, false, None, th)
+                    let card_book = book.to_owned();
+                    let card_text = item.excerpt.clone();
+                    let card_note = item.note.clone();
+                    let card_ch = item.chapter;
+                    let card_off = item.start;
+                    d.when(
+                        app.store.settings.review
+                            && (!card_text.trim().is_empty() || !card_note.trim().is_empty()),
+                        |row| {
+                            row.child(
+                                icon_button(("notes-card", n), Icon::AddCard, false, None, th)
+                                    .tooltip(tip("Make a card", th.dark))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        let lang = app
+                                            .store
+                                            .books
+                                            .iter()
+                                            .find(|b| b.id == card_book)
+                                            .map(|b| b.lang);
+                                        let passage = if card_text.trim().is_empty() {
+                                            card_note.clone()
+                                        } else {
+                                            card_text.clone()
+                                        };
+                                        let src = hanstat_review::store::Source {
+                                            book: card_book.clone(),
+                                            chapter: card_ch as u32,
+                                            offset: card_off as u64,
+                                            sentence: passage.clone(),
+                                        };
+                                        app.new_passage_card(passage, lang, Some(src), cx);
+                                    })),
+                            )
+                        },
+                    )
+                    .child(
+                        icon_button(("notes-edit", n), Icon::Edit, false, None, th)
                             .tooltip(tip(if noted { "Edit note" } else { "Add note" }, th.dark))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.notes.note.update(cx, |input, cx| {

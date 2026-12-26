@@ -266,7 +266,7 @@ pub(super) fn render_settings_anki(
                                     button(
                                         "ac-fetch",
                                         if loading { "Loading…" } else { "Refresh" },
-                                        Some(Icon::ArrowClockwise),
+                                        Some(Icon::Refresh),
                                         ButtonVariant::Ghost,
                                         loading,
                                         th,
@@ -536,7 +536,7 @@ pub(super) fn render_settings_anki(
                                         .text_size(th.sz(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(th.text)
-                                        .child(if app.anki_fields_open { "▾" } else { "▸" })
+                                        .child(icon(if app.anki_fields_open { Icon::Expand } else { Icon::Next }, 12., false, th.text))
                                         .child("Fields"),
                                 )
                                 .child(
@@ -601,7 +601,7 @@ pub(super) fn render_settings_anki(
                                     this.anki_markers_open = !this.anki_markers_open;
                                     cx.notify();
                                 }))
-                                .child(if app.anki_markers_open { "▾" } else { "▸" })
+                                .child(icon(if app.anki_markers_open { Icon::Expand } else { Icon::Next }, 12., false, th.subtext1))
                                 .child("Marker reference"),
                         )
                         .when(app.anki_markers_open, |d| d.child(markers_ref)),
@@ -630,7 +630,7 @@ pub(super) fn render_settings_anki(
                                     this.anki_conn_open = !this.anki_conn_open;
                                     cx.notify();
                                 }))
-                                .child(if app.anki_conn_open { "▾" } else { "▸" })
+                                .child(icon(if app.anki_conn_open { Icon::Expand } else { Icon::Next }, 12., false, th.subtext1))
                                 .child("AnkiConnect settings"),
                         )
                         .when(app.anki_conn_open, |d| {
@@ -864,7 +864,7 @@ pub(super) fn render_anki_collection(
                             button(
                                 "set-anki-browse",
                                 "Browse…",
-                                Some(Icon::FolderOpen),
+                                Some(Icon::Folder),
                                 ButtonVariant::Primary,
                                 false,
                                 th,
@@ -880,7 +880,7 @@ pub(super) fn render_anki_collection(
                             button(
                                 "set-anki-reload",
                                 "Reload",
-                                Some(Icon::ArrowClockwise),
+                                Some(Icon::Refresh),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -1128,7 +1128,7 @@ pub(super) fn render_anki_decks_and_fields(
 ) -> Div {
     let Some(info) = &app.anki_info else {
         return crate::components::placeholder_message(
-            Icon::Cards,
+            Icon::Flashcard,
             "No Anki collection connected",
             "Select your Anki profile or collection.anki2 under Vocabulary tracking to choose which decks and fields count as known.",
             Some(
@@ -1275,7 +1275,7 @@ pub(super) fn render_anki_decks_and_fields(
                                             .justify_center()
                                             .when(*on, |c| {
                                                 c.child(icon(
-                                                    Icon::Check,
+                                                    Icon::Confirm,
                                                     10.0,
                                                     false,
                                                     th_r.on_accent,
@@ -1345,7 +1345,7 @@ pub(super) fn render_anki_decks_and_fields(
                                         button(
                                             ("set-anki-ntf", (*ni) * 100 + fi),
                                             field.clone(),
-                                            if *on { Some(Icon::Check) } else { None },
+                                            if *on { Some(Icon::Confirm) } else { None },
                                             if *on {
                                                 ButtonVariant::Primary
                                             } else {
@@ -1494,7 +1494,7 @@ pub(super) fn render_anki_card_preview_modal(
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let close_btn = icon_button("anki-prev-close", Icon::X, false, None, th)
+    let close_btn = icon_button("anki-prev-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, window, cx| {
             this.anki_card_preview = None;
             this.close_active_modal(Some(window), cx);
@@ -1707,7 +1707,7 @@ pub(super) fn render_anki_card_preview_modal(
                 } else {
                     "Add card"
                 },
-                Some(Icon::Cards),
+                Some(Icon::AddCard),
                 ButtonVariant::Primary,
                 blocked,
                 th,

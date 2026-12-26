@@ -270,7 +270,7 @@ pub(super) fn render_books_tab(
                 button(
                     id,
                     label,
-                    if active { Some(Icon::Check) } else { None },
+                    if active { Some(Icon::Confirm) } else { None },
                     if active {
                         ButtonVariant::Primary
                     } else {
@@ -351,9 +351,9 @@ pub(super) fn render_books_tab(
                         "lib-diff-dd-btn",
                         diff_label,
                         Some(if app.lib_diff_menu_open {
-                            Icon::CaretUp
+                            Icon::Collapse
                         } else {
-                            Icon::CaretDown
+                            Icon::Expand
                         }),
                         if app.lib_diff_menu_open || app.library_diff_filter.is_some() {
                             ButtonVariant::Primary
@@ -379,7 +379,7 @@ pub(super) fn render_books_tab(
                         } else {
                             format!("Column filters ({})", columns.filters.len())
                         },
-                        Some(Icon::Gear),
+                        Some(Icon::Filter),
                         if app.lib_filter_menu_open || !columns.filters.is_empty() {
                             ButtonVariant::Primary
                         } else {
@@ -415,7 +415,7 @@ pub(super) fn render_books_tab(
                     button(
                         "lib-auto-series-btn",
                         "Auto-detect series",
-                        Some(Icon::Books),
+                        Some(Icon::Library),
                         ButtonVariant::Secondary,
                         books.is_empty(),
                         th,
@@ -532,7 +532,7 @@ pub(super) fn render_books_tab(
                                     let _ = this.store.columns.save();
                                     cx.notify();
                                 }))
-                                .child("×"),
+                                .child(icon(Icon::Close, 12., false, th.mauve_ink)),
                         ),
                 );
             }
@@ -725,7 +725,7 @@ pub(super) fn render_books_tab(
                 .items_center()
                 .rounded_l(px(7.0))
                 .child(icon(
-                    Icon::CaretLeft,
+                    Icon::Previous,
                     11.0,
                     false,
                     if can_left { arrow_on } else { arrow_off },
@@ -751,7 +751,7 @@ pub(super) fn render_books_tab(
                 .items_center()
                 .rounded_r(px(7.0))
                 .child(icon(
-                    Icon::CaretRight,
+                    Icon::Next,
                     11.0,
                     false,
                     if can_right { arrow_on } else { arrow_off },
@@ -790,7 +790,7 @@ pub(super) fn render_books_tab(
                     cx.notify();
                 }))
                 .child(icon(
-                    Icon::Check,
+                    Icon::Confirm,
                     11.0,
                     true,
                     if inactive { th.muted } else { th.mauve_ink },
@@ -957,7 +957,7 @@ pub(super) fn render_books_tab(
                                         cx.notify();
                                     }
                                 }))
-                                .child("‹"),
+                                .child(icon(Icon::Previous, 11., false, th.muted)),
                         )
                     })
                     .child(
@@ -993,7 +993,7 @@ pub(super) fn render_books_tab(
                                         cx.notify();
                                     }
                                 }))
-                                .child("›"),
+                                .child(icon(Icon::Next, 11., false, th.muted)),
                         )
                     })
                     .child(
@@ -1015,7 +1015,7 @@ pub(super) fn render_books_tab(
                                 });
                                 cx.notify();
                             }))
-                            .child("✎"),
+                            .child(icon(Icon::Edit, 12., false, th.muted)),
                     )
                     .child(
                         div()
@@ -1051,7 +1051,7 @@ pub(super) fn render_books_tab(
                                     cx,
                                 );
                             }))
-                            .child("×"),
+                            .child(icon(Icon::Delete, 12., false, th.muted)),
                     ),
             );
         }
@@ -1060,7 +1060,7 @@ pub(super) fn render_books_tab(
                 button(
                     "col-cust-undo",
                     format!("Undo delete “{}”", deleted.field.name),
-                    Some(Icon::ArrowCounterClockwise),
+                    Some(Icon::Undo),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -1142,7 +1142,7 @@ pub(super) fn render_books_tab(
                                         button(
                                             "col-reset-widths",
                                             "Reset widths",
-                                            Some(Icon::ArrowCounterClockwise),
+                                            Some(Icon::Undo),
                                             ButtonVariant::Ghost,
                                             false,
                                             th,
@@ -1161,7 +1161,7 @@ pub(super) fn render_books_tab(
                                     button(
                                         "col-reset-all",
                                         "Reset columns",
-                                        Some(Icon::ArrowCounterClockwise),
+                                        Some(Icon::Undo),
                                         ButtonVariant::Ghost,
                                         false,
                                         th,
@@ -1314,7 +1314,7 @@ pub(super) fn render_books_tab(
                             button(
                                 "bulk-mark-read",
                                 "Mark read",
-                                Some(Icon::Check),
+                                Some(Icon::Confirm),
                                 ButtonVariant::Primary,
                                 false,
                                 th,
@@ -1381,7 +1381,7 @@ pub(super) fn render_books_tab(
                                 } else {
                                     "Compare coverage"
                                 },
-                                Some(Icon::Books),
+                                Some(Icon::Library),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -1397,7 +1397,7 @@ pub(super) fn render_books_tab(
                             button(
                                 "bulk-reanalyse",
                                 format!("Reanalyse ({sel_n})"),
-                                Some(Icon::ArrowClockwise),
+                                Some(Icon::Refresh),
                                 ButtonVariant::Secondary,
                                 app.batch_cancel.is_some(),
                                 th,
@@ -1414,7 +1414,7 @@ pub(super) fn render_books_tab(
                             button(
                                 "bulk-reset-stats",
                                 "Reset stats",
-                                Some(Icon::ArrowCounterClockwise),
+                                Some(Icon::Undo),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -1430,7 +1430,7 @@ pub(super) fn render_books_tab(
                             button(
                                 "bulk-delete",
                                 "Delete",
-                                Some(Icon::Trash),
+                                Some(Icon::Delete),
                                 ButtonVariant::Danger,
                                 false,
                                 th,
@@ -1468,7 +1468,7 @@ pub(super) fn render_books_tab(
             button(
                 "lib-clear-filters",
                 "Clear filters",
-                Some(Icon::ArrowCounterClockwise),
+                Some(Icon::Undo),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -1487,7 +1487,7 @@ pub(super) fn render_books_tab(
             button(
                 "lib-empty-add",
                 "Add books…",
-                Some(Icon::FolderOpen),
+                Some(Icon::AddBooks),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -1507,7 +1507,7 @@ pub(super) fn render_books_tab(
             .when_some(columns_drawer, |d, dr| d.child(dr))
             .when_some(bulk_bar, |d, bar| d.child(bar))
             .child(placeholder_message(
-                Icon::Books,
+                Icon::Library,
                 if has_filters {
                     "No books match this filter"
                 } else {
@@ -1772,7 +1772,7 @@ pub(super) fn render_books_tab(
                 .items_center()
                 .justify_center()
                 .when(all_selected, |d| {
-                    d.child(icon(Icon::Check, 10.0, true, th.on_accent))
+                    d.child(icon(Icon::Confirm, 10.0, true, th.on_accent))
                 }),
         );
 
@@ -1934,7 +1934,7 @@ pub(super) fn render_books_tab(
                 this.edit_reading_dates(&id_mark, cx);
             }))
             .child(icon(
-                Icon::Check,
+                Icon::Confirm,
                 14.0,
                 book.marked_read,
                 if book.marked_read {
@@ -1974,7 +1974,7 @@ pub(super) fn render_books_tab(
                     .items_center()
                     .justify_center()
                     .when(is_selected, |d| {
-                        d.child(icon(Icon::Check, 10.0, true, th.on_accent))
+                        d.child(icon(Icon::Confirm, 10.0, true, th.on_accent))
                     }),
             );
 
@@ -2355,7 +2355,7 @@ pub(super) fn render_books_tab(
                                         this.lib_editing_cell = None;
                                         cx.notify();
                                     }))
-                                    .child("✓"),
+                                    .child(icon(Icon::Confirm, 12., false, th.on_accent)),
                             )
                             .child(
                                 div()
@@ -2374,7 +2374,7 @@ pub(super) fn render_books_tab(
                                         this.lib_editing_cell = None;
                                         cx.notify();
                                     }))
-                                    .child("×"),
+                                    .child(icon(Icon::Close, 12., false, th.muted)),
                             )
                             .into_any_element()
                             } else {
@@ -2488,7 +2488,7 @@ pub(super) fn render_books_tab(
                                 cx.stop_propagation();
                                 this.open_book_in_reader(&id_read, cx);
                             }))
-                            .child(icon(Icon::Play, 13.5, false, th.text))
+                            .child(icon(Icon::Reader, 13.5, false, th.text))
                     })
                     .when(cfg!(feature = "lastingtales"), |d| {
                         #[cfg(feature = "lastingtales")]
@@ -2571,7 +2571,7 @@ pub(super) fn render_books_tab(
                                 });
                                 cx.notify();
                             }))
-                            .child(icon(Icon::DotsThree, 14.5, false, th.subtext1))
+                            .child(icon(Icon::More, 14.5, false, th.subtext1))
                     }),
             );
 

@@ -138,11 +138,25 @@ pub const CHOICES: &[Choice] = &[
         parts: &[part("anki_settings", "Anki settings")],
     },
     Choice {
+        id: "review_cards",
+        group: WORDS,
+        name: "Review cards",
+        about: "Flashcard decks, cards, schedules and review history",
+        parts: &[part("review_cards", "Review cards")],
+    },
+    Choice {
         id: "audio",
         group: FILES,
         name: "Audio",
         about: "Audio that came with books, and Read aloud clips",
         parts: &[part("audio", "Audio")],
+    },
+    Choice {
+        id: "review_media",
+        group: FILES,
+        name: "Card pictures and audio",
+        about: "Pictures and sounds on your flashcards. Off by default on Dropbox",
+        parts: &[part("review_media", "Card pictures and audio")],
     },
     Choice {
         id: "dictionaries",
@@ -358,7 +372,7 @@ mod tests {
         assert_eq!(set_part(start, "no such", true), start);
         assert_eq!(
             missing(start, PeerSyncPrefs::for_new_pair()),
-            ["Dictionaries"]
+            ["Card pictures and audio", "Dictionaries"]
         );
     }
 }

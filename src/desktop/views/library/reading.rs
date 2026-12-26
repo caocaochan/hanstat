@@ -472,7 +472,7 @@ pub(super) fn render_reading_activity_stats(
                                 button(
                                     "rp-prev",
                                     "",
-                                    Some(Icon::CaretLeft),
+                                    Some(Icon::Previous),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -499,7 +499,7 @@ pub(super) fn render_reading_activity_stats(
                                 button(
                                     "rp-next",
                                     "",
-                                    Some(Icon::CaretRight),
+                                    Some(Icon::Next),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,

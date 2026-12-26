@@ -1,5 +1,37 @@
 # Changelog
 
+## [2026.12.26.00] - 2026-12-26
+
+### Added
+
+- **Review: flashcards inside 夜读** (Experimental, off by default), on the computer, Android and E-Ink. Turn it on under *Settings → Review* or in the setup wizard. If you update from an earlier version, 夜读 asks you once.
+  - Cards come back just before you would forget them (official FSRS-7), with a daily plan, a streak, undo, typed answers, in-study card text size, and optional *Move dates by a few days* fuzz.
+  - Bring decks from Anki with their dates, pictures, sounds, math formulas, and image occlusion, or a word list as `.csv` or `.tsv`. Cards are drawn in your theme, not in the deck's own styling. Send decks or selected cards back as `.apkg` or `.colpkg`.
+  - Make cards for words, writing practice, front and back, clozes, and pictures with covered parts, or with **+** in the popup, Notes & passages, Vocabulary, and Book analysis (choose one or more card types and a target deck per language, or convert existing cards between types without losing history).
+  - Standalone **Writing cards** show a clozed sentence, reading, meaning, and a one-character-at-a-time stroke-order pad with bundled Chinese (Make Me a Hanzi) and Japanese (KanjiVG) stroke data, optional *Snap strokes to guide*, and an on-demand writing pad on any card.
+  - Browse, search, filter, and batch-edit cards; check Review statistics (activity heatmap, forecast, retention, Chinese/Japanese character grid, and prediction fit); study custom subsets with *Choose cards*; spread a backlog with *Welcome back*; and spot leeches.
+  - Connected to your books: Review cards count toward known-word coverage and Progress without double-counting Anki, *Prepare chapter* pre-teaches new words (including at chapter's end), *By book* prioritizes upcoming chapters, mature cards can show *Fresh sentences* from your books, and *Open in the book* peeks at a card's original sentence without losing your place.
+  - Sync cards, reviews, decks, settings, and optional media over Wi-Fi and Dropbox; include them in `.yedubak` backups; and inspect, restore local 7-day automatic backups, or clean up unused media under *Settings → Storage*.
+  - Game controller support with custom button mapping, optional finish-screen mascot lines, quiet medals, and confetti (never on E-Ink or reduced motion), plus an optional exact-minute daily reminder on Android.
+  - Choose any number of new cards a day. Repeats have no limit unless you set one.
+- **Optional break reminders**, on the computer, Android, and E-Ink. Turn them on under *Settings → Reading* (or *Settings → Reading goal & speed* on Android) for **Rest your eyes** (default 20 min), **Check your posture** (30 min), and **Drink water** (60 min), each configurable from 5 to 120 minutes.
+  - Reminders count only active reading time across books, comics, live web pages, and Bilibili Manga (and background Read aloud for posture and water), reset after 5 minutes away, keep at least 3 minutes of reading between prompts, and wait until popups, menus, selections, and celebrations are out of the way.
+  - Choose between three cat icon sets (**Ginger**, **Tuxedo**, and **Calico**) with crisp downsampled icons and a dark-surface rim.
+  - With the reading companion on, the companion pops out with the icon and a spoken reminder in all seven languages (14 voices, matching each existing mascot voice), pausing Read aloud and Visual Novel auto-advance while speaking and staying silent when Android's ringer is off or during a call. With the companion off or on E-Ink, a quiet banner appears instead.
+  - Reminder intervals, spoken toggle, and chosen cat icon sync between devices with *Goals and timer*.
+- **Korean grammar and conjugation breakdown** in the dictionary popup, shared on desktop and Android: inspect inflected verb and adjective steps with plain-English explanations, categories, and NIKL curriculum levels.
+
+### Changed
+
+- **Reed interface icons**: unified custom interface icon set across desktop and Android.
+- The known-word shares of your books are worked out again once after this update.
+
+### Fixed
+
+- **Android: cards for AnkiDroid had stray 【】 lines** in the plain-text meaning of words from CC-CEDICT and similar dictionaries. It is now the same text as on the computer.
+- **Android: large *Interface scale*.** The setting itself was squeezed into single letters at 150 %, and its *+* moved away under the finger. Long tab names such as *Vocabulary* are no longer cut off.
+- **Linux: websites were broken on desktops without a settings portal.**
+
 ## [2026.12.25.00] - 2026-12-25
 
 ### Added

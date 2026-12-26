@@ -316,7 +316,7 @@ pub(super) fn render_settings_reading(
                                             button(
                                                 "gs-import",
                                                 "Import audio…",
-                                                Some(Icon::FolderOpen),
+                                                Some(Icon::Import),
                                                 ButtonVariant::Secondary,
                                                 false,
                                                 th,
@@ -381,7 +381,7 @@ pub(super) fn render_settings_reading(
                                         } else {
                                             "Synthesise with TTS"
                                         },
-                                        Some(Icon::SpeakerHigh),
+                                        Some(Icon::ReadAloud),
                                         ButtonVariant::Secondary,
                                         app.goal_sound_synth_busy,
                                         th,
@@ -495,6 +495,7 @@ pub(super) fn render_settings_reading(
                     )
                 })),
         )
+        .child(render_break_reminders_card(app, auto_start, th, window, cx))
         .child(
             card(th).flex().flex_col().child(setting_row(
                 "Reset all reading statistics",
@@ -544,6 +545,366 @@ pub(super) fn render_settings_reading(
                 th,
             )),
         )
+}
+
+fn render_break_reminders_card(
+    app: &YeduApp,
+    auto_start: bool,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    use hanstat_reading_core::reminders::{
+        self, Kind, MAX_MINUTES, MIN_MINUTES, ReminderCat, STEP_MINUTES,
+    };
+
+    let rem = rs::with(|st| st.settings.reminder_settings());
+    let dpr = window.scale_factor();
+    let mascot_on = app.store.settings.mascot;
+
+    let mut section = card(th).flex().flex_col();
+
+    // Master toggle + description
+    let mut desc_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(th.sz(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(th.text)
+                .child("Break reminders"),
+        )
+        .child(
+            div()
+                .text_size(th.sz(11.5))
+                .text_color(th.muted)
+                .child("Counts reading time in books, comics and Read aloud. Five minutes away starts it again."),
+        );
+    if !auto_start {
+        desc_col =
+            desc_col.child(div().text_size(th.sz(11.5)).text_color(th.peach_ink).child(
+                "Manual timer is on: reminders only count while the reading timer is running.",
+            ));
+    }
+
+    section = section.child(
+        div()
+            .px(px(16.0))
+            .py(px(12.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(desc_col)
+            .child(
+                toggle_switch("set-remind-on", rem.on, th).on_click(cx.listener(|_, _, _, cx| {
+                    rs::update_meta(|st| st.settings.remind_on = !st.settings.remind_on);
+                    let _ = rs::save();
+                    crate::sync_backend::touch_sync_settings(&["tracker"]);
+                    cx.notify();
+                })),
+            ),
+    );
+
+    if !rem.on {
+        return section;
+    }
+
+    // Reminder cat single-choice picker (3 rows, each with radio mark + label + 3 previews)
+    let mut cat_picker = div()
+        .px(px(16.0))
+        .py(px(12.0))
+        .border_t_1()
+        .border_color(th.hairline)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(th.sz(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(th.text)
+                .child("Reminder cat"),
+        );
+
+    let mut cat_rows = div().flex().flex_col().gap(px(6.0));
+    for (ci, cat) in ReminderCat::ALL.into_iter().enumerate() {
+        let selected = rem.cat == cat;
+        let mut previews = div().flex().items_center().gap(px(8.0));
+        for kind in Kind::ALL {
+            if let Some(icon_img) =
+                crate::app::reminders::reminder_icon_image(cat, kind, 28.0, dpr, th.dark)
+            {
+                previews = previews.child(
+                    gpui::img(icon_img)
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .object_fit(gpui::ObjectFit::Contain),
+                );
+            }
+        }
+        let radio = div()
+            .w(px(16.0))
+            .h(px(16.0))
+            .rounded_full()
+            .border_1()
+            .border_color(if selected { th.mauve } else { th.overlay0 })
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(selected, |r| {
+                r.child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(th.mauve))
+            });
+
+        let row = div()
+            .id(("set-remind-cat", ci))
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(if selected {
+                with_alpha(th.mauve, 0.72)
+            } else {
+                th.hairline
+            })
+            .bg(if selected {
+                with_alpha(th.mauve, if th.dark { 0.14 } else { 0.09 })
+            } else {
+                th.surface0
+            })
+            .hover(|s| {
+                s.bg(if selected {
+                    with_alpha(th.mauve, if th.dark { 0.18 } else { 0.12 })
+                } else {
+                    th.surface1
+                })
+            })
+            .cursor(CursorStyle::PointingHand)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                rs::update_meta(|st| st.settings.remind_cat = cat);
+                let _ = rs::save();
+                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                this.mascot_view.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(radio)
+                    .child(
+                        div()
+                            .text_size(th.sz(12.5))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(th.text)
+                            .child(cat.label()),
+                    ),
+            )
+            .child(previews);
+        cat_rows = cat_rows.child(row);
+    }
+    cat_picker = cat_picker.child(cat_rows);
+    section = section.child(cat_picker);
+
+    // Per-kind rows: Rest your eyes, Check your posture, Drink water
+    for (ki, kind) in Kind::ALL.into_iter().enumerate() {
+        let ev = rem.every(kind);
+        let mins = ev.clamped_minutes();
+        let mut left = div().flex().items_center().gap(px(10.0));
+        if let Some(icon_img) =
+            crate::app::reminders::reminder_icon_image(rem.cat, kind, 28.0, dpr, th.dark)
+        {
+            left = left.child(
+                gpui::img(icon_img)
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .object_fit(gpui::ObjectFit::Contain),
+            );
+        }
+        left = left.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_size(th.sz(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(kind.label()),
+                )
+                .child(
+                    div()
+                        .text_size(th.sz(11.5))
+                        .text_color(th.muted)
+                        .child(format!("Every {mins} min")),
+                ),
+        );
+
+        let dec_disabled = !ev.on || mins <= MIN_MINUTES;
+        let inc_disabled = !ev.on || mins >= MAX_MINUTES;
+
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        button(
+                            ("set-rem-dec", ki),
+                            "−",
+                            None,
+                            ButtonVariant::Secondary,
+                            dec_disabled,
+                            th,
+                        )
+                        .w(th.sz(26.0))
+                        .h(th.sz(26.0))
+                        .px(px(0.0))
+                        .when(!dec_disabled, |b| {
+                            b.on_click(cx.listener(move |_, _, _, cx| {
+                                rs::update_meta(|st| {
+                                    let field = match kind {
+                                        Kind::Eyes => &mut st.settings.remind_eyes_mins,
+                                        Kind::Posture => &mut st.settings.remind_posture_mins,
+                                        Kind::Water => &mut st.settings.remind_water_mins,
+                                    };
+                                    *field = field.saturating_sub(STEP_MINUTES).max(MIN_MINUTES);
+                                });
+                                let _ = rs::save();
+                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                cx.notify();
+                            }))
+                        }),
+                    )
+                    .child(
+                        div()
+                            .min_w(th.sz(54.0))
+                            .text_center()
+                            .text_size(th.sz(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if ev.on { th.text } else { th.muted })
+                            .child(format!("{mins} min")),
+                    )
+                    .child(
+                        button(
+                            ("set-rem-inc", ki),
+                            "+",
+                            None,
+                            ButtonVariant::Secondary,
+                            inc_disabled,
+                            th,
+                        )
+                        .w(th.sz(26.0))
+                        .h(th.sz(26.0))
+                        .px(px(0.0))
+                        .when(!inc_disabled, |b| {
+                            b.on_click(cx.listener(move |_, _, _, cx| {
+                                rs::update_meta(|st| {
+                                    let field = match kind {
+                                        Kind::Eyes => &mut st.settings.remind_eyes_mins,
+                                        Kind::Posture => &mut st.settings.remind_posture_mins,
+                                        Kind::Water => &mut st.settings.remind_water_mins,
+                                    };
+                                    *field = field.saturating_add(STEP_MINUTES).min(MAX_MINUTES);
+                                });
+                                let _ = rs::save();
+                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                cx.notify();
+                            }))
+                        }),
+                    ),
+            )
+            .child(
+                toggle_switch(("set-rem-kind-on", ki), ev.on, th).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        rs::update_meta(|st| match kind {
+                            Kind::Eyes => st.settings.remind_eyes_on = !st.settings.remind_eyes_on,
+                            Kind::Posture => {
+                                st.settings.remind_posture_on = !st.settings.remind_posture_on
+                            }
+                            Kind::Water => {
+                                st.settings.remind_water_on = !st.settings.remind_water_on
+                            }
+                        });
+                        let _ = rs::save();
+                        crate::sync_backend::touch_sync_settings(&["tracker"]);
+                        cx.notify();
+                    },
+                )),
+            );
+
+        section = section.child(
+            div()
+                .px(px(16.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(th.hairline)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(left)
+                .child(controls),
+        );
+    }
+
+    // Say reminders aloud (shown only while mascot is on)
+    if mascot_on {
+        section = section.child(setting_row(
+            "Say reminders aloud",
+            "Speak break reminders with the mascot voice; turn off to keep only the speech bubble",
+            toggle_switch("set-remind-aloud", rem.aloud, th).on_click(cx.listener(
+                |_, _, _, cx| {
+                    rs::update_meta(|st| st.settings.remind_aloud = !st.settings.remind_aloud);
+                    let _ = rs::save();
+                    crate::sync_backend::touch_sync_settings(&["tracker"]);
+                    cx.notify();
+                },
+            )),
+            th,
+        ));
+    }
+
+    // Try it button
+    let _ = reminders::DISPLAY_SECS;
+    section = section.child(setting_row(
+        "Try it",
+        "Shows the next reminder kind at once",
+        button(
+            "set-remind-try",
+            "Try it",
+            Some(Icon::Play),
+            ButtonVariant::Secondary,
+            false,
+            th,
+        )
+        .h(th.sz(28.0))
+        .px(px(12.0))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.trigger_reminder_preview(cx);
+        })),
+        th,
+    ));
+
+    section
 }
 
 pub(super) fn render_settings_reader(
@@ -600,7 +961,7 @@ pub(super) fn render_settings_reader(
             button(
                 id,
                 label,
-                if on { Some(Icon::Check) } else { None },
+                if on { Some(Icon::Confirm) } else { None },
                 if on {
                     ButtonVariant::Primary
                 } else {

@@ -1268,8 +1268,8 @@ private fun VnFooterBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlyphButton(Glyph.Contents, "Backlog", onClick = onBacklog)
-        if (onHideCard != null) GlyphButton(Glyph.EyeSlash, hideCardLabel, onClick = onHideCard)
+        GlyphButton(Glyph.Backlog, "Backlog", onClick = onBacklog)
+        if (onHideCard != null) GlyphButton(Glyph.Hidden, hideCardLabel, onClick = onHideCard)
         GlyphButton(Glyph.Settings, "VN settings", onClick = onSettings)
         TextButton(onClick = onAuto, contentPadding = PaddingValues(horizontal = 3.dp)) {
             Text(if (autoRunning) "Stop" else "Auto", color = if (autoRunning) palette.tealText else palette.accentText)
@@ -1303,7 +1303,10 @@ internal fun VnSettingsPanel(
     if (onToggleAuto != null) {
         VnToggleRow("Auto-advance active", autoRunning) { onToggleAuto(it) }
     }
-    Text("Auto-advance", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Symbol(Glyph.AutoAdvance, p.muted, 16)
+        Text("Auto-advance", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(!settings.autoVoice, { onChange(settings.copy(autoVoice = false)) }, { Text("Reading delay") })
         FilterChip(settings.autoVoice, { onChange(settings.copy(autoVoice = true)) }, { Text("After speech") })
@@ -1425,7 +1428,7 @@ internal fun VnChapterBacklogSheet(
                         )
                     }
                     if (onReplaySlide != null && slide is VnSlide.Text) {
-                        GlyphButton(Glyph.Play, "Replay slide ${actualIdx + 1}") {
+                        GlyphButton(Glyph.Replay, "Replay slide ${actualIdx + 1}") {
                             onReplaySlide(slide)
                         }
                     }

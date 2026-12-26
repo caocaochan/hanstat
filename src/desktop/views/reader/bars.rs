@@ -129,7 +129,7 @@ pub(super) fn render_reader_bar(
                 .gap(px(10.0))
                 .min_w_0()
                 .child(
-                    r_btn("reader-back", (!tiny).then_some("Back"), Some(Icon::CaretLeft), false).on_click(
+                    r_btn("reader-back", (!tiny).then_some("Back"), Some(Icon::Back), false).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.exit_reader(cx);
                         }),
@@ -191,7 +191,9 @@ pub(super) fn render_reader_bar(
                             .child(format!("Unknown on {} · Show current", t.day)),
                     )
                 })
-                .when_some(app.reader_peek_return, |d, _ret| {
+                .when_some(
+                    app.reader_peek_return.filter(|_| app.review.return_to.is_none()),
+                    |d, _ret| {
                     let depth = app.reader_back_stack.len().max(1);
                     let back_lbl = if depth > 1 {
                         format!("Back to place ({depth})")
@@ -228,7 +230,7 @@ pub(super) fn render_reader_bar(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.return_from_reader_peek(cx);
                                     }))
-                                    .child(icon(Icon::ArrowUUpLeft, 12.0, false, rth.accent()))
+                                    .child(icon(Icon::Undo, 12.0, false, rth.accent()))
                                     .tooltip(tip("Back to where you were reading", app_th.dark))
                                     .when(!tiny, |d| d.child(back_lbl)),
                             )
@@ -258,7 +260,7 @@ pub(super) fn render_reader_bar(
                                     }))
                                     .map(|d| {
                                         if tiny {
-                                            d.child(icon(Icon::Check, 12.0, false, rth.subtle()))
+                                            d.child(icon(Icon::Confirm, 12.0, false, rth.subtle()))
                                         } else {
                                             d.child("Read here")
                                         }
@@ -277,7 +279,7 @@ pub(super) fn render_reader_bar(
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.step_reader_search_hit(-1, cx);
                                         }))
-                                        .child(icon(Icon::CaretUp, 12.0, false, rth.subtle())),
+                                        .child(icon(Icon::Collapse, 12.0, false, rth.subtle())),
                                 )
                                 .child(
                                     div()
@@ -291,7 +293,7 @@ pub(super) fn render_reader_bar(
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.step_reader_search_hit(1, cx);
                                         }))
-                                        .child(icon(Icon::CaretDown, 12.0, false, rth.subtle())),
+                                        .child(icon(Icon::Expand, 12.0, false, rth.subtle())),
                                 )
                             }),
                     )
@@ -323,7 +325,7 @@ pub(super) fn render_reader_bar(
                     r_btn(
                         "reader-search-btn",
                         None,
-                        Some(Icon::MagnifyingGlass),
+                        Some(Icon::Find),
                         app.reader_search_open,
                     )
                     .tooltip(tip("Search text inside this book (Ctrl+F)", app_th.dark))
@@ -345,8 +347,10 @@ pub(super) fn render_reader_bar(
                         }),
                         Some(if app.tts.is_playing() {
                             Icon::Pause
-                        } else {
+                        } else if app.tts.is_paused() {
                             Icon::Play
+                        } else {
+                            Icon::ReadAloud
                         }),
                         app.tts.is_active() || app.reader_tts_open,
                     )
@@ -387,7 +391,7 @@ pub(super) fn render_reader_bar(
                     r_btn(
                         "reader-stats-btn",
                         (!small).then_some("Stats"),
-                        Some(Icon::Hourglass),
+                        Some(Icon::Session),
                         app.reader_stats_open,
                     )
                     .tooltip(tip(
@@ -402,7 +406,7 @@ pub(super) fn render_reader_bar(
                     })),
                 )
                 .child(
-                    r_btn("reader-aa-btn", Some("Aa"), None, app.reader_aa_open)
+                    r_btn("reader-aa-btn", None, Some(Icon::Type), app.reader_aa_open)
                         .tooltip(tip(
                             "Reader layout, typography, themes & bottom bar",
                             app_th.dark,
@@ -421,7 +425,7 @@ pub(super) fn render_reader_bar(
                     r_btn(
                         "reader-more-btn",
                         None,
-                        Some(Icon::DotsThree),
+                        Some(Icon::More),
                         app.reader_more_open,
                     )
                     .relative()
@@ -456,7 +460,7 @@ pub(super) fn render_reader_bar(
                     r_btn(
                         "reader-settings-btn",
                         None,
-                        Some(Icon::Gear),
+                        Some(Icon::Settings),
                         app.active_modal == Some(ActiveModal::Settings),
                     )
                     .relative()
@@ -541,7 +545,7 @@ pub fn window_buttons(
                     .cursor(CursorStyle::PointingHand)
                     .hover(move |s| s.bg(cap_hover))
                     .window_control_area(WindowControlArea::Min)
-                    .child(icon(Icon::Minus, 14.0, false, cap_fg)),
+                    .child(icon(Icon::Minimise, 14.0, false, cap_fg)),
             )
             .child(
                 div()
@@ -556,9 +560,9 @@ pub fn window_buttons(
                     .window_control_area(WindowControlArea::Max)
                     .child(icon(
                         if is_maximized {
-                            Icon::Copy
+                            Icon::Restore
                         } else {
-                            Icon::Square
+                            Icon::Maximise
                         },
                         13.0,
                         false,
@@ -576,7 +580,7 @@ pub fn window_buttons(
                     .cursor(CursorStyle::PointingHand)
                     .hover(|s| s.bg(hex(0xc42b1c)))
                     .window_control_area(WindowControlArea::Close)
-                    .child(icon(Icon::X, 14.0, false, cap_fg)),
+                    .child(icon(Icon::Close, 14.0, false, cap_fg)),
             )
     })
     .when(linux_csd, |d| {
@@ -594,7 +598,7 @@ pub fn window_buttons(
                         .hover(move |s| s.bg(cap_hover))
                         .tooltip(tip("Minimize", app_th.dark))
                         .on_click(|_, window, _| window.minimize_window())
-                        .child(icon(Icon::Minus, 14.0, false, cap_fg)),
+                        .child(icon(Icon::Minimise, 14.0, false, cap_fg)),
                 )
             })
             .when(win_controls.maximize, |d| {
@@ -615,9 +619,9 @@ pub fn window_buttons(
                         .on_click(|_, window, _| window.zoom_window())
                         .child(icon(
                             if is_maximized {
-                                Icon::Copy
+                                Icon::Restore
                             } else {
-                                Icon::Square
+                                Icon::Maximise
                             },
                             13.0,
                             false,
@@ -639,7 +643,7 @@ pub fn window_buttons(
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_window(window, cx);
                     }))
-                    .child(icon(Icon::X, 14.0, false, cap_fg)),
+                    .child(icon(Icon::Close, 14.0, false, cap_fg)),
             )
     })
 }

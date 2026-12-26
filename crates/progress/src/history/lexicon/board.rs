@@ -711,7 +711,7 @@ fn first_visit(x: &Ctx) -> Result<Value> {
     b.links("Explore", vec![
         link("target", "Set a first goal", "New goal"),
         json!({"icon":"book","title":"What counts as reading?","button":how}),
-        json!({"icon":"star","title":"Connect Anki","button":action("Connect Anki","anki_settings")}),
+        json!({"icon":"flashcard","title":"Connect Anki","button":action("Connect Anki","anki_settings")}),
     ]);
     Ok(b.0)
 }

@@ -47,6 +47,16 @@
 8. `src/window.rs`: `Window::keep_cursor`. On macOS a website lies under the
    window and chooses the cursor itself; upstream would set its own again with
    every move of the mouse.
+9. `src/platform.rs`: `CLIPBOARD_FILES` and `ClipboardItem::files`. Copied
+   files are told from text by their metadata, a path on each line. Upstream
+   joins the names on Windows without anything between them
+   (`src/platform/windows/clipboard.rs`) and doesn't read them on macOS
+   (`src/platform/mac/platform.rs`).
+10. `src/platform/windows/clipboard.rs`: a picture that is there as `CF_DIB`
+   only (Paint, older screenshot tools) is read as a BMP file.
+11. `src/path_builder.rs`: re-exports `LineCap` and `LineJoin` alongside
+   `StrokeOptions` so the Review writing pad can draw smooth rounded stroke
+   caps and joins through Lyon's tessellator.
 
 ## Updating
 

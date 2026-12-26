@@ -186,6 +186,8 @@ internal fun SavedNotesScreen(
 private fun NoteCard(row: NoteRow, onOpen: () -> Unit, onEdit: () -> Unit) {
     val p = LocalYedu.current
     val item = row.item
+    val maker = LocalCardMaker.current
+    val scope = rememberCoroutineScope()
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle)
             .clickable(onClickLabel = "Open in reader", onClick = onOpen)
@@ -203,6 +205,25 @@ private fun NoteCard(row: NoteRow, onOpen: () -> Unit, onEdit: () -> Unit) {
             }
             if (item.note.isNotBlank()) Text(item.note, style = MaterialTheme.typography.bodyMedium, color = p.accentText)
         }
-        GlyphButton(Glyph.Pencil, if (item.note.isBlank()) "Add note" else "Edit note", onClick = onEdit)
+        if (maker != null && (!item.passage.isNullOrBlank() || item.note.isNotBlank())) {
+            GlyphButton(Glyph.AddCard, "Make a card") {
+                val text = (item.passage ?: item.note).trim()
+                val ctx = AnkiCardContext(
+                    word = text,
+                    language = row.book.language,
+                    bookTitle = row.book.title,
+                    cloze = AnkiSentenceCloze(body = text),
+                    typedDefinition = if (item.passage != null) item.note else "",
+                    bookId = row.book.id,
+                    chapterSpine = item.position.chapter,
+                    offset = item.position.offset,
+                )
+                scope.launch {
+                    val goes = maker.where(row.book.language) ?: return@launch
+                    maker.passage(ctx, goes)
+                }
+            }
+        }
+        GlyphButton(Glyph.Edit, if (item.note.isBlank()) "Add note" else "Edit note", onClick = onEdit)
     }
 }

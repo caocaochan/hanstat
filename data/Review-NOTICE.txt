@@ -1,0 +1,31 @@
+Software and data used by Review (flashcards) in 夜读
+
+fsrs (fsrs-rs 7.0.0)              BSD-3-Clause, Copyright (c) Open Spaced Repetition
+                                  https://github.com/open-spaced-repetition/fsrs-rs
+                                  Redistribution and use in source and binary forms, with or without
+                                  modification, are permitted provided that the conditions of the
+                                  BSD 3-Clause License are met. Provided "AS IS", without warranty of
+                                  any kind; neither the name of the copyright holder nor the names of
+                                  its contributors may be used to endorse or promote products derived
+                                  from this software without specific prior written permission.
+
+ts-fsrs (6.0.1)                   MIT, Copyright (c) Open Spaced Repetition
+                                  https://github.com/open-spaced-repetition/ts-fsrs
+                                  crates/review/src/schedule.rs follows its FSRS-7
+                                  steps, fuzz, and scheduling reference vectors.
+
+ratex-svg                         MIT, https://github.com/erweixin/RaTeX
+KaTeX fonts (embedded in RaTeX)   SIL Open Font License 1.1
+
+gilrs                             Apache-2.0 or MIT (see LICENSE-APACHE / LICENSE-MIT)
+                                  https://gitlab.com/gilrs-project/gilrs
+
+data/Characters-zh.txt            3,000 most frequent simplified Chinese characters,
+                                  counted from jieba's dictionary (MIT,
+                                  https://github.com/fxsjy/jieba).
+
+data/Characters-ja.txt            2,500 most frequent kanji from KANJIDIC2 (EDRDG),
+                                  CC BY-SA 4.0 (see data/Kanji-LICENSE.txt).
+
+crates/review/data/strokes-*.zst  Make Me a Hanzi (Arphic Public License) and
+                                  KanjiVG (CC BY-SA 3.0); see data/Strokes-NOTICE.txt.

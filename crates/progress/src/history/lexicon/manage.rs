@@ -213,11 +213,11 @@ fn sources(x: &Ctx, b: &mut Board, sync: &Value) -> Result<()> {
     for r in rows {
         let (source, day, n) = r?;
         let kind = match source.split([':', '/']).next().unwrap_or_default() {
-            "anki" => (0, "star", "Anki"),
-            "manual" => (1, "pencil", "Words you marked"),
+            "anki" => (0, "flashcard", "Anki"),
+            "manual" => (1, "known-word", "Words you marked"),
             "books" => (2, "books", "Books you have read"),
             "levels" => (3, "layers", "Levels you chose"),
-            "lists" => (4, "list", "Your word lists"),
+            "lists" => (4, "word-list", "Your word lists"),
             "across" => (5, "globe", "Words shared with another language"),
             _ => continue,
         };
@@ -229,10 +229,10 @@ fn sources(x: &Ctx, b: &mut Board, sync: &Value) -> Result<()> {
     let rows = seen
         .into_iter()
         .filter(|(k, v)| k.0 == 0 || v.1 > 0)
-        .map(|((_, icon, title), (day, n))| {
+        .map(|((source, icon, title), (day, n))| {
             let mut r = json!({"glyph":icon,"title":title,"sub":format!("Last read {}",if day>=x.today {"today".into()} else {between(day,day,x.today)}),
                 "value":plural(n,"word"),"tone":"text"});
-            if icon == "star" {
+            if source == 0 {
                 r["button"] = to("Review data", "Import")
             }
             r
@@ -320,7 +320,7 @@ fn removal(x: &Ctx) -> Result<Board> {
     b.put(
         "facts",
         json!({"facts":[
-        row("cards","Words and lookups",plural(n("words"),"record"),"muted"),
+        row("vocabulary","Words and lookups",plural(n("words"),"record"),"muted"),
         row("book","Reading detail",plural(n("spans"),"page"),"muted"),
         row("check","Sessions and goals","Keep".into(),"green"),
         row("check","Saved words","Keep".into(),"green")]}),

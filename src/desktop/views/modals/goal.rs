@@ -141,7 +141,7 @@ pub(super) fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<
             button(
                 "goal-save",
                 "Save goal",
-                Some(Icon::Check),
+                Some(Icon::Confirm),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -162,7 +162,7 @@ pub(super) fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<
             })),
         );
 
-    let close_btn = icon_button("goal-close", Icon::X, false, None, th)
+    let close_btn = icon_button("goal-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, window, cx| {
             this.close_active_modal(Some(window), cx);
         }))

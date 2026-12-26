@@ -306,7 +306,7 @@ pub fn render_session_summary_modal(
                     ),
             )
             .child(
-                icon_button("session-summary-close", Icon::X, false, None, th).on_click(
+                icon_button("session-summary-close", Icon::Close, false, None, th).on_click(
                     cx.listener(|this, _, window, cx| {
                         this.close_active_modal(Some(window), cx);
                     }),
@@ -411,7 +411,7 @@ pub fn render_session_summary_modal(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(icon(Icon::BookOpen, 13.0, false, th.teal_ink))
+                                .child(icon(Icon::Reader, 13.0, false, th.teal_ink))
                                 .child(kicker("BOOK PROGRESS", th.subtext1)),
                         )
                         .child(
@@ -554,7 +554,7 @@ pub fn render_session_summary_modal(
                                     }),
                             )
                             .when(data.day_goal_met, |r| {
-                                r.child(icon(Icon::CheckCircle, 14.0, true, th.green_ink))
+                                r.child(icon(Icon::Complete, 14.0, true, th.green_ink))
                             }),
                     )
                     .child(
@@ -585,7 +585,7 @@ pub fn render_session_summary_modal(
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
-                                .child(icon(Icon::Fire, 14.0, true, th.peach_ink))
+                                .child(icon(Icon::Streak, 14.0, true, th.peach_ink))
                                 .child(
                                     div()
                                         .text_size(gpui::rems(13.0 / 16.0))
@@ -781,7 +781,7 @@ pub fn render_book_sessions_card(
                         .items_center()
                         .gap(px(8.0))
                         .min_w(px(0.0))
-                        .child(icon(Icon::Hourglass, 13.0, false, th.mauve_ink))
+                        .child(icon(Icon::Duration, 13.0, false, th.mauve_ink))
                         .child(
                             div()
                                 .text_size(gpui::rems(13.0 / 16.0))
@@ -824,7 +824,7 @@ pub fn render_book_sessions_card(
                                 .whitespace_nowrap()
                                 .child(fmt_duration(eff_secs)),
                         )
-                        .child(icon(Icon::CaretRight, 13.0, false, th.muted)),
+                        .child(icon(Icon::Next, 13.0, false, th.muted)),
                 ),
         );
     }

@@ -47,7 +47,7 @@ pub(super) fn render_settings_dictionary(
             button(
                 "btn-dict-import",
                 "Import .zip…",
-                Some(Icon::Download),
+                Some(Icon::Import),
                 ButtonVariant::Primary,
                 busy,
                 th,
@@ -63,7 +63,7 @@ pub(super) fn render_settings_dictionary(
             button(
                 "btn-dict-import-collection",
                 "Import collection…",
-                Some(Icon::Download),
+                Some(Icon::Import),
                 ButtonVariant::Secondary,
                 busy,
                 th,
@@ -87,7 +87,7 @@ pub(super) fn render_settings_dictionary(
                 } else {
                     "Check for updates"
                 },
-                Some(Icon::ArrowClockwise),
+                Some(Icon::Refresh),
                 ButtonVariant::Secondary,
                 dicts.is_empty() || busy,
                 th,
@@ -132,7 +132,7 @@ pub(super) fn render_settings_dictionary(
         button(
             "btn-dict-reload",
             "Reload",
-            Some(Icon::ArrowClockwise),
+            Some(Icon::Refresh),
             ButtonVariant::Secondary,
             busy_updating,
             th,
@@ -460,7 +460,7 @@ pub(super) fn render_settings_dictionary(
                         "Drag to reorder or drop onto another language",
                         th.dark,
                     ))
-                    .child(icon(Icon::List, 14.0, false, th.muted))
+                    .child(icon(Icon::Drag, 14.0, false, th.muted))
                     .on_drag(
                         DraggedDict {
                             id: d.id.clone(),
@@ -563,7 +563,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 ("d-lang-opt", uid * 16 + li),
                                 target_lang.name(),
-                                if is_cur { Some(Icon::Check) } else { None },
+                                if is_cur { Some(Icon::Confirm) } else { None },
                                 if is_cur {
                                     ButtonVariant::Primary
                                 } else {
@@ -1149,7 +1149,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 "dict-tone-py",
                                 "Pinyin",
-                                if cfg.tone_colors { Some(Icon::Check) } else { None },
+                                if cfg.tone_colors { Some(Icon::Confirm) } else { None },
                                 if cfg.tone_colors {
                                     ButtonVariant::Primary
                                 } else {
@@ -1173,7 +1173,7 @@ pub(super) fn render_settings_dictionary(
                                 "dict-tone-word",
                                 "Characters",
                                 if cfg.tone_colors_word {
-                                    Some(Icon::Check)
+                                    Some(Icon::Confirm)
                                 } else {
                                     None
                                 },
@@ -1234,7 +1234,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 "dict-pitch-line",
                                 "Line",
-                                if cfg.pitch_line { Some(Icon::Check) } else { None },
+                                if cfg.pitch_line { Some(Icon::Confirm) } else { None },
                                 if cfg.pitch_line {
                                     ButtonVariant::Primary
                                 } else {
@@ -1257,7 +1257,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 "dict-pitch-read",
                                 "Reading colour",
-                                if cfg.pitch_colors { Some(Icon::Check) } else { None },
+                                if cfg.pitch_colors { Some(Icon::Confirm) } else { None },
                                 if cfg.pitch_colors {
                                     ButtonVariant::Primary
                                 } else {
@@ -1280,7 +1280,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 "dict-pitch-word",
                                 "Headword colour",
-                                if cfg.pitch_colors_word { Some(Icon::Check) } else { None },
+                                if cfg.pitch_colors_word { Some(Icon::Confirm) } else { None },
                                 if cfg.pitch_colors_word {
                                     ButtonVariant::Primary
                                 } else {
@@ -1313,7 +1313,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 "dict-gender-badge",
                                 "Badge colour",
-                                if cfg.gender_colors { Some(Icon::Check) } else { None },
+                                if cfg.gender_colors { Some(Icon::Confirm) } else { None },
                                 if cfg.gender_colors {
                                     ButtonVariant::Primary
                                 } else {
@@ -1337,7 +1337,7 @@ pub(super) fn render_settings_dictionary(
                                 "dict-gender-word",
                                 "Headword colour",
                                 if cfg.gender_colors_word {
-                                    Some(Icon::Check)
+                                    Some(Icon::Confirm)
                                 } else {
                                     None
                                 },
@@ -1565,7 +1565,7 @@ pub(super) fn render_settings_dictionary(
                             button(
                                 "dict-ptheme-same",
                                 "Same as pages",
-                                if same_active { Some(Icon::Check) } else { None },
+                                if same_active { Some(Icon::Confirm) } else { None },
                                 if same_active {
                                     ButtonVariant::Primary
                                 } else {
@@ -1619,7 +1619,7 @@ pub(super) fn render_settings_dictionary(
                                     )
                                     .child(t.name)
                                     .when(active, |d| {
-                                        d.child(icon(Icon::Check, 11.0, false, t.accent()))
+                                        d.child(icon(Icon::Confirm, 11.0, false, t.accent()))
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dict_engine.config.popup_theme = tid.to_owned();
@@ -1665,7 +1665,7 @@ pub(super) fn render_settings_dictionary(
                                     )
                                     .child(ct.name.clone())
                                     .when(active, |d| {
-                                        d.child(icon(Icon::Check, 11.0, false, rt.accent()))
+                                        d.child(icon(Icon::Confirm, 11.0, false, rt.accent()))
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dict_engine.config.popup_theme = cid.clone();
@@ -2353,7 +2353,7 @@ pub(super) fn render_settings_dictionary(
                     .text_size(th.sz(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.green_ink)
-                    .child(icon(Icon::Check, 12.0, false, th.green_ink))
+                    .child(icon(Icon::Confirm, 12.0, false, th.green_ink))
                     .child("Installed")
                     .into_any_element()
             } else {

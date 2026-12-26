@@ -10,16 +10,20 @@ use crate::theme::{YeduTheme, with_alpha};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point,
-    prelude::*, px, relative, size,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, LineLayout,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
+    point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
+
+#[path = "text_input/area.rs"]
+mod area;
 use unicode_segmentation::UnicodeSegmentation;
 
 type ChangeHandler = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>)>;
 type KeyHandler = Box<dyn Fn(&mut Window, &mut Context<TextInput>)>;
+type PasteHandler = Box<dyn Fn(&ClipboardItem, &mut Window, &mut Context<TextInput>) -> bool>;
 
 pub struct TextInput {
     pub value: String,
@@ -29,6 +33,9 @@ pub struct TextInput {
     pub tall: bool,
     /// What a number counts, after it.
     pub unit: SharedString,
+    /// Several lines, and this many before the box scrolls.
+    pub lines: Option<usize>,
+    area: area::Laid,
     /// Shown at the end while the field is at rest.
     pub trailing: Option<Icon>,
     focus_handle: FocusHandle,
@@ -45,6 +52,8 @@ pub struct TextInput {
     on_submit: Option<ChangeHandler>,
     /// Escape: replaces clearing the value.
     on_cancel: Option<KeyHandler>,
+    /// Takes what isn't text.
+    on_paste: Option<PasteHandler>,
 }
 
 impl TextInput {
@@ -59,6 +68,8 @@ impl TextInput {
             leading,
             tall: false,
             unit: Default::default(),
+            lines: None,
+            area: area::Laid::default(),
             trailing: None,
             focus_handle: cx.focus_handle(),
             selected_range: 0..0,
@@ -72,6 +83,7 @@ impl TextInput {
             on_change: None,
             on_submit: None,
             on_cancel: None,
+            on_paste: None,
         }
     }
 
@@ -88,6 +100,41 @@ impl TextInput {
     pub fn on_cancel(mut self, f: impl Fn(&mut Window, &mut Context<Self>) + 'static) -> Self {
         self.on_cancel = Some(Box::new(f));
         self
+    }
+
+    /// Asked before text is pasted; `true` when it took what was copied.
+    pub fn on_paste(
+        mut self,
+        f: impl Fn(&ClipboardItem, &mut Window, &mut Context<Self>) -> bool + 'static,
+    ) -> Self {
+        self.on_paste = Some(Box::new(f));
+        self
+    }
+
+    /// Bytes that are selected, or where the cursor is.
+    pub fn selection(&self) -> Range<usize> {
+        self.clamped_selection()
+    }
+
+    pub fn select(&mut self, range: Range<usize>) {
+        self.move_to(range.start);
+        self.select_to(range.end);
+    }
+
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
+    /// Text from elsewhere as it may stand here.
+    fn clean(&self, text: &str) -> String {
+        if self.lines.is_none() {
+            return text.chars().filter(|c| !c.is_control()).collect();
+        }
+        let text = text.replace("\r\n", "\n").replace(['\r', '\u{2028}'], "\n");
+        let text = text.replace('\t', " ");
+        text.chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect()
     }
 
     /// Select the whole value, so typing replaces it.
@@ -212,6 +259,9 @@ impl TextInput {
         if self.value.is_empty() {
             return 0;
         }
+        if self.lines.is_some() {
+            return self.area.index_at(position, &self.value);
+        }
         let Some(line) = self.last_layout.as_ref() else {
             return self.value.len();
         };
@@ -231,7 +281,13 @@ impl TextInput {
         self.focus_handle.focus(window);
         self.marked_range = None;
         let idx = self.index_for_mouse_position(ev.position);
-        if ev.click_count >= 3 {
+        if ev.click_count >= 3 && self.lines.is_some() {
+            let start = self.value[..idx].rfind('\n').map_or(0, |n| n + 1);
+            let end = self.value[idx..].find('\n');
+            self.selected_range = start..end.map_or(self.value.len(), |n| idx + n);
+            self.selection_reversed = false;
+            self.is_selecting = false;
+        } else if ev.click_count >= 3 {
             self.select_all();
             self.is_selecting = false;
         } else if ev.click_count == 2 {
@@ -307,6 +363,10 @@ impl TextInput {
         let key = ev.keystroke.key.as_str();
         let mods = &ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
+        if self.lines.is_some() && self.area_key(ev, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
 
         if cmd {
             match key {
@@ -316,7 +376,8 @@ impl TextInput {
                     cx.stop_propagation();
                     return;
                 }
-                "c" => {
+                // With Shift it is a key of the window around, such as "Make a gap".
+                "c" if self.lines.is_none() || !mods.shift => {
                     let sel = self.clamped_selection();
                     if !sel.is_empty() {
                         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -338,13 +399,14 @@ impl TextInput {
                     return;
                 }
                 "v" => {
-                    if let Some(item) = cx.read_from_clipboard()
-                        && let Some(text) = item.text()
-                    {
-                        let clean: String = text
-                            .chars()
-                            .filter(|c| !c.is_control() && *c != '\n' && *c != '\r')
-                            .collect();
+                    if let Some(item) = cx.read_from_clipboard() {
+                        let taken = self.on_paste.take().is_some_and(|f| {
+                            let taken = f(&item, window, cx);
+                            self.on_paste = Some(f);
+                            taken
+                        });
+                        let text = item.text().filter(|_| !taken);
+                        let clean = self.clean(&text.unwrap_or_default());
                         if !clean.is_empty() {
                             let sel = self.clamped_selection();
                             self.replace_range_bytes(sel, &clean, window, cx);
@@ -421,6 +483,8 @@ impl TextInput {
                 }
                 cx.stop_propagation();
             }
+            // Several lines are too much to lose with one key.
+            "escape" if self.lines.is_some() => {}
             "escape" => {
                 if !self.value.is_empty() {
                     self.clear(window, cx);
@@ -643,7 +707,7 @@ impl TextInput {
                                 this.focus_handle.focus(window);
                                 cx.stop_propagation();
                             }))
-                            .child(icon(Icon::X, 11.0, false, th.muted)),
+                            .child(icon(Icon::Close, 11.0, false, th.muted)),
                     )
                 },
             )
@@ -1023,6 +1087,18 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.lines.is_some() {
+            let range = self.range_from_utf16(&range_utf16);
+            let first = Bounds::new(
+                element_bounds.origin,
+                size(px(2.0), element_bounds.size.height),
+            );
+            let there = self
+                .area
+                .bounds_of(range)
+                .filter(|_| !self.value.is_empty());
+            return Some(there.unwrap_or(first));
+        }
         if let Some(line) = self.last_layout.as_ref() {
             let range = self.range_from_utf16(&range_utf16);
             let start_x = (self.last_text_origin_x + line.x_for_index(range.start))
@@ -1076,6 +1152,10 @@ impl Render for TextInput {
 /// trailing glyph (including multi-byte UTF-8 / CJK characters) so clicking the left half of
 /// the last character places the caret before it.
 fn closest_index_for_x_in_line(line: &ShapedLine, text: &str, x: Pixels) -> usize {
+    closest_index_for_x_in_layout(line, text, x)
+}
+
+fn closest_index_for_x_in_layout(line: &LineLayout, text: &str, x: Pixels) -> usize {
     if text.is_empty() || x <= px(0.0) {
         return 0;
     }

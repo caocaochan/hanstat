@@ -148,15 +148,20 @@ mod imp {
                 search_title: mk(
                     "search_title",
                     "Title or pinyin (e.g. tianguan)…",
-                    Some(Icon::MagnifyingGlass),
+                    Some(Icon::Find),
                     cx,
                 ),
-                search_author: mk("search_author", "Author (optional)…", Some(Icon::User), cx),
+                search_author: mk(
+                    "search_author",
+                    "Author (optional)…",
+                    Some(Icon::Account),
+                    cx,
+                ),
                 progress_num: mk("progress_num", "Chapter number (0–100000)", None, cx),
                 progress_comment: mk(
                     "progress_comment",
                     "Optional note for your reading log…",
-                    Some(Icon::Pencil),
+                    Some(Icon::Edit),
                     cx,
                 ),
                 finish_progress: mk(
@@ -168,7 +173,7 @@ mod imp {
                 finish_comment: mk(
                     "finish_comment",
                     "Optional note on your Finished event…",
-                    Some(Icon::Pencil),
+                    Some(Icon::Edit),
                     cx,
                 ),
                 finish_review: mk(
@@ -2011,7 +2016,7 @@ mod imp {
                     button(
                         "lt-signin-cancel",
                         "Cancel",
-                        Some(Icon::X),
+                        Some(Icon::Close),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -2337,7 +2342,7 @@ mod imp {
                             } else {
                                 "Refresh"
                             },
-                            Some(Icon::ArrowClockwise),
+                            Some(Icon::Refresh),
                             ButtonVariant::Secondary,
                             lt.busy_journeys || rate_limited,
                             th,
@@ -2491,7 +2496,7 @@ mod imp {
                         button(
                             ("lt-finish-open", ji),
                             "Finish",
-                            Some(Icon::CheckCircle),
+                            Some(Icon::Complete),
                             ButtonVariant::Secondary,
                             rate_limited,
                             th,
@@ -2562,7 +2567,7 @@ mod imp {
                     button(
                         "lt-modal-settings",
                         "Settings",
-                        Some(Icon::Gear),
+                        Some(Icon::Settings),
                         ButtonVariant::Ghost,
                         false,
                         th,
@@ -2576,7 +2581,7 @@ mod imp {
                 )
             })
             .child(
-                crate::components::icon_button("lt-modal-close", Icon::X, false, None, th)
+                crate::components::icon_button("lt-modal-close", Icon::Close, false, None, th)
                     .on_click(cx.listener(|this, _, win, cx| {
                         this.close_active_modal(Some(win), cx);
                     })),
@@ -2835,7 +2840,7 @@ mod imp {
                 button(
                     "lt-empty-open-settings",
                     "Open Settings → LastingTales",
-                    Some(Icon::Gear),
+                    Some(Icon::Settings),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -3062,7 +3067,7 @@ mod imp {
                                         } else {
                                             "Post Progress"
                                         },
-                                        Some(Icon::Check),
+                                        Some(Icon::Confirm),
                                         ButtonVariant::Primary,
                                         m.posting_progress || rate_limited || over_limit,
                                         th,
@@ -3077,7 +3082,7 @@ mod imp {
                                     button(
                                         "lt-overview-finish-btn",
                                         "Finish Journey…",
-                                        Some(Icon::CheckCircle),
+                                        Some(Icon::Complete),
                                         ButtonVariant::Secondary,
                                         rate_limited,
                                         th,
@@ -3334,7 +3339,7 @@ mod imp {
                             button(
                                 "lt-closed-search",
                                 "Search Catalogue",
-                                Some(Icon::MagnifyingGlass),
+                                Some(Icon::Find),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -3386,7 +3391,7 @@ mod imp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(Icon::Confetti, 26.0, true, th.green_ink)),
+                        .child(icon(Icon::Celebrate, 26.0, true, th.green_ink)),
                 )
                 .child(
                     div()
@@ -3437,7 +3442,7 @@ mod imp {
                 button(
                     "lt-finish-done-close",
                     "Done",
-                    Some(Icon::Check),
+                    Some(Icon::Confirm),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -3680,7 +3685,7 @@ mod imp {
                         .py(px(2.0))
                         .rounded(px(999.0))
                         .bg(with_alpha(th.yellow, if th.dark { 0.22 } else { 0.16 }))
-                        .child(icon(Icon::Star, 12.0, true, th.yellow_ink))
+                        .child(icon(Icon::Rating, 12.0, true, th.yellow_ink))
                         .child(
                             div()
                                 .text_size(gpui::rems(11.5 / 16.0))
@@ -3865,7 +3870,7 @@ mod imp {
                 } else {
                     "Finish Journey"
                 },
-                Some(Icon::CheckCircle),
+                Some(Icon::Complete),
                 ButtonVariant::Primary,
                 !journey_still_open || m.finish_busy || rate_limited || comment_over || review_over,
                 th,
@@ -3973,7 +3978,7 @@ mod imp {
                             button(
                                 "lt-fill-analysis",
                                 "Fill from book analysis",
-                                Some(Icon::Lightbulb),
+                                Some(Icon::BookAnalysis),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -4042,7 +4047,7 @@ mod imp {
                         } else {
                             "Save Counts"
                         },
-                        Some(Icon::FloppyDisk),
+                        Some(Icon::SaveFile),
                         ButtonVariant::Primary,
                         m.edit_busy || rate_limited,
                         th,
@@ -4097,7 +4102,7 @@ mod imp {
                         } else {
                             "Refresh"
                         },
-                        Some(Icon::ArrowClockwise),
+                        Some(Icon::Refresh),
                         ButtonVariant::Ghost,
                         app.lt.busy_journeys || rate_limited,
                         th,
@@ -4230,7 +4235,7 @@ mod imp {
                             } else {
                                 "Search"
                             },
-                            Some(Icon::MagnifyingGlass),
+                            Some(Icon::Find),
                             ButtonVariant::Primary,
                             m.search_busy || rate_limited,
                             th,
@@ -4300,7 +4305,7 @@ mod imp {
                                     button(
                                         "lt-page-prev",
                                         "Prev",
-                                        Some(Icon::CaretLeft),
+                                        Some(Icon::Previous),
                                         ButtonVariant::Secondary,
                                         m.search_busy,
                                         th,
@@ -4320,7 +4325,7 @@ mod imp {
                                     button(
                                         "lt-page-next",
                                         "Next",
-                                        Some(Icon::CaretRight),
+                                        Some(Icon::Next),
                                         ButtonVariant::Secondary,
                                         m.search_busy,
                                         th,
@@ -4384,7 +4389,7 @@ mod imp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(Icon::BookOpen, 18.0, false, th.muted)),
+                            .child(icon(Icon::Library, 18.0, false, th.muted)),
                     };
 
                     let mut meta_bits = Vec::new();
@@ -4640,7 +4645,7 @@ mod imp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(Icon::Image, 18.0, false, th.muted)),
+                    .child(icon(Icon::Picture, 18.0, false, th.muted)),
             })
             .child(
                 div()
@@ -4703,7 +4708,7 @@ mod imp {
                 button(
                     "lt-pick-cover",
                     "Choose…",
-                    Some(Icon::Image),
+                    Some(Icon::Picture),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -4860,7 +4865,7 @@ mod imp {
                         } else {
                             "Submit Suggestion"
                         },
-                        Some(Icon::Check),
+                        Some(Icon::Confirm),
                         ButtonVariant::Primary,
                         m.suggest_busy || rate_limited,
                         th,
@@ -5096,7 +5101,7 @@ mod imp {
             button(
                 (id_prefix, 3usize),
                 "Edit chapter counts…",
-                Some(Icon::Pencil),
+                Some(Icon::Edit),
                 ButtonVariant::Secondary,
                 false,
                 th,

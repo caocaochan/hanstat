@@ -20,6 +20,7 @@ fn card(id: i64, deck: &str, word: &str, status: &str, suspended: bool, due: Opt
         suspended,
         filtered: false,
         due,
+        guid: None,
     }
 }
 fn review(card: i64, day: i32, interval: i32, first: bool) -> Review {
@@ -53,6 +54,7 @@ fn study(cards: Vec<Card>, mut reviews: Vec<Review>, limits: Vec<Limit>) -> Stud
                 cards,
                 reviews,
                 limits,
+                source_name: None,
             }
             .into(),
         },

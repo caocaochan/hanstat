@@ -250,6 +250,8 @@ internal sealed interface AnkiAddResult {
     /** AnkiDroid isn't answering: the card is kept and added once it does. */
     data object Waiting : AnkiAddResult
     data class Failed(val message: String, val openAnki: Boolean = false) : AnkiAddResult
+    /** [CardMaker] took care of it and says so itself, or the user changed their mind. */
+    data object Settled : AnkiAddResult
 }
 
 internal interface AnkiContentGateway {

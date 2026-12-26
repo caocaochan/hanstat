@@ -2,7 +2,8 @@
 //! GitHub Releases + `CHANGELOG.md` parsing (`hanstat_reading_core::{theme, mascot, update}`).
 
 use crate::ReaderError;
-use hanstat_reading_core::{mascot, seasonal, theme, update};
+use hanstat_reading_core::{mascot, reminders, seasonal, theme, update};
+use std::sync::{Arc, Mutex};
 
 // ---------------------------------------------------------------------------
 // Reader themes & BookColors
@@ -233,6 +234,20 @@ pub fn mascot_goal_met_text(design: u8) -> String {
 }
 
 #[uniffi::export]
+pub fn mascot_review_finish_text(
+    design: u8,
+    cards: u32,
+    remembered: u32,
+    practice_or_deck: bool,
+    has_new_medal: bool,
+    streak: u32,
+    seed: u64,
+) -> String {
+    let mood = mascot::review_mood(cards, remembered, practice_or_deck, has_new_medal, streak);
+    mascot::review_finish_text(design, mood, seed).to_owned()
+}
+
+#[uniffi::export]
 pub fn mascot_is_wanglin(design: u8) -> bool {
     mascot::is_wanglin(design)
 }
@@ -305,6 +320,128 @@ pub fn mascot_idle_at(t_seconds: f64) -> MascotIdlePose {
         frame: frame as u32,
         next_change_ms: (secs * 1000.0).ceil().max(16.0) as u64,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Break reminders
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedReminderSettings {
+    pub on: bool,
+    pub aloud: bool,
+    pub cat_id: String,
+    pub eyes_on: bool,
+    pub eyes_mins: u16,
+    pub posture_on: bool,
+    pub posture_mins: u16,
+    pub water_on: bool,
+    pub water_mins: u16,
+}
+
+impl SharedReminderSettings {
+    fn to_core(&self) -> reminders::Settings {
+        reminders::Settings {
+            on: self.on,
+            aloud: self.aloud,
+            cat: reminders::ReminderCat::from_id(&self.cat_id).unwrap_or_default(),
+            every: [
+                reminders::Every::new(self.eyes_on, self.eyes_mins),
+                reminders::Every::new(self.posture_on, self.posture_mins),
+                reminders::Every::new(self.water_on, self.water_mins),
+            ],
+        }
+        .normalized()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SharedReminder {
+    pub kind_id: String,
+    pub kind_index: u8,
+    pub line: u32,
+}
+
+fn to_shared_reminder(r: reminders::Reminder) -> SharedReminder {
+    SharedReminder {
+        kind_id: r.kind.id().to_owned(),
+        kind_index: r.kind.index() as u8,
+        line: r.line as u32,
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct NativeReminderClock {
+    inner: Mutex<reminders::Clock>,
+}
+
+#[uniffi::export]
+impl NativeReminderClock {
+    #[uniffi::constructor]
+    pub fn new(seed: u64) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(reminders::Clock::new(seed)),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &self,
+        ms: u64,
+        reading: bool,
+        listened_ms: u64,
+        taken_back_ms: u64,
+        free: bool,
+        settings: SharedReminderSettings,
+    ) -> Option<SharedReminder> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.tick(
+            reminders::Now {
+                ms,
+                reading,
+                listened_ms,
+                taken_back_ms,
+                free,
+            },
+            &settings.to_core(),
+        )
+        .map(to_shared_reminder)
+    }
+
+    pub fn preview(&self) -> SharedReminder {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        to_shared_reminder(g.preview())
+    }
+
+    pub fn elapsed_ms(&self, kind_index: u8) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let kind =
+            reminders::Kind::from_index(kind_index as usize).unwrap_or(reminders::Kind::Eyes);
+        g.elapsed_ms(kind)
+    }
+}
+
+#[uniffi::export]
+pub fn reminder_line_text(design: u8, kind_index: u8, line: u32) -> String {
+    let kind = reminders::Kind::from_index(kind_index as usize).unwrap_or(reminders::Kind::Eyes);
+    reminders::line_text(design, kind, line as usize).to_owned()
+}
+
+#[uniffi::export]
+pub fn reminder_clip_name(design: u8, kind_index: u8, line: u32) -> String {
+    let kind = reminders::Kind::from_index(kind_index as usize).unwrap_or(reminders::Kind::Eyes);
+    reminders::clip_name(design, kind, line as usize)
+}
+
+#[uniffi::export]
+pub fn reminder_plain_text(kind_index: u8) -> String {
+    let kind = reminders::Kind::from_index(kind_index as usize).unwrap_or(reminders::Kind::Eyes);
+    reminders::plain_text(kind).to_owned()
+}
+
+#[uniffi::export]
+pub fn reminder_cat_valid_id(id: String) -> Option<String> {
+    reminders::ReminderCat::from_id(&id).map(|c| c.id().to_owned())
 }
 
 // ---------------------------------------------------------------------------

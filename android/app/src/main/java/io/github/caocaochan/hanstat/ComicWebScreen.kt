@@ -133,7 +133,7 @@ internal fun ComicWebStart(tab: ComicWebTab, onOpen: (String) -> Unit) {
             }
             YeduCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(LocalYeduSurface.current.cardRadius)).clickable(role = Role.Button) { tab.choose(ComicSection.Bilibili) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Symbol(Glyph.Comic, p.accent, 26)
+                    Symbol(Glyph.Comics, p.accent, 26)
                     Column(Modifier.weight(1f)) {
                         Text("Bilibili Manga", color = p.text, style = MaterialTheme.typography.titleSmall)
                         Text("Chinese, in 夜读’s own design", color = p.muted, style = MaterialTheme.typography.bodySmall)
@@ -170,7 +170,7 @@ private fun Places(title: String, places: List<ComicWebPlace>, onOpen: (String) 
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onOpen(place.url) }.heightIn(min = 52.dp).padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Symbol(if (onRemove != null) Glyph.Bookmark else Glyph.History, if (onRemove != null) p.accent else p.muted, 20, filled = onRemove != null)
+                Symbol(if (onRemove != null) Glyph.Bookmark else Glyph.Timeline, if (onRemove != null) p.accent else p.muted, 20, filled = onRemove != null)
                 Column(Modifier.weight(1f)) {
                     Text(place.title.ifBlank { host }, color = p.text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(host, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -237,7 +237,7 @@ private fun OpenedWeb(
     LaunchedEffect(web) { web.readScreens() }
     LaunchedEffect(web, model.vocabVersion, words) { web.markAgain(words) }
     LaunchedEffect(web) { model.refreshComicOcr() }
-    ReadsComic(model.comicTime) {
+    ReadsComic(model.comicTime, blocked = { lookup.state.visible || sheet || editing }) {
         // Most of what a website shows is not a comic. Time counts where there is text in pictures.
         ComicOpen(
             comic = "web:${web.onSite}", title = web.onSite, place = "${web.url} ${web.moves} ${lookup.place()}",
@@ -390,7 +390,7 @@ private fun WebBar(
                 Alignment.Center,
             ) { Symbol(Glyph.Bookmark, if (kept) p.accent else p.muted, 20, filled = kept) }
         }
-        GlyphToggle(if (words) Glyph.Eye else Glyph.EyeSlash, words, "Mark unknown words", onClick = onWords)
+        GlyphToggle(if (words) Glyph.MarkUnknown else Glyph.Hidden, words, "Mark unknown words", onClick = onWords)
         GlyphButton(Glyph.More, "Page menu", onClick = onMore)
     }
 }
@@ -423,11 +423,11 @@ private fun PageSheet(web: OpenWeb, time: ComicTime, onFull: () -> Unit, onStart
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp), color = p.border)
         ComicTimeRow(time)
-        SheetRow("Load again", Glyph.Restart) { web.reload(); onDone() }
+        SheetRow("Load again", Glyph.Refresh) { web.reload(); onDone() }
         if (web.forward) SheetRow("Forward", Glyph.Next) { web.forward(); onDone() }
-        SheetRow("Full screen", Glyph.Layout, onFull)
+        SheetRow("Full screen", Glyph.FullScreen, onFull)
         SheetRow("Start page", Glyph.Home, onStart)
-        SheetRow("Clear data of ${web.onSite}", Glyph.Trash, note = "Cookies, visits and recognised text. You will be signed out there.") {
+        SheetRow("Clear data of ${web.onSite}", Glyph.Delete, note = "Cookies, visits and recognised text. You will be signed out there.") {
             web.clearSite()
             onDone()
         }

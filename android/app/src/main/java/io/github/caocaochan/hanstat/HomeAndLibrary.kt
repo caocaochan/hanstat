@@ -120,6 +120,7 @@ internal fun HomeScreen(
     knownWordCount: Int = 0,
     onProgressDay: ((BookLanguage, Int) -> Unit)? = null,
     goalCard: (@Composable (BookLanguage) -> Unit)? = null,
+    reviewCard: (@Composable () -> Unit)? = null,
     bookStyleRatings: Map<String, BookStyleRatingInfo> = emptyMap(),
     styleWeight: Float = 1.0f,
     onEditGoal: (() -> Unit)? = null,
@@ -308,6 +309,7 @@ internal fun HomeScreen(
                     modifier = snow?.ridge(1) ?: Modifier,
                 )
             }
+            if (reviewCard != null) item { reviewCard() }
             if (goalCard != null) item { goalCard(activeHomeLang) }
             // Up to 8 recently read books (excluding the Continue card's book) and comics, arranged in consistent rows.
             val recent = (comics.map { it.read to it } + visibleBooks.filter { it.id != current?.id }.map { (places[it.id]?.openedAt ?: 0L) to it })
@@ -1268,7 +1270,7 @@ internal fun LibraryScreen(
                                     modifier = Modifier.weight(1f),
                                     placeholder = { Text("Search title, author, series…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     singleLine = true,
-                                    leadingIcon = { Symbol(Glyph.Search, p.muted, 18) },
+                                    leadingIcon = { Symbol(Glyph.Find, p.muted, 18) },
                                     trailingIcon = if (query.isNotEmpty()) {
                                         { GlyphButton(Glyph.Close, "Clear search") { query = "" } }
                                     } else null,
@@ -1301,7 +1303,7 @@ internal fun LibraryScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Symbol(Glyph.Layout, filterFg, 17)
+                                    Symbol(Glyph.Filter, filterFg, 17)
                                     Text(
                                         if (hasFilters) "Filter ($activeFilterCount)" else "Filter",
                                         style = MaterialTheme.typography.labelLarge.tabular(),
@@ -1765,7 +1767,7 @@ internal fun LibraryScreen(
                 containerColor = p.accent,
                 contentColor = p.onAccent,
                 shape = RoundedCornerShape(16.dp),
-                icon = { Symbol(Glyph.Add, p.onAccent, 18) },
+                icon = { Symbol(Glyph.AddBooks, p.onAccent, 18) },
                 text = { Text("Add book", style = MaterialTheme.typography.labelLarge) },
             )
         }
@@ -1964,7 +1966,7 @@ internal fun LibraryScreen(
                     PreferenceRow(
                         title = "Import EPUB or TXT files",
                         detail = "Choose local books from device storage",
-                        glyph = Glyph.Books,
+                        glyph = Glyph.Import,
                         onClick = {
                             addSheetOpen = false
                             onImport?.invoke()
@@ -1975,7 +1977,7 @@ internal fun LibraryScreen(
                         PreferenceRow(
                             title = "Import audio package (.hbook)",
                             detail = "Offline narration and synced read-aloud audio",
-                            glyph = Glyph.Play,
+                            glyph = Glyph.Audiobook,
                             onClick = {
                                 addSheetOpen = false
                                 onImportAudio()
@@ -1987,7 +1989,7 @@ internal fun LibraryScreen(
                         PreferenceRow(
                             title = "Browse online catalogues",
                             detail = "DuChinese, Slow Chinese and 두루책방",
-                            glyph = Glyph.Search,
+                            glyph = Glyph.Browse,
                             onClick = {
                                 addSheetOpen = false
                                 onSubTab(LibrarySubTab.Catalogues)
@@ -1999,7 +2001,7 @@ internal fun LibraryScreen(
                         PreferenceRow(
                             title = "晋江文学城 (JJWXC)",
                             detail = "Import web novels from your JJWXC bookshelf",
-                            glyph = Glyph.Import,
+                            glyph = Glyph.Browse,
                             onClick = {
                                 addSheetOpen = false
                                 onOpenJjwxc()
@@ -2294,6 +2296,7 @@ internal fun BookScreen(
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
     onOptions: () -> Unit,
+    onPrepareChapter: (() -> Unit)? = null,
     onGoal: (() -> Unit)? = null,
     onVocabularyHistory: (() -> Unit)? = null,
     onBookWords: ((String) -> Unit)? = null,
@@ -2447,6 +2450,11 @@ internal fun BookScreen(
                         Metric(formatReadingDuration(readSeconds), "Time read", Modifier.weight(1f))
                     }
                 }
+            }
+        }
+        if (onPrepareChapter != null) {
+            item {
+                ActionRow("Prepare chapter", "Make flashcards for unknown words in a chapter", onClick = onPrepareChapter)
             }
         }
         item {

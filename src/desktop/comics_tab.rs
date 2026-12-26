@@ -104,18 +104,15 @@ impl ComicsTab {
     pub fn new(sort: &str, cx: &mut Context<YeduApp>) -> Self {
         let app = cx.entity().downgrade();
         let search = cx.new(|cx| {
-            TextInput::new(
-                "Search comics",
-                Some(crate::icons::Icon::MagnifyingGlass),
-                cx,
+            TextInput::new("Search comics", Some(crate::icons::Icon::Find), cx).on_change(
+                move |_, _, cx| {
+                    // Later: the shelf reads this field, which is in use here.
+                    let app = app.clone();
+                    cx.defer(move |cx| {
+                        let _ = app.update(cx, |app, cx| app.refresh_comic_cards(true, cx));
+                    });
+                },
             )
-            .on_change(move |_, _, cx| {
-                // Later: the shelf reads this field, which is in use here.
-                let app = app.clone();
-                cx.defer(move |cx| {
-                    let _ = app.update(cx, |app, cx| app.refresh_comic_cards(true, cx));
-                });
-            })
         });
         Self {
             comics: Vec::new(),
@@ -202,6 +199,9 @@ impl YeduApp {
 
     /// Whether pages fill the window, without the app's own bars.
     pub fn fills_window(&self) -> bool {
+        if self.route == Route::Review {
+            return self.studying();
+        }
         match self.web_shown() {
             Some(page) => self.web.full || page.chapter().is_some(),
             None => self.is_reading() && !self.bili_text_shown(),

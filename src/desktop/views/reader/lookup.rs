@@ -39,7 +39,7 @@ pub(super) const BESIDE_BUBBLE: (f32, f32) = (330.0, 240.0);
 pub struct LookupAnchor(pub(super) LookupAnchorKind);
 
 impl LookupAnchor {
-    pub(super) fn horizontal(
+    pub fn horizontal(
         typeset: Arc<TypesetParagraph>,
         bounds: Bounds<Pixels>,
         ruby_above: f32,

@@ -1858,7 +1858,18 @@ pub fn gloss_lines_with_plain(
         return (Vec::new(), Vec::new());
     };
     let lines = gloss_lines_from_value(&v, sheet);
-    let plain = plain_from_value(&v);
+    // As the desktop has it: whole lines, with what is folded away left out.
+    let mut plain: Vec<String> = Vec::new();
+    for line in lines.iter().filter(|l| l.folds.is_empty()) {
+        let text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
+        let text = text.trim();
+        if !text.is_empty() && !plain.iter().any(|p| p == text) {
+            plain.push(text.to_owned());
+        }
+    }
+    if plain.is_empty() {
+        plain = plain_from_value(&v);
+    }
     (lines, plain)
 }
 
@@ -1876,12 +1887,7 @@ fn plain_from_value(v: &Value) -> Vec<String> {
             }
             Value::Array(a) => {
                 for x in a {
-                    if !x.is_array() {
-                        walk(x, buf, cap);
-                        if !buf.ends_with('\n') && !buf.is_empty() {
-                            buf.push('\n');
-                        }
-                    }
+                    walk(x, buf, cap);
                 }
             }
             Value::Object(o) => {
@@ -1917,7 +1923,13 @@ fn plain_from_value(v: &Value) -> Vec<String> {
             _ => {}
         }
     }
-    walk(v, &mut buf, 16 * 1024);
+    // Each gloss on its own line. An array among them says how a word was inflected.
+    for x in v.as_array().into_iter().flatten().filter(|x| !x.is_array()) {
+        walk(x, &mut buf, 16 * 1024);
+        if !buf.ends_with('\n') && !buf.is_empty() {
+            buf.push('\n');
+        }
+    }
     let mut out = Vec::new();
     for line in buf.lines() {
         let t = line.trim();
@@ -1935,6 +1947,64 @@ pub fn gloss_lines(raw_json: &[u8], sheet: Option<&Sheet>) -> Vec<GlossLine> {
         return Vec::new();
     };
     gloss_lines_from_value(&v, sheet)
+}
+
+/// Extract a concise 1–2 line plain-text summary from a dictionary entry's raw
+/// JSON glossaries (used for Korean grammar ending excerpts inside the Explain
+/// card on both Desktop and Android). Skips folded example sections, pure tag
+/// rows, and headword echo lines.
+pub fn ending_gloss_summary(raw_glosses: &[&str], headword: &str) -> String {
+    let mut picked: Vec<String> = Vec::new();
+    let hw_bare = headword.trim_matches('-');
+    for raw in raw_glosses {
+        let lines = gloss_lines(raw.as_bytes(), None);
+        for line in lines {
+            if !line.folds.is_empty() || line.summary != 0 || line.kind != GlossLineKind::Plain {
+                continue;
+            }
+            if line
+                .spans
+                .iter()
+                .all(|s| s.pill != GlossPill::None || s.text.trim().is_empty())
+            {
+                continue;
+            }
+            let text: String = line
+                .spans
+                .iter()
+                .filter(|s| s.pill == GlossPill::None)
+                .map(|s| s.text.as_str())
+                .collect();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Skip KRDICT's opening headword echo line (e.g. "-으면¹ 어미").
+            if line.depth == 0
+                && !hw_bare.is_empty()
+                && (trimmed.starts_with(headword) || trimmed.starts_with(hw_bare))
+                && trimmed.chars().count() <= headword.chars().count() + 10
+            {
+                continue;
+            }
+            if !picked.iter().any(|p| p == trimmed) {
+                picked.push(trimmed.to_owned());
+                if picked.len() >= 2 {
+                    break;
+                }
+            }
+        }
+        if picked.len() >= 2 {
+            break;
+        }
+    }
+    let joined = picked.join(" · ");
+    if joined.chars().count() > 180 {
+        let short: String = joined.chars().take(179).collect();
+        format!("{short}…")
+    } else {
+        joined
+    }
 }
 
 fn gloss_lines_from_value(v: &Value, sheet: Option<&Sheet>) -> Vec<GlossLine> {
@@ -2150,6 +2220,19 @@ mod tests {
             (one.len(), one[0].marker.as_str(), one[0].depth),
             (1, "", 0)
         );
+    }
+
+    #[test]
+    fn plain_lines_are_whole_lines() {
+        // CC-CEDICT 2026: the headword is an array in an array.
+        let json = r#"[{"type":"structured-content","content":[{"tag":"div","lang":"en","content":[
+            {"tag":"div","data":{"cccedict":"headword"},"content":["【",[{"tag":"span","content":"忘掉","lang":"zh-Hans"}],"】"]},
+            {"tag":"ul","content":[{"tag":"li","content":["to ",{"tag":"span","content":"forget"}]}]}]}]}]"#;
+        let (_, plain) = gloss_lines_with_plain(json.as_bytes(), None);
+        assert_eq!(plain, ["【忘掉】", "to forget"]);
+        assert_eq!(bracket_forms(&plain[0]), Some(vec!["忘掉".to_owned()]));
+        let v = serde_json::from_str(json).unwrap();
+        assert_eq!(plain_from_value(&v), ["【忘掉】", "to forget"]);
     }
 
     #[test]

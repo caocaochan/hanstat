@@ -68,7 +68,7 @@ pub(super) fn growth(x: &Ctx, r: &Roll) -> Value {
             "Historical snapshots",
             below("Historical snapshots", json!({"list":"Adjustments"})),
         ),
-        link("star", "Update Anki history", "Import"),
+        link("import", "Update Anki history", "Import"),
     ];
     let Some((&start, _)) = r.daily.first_key_value() else {
         b.put("top", json!({"value":"No history yet","sub":"Known words are recorded from the first vocabulary snapshot on"}));
@@ -510,7 +510,7 @@ pub(super) fn retention(x: &Ctx, s: &Study) -> Value {
             "Outcomes",
             vec![
                 link("chart", "Word growth", "Vocabulary"),
-                link("star", "Import reviews", "Import"),
+                link("import", "Import reviews", "Import"),
             ],
         );
         return b.0;

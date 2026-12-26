@@ -12,7 +12,10 @@
 //! no dependency (and no feature of one) is added.
 
 use hanstat_reading_core::lang::{Lang, PerLang};
-use serde::{Deserialize, Serialize};
+use hanstat_reading_core::reminders::{
+    self, Every as ReminderEvery, Kind as ReminderKind, ReminderCat,
+};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -61,10 +64,54 @@ pub struct TrackerSettings {
     /// the reader after more than 5 minutes.
     #[serde(default = "default_true")]
     pub session_summary_popup: bool,
+    /// Optional break reminders during reading.
+    #[serde(default)]
+    pub remind_on: bool,
+    /// Speak reminders aloud when a mascot is enabled.
+    #[serde(default = "default_true")]
+    pub remind_aloud: bool,
+    /// Selected reminder cat icon set (`ginger`, `tuxedo`, `calico`).
+    #[serde(default, deserialize_with = "de_remind_cat_or_default")]
+    pub remind_cat: ReminderCat,
+    #[serde(default = "default_true")]
+    pub remind_eyes_on: bool,
+    #[serde(default = "default_remind_eyes_mins")]
+    pub remind_eyes_mins: u16,
+    #[serde(default = "default_true")]
+    pub remind_posture_on: bool,
+    #[serde(default = "default_remind_posture_mins")]
+    pub remind_posture_mins: u16,
+    #[serde(default = "default_true")]
+    pub remind_water_on: bool,
+    #[serde(default = "default_remind_water_mins")]
+    pub remind_water_mins: u16,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_remind_eyes_mins() -> u16 {
+    ReminderKind::Eyes.default_minutes()
+}
+
+fn default_remind_posture_mins() -> u16 {
+    ReminderKind::Posture.default_minutes()
+}
+
+fn default_remind_water_mins() -> u16 {
+    ReminderKind::Water.default_minutes()
+}
+
+fn de_remind_cat_or_default<'de, D>(deserializer: D) -> Result<ReminderCat, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw
+        .as_deref()
+        .and_then(ReminderCat::from_id)
+        .unwrap_or_default())
 }
 
 impl Default for TrackerSettings {
@@ -82,11 +129,57 @@ impl Default for TrackerSettings {
             goal_sound_text: String::new(),
             goal_sound_made: String::new(),
             session_summary_popup: true,
+            remind_on: false,
+            remind_aloud: true,
+            remind_cat: ReminderCat::Ginger,
+            remind_eyes_on: true,
+            remind_eyes_mins: ReminderKind::Eyes.default_minutes(),
+            remind_posture_on: true,
+            remind_posture_mins: ReminderKind::Posture.default_minutes(),
+            remind_water_on: true,
+            remind_water_mins: ReminderKind::Water.default_minutes(),
         }
     }
 }
 
 impl TrackerSettings {
+    pub fn reminder_settings(&self) -> reminders::Settings {
+        reminders::Settings {
+            on: self.remind_on,
+            aloud: self.remind_aloud,
+            cat: self.remind_cat,
+            every: [
+                ReminderEvery::new(self.remind_eyes_on, self.remind_eyes_mins),
+                ReminderEvery::new(self.remind_posture_on, self.remind_posture_mins),
+                ReminderEvery::new(self.remind_water_on, self.remind_water_mins),
+            ],
+        }
+        .normalized()
+    }
+
+    pub fn apply_reminder_sync(&mut self, incoming: Option<&hanstat_sync::lan::ReminderSync>) {
+        let Some(r) = incoming else {
+            return;
+        };
+        self.remind_on = r.on;
+        self.remind_aloud = r.aloud;
+        if let Some(cat) = r.cat.as_deref().and_then(ReminderCat::from_id) {
+            self.remind_cat = cat;
+        }
+        self.remind_eyes_on = r.eyes_on;
+        self.remind_eyes_mins = r
+            .eyes_mins
+            .clamp(reminders::MIN_MINUTES, reminders::MAX_MINUTES);
+        self.remind_posture_on = r.posture_on;
+        self.remind_posture_mins = r
+            .posture_mins
+            .clamp(reminders::MIN_MINUTES, reminders::MAX_MINUTES);
+        self.remind_water_on = r.water_on;
+        self.remind_water_mins = r
+            .water_mins
+            .clamp(reminders::MIN_MINUTES, reminders::MAX_MINUTES);
+    }
+
     /// `d` as reading stats measure it: listening folded into reading when
     /// it counts. Speed uses [`Day::speed_parts`] instead.
     pub fn goal_day(&self, d: &Day) -> Day {
@@ -1672,6 +1765,29 @@ pub fn export_tracker_sync_settings() -> hanstat_sync::lan::TrackerSyncSettings 
         goal_listening: s.stats.settings.goal_listening,
         speed_audio: s.stats.settings.speed_audio,
         session_summary_popup: s.stats.settings.session_summary_popup,
+        reminders: Some(hanstat_sync::lan::ReminderSync {
+            on: s.stats.settings.remind_on,
+            aloud: s.stats.settings.remind_aloud,
+            cat: Some(s.stats.settings.remind_cat.id().to_owned()),
+            eyes_on: s.stats.settings.remind_eyes_on,
+            eyes_mins: s
+                .stats
+                .settings
+                .remind_eyes_mins
+                .clamp(reminders::MIN_MINUTES, reminders::MAX_MINUTES),
+            posture_on: s.stats.settings.remind_posture_on,
+            posture_mins: s
+                .stats
+                .settings
+                .remind_posture_mins
+                .clamp(reminders::MIN_MINUTES, reminders::MAX_MINUTES),
+            water_on: s.stats.settings.remind_water_on,
+            water_mins: s
+                .stats
+                .settings
+                .remind_water_mins
+                .clamp(reminders::MIN_MINUTES, reminders::MAX_MINUTES),
+        }),
     }
 }
 
@@ -1690,6 +1806,7 @@ pub fn apply_tracker_sync_settings(
         set.goal_listening = incoming.goal_listening;
         set.speed_audio = incoming.speed_audio;
         set.session_summary_popup = incoming.session_summary_popup;
+        set.apply_reminder_sync(incoming.reminders.as_ref());
         let today = local_day(now(), set.day_start_hour);
         s.stats.set_goal(
             today,
@@ -3569,6 +3686,71 @@ mod tests {
         assert!(s.goal_glow);
         assert!(s.goal_sound);
         assert!(s.session_summary_popup);
+        assert!(!s.remind_on);
+        assert!(s.remind_aloud);
+        assert_eq!(s.remind_cat, ReminderCat::Ginger);
+        assert_eq!(s.remind_eyes_mins, 20);
+        assert_eq!(s.remind_posture_mins, 30);
+        assert_eq!(s.remind_water_mins, 60);
+    }
+
+    #[test]
+    fn reminder_sync_none_and_unknown_cat_leave_local_values_untouched() {
+        let mut local = TrackerSettings {
+            remind_on: true,
+            remind_aloud: false,
+            remind_cat: ReminderCat::Calico,
+            remind_eyes_on: false,
+            remind_eyes_mins: 15,
+            remind_posture_on: true,
+            remind_posture_mins: 45,
+            remind_water_on: true,
+            remind_water_mins: 75,
+            ..TrackerSettings::default()
+        };
+
+        // Older device sends reminders: None -> changes nothing.
+        let legacy: hanstat_sync::lan::TrackerSyncSettings =
+            serde_json::from_str(r#"{"daily_goal_minutes":30}"#).unwrap();
+        assert!(legacy.reminders.is_none());
+        local.apply_reminder_sync(legacy.reminders.as_ref());
+        assert!(local.remind_on);
+        assert!(!local.remind_aloud);
+        assert_eq!(local.remind_cat, ReminderCat::Calico);
+        assert_eq!(local.remind_eyes_mins, 15);
+
+        // Missing or unknown cat ID leaves local cat alone while applying other fields.
+        local.apply_reminder_sync(Some(&hanstat_sync::lan::ReminderSync {
+            on: true,
+            aloud: true,
+            cat: Some("siamese".into()),
+            eyes_on: true,
+            eyes_mins: 25,
+            posture_on: false,
+            posture_mins: 35,
+            water_on: true,
+            water_mins: 50,
+        }));
+        assert_eq!(local.remind_cat, ReminderCat::Calico);
+        assert!(local.remind_aloud);
+        assert_eq!(local.remind_eyes_mins, 25);
+
+        // Known cat ID updates local selection; local JSON round-trips remind_cat.
+        for cat in ReminderCat::ALL {
+            local.apply_reminder_sync(Some(&hanstat_sync::lan::ReminderSync {
+                cat: Some(cat.id().into()),
+                ..Default::default()
+            }));
+            assert_eq!(local.remind_cat, cat);
+            let json = serde_json::to_string(&local).unwrap();
+            assert!(json.contains(&format!(r#""remind_cat":"{}""#, cat.id())));
+            let parsed: TrackerSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed.remind_cat, cat);
+        }
+
+        // Invalid local JSON remind_cat falls back to Ginger.
+        let bad: TrackerSettings = serde_json::from_str(r#"{"remind_cat":"unknown"}"#).unwrap();
+        assert_eq!(bad.remind_cat, ReminderCat::Ginger);
     }
 
     #[test]

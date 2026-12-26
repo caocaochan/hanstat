@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,13 +77,13 @@ internal fun mascotDpPerPixel(scaleStep: Int): Float = when (scaleStep.coerceIn(
 internal fun mascotWidthDp(scaleStep: Int = MASCOT_SCALE_DEFAULT): Dp = (W * mascotDpPerPixel(scaleStep)).dp
 internal fun mascotHeightDp(scaleStep: Int = MASCOT_SCALE_DEFAULT): Dp = (H * mascotDpPerPixel(scaleStep)).dp
 internal val HomeMascotHeight = mascotHeightDp(MASCOT_SCALE_DEFAULT)
-private const val FRAMES = 12
+internal const val FRAMES = 12
 private const val ROW_IDLE = 0
 private const val ROW_BLINK = 1
-private const val ROW_TALK = 2
-private const val ROW_CHEER = 5
+internal const val ROW_TALK = 2
+internal const val ROW_CHEER = 5
 private const val ROW_FLUTE = 8
-private const val FAST_FPS = 10.0
+internal const val FAST_FPS = 10.0
 private const val FLUTE_AFTER = 120.0
 private const val FLUTE_FOR = 7.0
 private const val DAY_LINES = 21
@@ -289,7 +290,7 @@ private fun DrawScope.drawCheerSparks(tSeconds: Double) {
 private val mascotRmsCache = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
 
 /** Decodes a mascot raw audio resource into 50 Hz (20 ms) RMS buckets for real PCM lip-sync. */
-private fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
+internal fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
     mascotRmsCache[resId]?.let { return it }
     val buckets = runCatching {
         val extractor = android.media.MediaExtractor()
@@ -327,7 +328,7 @@ private fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
     return buckets
 }
 
-private fun rmsLipSyncMouth(buckets: FloatArray?, tSeconds: Double): Int {
+internal fun rmsLipSyncMouth(buckets: FloatArray?, tSeconds: Double): Int {
     if (buckets == null || buckets.isEmpty()) return computeLipSyncMouth(tSeconds)
     val idx = (tSeconds * 50.0).toInt().coerceIn(0, buckets.lastIndex)
     val rms = buckets[idx]
@@ -685,15 +686,22 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
 }
 
 /**
- * Slides the user's mascot into the bottom-right corner of the Reader to cheer when
- * the daily reading goal is met, then slides back out (tappable to dismiss early).
+ * Shared slide-in mascot overlay used by both [MascotGoalCheerOverlay] (cheering rows + sparks)
+ * and [BreakReminderOverlay] (talking rows + reminder icon + optional lip-synced audio).
  */
 @Composable
-internal fun MascotGoalCheerOverlay(
+internal fun MascotPopupOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
+    text: String,
+    rowBase: Int,
+    mouth: Int,
+    frame: Int,
+    hop: Int,
+    showSparks: Boolean,
+    contentDescription: String,
     modifier: Modifier = Modifier,
-    line: String? = null,
+    leadingBubbleContent: (@Composable () -> Unit)? = null,
 ) {
     if (BuildConfig.EREADER_BUILD) return
     val moves = LocalYeduMotion.current.enabled
@@ -712,6 +720,57 @@ internal fun MascotGoalCheerOverlay(
             }
         }
     }
+    AnimatedVisibility(
+        visible = visible && sheet != null,
+        enter = if (moves) slideInHorizontally(initialOffsetX = { it }) + fadeIn() else androidx.compose.animation.EnterTransition.None,
+        exit = if (moves) slideOutHorizontally(targetOffsetX = { it }) + fadeOut() else androidx.compose.animation.ExitTransition.None,
+        modifier = modifier,
+    ) {
+        val bmp = sheet ?: return@AnimatedVisibility
+        val t = if (moves) (System.nanoTime() / 1e9) else 0.0
+        Column(
+            Modifier
+                .clickable(interactionSource = null, indication = null, onClick = onDismiss)
+                .padding(end = 12.dp, bottom = 58.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            MascotSpeechBubble(text = text, leading = leadingBubbleContent)
+            val mascotW = mascotWidthDp(prefs.scaleStep.coerceAtMost(3))
+            val mascotH = mascotHeightDp(prefs.scaleStep.coerceAtMost(3))
+            Canvas(Modifier.size(mascotW, mascotH).semantics { this.contentDescription = contentDescription }) {
+                val scale = size.width / W
+                if (night) drawNightFireflies(t, if (showSparks) FireflyMode.Scatter else FireflyMode.Idle)
+                drawImage(
+                    bmp,
+                    srcOffset = IntOffset(frame * W, (rowBase + mouth.coerceIn(0, 2)) * H),
+                    srcSize = IntSize(W, H),
+                    dstOffset = IntOffset(0, (-hop * scale).roundToInt()),
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    filterQuality = FilterQuality.None,
+                )
+                hat?.draw(this, frame, hop, scale)
+                if (showSparks && moves) drawCheerSparks(t)
+            }
+        }
+    }
+}
+
+/**
+ * Slides the user's mascot into the bottom-right corner of the Reader to cheer when
+ * the daily reading goal is met, then slides back out (tappable to dismiss early).
+ */
+@Composable
+internal fun MascotGoalCheerOverlay(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    line: String? = null,
+) {
+    if (BuildConfig.EREADER_BUILD) return
+    val moves = LocalYeduMotion.current.enabled
+    val context = LocalContext.current
+    val prefs = remember(visible) { MascotPrefs.load(context) }
     var tick by remember { mutableLongStateOf(System.nanoTime()) }
     LaunchedEffect(visible) {
         if (!visible) return@LaunchedEffect
@@ -722,56 +781,40 @@ internal fun MascotGoalCheerOverlay(
         }
         onDismiss()
     }
-    AnimatedVisibility(
-        visible = visible && sheet != null,
-        enter = if (moves) slideInHorizontally(initialOffsetX = { it }) + fadeIn() else androidx.compose.animation.EnterTransition.None,
-        exit = if (moves) slideOutHorizontally(targetOffsetX = { it }) + fadeOut() else androidx.compose.animation.ExitTransition.None,
+    val t = if (moves) (tick / 1e9) else 0.0
+    val mouth = if (moves) computeLipSyncMouth(t) else 0
+    val frame = if (moves) (t * FAST_FPS * 0.8).toInt() % FRAMES else 0
+    val hop = if (moves) (sin((t % 0.8) / 0.8 * PI) * 3).roundToInt() else 0
+    val cheerLine = line ?: io.github.caocaochan.hanstat.readerbridge.mascotGoalMetText(prefs.design.toUByte())
+    MascotPopupOverlay(
+        visible = visible,
+        onDismiss = onDismiss,
+        text = cheerLine,
+        rowBase = ROW_CHEER,
+        mouth = mouth,
+        frame = frame,
+        hop = hop,
+        showSparks = true,
+        contentDescription = "Mascot goal cheer",
         modifier = modifier,
-    ) {
-        val bmp = sheet ?: return@AnimatedVisibility
-        val t = if (moves) (tick / 1e9) else 0.0
-        val mouth = if (moves) computeLipSyncMouth(t) else 0
-        val frame = (t * FAST_FPS * 0.8).toInt() % FRAMES
-        val hop = (sin((t % 0.8) / 0.8 * PI) * 3).roundToInt()
-        val cheerLine = line ?: io.github.caocaochan.hanstat.readerbridge.mascotGoalMetText(prefs.design.toUByte())
-        Column(
-            Modifier
-                .clickable(interactionSource = null, indication = null, onClick = onDismiss)
-                .padding(end = 12.dp, bottom = 58.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            MascotSpeechBubble(cheerLine)
-            val mascotW = mascotWidthDp(prefs.scaleStep.coerceAtMost(3))
-            val mascotH = mascotHeightDp(prefs.scaleStep.coerceAtMost(3))
-            Canvas(Modifier.size(mascotW, mascotH).semantics { contentDescription = "Mascot goal cheer" }) {
-                val scale = size.width / W
-                if (night) drawNightFireflies(t, FireflyMode.Scatter)
-                drawImage(
-                    bmp,
-                    srcOffset = IntOffset(frame * W, (ROW_CHEER + mouth) * H),
-                    srcSize = IntSize(W, H),
-                    dstOffset = IntOffset(0, (-hop * scale).roundToInt()),
-                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                    filterQuality = FilterQuality.None,
-                )
-                hat?.draw(this, frame, hop, scale)
-                if (moves) drawCheerSparks(t)
-            }
-        }
-    }
+    )
 }
 
 /** Vector comic speech bubble with a curved pointer tail seamlessly merged into the rounded outline (desktop 2026.12.10.00 parity). */
 @Composable
-internal fun MascotSpeechBubble(text: String, modifier: Modifier = Modifier, tailOnTop: Boolean = false) {
+internal fun MascotSpeechBubble(
+    text: String,
+    modifier: Modifier = Modifier,
+    tailOnTop: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+) {
     val p = LocalYedu.current
     val fill = p.surface
     val stroke = p.border
     val tailHeight = 8.dp
     Box(
         modifier
-            .widthIn(max = 240.dp)
+            .widthIn(max = if (leading != null) 304.dp else 240.dp)
             .drawBehind {
                 val r = 12.dp.toPx()
                 val th = tailHeight.toPx()
@@ -823,7 +866,17 @@ internal fun MascotSpeechBubble(text: String, modifier: Modifier = Modifier, tai
                 bottom = if (tailOnTop) 7.dp else 7.dp + tailHeight,
             ),
     ) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = p.text)
+        if (leading != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                leading()
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f, fill = false))
+            }
+        } else {
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = p.text)
+        }
     }
 }
 
@@ -846,5 +899,24 @@ internal fun MascotLivePreview(design: Int, night: Boolean, scaleStep: Int, modi
             filterQuality = FilterQuality.None,
         )
         if (night) drawNightFireflies(1.5)
+    }
+}
+
+/** The mascot standing still, as large as [height], if the user has one. */
+@Composable
+internal fun MascotPicture(height: Dp, cheer: Boolean = false, modifier: Modifier = Modifier, forceShow: Boolean = false) {
+    val context = LocalContext.current
+    if (!forceShow && !remember { mascotEnabled(context) }) return
+    val look = remember { MascotPrefs.load(context).let { it.design to isNight(it.nightStart, it.nightEnd) } }
+    val sheet by androidx.compose.runtime.produceState(mascotSheetCache[look]) {
+        if (value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loadMascotSheetCached(context, look.first, look.second) }
+    }
+    Canvas(modifier.size(height * THUMB_W / THUMB_H, height)) {
+        sheet?.let {
+            drawImage(
+                it, srcOffset = IntOffset(THUMB_X, (if (cheer) ROW_CHEER else ROW_IDLE) * H + THUMB_Y), srcSize = IntSize(THUMB_W, THUMB_H),
+                dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.None,
+            )
+        }
     }
 }

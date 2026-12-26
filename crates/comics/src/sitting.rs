@@ -64,11 +64,15 @@ pub struct Clock {
     day: i32,
     /// Since when no comic is open.
     left: Option<u64>,
+    last_counted: bool,
+    last_taken_back_ms: u64,
 }
 
 impl Clock {
     /// To be called once a second. Returns what is to be stored now.
     pub fn tick(&mut self, open: Option<Open>, now: Now) -> Vec<Session> {
+        self.last_counted = false;
+        self.last_taken_back_ms = 0;
         let mut out = Vec::new();
         let Some(open) = open else {
             if self.left.is_none() {
@@ -94,8 +98,21 @@ impl Clock {
         if since < now.ms {
             sitting.clock.resume_clock(now.ms);
         }
-        out.extend(sitting.tick(open.seen, now.ms, now.idle_mins));
+        let (saved, counted, taken_back_ms) = sitting.tick(open.seen, now.ms, now.idle_mins);
+        self.last_counted = counted;
+        self.last_taken_back_ms = taken_back_ms;
+        out.extend(saved);
         out
+    }
+
+    /// Whether the most recent `tick` counted reading time.
+    pub fn last_counted(&self) -> bool {
+        self.last_counted
+    }
+
+    /// Idle time rewound during the most recent `tick`, in milliseconds.
+    pub fn last_taken_back_ms(&self) -> u64 {
+        self.last_taken_back_ms
     }
 
     /// What is not stored yet, before the app closes.
@@ -191,8 +208,8 @@ impl Sitting {
         self.saved_at = now;
     }
 
-    /// Returns what is to be stored now.
-    fn tick(&mut self, seen: Seen, now: u64, idle_mins: u32) -> Option<Session> {
+    /// Returns `(saved_session, counted, taken_back_ms)`.
+    fn tick(&mut self, seen: Seen, now: u64, idle_mins: u32) -> (Option<Session>, bool, u64) {
         let place = hash(&seen.place);
         if place != self.place {
             self.place = place;
@@ -202,7 +219,8 @@ impl Sitting {
         let before = self.clock.active_ms;
         let still = seen.away || self.paused;
         let tick = self.clock.tick(now, still, false, idle_mins);
-        if self.clock.active_ms > before {
+        let counted = self.clock.active_ms > before;
+        if counted {
             let more = self.clock.active_ms - before;
             for text in &seen.texts {
                 let key = hash(text);
@@ -218,10 +236,12 @@ impl Sitting {
                 }
             }
         }
-        if tick.trimmed_now || now.saturating_sub(self.saved_at) >= SAVE_MS {
-            return self.save(now);
-        }
-        None
+        let saved = if tick.trimmed_now || now.saturating_sub(self.saved_at) >= SAVE_MS {
+            self.save(now)
+        } else {
+            None
+        };
+        (saved, counted, tick.trimmed_ms)
     }
 
     fn save(&mut self, now: u64) -> Option<Session> {
@@ -291,7 +311,7 @@ mod tests {
             let mut out = None;
             for _ in 0..secs {
                 now += 1000;
-                out = s.tick(seen(place, texts), now, 5).or(out);
+                out = s.tick(seen(place, texts), now, 5).0.or(out);
             }
             out
         };
@@ -364,7 +384,7 @@ mod tests {
         }
         let mut trimmed = None;
         for n in 11..=200 {
-            trimmed = s.tick(seen("1", &[]), n * 1000, 1).or(trimmed);
+            trimmed = s.tick(seen("1", &[]), n * 1000, 1).0.or(trimmed);
         }
         assert!(!s.is_running());
         assert_eq!(

@@ -127,23 +127,9 @@ internal fun Modifier.chosen(on: Boolean): Modifier {
 }
 internal const val TINT = .13f
 
-/** The desktop's names of icons, in the same Phosphor font. */
-internal fun iconCode(name: String): String = when (name) {
-    "chart" -> "\ue150"; "bars" -> "\ue152"; "target" -> "\ue47c"; "book" -> "\ue0e6"; "books" -> "\ue758"; "bookmark" -> "\ue0e4"
-    "headphones", "audio" -> "\ue44a"; "cards" -> "\ue0f8"; "star" -> "\ue46a"; "calendar" -> "\ue10a"; "done" -> "\ue712"; "gear" -> "\ue270"
-    "search" -> "\ue30c"; "plus" -> "\ue3d4"; "pencil" -> "\ue3b4"; "trophy" -> "\ue67e"; "layers" -> "\ue466"; "sliders", "filters" -> "\ue434"
-    "hourglass" -> "\ue2b2"; "words", "glyph" -> "\ue6ee"; "sprout" -> "\uebae"; "repeat" -> "\ue3f6"; "check" -> "\ue184"; "list" -> "\ue2f2"
-    "columns" -> "\ue546"; "download" -> "\ue20c"; "folder" -> "\ue256"; "export" -> "\ueaf0"; "copy" -> "\ue1ca"; "share" -> "\ue408"
-    "timeline" -> "\ue27a"; "history" -> "\ue1a0"; "sparkle" -> "\ue6a2"; "medal" -> "\ue320"; "trash" -> "\ue4a6"; "archive" -> "\ue00c"
-    "shield" -> "\ue40c"; "sync" -> "\ue036"; "eye" -> "\ue220"; "hidden" -> "\ue224"; "pause" -> "\ue39e"; "play" -> "\ue3d0"; "image" -> "\ue2ca"
-    "info" -> "\ue2ce"; "warning" -> "\ue4e0"; "alert" -> "\ue4e2"; "globe" -> "\ue288"; "fire" -> "\ue242"
-    "down" -> "\ue136"; "left" -> "\ue138"; "right" -> "\ue13a"; "up" -> "\ue13c"; "tick" -> "\ue182"; "back" -> "\ue058"; "more" -> "\ue1fe"
-    else -> "\ue18a"
-}
-
 @Composable
 internal fun Icon(name: String, color: Color, size: Int, filled: Boolean = false, modifier: Modifier = Modifier) =
-    Text(iconCode(name), modifier.clearAndSetSemantics {}, color = color, style = TextStyle(fontFamily = if (filled) PhosphorFill else Phosphor, fontSize = size.sp, lineHeight = size.sp), maxLines = 1)
+    Symbol(Glyph.named(name), color, size, filled, modifier)
 
 @Composable
 internal fun Hairline(modifier: Modifier = Modifier) = Box(modifier.fillMaxWidth().height(1.dp).background(LocalYedu.current.let { if (it.isEInk) it.border else it.surface }))
@@ -895,7 +881,7 @@ private fun Typed(key: String, shown: String, label: String, x: ProgressPanel, n
         }
         if (unit.isNotEmpty() && shown.isEmpty()) Say(unit, 13.5f, p.muted, lines = 1)
         if (!search) Icon(icon, p.muted, 15)
-        else if (shown.isNotEmpty()) Press(JSONObject(), x, Modifier.clip(CircleShape).clickable(role = Role.Button) { x.fields[key] = ""; x.adjust(key, "") }, "Clear") { Box(Modifier.size(36.dp), Alignment.Center) { Text("\ue4f6", color = p.muted, style = TextStyle(fontFamily = Phosphor, fontSize = 16.sp)) } }
+        else if (shown.isNotEmpty()) Press(JSONObject(), x, Modifier.clip(CircleShape).clickable(role = Role.Button) { x.fields[key] = ""; x.adjust(key, "") }, "Clear") { Box(Modifier.size(36.dp), Alignment.Center) { Symbol(Glyph.Close, p.muted, 16) } }
     }
 }
 

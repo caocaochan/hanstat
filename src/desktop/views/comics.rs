@@ -127,7 +127,7 @@ fn render_header(
         .gap(px(12.0))
         .when(series.is_some(), |d| {
             d.child(
-                icon_button("comics-back", Icon::ArrowLeft, false, None, th)
+                icon_button("comics-back", Icon::Back, false, None, th)
                     .tooltip(tip("All comics (Esc)", th.dark))
                     .on_click(cx.listener(|app, _, _, cx| app.open_comic_series(None, cx))),
             )
@@ -156,7 +156,7 @@ fn render_header(
                 )
             })
             .child(
-                icon_button("comics-add-folder", Icon::FolderOpen, false, None, th)
+                icon_button("comics-add-folder", Icon::Folder, false, None, th)
                     .w(th.sz(34.0))
                     .h(th.sz(34.0))
                     .tooltip(tip(
@@ -169,7 +169,7 @@ fn render_header(
                 button(
                     "comics-add",
                     if small { "Add" } else { "Add comics" },
-                    Some(Icon::Plus),
+                    Some(Icon::AddBooks),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -253,7 +253,7 @@ fn render_empty(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Sta
                 .flex_col()
                 .items_center()
                 .gap(px(10.0))
-                .child(icon(Icon::FolderOpen, 26.0, false, th.mauve_ink))
+                .child(icon(Icon::AddBooks, 26.0, false, th.mauve_ink))
                 .child(
                     text(16.0, th.text, "Add comics").font_weight(FontWeight::SEMIBOLD),
                 )
@@ -370,11 +370,7 @@ fn render_elsewhere(
         }))
         .child(small(th.subtext1).child(format!("On your other devices  {}", comics.len())))
         .child(icon(
-            if open {
-                Icon::CaretDown
-            } else {
-                Icon::CaretRight
-            },
+            if open { Icon::Expand } else { Icon::Next },
             11.5,
             false,
             th.muted,
@@ -562,7 +558,7 @@ fn draw_tile(
                 menu(app, ev.position(), cx);
             })
         })
-        .child(icon(Icon::DotsThree, 16.0, false, th.text));
+        .child(icon(Icon::More, 16.0, false, th.text));
     let edge = if th.dark { th.surface0 } else { th.surface1 };
     div()
         .id(tile.id)
@@ -833,7 +829,7 @@ fn render_hero(
                                 button(
                                     "comics-continue",
                                     if begun { "Continue" } else { "Start" },
-                                    Some(Icon::BookOpen),
+                                    Some(Icon::Reader),
                                     ButtonVariant::Primary,
                                     false,
                                     th,
@@ -860,7 +856,7 @@ fn render_hero(
                                 )
                             })
                             .child(
-                                icon_button("comics-hero-more", Icon::DotsThree, false, None, th)
+                                icon_button("comics-hero-more", Icon::More, false, None, th)
                                     .w(th.sz(34.0))
                                     .h(th.sz(34.0))
                                     .when(app.comics.menu.is_none(), |d| {
@@ -986,7 +982,7 @@ fn render_series_top(
                 button(
                     "comics-series-next",
                     label,
-                    Some(Icon::BookOpen),
+                    Some(Icon::Reader),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -1039,7 +1035,7 @@ fn render_menu(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Opt
         .w(px(width))
         .occlude()
         .child(
-            row("comic-menu-open", open, Icon::BookOpen).on_click(cx.listener(
+            row("comic-menu-open", open, Icon::Reader).on_click(cx.listener(
                 move |app, _, _, cx| {
                     app.comics.menu = None;
                     app.open_comic(&id, cx);
@@ -1047,16 +1043,11 @@ fn render_menu(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Opt
             )),
         );
     for (id, label, ic, finished) in [
-        (
-            "comic-menu-done",
-            "Mark as finished",
-            Icon::CheckCircle,
-            true,
-        ),
+        ("comic-menu-done", "Mark as finished", Icon::Complete, true),
         (
             "comic-menu-unread",
             "Mark as not started",
-            Icon::ArrowCounterClockwise,
+            Icon::Undo,
             false,
         ),
     ] {
@@ -1070,13 +1061,11 @@ fn render_menu(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Opt
     if one {
         let (details, file) = (next.id.clone(), next.id.clone());
         rows = rows
+            .child(row("comic-menu-details", "Details…", Icon::Edit).on_click(
+                cx.listener(move |app, _, _, cx| app.show_comic_details(&details, false, cx)),
+            ))
             .child(
-                row("comic-menu-details", "Details…", Icon::Pencil).on_click(
-                    cx.listener(move |app, _, _, cx| app.show_comic_details(&details, false, cx)),
-                ),
-            )
-            .child(
-                row("comic-menu-file", "Show in folder", Icon::FolderOpen)
+                row("comic-menu-file", "Show in folder", Icon::Folder)
                     .on_click(cx.listener(move |app, _, _, cx| app.reveal_comic(&file, cx))),
             );
     }
@@ -1087,7 +1076,7 @@ fn render_menu(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Opt
         "Remove the series…"
     };
     rows = rows.child(divider_h(&th)).child(
-        row("comic-menu-remove", remove, Icon::Trash)
+        row("comic-menu-remove", remove, Icon::Delete)
             .on_click(cx.listener(move |app, _, _, cx| app.ask_to_remove_comics(&ids, cx))),
     );
     let close = cx.listener(|app: &mut YeduApp, _: &MouseDownEvent, _, cx| {
@@ -1206,7 +1195,7 @@ pub fn render_details(
     if !d.missing {
         let id = comic.id.clone();
         files = files.child(
-            small("comic-reveal", "Show in folder", Icon::FolderOpen)
+            small("comic-reveal", "Show in folder", Icon::Folder)
                 .on_click(cx.listener(move |app, _, _, cx| app.reveal_comic(&id, cx))),
         );
         if !comic.copied {
@@ -1220,7 +1209,7 @@ pub fn render_details(
             );
         }
         files = files.child(
-            small("comic-text", "Add text file…", Icon::TextAa)
+            small("comic-text", "Add text file…", Icon::TextFile)
                 .tooltip(tip(
                     "A .mokuro file with the text of these pages. One beside the comic is found by itself.",
                     th.dark,
@@ -1245,7 +1234,7 @@ pub fn render_details(
                 other.file_name().unwrap_or_default().to_string_lossy()
             ),
             Some(
-                small("comic-use-other", "Use it anyway", Icon::Check)
+                small("comic-use-other", "Use it anyway", Icon::Confirm)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.find_comic_again(path.clone(), true, cx);
                     }))
@@ -1264,7 +1253,7 @@ pub fn render_details(
                 button(
                     "comic-find",
                     "Find it again…",
-                    Some(Icon::MagnifyingGlass),
+                    Some(Icon::Find),
                     ButtonVariant::Primary,
                     busy,
                     th,
@@ -1317,7 +1306,7 @@ pub fn render_details(
             button(
                 "comic-remove",
                 "Remove…",
-                Some(Icon::Trash),
+                Some(Icon::Delete),
                 ButtonVariant::Danger,
                 busy,
                 th,
@@ -1340,7 +1329,7 @@ pub fn render_details(
             button("comic-save", "Save", None, ButtonVariant::Primary, busy, th)
                 .on_click(cx.listener(|app, _, _, cx| app.save_comic_details(cx))),
         );
-    let close = icon_button("comic-details-close", Icon::X, false, None, th)
+    let close = icon_button("comic-details-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)));
     Some(modal_frame(
         640.0,
@@ -1392,14 +1381,14 @@ pub fn render_removing(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
             button(
                 "comics-remove-yes",
                 "Remove",
-                Some(Icon::Trash),
+                Some(Icon::Delete),
                 ButtonVariant::Danger,
                 false,
                 th,
             )
             .on_click(cx.listener(|app, _, _, cx| app.remove_comics(cx))),
         );
-    let close = icon_button("comics-remove-close", Icon::X, false, None, th)
+    let close = icon_button("comics-remove-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)));
     Some(modal_frame(
         460.0,

@@ -575,6 +575,16 @@ internal class DropboxSyncModel(
                 library.history.syncCloud(dropbox, prefs.progressMask())
             }
         }
+        var reviewSyncedItems = 0
+        var reviewSyncedMedia = 0
+        if (library.review.enabled && prefs.reviewCards) {
+            dropbox.each(warnings, "Review cards were not synced") {
+                val (items, media) = syncReviewCloud(dropbox, appContext.filesDir, prefs.reviewMedia)
+                reviewSyncedItems = items
+                reviewSyncedMedia = media
+            }
+            withContext(Dispatchers.Main) { library.review.onSynced() }
+        }
         val audioFiles = if (prefs.audio) {
             dropbox.each(warnings, "Read-aloud audio was not synced") { dropbox.list(DropboxAudioFolder, true) }
         } else {
@@ -1138,6 +1148,8 @@ internal class DropboxSyncModel(
             part(placesUpdated, "position", "positions")
             part(sessionsMerged, "reading session", "reading sessions")
             part(savedMerged, "book’s notes", "books’ notes")
+            part(reviewSyncedItems, "review update", "review updates")
+            part(reviewSyncedMedia, "card media file", "card media files")
             if (settingsApplied) add("settings")
         }
         val summary = when {
@@ -1160,6 +1172,94 @@ internal class DropboxSyncModel(
             warnings = warnings,
             askSpace = files.ask,
         )
+    }
+
+    private fun syncReviewCloud(
+        dropbox: Dropbox,
+        dir: File,
+        syncMedia: Boolean,
+    ): Pair<Int, Int> {
+        val reviewFolder = "/review-v1"
+        val mediaFolder = "/review-media"
+        val plan = io.github.caocaochan.hanstat.readerbridge.reviewCloudPlan(dir.path)
+        val seen = plan.seenPacks.toHashSet()
+        val entries = dropbox.list(reviewFolder, false)
+        var ownStateExists = false
+        val stateBlobs = mutableListOf<ByteArray>()
+        val packNames = mutableListOf<String>()
+        val packBlobs = mutableListOf<ByteArray>()
+        for (entry in entries) {
+            val name = entry.path.substringAfterLast('/')
+            val lower = name.lowercase()
+            if (lower == plan.myStateName) {
+                ownStateExists = true
+                continue
+            }
+            if (lower.startsWith("state-") && lower.endsWith(".zst")) {
+                stateBlobs.add(dropbox.get(entry.path, (128UL shl 20)))
+            } else if (lower.startsWith("rev-") && lower.endsWith(".zst") && name !in seen) {
+                packNames.add(name)
+                packBlobs.add(dropbox.get(entry.path, (64UL shl 20)))
+            }
+        }
+        var totalItems = 0
+        if (stateBlobs.isNotEmpty() || packBlobs.isNotEmpty()) {
+            val merged = JSONObject(
+                io.github.caocaochan.hanstat.readerbridge.reviewCloudApply(dir.path, stateBlobs, packNames, packBlobs),
+            )
+            totalItems += merged.optInt("total", 0)
+        }
+        val uploads = io.github.caocaochan.hanstat.readerbridge.reviewCloudPrepareUploads(dir.path, ownStateExists)
+        val stateName = uploads.stateName
+        val stateFp = uploads.stateFp
+        val stateBytes = uploads.stateBytes
+        if (stateName != null && stateFp != null && stateBytes != null) {
+            dropbox.put("$reviewFolder/$stateName", stateBytes)
+            io.github.caocaochan.hanstat.readerbridge.reviewCloudMarkStateUploaded(dir.path, stateFp)
+            if (totalItems == 0) totalItems += 1
+        }
+        for (pack in uploads.packs) {
+            dropbox.put("$reviewFolder/${pack.name}", pack.bytes)
+            io.github.caocaochan.hanstat.readerbridge.reviewCloudMarkPackUploaded(
+                dir.path,
+                pack.name,
+                plan.device,
+                pack.idsJson,
+            )
+            totalItems += 1
+        }
+        var mediaCount = 0
+        if (syncMedia) {
+            val cloudEntries = dropbox.list(mediaFolder, false)
+            val cloudByHash = HashMap<String, Pair<String, String>>()
+            for (entry in cloudEntries) {
+                val name = entry.path.substringAfterLast('/').lowercase()
+                val stem = name.substringBefore('.')
+                val ext = name.substringAfter('.', "")
+                if (stem.length == 64 && stem.all { it in '0'..'9' || it in 'a'..'f' }) {
+                    cloudByHash[stem] = entry.path to ext
+                }
+            }
+            for (hash in io.github.caocaochan.hanstat.readerbridge.reviewMediaNeeded(dir.path)) {
+                val (path, ext) = cloudByHash[hash] ?: continue
+                val bytes = dropbox.get(path, 50_000_000UL)
+                if (io.github.caocaochan.hanstat.readerbridge.reviewMediaStore(dir.path, hash, ext, bytes)) {
+                    mediaCount++
+                }
+            }
+            val localMedia = org.json.JSONArray(io.github.caocaochan.hanstat.readerbridge.reviewMediaListJson(dir.path))
+            for (i in 0 until localMedia.length()) {
+                val item = localMedia.optJSONObject(i) ?: continue
+                val hash = item.optString("hash")
+                val ending = item.optString("ending")
+                if (hash in cloudByHash) continue
+                val bytes = io.github.caocaochan.hanstat.readerbridge.reviewMediaRead(dir.path, hash) ?: continue
+                val fname = if (ending.isEmpty()) hash else "$hash.$ending"
+                dropbox.put("$mediaFolder/$fname", bytes)
+                mediaCount++
+            }
+        }
+        return totalItems to mediaCount
     }
 
     private fun migrateLegacyDropboxDictFolder(dropbox: Dropbox) {

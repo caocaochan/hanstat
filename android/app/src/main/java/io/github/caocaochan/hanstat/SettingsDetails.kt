@@ -108,6 +108,7 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     ),
     Anki("Anki", "AnkiDroid status sync, decks and card templates"),
     Comics("Comics (Experimental)", "Read comics and look up words in the pictures"),
+    Review("Review (Experimental)", "Flashcards that come back just before you would forget them"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Manage models, disk usage and caches"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
@@ -240,6 +241,7 @@ internal fun SettingsDetail(
                 )
             }
             SettingsGroup.Goals -> {
+                val reminderCtx = LocalContext.current
                 ReadingGoalAndSpeedSettings(
                     onGoal = onGoal,
                     settings = trackerSettings,
@@ -247,6 +249,7 @@ internal fun SettingsDetail(
                     loadLanguageTotals = loadLanguageTotals,
                     onResetAllStats = onResetAllStats,
                     syncActive = syncActive,
+                    onTryReminder = { offlineLibrary.breakReminders.preview(reminderCtx, trackerSettings) },
                 )
             }
             SettingsGroup.Analysis -> AnalysisSettings(
@@ -280,6 +283,7 @@ internal fun SettingsDetail(
                 onFetchVoices = onFetchAzureVoices,
             )
             SettingsGroup.Comics -> ComicSettings(offlineLibrary)
+            SettingsGroup.Review -> ReviewSettings(offlineLibrary.review)
             SettingsGroup.Storage -> StorageAndModelsSettings(
                 offlineLibrary = offlineLibrary,
                 ltpState = ltpState,
@@ -401,6 +405,7 @@ private fun ReadingGoalAndSpeedSettings(
     loadLanguageTotals: suspend (BookLanguage) -> LanguageReadingTotals,
     onResetAllStats: () -> Unit,
     syncActive: Boolean = false,
+    onTryReminder: () -> Unit = {},
 ) {
     val p = LocalYedu.current
     val nf = remember { java.text.NumberFormat.getIntegerInstance() }
@@ -628,6 +633,12 @@ private fun ReadingGoalAndSpeedSettings(
         state = rememberSyncedSliderState(dayStartDraft, 0f..23f, steps = 22),
         onValueChange = { dayStartDraft = it.roundToInt().coerceIn(0, 23).toFloat() },
         onValueChangeFinished = { onUpdate { it.copy(dayStartHour = dayStartDraft.roundToInt().coerceIn(0, 23)) } },
+    )
+
+    BreakRemindersSettingsSection(
+        settings = settings,
+        onUpdate = onUpdate,
+        onTryIt = onTryReminder,
     )
 
     SectionHeading("Data management")
@@ -960,7 +971,7 @@ private fun DictionarySettings(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Symbol(Glyph.Contents, if (dragging) p.accentText else p.muted, size = 20)
+                            Symbol(Glyph.Drag, if (dragging) p.accentText else p.muted, size = 20)
                         }
                         Box(
                             Modifier
@@ -1930,14 +1941,26 @@ private fun StorageAndModelsSettings(
     onClearAudioCache: suspend () -> Int,
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshKey by remember { mutableIntStateOf(0) }
     var usage by remember { mutableStateOf<StorageUsageSnapshot?>(null) }
+    var reviewSummary by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var reviewUnused by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    var reviewBackups by remember { mutableStateOf<List<org.json.JSONObject>?>(null) }
+    var reviewRestoreTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var reviewBusy by remember { mutableStateOf(false) }
+    var deleteTyped by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var confirmAction by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(refreshKey, ltpState, kiwiState, sudachiState) {
+    LaunchedEffect(refreshKey, ltpState, kiwiState, sudachiState, offlineLibrary.review.enabled) {
         usage = loadStorageUsage()
+        reviewSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                org.json.JSONObject(io.github.caocaochan.hanstat.readerbridge.reviewStorageSummaryJson(context.filesDir.path))
+            }.getOrNull()
+        }
     }
 
     BackupSettings(offlineLibrary)
@@ -2044,12 +2067,224 @@ private fun StorageAndModelsSettings(
                 actionLabel = if (snap.audioCacheBytes > 0L) "Clear" else null,
                 onAction = { confirmAction = "clear_audio" },
             )
+            if (snap.reviewCardsBytes > 0L || snap.reviewMediaBytes > 0L || snap.reviewBackupsBytes > 0L) {
+                StorageRow(
+                    "Review cards",
+                    "Flashcards database and review history",
+                    formatStorageBytes(snap.reviewCardsBytes),
+                )
+                StorageRow(
+                    "Review media",
+                    "Pictures and sounds used on flashcards",
+                    formatStorageBytes(snap.reviewMediaBytes),
+                )
+                StorageRow(
+                    "Review backups",
+                    "Up to 7 daily copies and 7 pre-import copies",
+                    formatStorageBytes(snap.reviewBackupsBytes),
+                )
+            }
             HorizontalDivider(color = p.border.copy(alpha = 0.6f))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Total app data", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Text(formatStorageBytes(snap.totalBytes), style = MaterialTheme.typography.titleSmall, color = p.accentText)
             }
         }
+    }
+
+    val revSum = reviewSummary
+    val revExists = revSum?.optBoolean("exists", false) == true
+    if (offlineLibrary.review.enabled || revExists) {
+        HorizontalDivider(color = p.border)
+        SectionHeading("Review storage")
+        if (revSum != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StorageRow(
+                    "Cards database",
+                    "${revSum.optInt("notes")} notes · ${revSum.optInt("cards")} cards · ${revSum.optInt("reviews")} reviews",
+                    formatStorageBytes(revSum.optLong("cards_db_bytes")),
+                )
+                val mediaFiles = revSum.optInt("media_files")
+                StorageRow(
+                    "Card pictures and audio",
+                    "$mediaFiles ${if (mediaFiles == 1) "file" else "files"}",
+                    formatStorageBytes(revSum.optLong("media_bytes")),
+                )
+                val backupFiles = revSum.optInt("backup_files")
+                StorageRow(
+                    "Automatic backups",
+                    "$backupFiles ${if (backupFiles == 1) "copy" else "copies"} (up to 7 daily + 7 pre-import)",
+                    formatStorageBytes(revSum.optLong("backup_bytes")),
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.OutlinedButton(
+                onClick = {
+                    reviewBusy = true
+                    scope.launch {
+                        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                val o = org.json.JSONObject(
+                                    io.github.caocaochan.hanstat.readerbridge.reviewFindUnusedMediaJson(context.filesDir.path),
+                                )
+                                o.optInt("files") to o.optLong("bytes")
+                            }
+                        }
+                        reviewBusy = false
+                        res.onSuccess { (files, bytes) ->
+                            reviewUnused = files to bytes
+                            statusMessage = if (files == 0) {
+                                "No unused card media found."
+                            } else {
+                                "Found $files unused media file${if (files == 1) "" else "s"} (${formatStorageBytes(bytes)})."
+                            }
+                        }.onFailure { statusMessage = it.message ?: "Could not scan card media." }
+                    }
+                },
+                enabled = !reviewBusy,
+            ) { Text(if (reviewBusy) "Working…" else "Find unused media") }
+            val unused = reviewUnused
+            if (unused != null && unused.first > 0) {
+                Button(
+                    onClick = {
+                        reviewBusy = true
+                        scope.launch {
+                            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching {
+                                    val o = org.json.JSONObject(
+                                        io.github.caocaochan.hanstat.readerbridge.reviewRemoveUnusedMediaJson(context.filesDir.path),
+                                    )
+                                    o.optInt("files") to o.optLong("bytes")
+                                }
+                            }
+                            reviewBusy = false
+                            res.onSuccess { (files, bytes) ->
+                                reviewUnused = 0 to 0L
+                                statusMessage = "Removed $files unused media file${if (files == 1) "" else "s"} (freed ${formatStorageBytes(bytes)})."
+                                refreshKey++
+                            }.onFailure { statusMessage = it.message ?: "Could not remove unused media." }
+                        }
+                    },
+                    enabled = !reviewBusy,
+                ) { Text("Remove ${unused.first} unused") }
+            }
+            if (revSum != null && revSum.optInt("backup_files") > 0) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = {
+                        reviewBusy = true
+                        scope.launch {
+                            val list = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching {
+                                    val arr = org.json.JSONArray(
+                                        io.github.caocaochan.hanstat.readerbridge.reviewBackupListJson(context.filesDir.path),
+                                    )
+                                    List(arr.length()) { idx -> arr.getJSONObject(idx) }
+                                }.getOrElse { emptyList() }
+                            }
+                            reviewBusy = false
+                            reviewBackups = list
+                        }
+                    },
+                    enabled = !reviewBusy,
+                ) { Text("Restore backup…") }
+            }
+            if (revExists) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = {
+                        deleteTyped = ""
+                        confirmAction = "delete_review_all"
+                    },
+                    enabled = !reviewBusy,
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("Delete all review data…") }
+            }
+        }
+    }
+
+    reviewBackups?.let { copies ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { reviewBackups = null },
+            title = { Text("Restore a Review backup") },
+            text = {
+                if (copies.isEmpty()) {
+                    Text("No automatic Review backups found yet.", color = p.muted)
+                } else {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Pick a backup to replace your current Review cards. A fresh copy of your current cards is saved first.",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        val fmt = remember {
+                            java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", java.util.Locale.ENGLISH)
+                        }
+                        copies.forEach { copy ->
+                            val path = copy.optString("path")
+                            val at = copy.optLong("at")
+                            val why = copy.optString("why", "daily")
+                            val size = copy.optLong("size")
+                            val whenStr = java.time.Instant.ofEpochMilli(at)
+                                .atZone(java.time.ZoneId.systemDefault())
+                                .format(fmt)
+                            val label = "$whenStr · $why (${formatStorageBytes(size)})"
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = {
+                                    reviewBackups = null
+                                    reviewRestoreTarget = path to label
+                                }) { Text("Restore") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { reviewBackups = null }) { Text("Close") } },
+        )
+    }
+
+    reviewRestoreTarget?.let { (path, label) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { reviewRestoreTarget = null },
+            title = { Text("Restore this backup?") },
+            text = { Text("Replace your current Review cards with $label? A backup of your current cards will be kept first.") },
+            confirmButton = {
+                Button(onClick = {
+                    reviewRestoreTarget = null
+                    reviewBusy = true
+                    scope.launch {
+                        val ok = runCatching {
+                            offlineLibrary.review.closeForReplace()
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                io.github.caocaochan.hanstat.readerbridge.reviewBackupRestore(
+                                    context.filesDir.path,
+                                    path,
+                                    true,
+                                )
+                            }
+                            offlineLibrary.review.onSynced()
+                        }
+                        reviewBusy = false
+                        statusMessage = ok.fold(
+                            { "Restored Review backup ($label)." },
+                            { it.message ?: "Could not restore Review backup." },
+                        )
+                        refreshKey++
+                    }
+                }) { Text("Restore") }
+            },
+            dismissButton = { TextButton(onClick = { reviewRestoreTarget = null }) { Text("Cancel") } },
+        )
     }
 
     statusMessage?.let { msg ->
@@ -2112,6 +2347,45 @@ private fun StorageAndModelsSettings(
                         refreshKey++
                     }
                 }) { Text("Clear audio") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
+        )
+        "delete_review_all" -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text("Delete all review data?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "This permanently removes all flashcards, review history, card pictures and audio, and automatic review backups from this device. Type DELETE to confirm.",
+                    )
+                    OutlinedTextField(
+                        value = deleteTyped,
+                        onValueChange = { deleteTyped = it },
+                        singleLine = true,
+                        placeholder = { Text("Type DELETE") },
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmAction = null
+                        reviewBusy = true
+                        scope.launch {
+                            val res = runCatching { offlineLibrary.review.deleteAllData() }
+                            reviewBusy = false
+                            reviewUnused = null
+                            res.onSuccess {
+                                statusMessage = "All review data deleted."
+                                refreshKey++
+                            }.onFailure {
+                                statusMessage = it.message ?: "Could not delete review data."
+                            }
+                        }
+                    },
+                    enabled = deleteTyped.trim() == "DELETE",
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("Delete everything") }
             },
             dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
         )

@@ -11,6 +11,8 @@ pub enum Route {
     Reader,
     /// The shelf, or the comic that is open.
     Comics,
+    /// Flashcards.
+    Review,
 }
 
 /// What the words of the popup are from.
@@ -247,6 +249,18 @@ pub enum ActiveModal {
     BookAnalysisOptions,
     ComicDetails,
     RemoveComics,
+    /// Writes or changes a flashcard.
+    CardEditor,
+    CardImport,
+    CardDeck,
+    /// Asks once whether the user wants flashcards.
+    ReviewOffer,
+    /// Choose cards for a custom study or practice round.
+    ReviewChoose,
+    /// Welcome back after a break.
+    ReviewCatchUp,
+    /// Chapter preparation: make cards for a chapter's unknown words.
+    ReviewPrepare,
     #[cfg(feature = "lastingtales")]
     LastingTales,
 }
@@ -532,6 +546,7 @@ pub enum SettingsPage {
     Analysis,
     Path,
     Comics,
+    Review,
     Shortcuts,
     #[cfg(feature = "lastingtales")]
     LastingTales,
@@ -746,6 +761,12 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default_combo: "Ctrl+5",
     },
     ShortcutSpec {
+        id: "review",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Review",
+        default_combo: "Ctrl+6",
+    },
+    ShortcutSpec {
         id: "open",
         group: "NAVIGATION & WORKSPACE",
         label: "Open EPUB / TXT file",
@@ -840,6 +861,66 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         group: "DICTIONARY, TRANSLATION & READ ALOUD",
         label: "Mark looked-up word Known / Unknown",
         default_combo: "A",
+    },
+    ShortcutSpec {
+        id: "review-answer",
+        group: "REVIEW",
+        label: "Show the answer, then Good",
+        default_combo: "Space",
+    },
+    ShortcutSpec {
+        id: "review-again",
+        group: "REVIEW",
+        label: "Again",
+        default_combo: "1",
+    },
+    ShortcutSpec {
+        id: "review-hard",
+        group: "REVIEW",
+        label: "Hard, with four buttons",
+        default_combo: "2",
+    },
+    ShortcutSpec {
+        id: "review-good",
+        group: "REVIEW",
+        label: "Good, with four buttons",
+        default_combo: "3",
+    },
+    ShortcutSpec {
+        id: "review-easy",
+        group: "REVIEW",
+        label: "Easy, with four buttons",
+        default_combo: "4",
+    },
+    ShortcutSpec {
+        id: "review-undo",
+        group: "REVIEW",
+        label: "Undo",
+        default_combo: "Ctrl+Z",
+    },
+    ShortcutSpec {
+        id: "review-audio",
+        group: "REVIEW",
+        label: "Play the sound",
+        default_combo: "R",
+    },
+    ShortcutSpec {
+        id: "review-book",
+        group: "REVIEW",
+        label: "Open in the book",
+        default_combo: "O",
+    },
+    ShortcutSpec {
+        id: "review-edit",
+        group: "REVIEW",
+        label: "Edit the card",
+        default_combo: "E",
+    },
+    ShortcutSpec {
+        id: "review-pause",
+        group: "REVIEW",
+        label: "Pause the card",
+        default_combo: "P",
     },
 ];
 

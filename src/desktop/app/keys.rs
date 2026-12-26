@@ -68,6 +68,10 @@ impl YeduApp {
             !c.is_empty() && c.eq_ignore_ascii_case(&pressed_combo)
         };
 
+        if self.review.ask.is_some() && key == "enter" {
+            self.answer_goes(cx);
+            return;
+        }
         if matches_action(self, "close-window") || key == "escape" {
             if self.active_modal == Some(ActiveModal::SetupWizard) {
                 if !self.wizard.downloads_started
@@ -77,7 +81,34 @@ impl YeduApp {
                 }
                 return;
             }
-            if self.active_modal.is_some() {
+            if self.review.controls_open {
+                if self.review.controls_listen.take().is_none() {
+                    self.close_review_controls(cx);
+                } else {
+                    cx.notify();
+                }
+            } else if self.close_goes(cx) {
+            } else if self.review.list.is_some() || self.review.plus_new_deck.is_some() {
+                self.review.list = None;
+                self.review.plus_new_deck = None;
+                cx.notify();
+            } else if self
+                .review
+                .prepare
+                .as_mut()
+                .is_some_and(|p| p.chapter_menu_open || p.deck_menu_open)
+            {
+                if let Some(p) = self.review.prepare.as_mut() {
+                    p.chapter_menu_open = false;
+                    p.deck_menu_open = false;
+                }
+                cx.notify();
+            } else if self.review.choose.as_mut().is_some_and(|c| c.book_menu) {
+                if let Some(c) = self.review.choose.as_mut() {
+                    c.book_menu = false;
+                }
+                cx.notify();
+            } else if self.active_modal.is_some() {
                 self.close_active_modal(Some(window), cx);
             } else if self.home_cover_menu.is_some() {
                 self.home_cover_menu = None;
@@ -106,6 +137,7 @@ impl YeduApp {
                 cx.notify();
             } else if !self.popup_children.is_empty() {
                 self.popup_children.pop();
+                self.cancel_child_popup_scan();
                 self.sync_unlisted_inputs(cx);
                 self.notify_dict_popup(cx);
                 self.focus_handle.focus(window);
@@ -140,6 +172,8 @@ impl YeduApp {
                 self.web_escape(window, cx);
             } else if self.route == Route::Comics {
                 self.comics_escape(window, cx);
+            } else if self.route == Route::Review {
+                self.review_escape(window, cx);
             } else if self.route == Route::Progress {
                 // Leaves a field first, then closes what is open.
                 if !self.focus_handle.is_focused(window) {
@@ -252,6 +286,19 @@ impl YeduApp {
             self.navigate(Route::Comics, cx);
             return;
         }
+        if !modal_open && self.store.settings.review && matches_action(self, "review") {
+            self.navigate(Route::Review, cx);
+            return;
+        }
+        if !modal_open
+            && self.route == Route::Review
+            && (self.focus_handle.is_focused(window)
+                // While an answer is typed: that box undoes nothing itself.
+                || self.review_answering(cx) && matches_action(self, "review-undo"))
+            && self.review_key(&pressed_combo, key, window, cx)
+        {
+            return;
+        }
         if !modal_open && matches_action(self, "filter") {
             match self.route {
                 Route::Reader => {
@@ -282,6 +329,15 @@ impl YeduApp {
                         self.edit_address(window, cx);
                     } else if self.comic.is_none() && self.comics.series.is_none() {
                         self.comics.search.read(cx).focus(window);
+                    }
+                    return;
+                }
+                Route::Review => {
+                    if self.review.page == crate::review_tab::Page::Cards
+                        && self.review.study.is_none()
+                        && let Some(search) = &self.review.browse.search
+                    {
+                        search.read(cx).focus(window);
                     }
                     return;
                 }
@@ -636,7 +692,10 @@ impl YeduApp {
         {
             crate::dict_popup::LookupKeyAction::TriggerLookup => {
                 let mouse = window.mouse_position();
-                if !self.web_lookup_here(cx) && !self.bili_lookup(mouse, true, cx) {
+                if !self.web_lookup_here(cx)
+                    && !self.bili_lookup(mouse, true, cx)
+                    && !self.card_lookup(mouse, cx)
+                {
                     let targets = self.reader_hover_targets.clone();
                     targets.trigger_lookup_at_mouse(self, window, cx);
                 }

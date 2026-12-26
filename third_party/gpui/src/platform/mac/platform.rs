@@ -1103,6 +1103,29 @@ impl Platform for MacPlatform {
         let state = self.0.lock();
         let pasteboard = state.pasteboard;
 
+        // Copied files also offer their names as a string.
+        unsafe {
+            let files = NSPasteboard::propertyListForType(
+                pasteboard,
+                cocoa::appkit::NSFilenamesPboardType,
+            );
+            if files != nil {
+                let count: usize = msg_send![files, count];
+                let mut paths = Vec::with_capacity(count);
+                for i in 0..count {
+                    let file: id = msg_send![files, objectAtIndex: i];
+                    let path = CStr::from_ptr(NSString::UTF8String(file));
+                    paths.push(path.to_string_lossy().into_owned());
+                }
+                if !paths.is_empty() {
+                    return Some(ClipboardItem::new_string_with_metadata(
+                        paths.join("\n"),
+                        crate::CLIPBOARD_FILES.to_owned(),
+                    ));
+                }
+            }
+        }
+
         // First, see if it's a string.
         unsafe {
             let types: id = pasteboard.types();

@@ -178,6 +178,7 @@ internal fun AnkiDroidCardSheet(
                                     resultFailed = false
                                     resultText = "\"${firstFieldValue.trim()}\" waits for AnkiDroid."
                                 }
+                                AnkiAddResult.Settled -> {}
                                 is AnkiAddResult.Failed -> {
                                     resultFailed = true
                                     resultText = res.message

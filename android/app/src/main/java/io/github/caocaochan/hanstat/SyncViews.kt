@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -136,10 +137,35 @@ internal fun SyncChoices(
     startOpen: Boolean = false,
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
+    val reviewPrefs = remember(context) { context.getSharedPreferences("review", Context.MODE_PRIVATE) }
+    var reviewOn by remember(reviewPrefs) { mutableStateOf(reviewPrefs.getBoolean("enabled", false)) }
+    DisposableEffect(reviewPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+            if (key == "enabled") reviewOn = sp.getBoolean("enabled", false)
+        }
+        reviewPrefs.registerOnSharedPreferenceChangeListener(listener)
+        reviewOn = reviewPrefs.getBoolean("enabled", false)
+        onDispose { reviewPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val reviewMedia by produceState<String?>(null, reviewOn) {
+        if (!reviewOn) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val o = JSONObject(io.github.caocaochan.hanstat.readerbridge.reviewStorageSummaryJson(context.filesDir.path))
+                val files = o.optInt("media_files", 0)
+                val bytes = o.optLong("media_bytes", 0L)
+                if (files > 0) "$files, ${syncSize(bytes)}" else null
+            }.getOrNull()
+        }
+    }
+    val effectiveHidden = remember(reviewOn) {
+        if (reviewOn) hidden else hidden + listOf("review_cards", "review_media")
+    }
     val json = remember(prefs) { prefs.json().toString() }
-    val states = remember(json) { syncChoiceStates(json, hidden) }
+    val states = remember(json, effectiveHidden) { syncChoiceStates(json, effectiveHidden) }
     val on = remember(json) { syncChoiceParts(json).toSet() }
-    val shown = remember { choices.filter { c -> c.parts.any { it.key !in hidden } } }
+    val shown = remember(effectiveHidden) { choices.filter { c -> c.parts.any { it.key !in effectiveHidden } } }
     var open by rememberSaveable { mutableStateOf(startOpen) }
     var more by rememberSaveable { mutableStateOf(false) }
     fun change(with: (String) -> String) =
@@ -165,14 +191,18 @@ internal fun SyncChoices(
         Text(group, style = MaterialTheme.typography.labelMedium, color = p.muted)
         for (choice in inGroup) {
             val state = states[choice.id]
-            val flip = { change { syncChoiceToggle(it, choice.id, hidden) } }
+            val flip = { change { syncChoiceToggle(it, choice.id, effectiveHidden) } }
             Row(
                 Modifier.fillMaxWidth().clickable(onClick = flip),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    val name = if (choice.id == "dictionaries" && dictionaries != null) "${choice.name} ($dictionaries)" else choice.name
+                    val name = when {
+                        choice.id == "dictionaries" && dictionaries != null -> "${choice.name} ($dictionaries)"
+                        choice.id == "review_media" && reviewMedia != null -> "${choice.name} ($reviewMedia)"
+                        else -> choice.name
+                    }
                     Text(
                         if (state == SyncChoiceState.SOME) "$name: some" else name,
                         style = MaterialTheme.typography.bodyMedium,
@@ -192,7 +222,7 @@ internal fun SyncChoices(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                for (part in choice.parts.filter { it.key !in hidden }) {
+                for (part in choice.parts.filter { it.key !in effectiveHidden }) {
                     val isOn = part.key in on
                     SyncOptionChip(part.name, isOn) { change { syncChoiceSetPart(it, part.key, !isOn) } }
                 }

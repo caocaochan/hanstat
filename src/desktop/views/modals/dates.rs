@@ -158,7 +158,7 @@ pub(super) fn render_reading_dates(
             .on_click(cx.listener(|this, _, _, cx| this.save_reading_dates(false, cx))),
         );
 
-    let close_btn = icon_button("dates-close-x", Icon::X, false, None, th)
+    let close_btn = icon_button("dates-close-x", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, window, cx| {
             this.close_active_modal(Some(window), cx);
         }))
@@ -271,7 +271,7 @@ pub(super) fn render_edit_series(
             .on_click(cx.listener(|this, _, _, cx| this.save_book_series(false, cx))),
         );
 
-    let close_btn = icon_button("series-close-x", Icon::X, false, None, th)
+    let close_btn = icon_button("series-close-x", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, window, cx| {
             this.close_active_modal(Some(window), cx);
         }))
@@ -446,7 +446,7 @@ pub(super) fn render_reset_book_confirm_modal(
             })),
         );
 
-    let close_btn = icon_button("reset-bk-x", Icon::X, false, None, th)
+    let close_btn = icon_button("reset-bk-x", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, window, cx| {
             this.close_active_modal(Some(window), cx);
         }))

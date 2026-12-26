@@ -237,9 +237,9 @@ pub fn render_vocab_modal(
                 )
                 .child(icon(
                     if app.vocab_lang_menu_open {
-                        Icon::CaretUp
+                        Icon::Collapse
                     } else {
-                        Icon::CaretDown
+                        Icon::Expand
                     },
                     12.0,
                     false,
@@ -254,7 +254,7 @@ pub fn render_vocab_modal(
                 menu_row(
                     gpui::SharedString::from(format!("voc-lang-{}", l.tag())),
                     format!("{} · {}", l.spec().native, l.name()),
-                    if is_sel { Some(Icon::Check) } else { None },
+                    if is_sel { Some(Icon::Confirm) } else { None },
                     None,
                     th,
                 )
@@ -418,7 +418,7 @@ pub fn render_vocab_modal(
         rail.into_any_element(),
         page_title,
         Some(lang_badge),
-        icon_button("vocab-close-x", Icon::X, false, None, th)
+        icon_button("vocab-close-x", Icon::Close, false, None, th)
             .on_click(cx.listener(|this, _, win, cx| {
                 this.close_active_modal(Some(win), cx);
             }))
@@ -1585,7 +1585,7 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
                 button(
                     "btn-import-wordlist",
                     "Import list(s)…",
-                    Some(Icon::Download),
+                    Some(Icon::Import),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -1670,7 +1670,7 @@ fn render_lists(app: &YeduApp, lang: Lang, th: &YeduTheme, cx: &mut Context<Yedu
                         button(
                             ("rm-wlist", i),
                             "Remove",
-                            Some(Icon::X),
+                            Some(Icon::Close),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -1870,7 +1870,7 @@ fn render_packed_chip_list(
                                                 apply_chip_remove(this, action, &w_del, cx);
                                             });
                                         })
-                                        .child(icon(Icon::X, 11.0, false, style.icon)),
+                                        .child(icon(Icon::Close, 11.0, false, style.icon)),
                                 ),
                         );
                     }
@@ -1916,7 +1916,7 @@ fn render_packed_chip_list(
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 apply_chip_remove(this, action, &w_del, cx);
                             }))
-                            .child(icon(Icon::X, 11.0, false, style.icon)),
+                            .child(icon(Icon::Close, 11.0, false, style.icon)),
                     ),
             );
         }
@@ -2353,7 +2353,7 @@ fn render_learned(
                         button(
                             ("lrn-unmark", i),
                             "Unmark",
-                            Some(Icon::X),
+                            Some(Icon::Close),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -2596,7 +2596,7 @@ fn render_learned(
                                 let _ = this.store.known.save();
                                 this.trigger_library_recompute(cx);
                             }))
-                            .child(icon(Icon::X, 10.0, false, th.peach_ink)),
+                            .child(icon(Icon::Close, 10.0, false, th.peach_ink)),
                     ),
             );
         }
@@ -3057,7 +3057,7 @@ fn render_names(
                             button(
                                 "names-export",
                                 "Export…",
-                                Some(Icon::FloppyDisk),
+                                Some(Icon::Export),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -3430,10 +3430,10 @@ fn render_saved(
                 .cloned()
                 .unwrap_or_default(),
             book_title: entry.fields.get("book").cloned().unwrap_or_default(),
-            cloze: hanstat_reading_core::anki_template::AnkiSentenceCloze {
-                body: entry.fields.get("sentence").cloned().unwrap_or_default(),
-                ..Default::default()
-            },
+            cloze: hanstat_review::make::cloze_around(
+                entry.fields.get("sentence").map_or("", String::as_str),
+                &word,
+            ),
             ..Default::default()
         };
         let lookup_count = rs::lookups(lang)
@@ -3491,6 +3491,7 @@ fn render_saved(
             detail = detail.child(format!("{} · {}", key.replace('_', " "), value));
         }
         let del_word = word.clone();
+        let own_cards = app.cards_go(lang) != Some(hanstat_review::make::Goes::Anki);
         detail = detail
             .child(text_input(&state.inputs[4], th, window, cx))
             .child(
@@ -3518,14 +3519,24 @@ fn render_saved(
                     .child(
                         button(
                             "saved-anki",
-                            "Send to Anki",
+                            if own_cards {
+                                "Make a card"
+                            } else {
+                                "Send to Anki"
+                            },
                             None,
                             ButtonVariant::Secondary,
                             false,
                             th,
                         )
                         .on_click(cx.listener(move |a, _, _, cx| {
-                            a.open_anki_card_preview(data.clone(), None, None, None, cx);
+                            if own_cards {
+                                let mut card = a.card_of(data.clone(), None, None, None);
+                                card.look_up = true;
+                                a.make_card(card, None, cx);
+                            } else {
+                                a.open_anki_card_preview(data.clone(), None, None, None, cx);
+                            }
                         })),
                     )
                     .child(

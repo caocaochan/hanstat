@@ -22,7 +22,7 @@ pub(super) fn none(x: &Ctx, title: &str, value: &str, why: String, button: Value
         vec![
             link("target", "Your goals", "Goals"),
             link("chart", "Word growth", "Vocabulary"),
-            link("star", "Review data", "Import"),
+            link("import", "Review data", "Import"),
         ],
     );
     let _ = x;

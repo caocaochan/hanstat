@@ -1,7 +1,7 @@
 //! From-scratch Catppuccin component kit for 夜读 GPUI.
 //!
 //! Every control is crafted directly on GPUI primitives with stepped elevation,
-//! top-edge light highlights, smooth hover/active states, and crisp Phosphor icons.
+//! top-edge light highlights, smooth hover/active states, and Reed icons.
 
 use crate::icons::{FONT_LITERARY, FONT_UI, Icon, icon};
 use crate::text_input::TextInput;
@@ -730,11 +730,7 @@ pub fn section_bar(
         .cursor(CursorStyle::PointingHand)
         .hover(move |s| s.bg(hover_bg))
         .child(icon(
-            if collapsed {
-                Icon::CaretRight
-            } else {
-                Icon::CaretDown
-            },
+            if collapsed { Icon::Next } else { Icon::Expand },
             10.5,
             false,
             fg,

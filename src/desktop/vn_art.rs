@@ -294,6 +294,7 @@ impl YeduApp {
                 .reader_selection
                 .as_ref()
                 .is_some_and(|s| !s.text.is_empty())
+            || self.mascot_view.read(cx).state.is_speaking_aloud()
             || cx.active_window().is_none()
         {
             self.vn_auto.delay_start = None;

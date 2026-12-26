@@ -97,8 +97,12 @@ mod pages;
 mod popup;
 #[path = "app/popup_anki.rs"]
 mod popup_anki;
+#[path = "app/popup_cards.rs"]
+pub mod popup_cards;
 #[path = "app/reader_ui.rs"]
 mod reader_ui;
+#[path = "app/reminders.rs"]
+pub mod reminders;
 #[path = "app/reports.rs"]
 mod reports;
 #[path = "app/session.rs"]
@@ -117,6 +121,14 @@ mod translate;
 mod tts;
 
 pub use state::*;
+
+pub struct AppToast {
+    pub msg: String,
+    pub until: Instant,
+    pub reminder_kind: Option<hanstat_reading_core::reminders::Kind>,
+    /// A new flashcard, which can be taken back.
+    pub card: Option<popup_cards::AddedCard>,
+}
 
 pub struct YeduApp {
     pub duplicate_book: Option<DuplicateBook>,
@@ -273,7 +285,10 @@ pub struct YeduApp {
     /// Counts up with every comic opened: only the last one is shown.
     pub comic_opening: u64,
     pub comic_clock: hanstat_comics::sitting::Clock,
+    pub reminder_clock: hanstat_reading_core::reminders::Clock,
+    pub reminder_last_ms: Option<u64>,
     pub comics: crate::comics_tab::ComicsTab,
+    pub review: crate::review_tab::ReviewTab,
     /// Pictures to take off the graphics card.
     pub comic_retired: Vec<Arc<gpui::RenderImage>>,
     /// A comic left the window in full screen.
@@ -339,6 +354,7 @@ pub struct YeduApp {
     pub popup_children: Vec<ActiveLookup>,
     pub popup_collapsed_overrides: std::collections::HashMap<String, bool>,
     pub popup_open_folds: std::collections::HashMap<String, bool>,
+    pub popup_ko_grammar: std::collections::HashMap<String, crate::dict_popup::KoreanGrammarCard>,
     pub popup_show_all_groups: bool,
     pub popup_dismissed_at: Instant,
     pub popup_dwell_seq: u64,
@@ -364,6 +380,7 @@ pub struct YeduApp {
     pub popup_child_hide_seq: u64,
     pub lookup_key_close: crate::dict_popup::LookupKeyCloseTracker,
     pub popup_scan_seq: u64,
+    pub popup_child_scan: crate::app::popup::ChildPopupScan,
     pub dict_scan_delay_input: Entity<TextInput>,
     pub dict_hide_delay_input: Entity<TextInput>,
     /// The dictionary whose position is being typed in Settings > Dictionary.
@@ -428,6 +445,7 @@ pub struct YeduApp {
     pub settings_page: SettingsPage,
     pub storage_usage: Option<crate::diagnostics::Usage>,
     pub storage_busy: bool,
+    pub review_storage: crate::review_tab::ReviewStorageState,
     pub crash_report: Option<String>,
     pub show_crash: bool,
     pub settings_dict_tab: DictSettingsTab,
@@ -509,6 +527,8 @@ pub struct YeduApp {
     pub sync_open: std::collections::HashSet<String>,
     /// How many dictionaries are here, and their size.
     pub sync_dictionaries: Option<(usize, u64)>,
+    /// How many review media files are here, and their size.
+    pub sync_review_media: Option<(usize, u64)>,
     pub lan_server: Option<LanSyncServer>,
     pub lan_error: Option<String>,
     pub dropbox_status: Option<String>,
@@ -626,7 +646,7 @@ pub struct YeduApp {
     pub _window_bounds_sub: Option<Subscription>,
 
     // Toast feedback
-    pub toast: Option<(String, Instant)>,
+    pub toast: Option<AppToast>,
 }
 
 impl YeduApp {
@@ -674,7 +694,7 @@ impl YeduApp {
         let anki_path_input = cx.new(|cx| {
             let mut t = TextInput::new(
                 "Path to collection.anki2 or Anki profile folder…",
-                Some(Icon::FolderOpen),
+                Some(Icon::Folder),
                 cx,
             );
             t.set_value(init_anki_path);
@@ -1039,6 +1059,7 @@ impl YeduApp {
 
         let initial_route = match initial_route {
             Route::Comics if !store.settings.comics => Route::Home,
+            Route::Review if !store.settings.review => Route::Home,
             route => route,
         };
         let comics = crate::comics_tab::ComicsTab::new(&store.settings.comics_sort, cx);
@@ -1048,7 +1069,7 @@ impl YeduApp {
         );
         let parent_for_lib = cx.entity().downgrade();
         let lib_search = cx.new(|cx| {
-            TextInput::new("Filter books by title…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Filter books by title…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_lib.update(cx, |_, cx| cx.notify());
                 },
@@ -1082,7 +1103,7 @@ impl YeduApp {
         });
         let parent_for_vall = cx.entity().downgrade();
         let vocab_all_search_input = cx.new(|cx| {
-            TextInput::new("Search all known words…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Search all known words…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_vall.update(cx, |_, cx| cx.notify());
                 },
@@ -1090,7 +1111,7 @@ impl YeduApp {
         });
         let parent_for_vlrn = cx.entity().downgrade();
         let vocab_learned_search_input = cx.new(|cx| {
-            TextInput::new("Filter learned words…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Filter learned words…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_vlrn.update(cx, |_, cx| cx.notify());
                 },
@@ -1098,7 +1119,7 @@ impl YeduApp {
         });
         let parent_for_vlk = cx.entity().downgrade();
         let vocab_looked_search_input = cx.new(|cx| {
-            TextInput::new("Filter looked-up words…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Filter looked-up words…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_vlk.update(cx, |_, cx| cx.notify());
                 },
@@ -1106,23 +1127,19 @@ impl YeduApp {
         });
         let parent_for_words = cx.entity().downgrade();
         let book_word_search = cx.new(|cx| {
-            TextInput::new("Filter words…", Some(Icon::MagnifyingGlass), cx).on_change(
-                move |_, _, cx| {
-                    let _ = parent_for_words.update(cx, |_, cx| cx.notify());
-                },
-            )
+            TextInput::new("Filter words…", Some(Icon::Find), cx).on_change(move |_, _, cx| {
+                let _ = parent_for_words.update(cx, |_, cx| cx.notify());
+            })
         });
         let parent_for_chars = cx.entity().downgrade();
         let book_char_search = cx.new(|cx| {
-            TextInput::new("Filter characters…", Some(Icon::MagnifyingGlass), cx).on_change(
-                move |_, _, cx| {
-                    let _ = parent_for_chars.update(cx, |_, cx| cx.notify());
-                },
-            )
+            TextInput::new("Filter characters…", Some(Icon::Find), cx).on_change(move |_, _, cx| {
+                let _ = parent_for_chars.update(cx, |_, cx| cx.notify());
+            })
         });
         let parent_for_sug = cx.entity().downgrade();
         let book_sug_search = cx.new(|cx| {
-            TextInput::new("Filter suggested names…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Filter suggested names…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_sug.update(cx, |_, cx| cx.notify());
                 },
@@ -1138,34 +1155,28 @@ impl YeduApp {
         });
         let parent_for_anki_decks = cx.entity().downgrade();
         let anki_deck_search = cx.new(|cx| {
-            TextInput::new("Filter decks…", Some(Icon::MagnifyingGlass), cx).on_change(
-                move |_, _, cx| {
-                    let _ = parent_for_anki_decks.update(cx, |_, cx| cx.notify());
-                },
-            )
+            TextInput::new("Filter decks…", Some(Icon::Find), cx).on_change(move |_, _, cx| {
+                let _ = parent_for_anki_decks.update(cx, |_, cx| cx.notify());
+            })
         });
         let parent_for_anki_models = cx.entity().downgrade();
         let anki_model_search = cx.new(|cx| {
-            TextInput::new("Filter note types…", Some(Icon::MagnifyingGlass), cx).on_change(
-                move |_, _, cx| {
-                    let _ = parent_for_anki_models.update(cx, |_, cx| cx.notify());
-                },
-            )
+            TextInput::new("Filter note types…", Some(Icon::Find), cx).on_change(move |_, _, cx| {
+                let _ = parent_for_anki_models.update(cx, |_, cx| cx.notify());
+            })
         });
         let parent_for_reader_search = cx.entity().downgrade();
         let reader_search_input = cx.new(|cx| {
-            TextInput::new("Search in book…", Some(Icon::MagnifyingGlass), cx).on_change(
-                move |q, _, cx| {
-                    let query = q.to_owned();
-                    let _ = parent_for_reader_search.update(cx, |app, cx| {
-                        app.schedule_reader_search(query, cx);
-                    });
-                },
-            )
+            TextInput::new("Search in book…", Some(Icon::Find), cx).on_change(move |q, _, cx| {
+                let query = q.to_owned();
+                let _ = parent_for_reader_search.update(cx, |app, cx| {
+                    app.schedule_reader_search(query, cx);
+                });
+            })
         });
         let parent_for_saved_search = cx.entity().downgrade();
         let reader_saved_search_input = cx.new(|cx| {
-            TextInput::new("Filter saved items…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Filter saved items…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_saved_search.update(cx, |_, cx| cx.notify());
                 },
@@ -1183,14 +1194,11 @@ impl YeduApp {
 
         let parent_for_jj = cx.entity().downgrade();
         let jj_input = cx.new(|cx| {
-            TextInput::new(
-                "Paste JJWXC novel URL or ID…",
-                Some(Icon::MagnifyingGlass),
-                cx,
+            TextInput::new("Paste JJWXC novel URL or ID…", Some(Icon::Find), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_jj.update(cx, |_, cx| cx.notify());
+                },
             )
-            .on_change(move |_, _, cx| {
-                let _ = parent_for_jj.update(cx, |_, cx| cx.notify());
-            })
         });
         let jj_email_input = cx.new(|cx| TextInput::new("JJWXC username or email…", None, cx));
         let jj_password_input = cx.new(|cx| TextInput::new("Password…", None, cx));
@@ -1202,7 +1210,7 @@ impl YeduApp {
         let mut search_field = |label: &'static str| {
             let parent = cx.entity().downgrade();
             cx.new(|cx| {
-                TextInput::new(label, Some(Icon::MagnifyingGlass), cx).on_change(move |_, _, cx| {
+                TextInput::new(label, Some(Icon::Find), cx).on_change(move |_, _, cx| {
                     let _ = parent.update(cx, |_, cx| cx.notify());
                 })
             })
@@ -1211,7 +1219,7 @@ impl YeduApp {
         let duru_search = search_field("Search titles or credits…");
         let parent_for_du_search = cx.entity().downgrade();
         let du_search_input = cx.new(|cx| {
-            TextInput::new("Filter DuChinese titles…", Some(Icon::MagnifyingGlass), cx).on_change(
+            TextInput::new("Filter DuChinese titles…", Some(Icon::Find), cx).on_change(
                 move |_, _, cx| {
                     let _ = parent_for_du_search.update(cx, |_, cx| cx.notify());
                 },
@@ -1327,13 +1335,13 @@ impl YeduApp {
         // notifying ONLY `mascot_view` so `YeduApp::render` never re-runs.
         cx.spawn(async move |this, cx| {
             while let Ok(wait) = this.update(cx, |app, cx| {
-                let cheering = app.mascot_view.read(cx).state.is_cheering();
+                let comes_out = app.mascot_view.read(cx).state.comes_out();
                 let in_settings = app.active_modal == Some(ActiveModal::Settings);
                 let visible = app.store.settings.mascot
                     && (in_settings
                         || !app.is_reading()
                         || app.store.settings.mascot_in_reader
-                        || cheering);
+                        || comes_out);
                 if !visible {
                     app.mascot_view.update(cx, |mv, _| {
                         mv.state.hush();
@@ -1380,6 +1388,14 @@ impl YeduApp {
                         if app.vn_auto.running {
                             app.tick_vn_auto(cx);
                         }
+                        // Auto-resume Read Aloud after goal celebration or spoken reminder finishes.
+                        if let Some(resume_at) = app.goal_sound_resume_at
+                            && Instant::now() >= resume_at
+                        {
+                            app.goal_sound_resume_at = None;
+                            app.tts.set_goal_sound_pause(false);
+                            changed = true;
+                        }
                         if app.route == Route::Reader {
                             if subtick.is_multiple_of(4)
                                 && let Some(batch) = &app.tts.batch
@@ -1394,14 +1410,6 @@ impl YeduApp {
                                     last_batch = Some(snapshot);
                                     changed |= app.reader_tts_open;
                                 }
-                            }
-                            // Auto-resume Read Aloud after goal celebration chime/voice finishes.
-                            if let Some(resume_at) = app.goal_sound_resume_at
-                                && Instant::now() >= resume_at
-                            {
-                                app.goal_sound_resume_at = None;
-                                app.tts.set_goal_sound_pause(false);
-                                changed = true;
                             }
                             // Process OS media controls (Windows SMTC / macOS Now Playing / Linux MPRIS).
                             let media_actions = app
@@ -1579,6 +1587,8 @@ impl YeduApp {
                             }
                             app.maybe_auto_sync_dropbox(cx);
                             changed |= app.tick_comic_clock() && app.comic_menu_open();
+                            let mut reader_counted = false;
+                            let mut reader_taken_back_ms = 0u64;
                             if app.route == Route::Reader {
                                 for sentence in app.tts.drain_completed_sentences() {
                                     app.record_audio(sentence);
@@ -1635,6 +1645,8 @@ impl YeduApp {
                                     app.reader_tts_playing,
                                     idle_mins,
                                 );
+                                reader_counted = app.reader_timer.last_counted;
+                                reader_taken_back_ms = app.reader_timer.last_taken_back_ms;
                                 let cur_secs = app.reader_timer.active_secs as u64;
                                 let cur_cpm = app.reader_timer.cpm().map(|v| v.round() as u64);
                                 let cur_paused =
@@ -1660,6 +1672,9 @@ impl YeduApp {
                                     changed = true;
                                 }
                             }
+                            if app.tick_break_reminders(reader_counted, reader_taken_back_ms, cx) {
+                                changed = true;
+                            }
                             if app.poll_style_rater(cx) {
                                 changed = true;
                             }
@@ -1677,7 +1692,7 @@ impl YeduApp {
                             if app
                                 .toast
                                 .as_ref()
-                                .is_some_and(|(_, until)| Instant::now() >= *until)
+                                .is_some_and(|t| Instant::now() >= t.until)
                             {
                                 app.toast = None;
                                 changed = true;
@@ -1888,7 +1903,15 @@ impl YeduApp {
             comic: None,
             comic_opening: 0,
             comic_clock: Default::default(),
+            reminder_clock: hanstat_reading_core::reminders::Clock::new(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1),
+            ),
+            reminder_last_ms: None,
             comics,
+            review: Default::default(),
             comic_retired: Vec::new(),
             comic_full_screen: false,
             comic_waits: false,
@@ -1950,6 +1973,7 @@ impl YeduApp {
             popup_children: Vec::new(),
             popup_collapsed_overrides: std::collections::HashMap::new(),
             popup_open_folds: std::collections::HashMap::new(),
+            popup_ko_grammar: std::collections::HashMap::new(),
             popup_show_all_groups: false,
             popup_dismissed_at: Instant::now() - Duration::from_secs(10),
             popup_dwell_seq: 0,
@@ -1969,6 +1993,7 @@ impl YeduApp {
             popup_child_hide_seq: 0,
             lookup_key_close: crate::dict_popup::LookupKeyCloseTracker::default(),
             popup_scan_seq: 0,
+            popup_child_scan: crate::app::popup::ChildPopupScan::default(),
             dict_scan_delay_input,
             dict_hide_delay_input,
             rp_percent_input,
@@ -2029,6 +2054,7 @@ impl YeduApp {
             settings_page: SettingsPage::Appearance,
             storage_usage: None,
             storage_busy: false,
+            review_storage: crate::review_tab::ReviewStorageState::default(),
             crash_report: None,
             show_crash: false,
             settings_dict_tab: DictSettingsTab::Popup,
@@ -2108,6 +2134,7 @@ impl YeduApp {
             sync_tab: SyncTab::AndroidLan,
             sync_open: Default::default(),
             sync_dictionaries: None,
+            sync_review_media: None,
             lan_server: None,
             lan_error: None,
             dropbox_status: None,
@@ -2235,8 +2262,11 @@ impl YeduApp {
         app.trigger_read_rule_reconcile(true, 0, false, cx);
         app.startup_updates_and_whats_new(cx);
         app.init_lan_sync_async(cx);
+        app.open_review(cx);
         if is_fresh_install && !app.store.settings.first_run_completed {
             app.open_setup_wizard(crate::views::wizard::WizardMode::FirstRun, cx);
+        } else {
+            app.offer_review_at_start();
         }
         app
     }
@@ -2271,6 +2301,7 @@ impl Render for YeduApp {
         window.set_rem_size(px(16.0 * th.ui_scale));
         self.web.above.borrow_mut().clear();
         if self.comic_shown().is_none()
+            && !self.studying()
             && std::mem::take(&mut self.comic_full_screen)
             && window.is_fullscreen()
         {
@@ -2282,8 +2313,12 @@ impl Render for YeduApp {
         let on_web = self.web_shown().is_some();
         let in_reader = self.fills_window();
         self.reader_hover_targets.clear_reader();
+        if std::mem::take(&mut self.review.wants_keys) {
+            self.focus_handle.focus(window);
+        }
         let reader_has_text_input = self.active_modal.is_some()
             || self.comic.as_ref().is_some_and(|c| c.editing.is_some())
+            || self.review_typing(cx)
             || self.reader_search_open
             || self.reader_aa_open
             || self
@@ -2315,6 +2350,15 @@ impl Render for YeduApp {
             }
             Route::Comics => {
                 crate::views::comics::render_comics(self, window, cx).into_any_element()
+            }
+            Route::Review if self.studying() => {
+                crate::views::review::study::render(self, window, cx).into_any_element()
+            }
+            Route::Review if self.review.study.is_some() => {
+                crate::views::review::study::finished(self, window, cx).into_any_element()
+            }
+            Route::Review => {
+                crate::views::review::today::render(self, window, cx).into_any_element()
             }
         };
 
@@ -2401,7 +2445,9 @@ impl Render for YeduApp {
         let popup = ((on_web || self.bili_text_shown()) && self.active_lookup.is_some())
             .then(|| self.dict_popup_view.clone());
         let mascot_above_settings = self.active_modal == Some(ActiveModal::Settings);
-        let mascot_el = if self.active_modal.is_none() || mascot_above_settings {
+        // Review's own pages show the mascot themselves.
+        let mascot_there = self.route == Route::Review && !in_reader;
+        let mascot_el = if self.active_modal.is_none() && !mascot_there || mascot_above_settings {
             Some(self.mascot_view.clone())
         } else {
             None
@@ -2443,11 +2489,19 @@ impl Render for YeduApp {
             }
         }
 
+        if let Some(panel) = crate::views::review::plus::panel(self, window, cx) {
+            shell = shell.child(panel);
+        }
+
+        if self.review.controls_open {
+            shell = shell.child(crate::views::review::controls::render(self, &th, cx));
+        }
+
         if self.web.page.is_some() {
             shell = shell.child(crate::views::web::place_page(cx));
         }
 
-        if let Some(notifs) = self.render_floating_notifications(in_reader, cx) {
+        if let Some(notifs) = self.render_floating_notifications(in_reader, window, cx) {
             shell = shell.child(notifs);
         }
 
@@ -2690,7 +2744,11 @@ mod shortcut_spec_tests {
         for spec in SHORTCUT_SPECS {
             assert!(ids.insert(spec.id), "duplicate shortcut id {}", spec.id);
             assert!(
-                combos.insert(spec.default_combo.to_ascii_lowercase()),
+                // Keys for cards count only while a card is shown.
+                combos.insert((
+                    spec.group == "REVIEW",
+                    spec.default_combo.to_ascii_lowercase()
+                )),
                 "default combo {} reused by {}",
                 spec.default_combo,
                 spec.id

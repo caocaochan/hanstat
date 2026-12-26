@@ -31,7 +31,7 @@ pub fn render_book(
         let add_btn = button(
             "book-empty-open",
             "Add book from files…",
-            Some(Icon::FolderOpen),
+            Some(Icon::AddBooks),
             ButtonVariant::Primary,
             false,
             &th,
@@ -50,7 +50,7 @@ pub fn render_book(
             .justify_center()
             .child(
                 div().w_full().max_w(th.sz(540.0)).child(placeholder_message(
-                    Icon::BookOpen,
+                    Icon::Reader,
                     "No book selected",
                     "Pick a book from Home or Library, or add an EPUB or TXT file to inspect its vocabulary.",
                     Some(add_btn),
@@ -130,13 +130,13 @@ pub fn render_book(
                 .child(item(
                     "bexp-png",
                     "Report PNG…",
-                    Icon::Download,
+                    Icon::Picture,
                     YeduApp::export_book_report_png,
                 ))
                 .child(item(
                     "bexp-wcsv",
                     "Words CSV…",
-                    Icon::Export,
+                    Icon::Words,
                     YeduApp::export_book_words_csv,
                 ));
         }
@@ -144,13 +144,13 @@ pub fn render_book(
             .child(item(
                 "bexp-saved-words",
                 "Saved words CSV…",
-                Icon::BookBookmark,
+                Icon::SaveWord,
                 |app, cx| app.export_saved_words_csv(false, cx),
             ))
             .child(item(
                 "bexp-master-words",
                 "Master word list CSV…",
-                Icon::Books,
+                Icon::WordList,
                 |app, cx| app.export_saved_words_csv(true, cx),
             ));
         if full.is_some() {
@@ -158,37 +158,37 @@ pub fn render_book(
                 .child(item(
                     "bexp-ccsv",
                     "Characters CSV…",
-                    Icon::Export,
+                    Icon::Hanzi,
                     YeduApp::export_book_chars_csv,
                 ))
                 .child(item(
                     "bexp-json",
                     "Full JSON…",
-                    Icon::FloppyDisk,
+                    Icon::Export,
                     YeduApp::export_book_json,
                 ))
                 .child(item(
                     "bexp-hbook",
                     "Audio Package (.hbook)…",
-                    Icon::Play,
+                    Icon::Audiobook,
                     |app, cx| app.export_book_hbook(true, cx),
                 ))
                 .child(item(
                     "bexp-mp3",
                     "Audiobook (.mp3 / .opus + .srt/.vtt)…",
-                    Icon::SpeakerHigh,
+                    Icon::Audiobook,
                     YeduApp::export_book_audiobook_mp3,
                 ))
                 .child(item(
                     "bexp-unk",
                     "Unknown words TXT…",
-                    Icon::ListChecks,
+                    Icon::MarkUnknown,
                     YeduApp::export_book_unknown_txt,
                 ))
                 .child(item(
                     "bexp-tsv",
                     "Study list TSV…",
-                    Icon::Export,
+                    Icon::WordList,
                     YeduApp::export_book_study_list_tsv,
                 ))
                 .child(item(
@@ -206,7 +206,7 @@ pub fn render_book(
                 .child(item(
                     "bexp-epub-copy",
                     "Save book copy (.epub/.txt)…",
-                    Icon::FloppyDisk,
+                    Icon::SaveFile,
                     YeduApp::export_book_epub_copy,
                 ));
         }
@@ -237,7 +237,7 @@ pub fn render_book(
                     } else {
                         "Reanalyse book"
                     },
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     ButtonVariant::Ghost,
                     app.book_analyzing,
                     &th,
@@ -256,7 +256,7 @@ pub fn render_book(
                 button(
                     "book-analysis-opts",
                     "Analysis options…",
-                    Some(Icon::Gear),
+                    Some(Icon::Settings),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -275,7 +275,7 @@ pub fn render_book(
                 button(
                     "book-progress-goal",
                     "Set a reading goal…",
-                    Some(Icon::Books),
+                    Some(Icon::Goal),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -292,7 +292,7 @@ pub fn render_book(
                 button(
                     "book-vocab-history",
                     "Vocabulary history",
-                    Some(Icon::Books),
+                    Some(Icon::WordHistory),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -309,27 +309,20 @@ pub fn render_book(
             )
             .children(
                 [
-                    ("Prepare to read", "Prepare"),
-                    ("Words from this book", "Transfer"),
-                    ("Compare rereads", "Rereads"),
+                    ("Prepare to read", "Prepare", Icon::Goal),
+                    ("Words from this book", "Transfer", Icon::Learned),
+                    ("Compare rereads", "Rereads", Icon::Reread),
                 ]
-                .map(|(label, tab)| {
+                .map(|(label, tab, symbol)| {
                     let (id, lang) = (open.id.clone(), open.lang);
-                    button(
-                        tab,
-                        label,
-                        Some(Icon::Books),
-                        ButtonVariant::Ghost,
-                        false,
-                        &th,
-                    )
-                    .w_full()
-                    .justify_start()
-                    .h(th.sz(30.))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.book_more_open = false;
-                        crate::views::progress::vocabulary::book(app, lang, tab, &id, cx);
-                    }))
+                    button(tab, label, Some(symbol), ButtonVariant::Ghost, false, &th)
+                        .w_full()
+                        .justify_start()
+                        .h(th.sz(30.))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.book_more_open = false;
+                            crate::views::progress::vocabulary::book(app, lang, tab, &id, cx);
+                        }))
                 }),
             )
             .child(
@@ -340,7 +333,7 @@ pub fn render_book(
                     } else {
                         "Mark as read or started…"
                     },
-                    Some(Icon::CheckCircle),
+                    Some(Icon::Complete),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -367,7 +360,7 @@ pub fn render_book(
                 button(
                     "book-edit-series",
                     cur_ser,
-                    Some(Icon::Books),
+                    Some(Icon::Library),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -394,7 +387,7 @@ pub fn render_book(
                 button(
                     "book-lastingtales-btn",
                     lt_label,
-                    Some(Icon::BookBookmark),
+                    Some(Icon::Bookmark),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -507,7 +500,7 @@ pub fn render_book(
             button(
                 "book-delete-btn",
                 "Delete from Library",
-                Some(Icon::Trash),
+                Some(Icon::Delete),
                 ButtonVariant::Danger,
                 false,
                 &th,
@@ -607,7 +600,7 @@ pub fn render_book(
                     button(
                         "book-open-reader",
                         "Read",
-                        Some(Icon::BookOpen),
+                        Some(Icon::Reader),
                         ButtonVariant::Primary,
                         false,
                         &th,
@@ -616,6 +609,23 @@ pub fn render_book(
                         this.navigate(Route::Reader, cx);
                     })),
                 )
+                .when(app.store.settings.review, |row| {
+                    let prep_id = open.id.clone();
+                    let prep_ch = open.current_chapter;
+                    row.child(
+                        button(
+                            "book-prepare-chapter",
+                            "Prepare chapter",
+                            Some(Icon::Review),
+                            ButtonVariant::Secondary,
+                            false,
+                            &th,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_chapter_prepare(prep_id.clone(), prep_ch, cx);
+                        })),
+                    )
+                })
                 .child(
                     div()
                         .relative()
@@ -650,28 +660,22 @@ pub fn render_book(
                     div()
                         .relative()
                         .child(
-                            icon_button(
-                                "book-more-btn",
-                                Icon::DotsThree,
-                                app.book_more_open,
-                                None,
-                                &th,
-                            )
-                            .w(th.sz(34.0))
-                            .h(th.sz(34.0))
-                            .tooltip(tip(
-                                "More options (Reanalyse, Mark read, Segmenter, Delete…)",
-                                th.dark,
-                            ))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let next = !this.book_more_open;
-                                this.book_export_open = false;
-                                this.book_more_open = next;
-                                cx.notify();
-                            })),
+                            icon_button("book-more-btn", Icon::More, app.book_more_open, None, &th)
+                                .w(th.sz(34.0))
+                                .h(th.sz(34.0))
+                                .tooltip(tip(
+                                    "More options (Reanalyse, Mark read, Segmenter, Delete…)",
+                                    th.dark,
+                                ))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = !this.book_more_open;
+                                    this.book_export_open = false;
+                                    this.book_more_open = next;
+                                    cx.notify();
+                                })),
                         )
                         .when_some(more_menu, |d, m| {
                             d.child(gpui::deferred(m).with_priority(2))
@@ -1513,7 +1517,8 @@ fn render_full_overview(
                                         let _ = this.store.columns.save();
                                         cx.notify();
                                     }))
-                                    .child(if st <= cur_stars { "★" } else { "☆" })
+                                    .child(icon(Icon::Rating, 13., st <= cur_stars,
+                                        if st <= cur_stars { th.yellow } else { th.muted }))
                             }))
                             .into_any_element()
                     }
@@ -1637,7 +1642,7 @@ fn render_full_overview(
                     button(
                         "ov-review-names",
                         format!("Review {n_sug} suggestions ›"),
-                        Some(Icon::User),
+                        Some(Icon::ProperName),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -2189,7 +2194,7 @@ fn render_full_words(
                             button(
                                 ("bw-lu", i),
                                 "",
-                                Some(Icon::MagnifyingGlass),
+                                Some(Icon::Find),
                                 ButtonVariant::Ghost,
                                 false,
                                 th,
@@ -2373,7 +2378,7 @@ fn render_full_words(
         let clear_btn = button(
             "bw-clear-filter",
             "Clear filter",
-            Some(Icon::ArrowCounterClockwise),
+            Some(Icon::Undo),
             ButtonVariant::Primary,
             false,
             th,
@@ -2385,7 +2390,7 @@ fn render_full_words(
         }))
         .into_any_element();
         out.child(placeholder_message(
-            Icon::MagnifyingGlass,
+            Icon::Find,
             "No words match this filter",
             "Try clearing your search query or switching the vocabulary status filter.",
             Some(clear_btn),
@@ -2459,7 +2464,7 @@ fn render_full_chars(
         let clear_btn = button(
             "bc-clear-search",
             "Clear search",
-            Some(Icon::ArrowCounterClockwise),
+            Some(Icon::Undo),
             ButtonVariant::Primary,
             false,
             th,
@@ -2474,7 +2479,7 @@ fn render_full_chars(
             .flex_col()
             .child(controls)
             .child(placeholder_message(
-                Icon::MagnifyingGlass,
+                Icon::Find,
                 "No matching characters",
                 "Clear the search filter to see all characters in this book.",
                 Some(clear_btn),
@@ -2714,7 +2719,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                                 this.toggle_book_section(i, cx);
                             }))
                             .when(inc, |d| {
-                                d.child(icon(Icon::Check, 12.0, true, th.on_accent))
+                                d.child(icon(Icon::Confirm, 12.0, true, th.on_accent))
                             }),
                     ),
                 )
@@ -2787,7 +2792,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
 fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
     if a.report.grammar.is_empty() {
         return placeholder_message(
-            Icon::Books,
+            Icon::Grammar,
             "No grammar patterns recorded",
             "Reanalyse this Korean book with Kiwi enabled to extract particle and ending grammar patterns.",
             None,
@@ -2935,7 +2940,7 @@ fn render_from_reading(
             .flex_col()
             .child(banner)
             .child(placeholder_message(
-                Icon::BookOpen,
+                Icon::Reader,
                 "No words from reading yet",
                 "Mark this book as read or adjust the read-mark threshold in Vocabulary settings.",
                 None,
@@ -3049,7 +3054,7 @@ fn render_name_suggestions(
 ) -> Div {
     if a.suggestions.is_empty() {
         return placeholder_message(
-            Icon::User,
+            Icon::ProperName,
             "No split names suggested",
             "No split character names or custom book terms were detected for this book.",
             None,
@@ -3106,7 +3111,7 @@ fn render_name_suggestions(
                     button(
                         "sug-tick-best",
                         format!("Tick best guesses ({})", rec_words.len()),
-                        Some(Icon::CheckCircle),
+                        Some(Icon::Selected),
                         ButtonVariant::Secondary,
                         rec_words.is_empty(),
                         th,
@@ -3174,7 +3179,7 @@ fn render_name_suggestions(
                         button(
                             "sug-add-sel",
                             format!("Add selected ({})", sel_words.len()),
-                            Some(Icon::User),
+                            Some(Icon::ProperName),
                             ButtonVariant::Primary,
                             false,
                             th,
@@ -3265,7 +3270,7 @@ fn render_name_suggestions(
                                 cx.notify();
                             }))
                             .when(checked, |d| {
-                                d.child(icon(Icon::Check, 11.0, true, th.on_accent))
+                                d.child(icon(Icon::Confirm, 11.0, true, th.on_accent))
                             }),
                     ),
                 )
@@ -3324,7 +3329,7 @@ fn render_name_suggestions(
                             button(
                                 ("add-name", i),
                                 "+ Add name",
-                                Some(Icon::User),
+                                Some(Icon::ProperName),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,

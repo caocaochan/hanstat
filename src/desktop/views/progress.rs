@@ -310,11 +310,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
             )
             .when(many, |d| {
                 d.child(icon(
-                    if on {
-                        Icon::CaretDown
-                    } else {
-                        Icon::CaretRight
-                    },
+                    if on { Icon::Expand } else { Icon::Next },
                     13.,
                     false,
                     if on { th.mauve_ink } else { th.subtext1 },
@@ -399,7 +395,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
                         .cursor_pointer()
                         .hover(|s| s.bg(th.hover_fill))
                         .tooltip(tip("Find a report ( / )", th.dark))
-                        .child(icon(Icon::MagnifyingGlass, 17., false, th.subtext1))
+                        .child(icon(Icon::Find, 17., false, th.subtext1))
                         .on_click(cx.listener(|a, _, _, cx| {
                             go(a, "Explore", cx);
                             a.progress.vocab.type_in = Some("find")
@@ -411,7 +407,7 @@ fn rail(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Statefu
         .child(
             line(
                 "pr-rail-data".into(),
-                Icon::Gear,
+                Icon::Private,
                 "Data & privacy",
                 data,
                 th,
@@ -452,7 +448,7 @@ fn compact(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
             } else {
                 format!("{} · {}", here.section().label, here.label(p.lang))
             })
-            .child(icon(Icon::CaretDown, 13., false, th.subtext1))
+            .child(icon(Icon::Expand, 13., false, th.subtext1))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|a, _, _, cx| {
                 let m = &mut a.progress.vocab.menu;
@@ -500,7 +496,7 @@ fn compact(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                         SharedString::from(format!("pr-place-{}", q.route)),
                         q.label(p.lang),
                         Some(if q.tab == here.tab {
-                            Icon::Check
+                            Icon::Confirm
                         } else {
                             Icon::named(q.icon)
                         }),
@@ -524,7 +520,7 @@ fn compact(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
             .cursor_pointer()
             .hover(|s| s.bg(th.hover_fill))
             .tooltip(tip("Find a report ( / )", th.dark))
-            .child(icon(Icon::MagnifyingGlass, 17., false, th.subtext1))
+            .child(icon(Icon::Find, 17., false, th.subtext1))
             .on_click(cx.listener(|a, _, _, cx| go(a, "Explore", cx))),
     );
     bar

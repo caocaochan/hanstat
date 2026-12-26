@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.caocaochan.hanstat.readerbridge.ReviewFile
 import io.github.caocaochan.hanstat.readerbridge.ankiPictureTag
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
@@ -102,7 +103,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     val comicOcrStore by lazy { ComicOcrStore(application) }
     val comicStore by lazy { ComicStore(application) }
     val comics by lazy { ComicsTab(application, comicStore, viewModelScope) }
+
+    /** Flashcards, off until the user turns them on. */
+    val review = ReviewTab(application, this, viewModelScope)
     val comicTime by lazy { ComicTime(this) }
+    val breakReminders by lazy { BreakReminderController() }
     private val einkStore = EInkSettingsStore(application)
     internal val tombstonesStore = SyncTombstonesStore(application)
     var einkSettings by mutableStateOf(einkStore.load())
@@ -126,6 +131,42 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val vocabLock = Any()
     @Volatile
     private var matcherInstance: VocabMatcher? = null
+    @Volatile
+    private var reviewKnownByLang: Map<String, AnkiStatusWords> = emptyMap()
+
+    internal fun currentMatcher(): VocabMatcher? = synchronized(vocabLock) { matcherInstance }
+
+    /** Merges 夜读 Review known words into [VocabMatcher] without re-analyzing books. */
+    internal fun setReviewKnownWords(byLang: Map<String, AnkiStatusWords>) {
+        if (reviewKnownByLang == byLang) return
+        reviewKnownByLang = byLang
+        val curVocab = vocabulary
+        val curSnap = anki.snapshot
+        val hapax = skipHapax
+        viewModelScope.launch {
+            withContext(Dispatchers.Default) {
+                rebuildMatcher(curVocab, curSnap, hapax)
+            }
+            vocabVersion++
+            refreshShelfSummariesAsync()
+        }
+    }
+
+    private fun mergeReviewIntoSnapshot(base: AnkiCardSnapshot): AnkiCardSnapshot {
+        val reviewWords = reviewKnownByLang
+        if (reviewWords.isEmpty()) return base
+        val merged = base.byLang.toMutableMap()
+        for ((lang, rw) in reviewWords) {
+            val cur = merged[lang] ?: AnkiStatusWords()
+            merged[lang] = AnkiStatusWords(
+                newWords = (cur.newWords + rw.newWords).distinct(),
+                learningWords = (cur.learningWords + rw.learningWords).distinct(),
+                youngWords = (cur.youngWords + rw.youngWords).distinct(),
+                matureWords = (cur.matureWords + rw.matureWords).distinct(),
+            )
+        }
+        return base.copy(byLang = merged)
+    }
     private var analysisCacheKey: String? = null
     private var analysisCacheSession: BookAnalysisSession? = null
 
@@ -147,6 +188,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var statsVersion by mutableIntStateOf(0)
         private set
+
+    internal fun notifyStatsChanged() {
+        statsVersion++
+    }
     private val homePrefs = application.getSharedPreferences("home_prefs", android.content.Context.MODE_PRIVATE)
     var hiddenRecentIds by mutableStateOf<Set<String>>(
         homePrefs.getStringSet("hidden_recent", emptySet())?.toSet() ?: emptySet(),
@@ -599,6 +644,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabVersion++
             ready = true
+            review.open()
             // Statuses saved without languages counted every card for each of them.
             if (loaded.anki.snapshot.outdated && loaded.anki.config.enabled && loaded.anki.connection == AnkiConnectionState.Ready) {
                 syncAnkiStatuses()
@@ -683,7 +729,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         snapshot: AnkiCardSnapshot,
         hapax: Boolean = skipHapax,
     ): VocabMatcher {
-        val effectiveSnap = if (anki.config.enabled) snapshot else AnkiCardSnapshot()
+        val effectiveSnap = mergeReviewIntoSnapshot(if (anki.config.enabled) snapshot else AnkiCardSnapshot())
         val next = VocabMatcher(vocab.toSnapshotInput(effectiveSnap, skipHapax = hapax))
         if (!anki.syncing) history.vocabulary(vocab, anki.copy(snapshot = snapshot))
         synchronized(vocabLock) {
@@ -2483,6 +2529,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val ltpBytes = ltpStore.diskSizeBytes()
         val kiwiBytes = kiwiStore.diskSizeBytes()
         val sudachiBytes = sudachiStore.diskSizeBytes()
+        val reviewSum = runCatching {
+            JSONObject(io.github.caocaochan.hanstat.readerbridge.reviewStorageSummaryJson(appContext.filesDir.path))
+        }.getOrNull()
         StorageUsageSnapshot(
             booksBytes = booksBytes,
             booksCount = books.size,
@@ -2495,6 +2544,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             kiwiBytes = kiwiBytes,
             sudachiBytes = sudachiBytes,
             comicOcrBytes = comicOcrStore.diskSizeBytes(),
+            reviewCardsBytes = reviewSum?.optLong("cards_db_bytes", 0L) ?: 0L,
+            reviewMediaBytes = reviewSum?.optLong("media_bytes", 0L) ?: 0L,
+            reviewBackupsBytes = reviewSum?.optLong("backup_bytes", 0L) ?: 0L,
         )
     }
 
@@ -3091,6 +3143,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     /** Back in the app, perhaps from AnkiDroid. */
     fun onAppForeground() {
         if (!ready) return // The start does it.
+        review.wake()
         if (anki.connection == AnkiConnectionState.NotAnswering || ankiWaiting.isNotEmpty()) refreshAnkiConnection()
     }
 
@@ -3492,6 +3545,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return fields.map { it.replace(PICTURE_TAG, tag.orEmpty()) } to if (tag == null) "picture unavailable" else null
     }
 
+    /** A word read by the voice of Read aloud, for cards. Not for the UI thread. */
+    internal fun wordClip(word: String, language: BookLanguage): File? {
+        val cfg = readAloudConfig
+        val cachedMp3 = wordAudioClip(appContext.filesDir, cfg, language, word, azure = true)
+        val cachedWav = wordAudioClip(appContext.filesDir, cfg, language, word, azure = false)
+        cachedMp3.parentFile?.mkdirs()
+        if (cachedMp3.isFile && cachedMp3.length() > 64L) return cachedMp3
+        if (cfg.hasAzure) {
+            runCatching { audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, cfg.voiceFor(language), cfg.rateFor(language), word, cachedMp3) }
+            if (cachedMp3.isFile && cachedMp3.length() > 64L) return cachedMp3
+        }
+        // The device voice stands in while Azure can't be reached.
+        if (cachedWav.length() > 64L || synthesizeSystemTtsToFile(word, language, cachedWav)) return cachedWav
+        cachedWav.delete() // Perhaps cut off in the middle.
+        return null
+    }
+
     private fun attachAnkiAudioIfNeeded(
         profile: AnkiCardProfile,
         model: AnkiModelInfo,
@@ -3503,6 +3573,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (ctx == null) return fields to null
         val (needsWord, needsSentence) = profileNeedsAnkiAudio(profile, model)
         if (!needsWord && !needsSentence) return fields to null
+        val (wordTag, sentenceTag, missing) = cardClips(ctx, language, needsWord, needsSentence, give)
+        val warn = missing.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        return applyAnkiAudioTags(profile, model, fields, ctx, wordTag, sentenceTag) to warn
+    }
+
+    /** What [give] makes of the word's and the sentence's voice clip, and what is missing. */
+    private fun cardClips(
+        ctx: AnkiCardContext, language: BookLanguage, needsWord: Boolean, needsSentence: Boolean, give: (File, String) -> String?,
+    ): Triple<String, String, List<String>> {
         val cfg = readAloudConfig
         val voice = cfg.voiceFor(language)
         val rate = cfg.rateFor(language)
@@ -3511,25 +3590,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var sentenceTag = ""
         val missing = mutableListOf<String>()
         if (needsWord && ctx.word.isNotBlank()) {
-            val cachedMp3 = wordAudioClip(appContext.filesDir, cfg, language, ctx.word, azure = true)
-            val cachedWav = wordAudioClip(appContext.filesDir, cfg, language, ctx.word, azure = false)
-            cachedMp3.parentFile?.mkdirs()
-            var clip: File? = cachedMp3.takeIf { it.isFile && it.length() > 64L }
-            if (clip == null && cfg.hasAzure) {
-                runCatching {
-                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, ctx.word, cachedMp3)
-                    if (cachedMp3.isFile && cachedMp3.length() > 64L) clip = cachedMp3
-                }
-            }
-            // The device voice stands in while Azure can't be reached.
-            if (clip == null) {
-                if (cachedWav.length() > 64L || synthesizeSystemTtsToFile(ctx.word, language, cachedWav)) {
-                    clip = cachedWav
-                } else {
-                    cachedWav.delete() // Perhaps cut off in the middle.
-                }
-            }
-            val ready = clip
+            val ready = wordClip(ctx.word, language)
             if (ready != null) {
                 give(ready, "yedu_${ctx.word.take(24)}")?.let { wordTag = it }
             }
@@ -3574,8 +3635,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             fallbackWav.delete()
             if (sentenceTag.isEmpty()) missing.add("sentence audio unavailable")
         }
-        val warn = missing.takeIf { it.isNotEmpty() }?.joinToString(", ")
-        return applyAnkiAudioTags(profile, model, fields, ctx, wordTag, sentenceTag) to warn
+        return Triple(wordTag, sentenceTag, missing)
+    }
+
+    /** The clips and the picture for a card in 夜读. */
+    suspend fun cardFiles(ctx: AnkiCardContext, language: BookLanguage): CardFiles = withContext(Dispatchers.IO) {
+        val dir = CardFolder(appContext).fresh()
+        // Named by what is in it, as the desktop does.
+        fun keep(file: File, @Suppress("unused") name: String): String? = runCatching {
+            val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).take(8).joinToString("") { b -> "%02x".format(b) }
+            file.copyTo(File(dir, "hanstat_$hash.${file.extension}"), true).path
+        }.getOrNull()
+        val sentence = ctx.cloze.full.trim()
+        val (word, spoken, missing) = cardClips(ctx, language, ctx.word.isNotBlank(), sentence.isNotEmpty() && sentence != ctx.word, ::keep)
+        val jpeg = ctx.picture?.jpeg()
+        val picture = jpeg?.getOrNull()?.let { bytes -> File(dir, "panel.jpg").apply { writeBytes(bytes) }.path }
+        fun of(path: String) = path.ifEmpty { null }?.let { ReviewFile(it, File(it).name) }
+        // Without a voice there is no sound, and nothing to say about it.
+        CardFiles(of(word), of(spoken), picture?.let { ReviewFile(it, null) }, "no picture".takeIf { jpeg?.isFailure == true })
     }
 
     fun exportVocabularyState(): VocabularyState = vocabStore.load()
@@ -4236,6 +4313,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             dictStore.lookupInPopup(request, primaryLanguage).let { it.copy(groups = popupSettings.shown(it.groups)) }
         }
 
+    suspend fun explainKoreanGrammar(
+        surface: String,
+        headword: String,
+        trace: List<String>,
+    ): io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation =
+        withContext(Dispatchers.IO) {
+            dictStore.explainKoreanGrammar(surface, headword, trace)
+        }
+
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {
         if (session.id in discardedSessionIds) return
         val ts = trackerSettings
@@ -4664,6 +4750,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         incoming = null
         if (withContext(Dispatchers.IO) { isComic(uri) }) {
             if (comics.enabled) addComics(listOf(uri), read = true) else error = comicsOff
+            return@runLibraryTask
+        }
+        if (withContext(Dispatchers.IO) { resolver.bookName(uri) }?.let { it.endsWith(".apkg", true) || it.endsWith(".colpkg", true) } == true) {
+            if (review.enabled) review.bringer.take(uri) else error = "This file has flashcards. Turn on Review in Settings to import it."
             return@runLibraryTask
         }
         pendingImport = withContext(Dispatchers.IO) {
@@ -5370,7 +5460,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal suspend fun mergeBackupProfile(directory: File, replace: Boolean = false) {
         val profile = withContext(Dispatchers.IO) { JSONObject(File(directory, "profile.json").readText()) }
         withContext(Dispatchers.IO) {
-            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio")) {
+            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio", "review-media")) {
                 val source = File(directory, name)
                 val target = File(appContext.filesDir, name)
                 source.walkTopDown().filter { it.isFile }.forEach { file ->
@@ -5402,7 +5492,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         withContext(Dispatchers.IO) { history.readBackup(File(directory, ProgressBackup), replace) }
         withContext(Dispatchers.IO) { comicStore.readBackup(directory, replace) }
+        val reviewFile = File(directory, "review.db.zst")
+        if (reviewFile.isFile) {
+            withContext(Dispatchers.IO) {
+                io.github.caocaochan.hanstat.readerbridge.reviewBackupRestore(
+                    appContext.filesDir.path,
+                    reviewFile.path,
+                    replace,
+                )
+            }
+        } else if (replace) {
+            withContext(Dispatchers.IO) {
+                io.github.caocaochan.hanstat.readerbridge.reviewDeleteAll(appContext.filesDir.path)
+            }
+        }
         comics.reload()
+        review.onSynced()
         history.reconcile()
         history.invalidateGoals()
         savedWordsVersion++
@@ -5450,6 +5555,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 add("profile.json", "profile", profileFile)
                 add(ProgressBackup, "profile", File(temp, ProgressBackup).also(history::writeBackup))
                 comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }
+                val rollbackReview = File(temp, "review.db.zst")
+                if (io.github.caocaochan.hanstat.readerbridge.reviewBackupExport(appContext.filesDir.path, rollbackReview.path)) {
+                    add("review.db.zst", "profile", rollbackReview)
+                }
                 currentBooks.forEach { if (it.document.isFile) add("books/${it.id}/${it.filename}", "books", it.document) }
                 if ("fonts_and_backgrounds" in scopesPresent) {
                     collect(File(appContext.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")
@@ -5457,6 +5566,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
                 if ("audio" in scopesPresent) collect(File(appContext.filesDir, "audio"), "audio", "audio")
                 if ("dictionaries" in scopesPresent) collect(File(appContext.filesDir, "dictionaries"), "dictionaries", "dictionaries")
+                if ("review_media" in scopesPresent) collect(File(appContext.filesDir, "review-media"), "review-media", "review_media")
                 io.github.caocaochan.hanstat.readerbridge.backupExport(rollbackFile.path, "android-rollback", sources.toString())
                 require(rollbackFile.isFile && rollbackFile.length() > 0L) { "Could not create rollback backup." }
             } finally {
@@ -5464,10 +5574,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
         }
 
-        // 2. Replace asset directories present in the backup (moving existing dirs to rollback siblings first).
+        // 2. Close active Review handles before replacing asset directories & DB files on disk.
+        review.closeForReplace()
+        // Replace asset directories present in the backup (moving existing dirs to rollback siblings first).
         val rollbackAssetsDir = File(backupsDir, "pre-replace-assets-$ts")
         withContext(Dispatchers.IO) {
-            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio")) {
+            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio", "review-media")) {
                 val source = File(directory, name)
                 if (!source.isDirectory) continue
                 val target = File(appContext.filesDir, name)
@@ -5588,6 +5700,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 goalListening = t.goalListening,
                 speedAudio = t.speedAudio,
                 sessionSummaryPopup = t.sessionSummaryPopup,
+                reminders = LanReminderSettings(
+                    on = t.remindOn,
+                    aloud = t.remindAloud,
+                    cat = canonicalReminderCatId(t.remindCat),
+                    eyesOn = t.remindEyesOn,
+                    eyesMins = t.remindEyesMins.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES),
+                    postureOn = t.remindPostureOn,
+                    postureMins = t.remindPostureMins.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES),
+                    waterOn = t.remindWaterOn,
+                    waterMins = t.remindWaterMins.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES),
+                ),
             )
         } else null
         val customColsCfg = if (choice.customColumns) {
@@ -5890,6 +6013,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (choice.tracker && incoming.tracker != null) {
             val inc = incoming.tracker
             val currentTracker = trackerStore.load()
+            val rem = inc.reminders
             val updated = currentTracker.copy(
                 dailyGoalMinutes = inc.dailyGoalMinutes.coerceIn(0, 600),
                 dailyGoalChars = inc.dailyGoalChars.coerceIn(0, 200_000),
@@ -5899,6 +6023,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 goalListening = inc.goalListening,
                 speedAudio = inc.speedAudio,
                 sessionSummaryPopup = inc.sessionSummaryPopup,
+                remindOn = rem?.on ?: currentTracker.remindOn,
+                remindAloud = rem?.aloud ?: currentTracker.remindAloud,
+                remindCat = rem?.cat?.let { validReminderCatIdOrNull(it) } ?: currentTracker.remindCat,
+                remindEyesOn = rem?.eyesOn ?: currentTracker.remindEyesOn,
+                remindEyesMins = rem?.eyesMins?.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES)
+                    ?: currentTracker.remindEyesMins,
+                remindPostureOn = rem?.postureOn ?: currentTracker.remindPostureOn,
+                remindPostureMins = rem?.postureMins?.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES)
+                    ?: currentTracker.remindPostureMins,
+                remindWaterOn = rem?.waterOn ?: currentTracker.remindWaterOn,
+                remindWaterMins = rem?.waterMins?.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES)
+                    ?: currentTracker.remindWaterMins,
             )
             if (updated != currentTracker) {
                 trackerStore.save(updated)
@@ -7823,9 +7959,12 @@ internal data class StorageUsageSnapshot(
     val kiwiBytes: Long = 0L,
     val sudachiBytes: Long = 0L,
     val comicOcrBytes: Long = 0L,
+    val reviewCardsBytes: Long = 0L,
+    val reviewMediaBytes: Long = 0L,
+    val reviewBackupsBytes: Long = 0L,
 ) {
     val modelsBytes: Long get() = ltpBytes + kiwiBytes + sudachiBytes + comicOcrBytes
-    val totalBytes: Long get() = booksBytes + dictsBytes + analysisCacheBytes + audioCacheBytes + fontsBytes + modelsBytes
+    val totalBytes: Long get() = booksBytes + dictsBytes + analysisCacheBytes + audioCacheBytes + fontsBytes + modelsBytes + reviewCardsBytes + reviewMediaBytes + reviewBackupsBytes
 }
 
 internal data class PendingBookDelete(

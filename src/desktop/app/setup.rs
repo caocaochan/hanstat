@@ -57,6 +57,8 @@ impl YeduApp {
         match &self.wizard.mode {
             crate::views::wizard::WizardMode::FirstRun
             | crate::views::wizard::WizardMode::Rerun => {
+                dirty |= !std::mem::replace(&mut self.store.settings.review_asked, true);
+                self.review.offer = false;
                 if commit && !self.wizard.selected_langs.is_empty() {
                     if self.store.settings.studied_languages != self.wizard.selected_langs {
                         self.store.settings.studied_languages = self.wizard.selected_langs.clone();
@@ -617,6 +619,9 @@ impl YeduApp {
         }
         if outcome.need_comics_reload {
             self.comics_synced(cx);
+        }
+        if outcome.need_review_reload {
+            self.review_synced(cx);
         }
         if outcome.need_saved_words_reload {
             self.saved_words = crate::saved_words::words().unwrap_or_default();

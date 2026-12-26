@@ -178,9 +178,13 @@ impl YeduApp {
     }
 
     pub fn exit_reader(&mut self, cx: &mut Context<Self>) {
+        if self.review.return_to.is_some() {
+            self.return_to_review(cx);
+            return;
+        }
         let target = match self.reader_return_route {
             Route::Book if self.store.open_book.is_none() => Route::Library,
-            Route::Reader | Route::Comics => Route::Home,
+            Route::Reader | Route::Comics | Route::Review => Route::Home,
             other => other,
         };
         self.navigate(target, cx);
@@ -206,6 +210,7 @@ impl YeduApp {
     pub fn close_active_modal(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.stop_voice_preview();
         let returning_to = self.modal_return.take();
+        let closed = self.active_modal;
         self.active_modal = returning_to;
         if returning_to == Some(ActiveModal::SetupWizard)
             && matches!(self.wizard.mode, crate::views::wizard::WizardMode::FirstRun)
@@ -243,6 +248,27 @@ impl YeduApp {
         self.forget_peer_armed = None;
         self.vocab_lang_menu_open = false;
         self.anki_picker = None;
+        if closed == Some(ActiveModal::ReviewChoose) {
+            self.review.choose = None;
+        }
+        if closed == Some(ActiveModal::ReviewPrepare) {
+            self.review.prepare = None;
+        }
+        if closed == Some(ActiveModal::ReviewCatchUp) && self.review.catch_up.is_some() {
+            self.dismiss_catch_up(cx);
+        }
+        if closed == Some(ActiveModal::CardEditor) {
+            self.review.editor = None;
+        }
+        if closed == Some(ActiveModal::CardImport) {
+            self.review.import = None;
+        }
+        if closed == Some(ActiveModal::CardDeck) {
+            self.review.deck = None;
+        }
+        self.review.list = None;
+        self.review.plus_new_deck = None;
+        self.offer_review(closed);
         if self.active_modal.is_some() {
             self.modal_epoch += 1;
         } else if let Some(w) = window {
@@ -598,7 +624,7 @@ impl YeduApp {
         .detach();
     }
 
-    pub(super) fn current_reader_peek_snapshot(&self) -> Option<ReaderPeekReturn> {
+    pub(crate) fn current_reader_peek_snapshot(&self) -> Option<ReaderPeekReturn> {
         let open = self.store.open_book.as_ref()?;
         let ch_idx = open
             .current_chapter
@@ -987,8 +1013,11 @@ impl YeduApp {
             .as_ref()
             .map(|b| (b.lang, b.title.clone()))
             .unwrap_or((self.library_lang, String::new()));
+        let goes = self.cards_go(lang);
         let profile = self.dict_engine.config.anki.profile(lang);
-        if !self.dict_engine.config.anki.enabled || !profile.configured() {
+        if goes == Some(hanstat_review::make::Goes::Anki)
+            && (!self.dict_engine.config.anki.enabled || !profile.configured())
+        {
             self.push_toast(
                 "Configure AnkiConnect deck & note type in Settings → Anki first",
                 cx,
@@ -1017,7 +1046,9 @@ impl YeduApp {
             book_title,
             ..Default::default()
         };
-        self.anki_connect_add_lookup(data, chapter_idx, para_idx, None, false, cx);
+        let mut card = self.card_of(data, chapter_idx, para_idx, None);
+        card.passage = true;
+        self.make_card(card, None, cx);
     }
 
     /// Import a `.ttf`/`.otf`/`.ttc`/`.otc` font file via file picker into `%LOCALAPPDATA%\hanstat\fonts`.
@@ -1101,7 +1132,7 @@ impl YeduApp {
             .store
             .open_book
             .as_ref()
-            .filter(|_| self.route != Route::Comics)
+            .filter(|_| !matches!(self.route, Route::Comics | Route::Review))
             .and_then(|b| self.reader_prefs.book_overrides.get(&b.id))
             .and_then(|ov| ov.theme.as_deref())
         {

@@ -403,6 +403,8 @@ pub fn capture(app: &YeduApp, group: &PopupGroup) -> Option<Fields> {
         )
     } else if app.bili_text_shown() {
         "Bilibili Manga".to_owned()
+    } else if app.card_text_shown() {
+        "Review".to_owned()
     } else if comic {
         format!("Page {}", root.chapter_idx + 1)
     } else {

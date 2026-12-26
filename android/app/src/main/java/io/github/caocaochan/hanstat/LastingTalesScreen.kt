@@ -1247,7 +1247,7 @@ internal fun LastingTalesBookDialog(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Symbol(Glyph.CheckCircle, p.green, size = 40, filled = true)
+                                        Symbol(Glyph.Celebrate, p.green, size = 40, filled = true)
                                         Text("Journey Finished!", style = MaterialTheme.typography.titleLarge, color = p.text)
                                         Text(
                                             finishDone!!,
@@ -1801,7 +1801,7 @@ internal fun LastingTalesBookDialog(
                                                                 modifier = Modifier.fillMaxSize(),
                                                             )
                                                         } else {
-                                                            Symbol(Glyph.Books, p.muted, 18)
+                                                            Symbol(Glyph.Library, p.muted, 18)
                                                         }
                                                     }
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1985,7 +1985,7 @@ internal fun LastingTalesBookDialog(
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
                                             } else {
-                                                Symbol(Glyph.Books, p.muted, 18)
+                                                Symbol(Glyph.Library, p.muted, 18)
                                             }
                                         }
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

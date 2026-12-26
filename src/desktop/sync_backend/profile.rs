@@ -87,6 +87,8 @@ pub fn merge_backup(
         tombstones: profile.tombstones,
         audio_files_stored: 0,
         assets_stored: Vec::new(),
+        review_items: 0,
+        review_media: 0,
     };
     let mut out = LanPollOutcome::default();
     let expected = offers

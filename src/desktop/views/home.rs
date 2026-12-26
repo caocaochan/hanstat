@@ -26,6 +26,9 @@ pub use snow::{Snow, render_home};
 fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     let th = app.theme();
     app.refresh_home_comics(cx);
+    if app.store.settings.review && app.review.desk.is_none() {
+        app.open_review(cx);
+    }
     let reduce = app.reduce_motion;
     let (greeting, date_str) = greeting_and_date();
     let total_books = app.store.books.len();
@@ -92,12 +95,12 @@ fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate(Route::Library, cx);
                     }))
-                    .child(icon(Icon::Books, 14.5, false, th.mauve_ink))
+                    .child(icon(Icon::Library, 14.5, false, th.mauve_ink))
                     .child(format!(
                         "{total_books} {} in your Library",
                         if total_books == 1 { "book" } else { "books" }
                     ))
-                    .child(icon(Icon::CaretRight, 12.0, false, th.muted)),
+                    .child(icon(Icon::Next, 12.0, false, th.muted)),
             )
         });
 
@@ -108,6 +111,9 @@ fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>
     if app.store.books.is_empty() {
         col = col
             .child(render_empty_welcome(app, &th, cx))
+            .when(app.store.settings.review, |c| {
+                c.child(render_review_card(app, &th, reduce, cx))
+            })
             .children(goals);
         if !app.comics.home.is_empty() {
             col = col.child(render_recent_shelf(app, &[], &th, window, cx));
@@ -122,7 +128,12 @@ fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>
                 row.child(render_hero_card(app, &b, &th, reduce, cx))
             })
             .child(render_today_card(app, &th, reduce, cx));
-        col = col.child(hero_row).children(goals);
+        col = col
+            .child(hero_row)
+            .when(app.store.settings.review, |c| {
+                c.child(render_review_card(app, &th, reduce, cx))
+            })
+            .children(goals);
 
         // 3. Recently Read Shelf
         let recent: Vec<BookRow> = app.store.recent_books().into_iter().cloned().collect();
@@ -376,7 +387,7 @@ fn render_hero_card(
                                     button(
                                         "hero-overview-btn",
                                         "Overview",
-                                        Some(Icon::BookBookmark),
+                                        Some(Icon::BookAnalysis),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,
@@ -389,7 +400,7 @@ fn render_hero_card(
                                 .child(
                                     icon_button(
                                         "hero-more-btn",
-                                        Icon::DotsThree,
+                                        Icon::More,
                                         hero_menu_open,
                                         None,
                                         th,
@@ -425,6 +436,195 @@ fn render_hero_card(
             motion::editorial(reduce),
             move |el, t| {
                 let dy = if reduce { 0.0 } else { (1.0 - t) * 10.0 };
+                el.opacity(t).mt(px(dy))
+            },
+        )
+}
+
+fn render_review_card(
+    app: &YeduApp,
+    th: &YeduTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let summary = app.review.summary.as_ref();
+    let waiting = summary.map(|s| s.counts.all()).unwrap_or(0);
+    let done = summary.map(|s| s.done).unwrap_or(0);
+    let total_today = done.saturating_add(waiting);
+    let ring_frac = if total_today > 0 {
+        (done as f32 / total_today as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let all_done = summary.is_some() && waiting == 0 && done > 0;
+    let ring_color = if all_done { th.green } else { th.mauve };
+    let track_color = with_alpha(th.surface0, if th.dark { 0.90 } else { 0.85 });
+    let streak = summary.map(|s| s.streak).unwrap_or(0);
+    let minutes_text = summary
+        .filter(|_| waiting > 0)
+        .and_then(|s| s.minutes(waiting))
+        .map(|m| {
+            if m >= 120 {
+                format!("about {}h {}m", m / 60, m % 60)
+            } else if m == 1 {
+                "about 1 minute".to_owned()
+            } else {
+                format!("about {m} minutes")
+            }
+        });
+    let headline = if summary.is_none() {
+        "Opening your cards…".to_owned()
+    } else if waiting > 0 {
+        if waiting == 1 {
+            "1 card waiting".to_owned()
+        } else {
+            format!("{} cards waiting", fmt_int(u64::from(waiting)))
+        }
+    } else if done > 0 {
+        "All done for today".to_owned()
+    } else {
+        "No cards waiting".to_owned()
+    };
+    let subline = if let Some(mins) = minutes_text {
+        if done > 0 {
+            format!("{mins} · {} done today", fmt_int(u64::from(done)))
+        } else {
+            mins
+        }
+    } else if done > 0 {
+        format!("{} reviewed today", fmt_int(u64::from(done)))
+    } else if summary.is_some_and(|s| s.cards == 0) {
+        "Import an Anki deck or start from a book".to_owned()
+    } else {
+        "You are caught up for now".to_owned()
+    };
+
+    card(th)
+        .w_full()
+        .px(px(24.0))
+        .py(px(18.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(20.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(18.0))
+                .child(progress_ring(
+                    ring_frac,
+                    (66.0 * th.ui_scale).round(),
+                    (6.5 * th.ui_scale).round(),
+                    ring_color,
+                    track_color,
+                    div()
+                        .text_size(gpui::rems(13.0 / 16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.text)
+                        .child(if total_today > 0 {
+                            format!("{done}/{total_today}")
+                        } else {
+                            "0".to_owned()
+                        }),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(kicker("REVIEW", th.subtext1))
+                                .when(streak > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .px(px(8.0))
+                                            .py(px(1.5))
+                                            .rounded_full()
+                                            .bg(with_alpha(
+                                                th.peach,
+                                                if th.dark { 0.16 } else { 0.12 },
+                                            ))
+                                            .text_size(gpui::rems(11.5 / 16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(th.peach_ink)
+                                            .child(icon(Icon::Streak, 12.0, true, th.peach_ink))
+                                            .child(format!(
+                                                "{} day streak",
+                                                fmt_int(u64::from(streak))
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(19.0 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(headline),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(13.0 / 16.0))
+                                .text_color(th.muted)
+                                .child(subline),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    button(
+                        "home-review-decks",
+                        "Decks",
+                        Some(Icon::Review),
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(38.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(Route::Review, cx);
+                    })),
+                )
+                .child(
+                    button(
+                        "home-review-start",
+                        if waiting > 0 {
+                            "Start review"
+                        } else {
+                            "Open Review"
+                        },
+                        Some(Icon::Play),
+                        ButtonVariant::Primary,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(38.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate(Route::Review, cx);
+                        if waiting > 0 {
+                            this.study(hanstat_review::study::What::All, cx);
+                        }
+                    })),
+                ),
+        )
+        .with_animation(
+            ("home-review-enter", app.route_epoch),
+            motion::editorial(reduce),
+            move |el, t| {
+                let dy = if reduce { 0.0 } else { (1.0 - t) * 8.0 };
                 el.opacity(t).mt(px(dy))
             },
         )
@@ -516,7 +716,7 @@ fn render_today_card(
                             .text_size(gpui::rems(11.5 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(th.green_ink)
-                            .child(icon(Icon::CheckCircle, 13.0, true, th.green_ink))
+                            .child(icon(Icon::Complete, 13.0, true, th.green_ink))
                             .child("Goal met"),
                     )
                 }),
@@ -661,7 +861,7 @@ fn render_today_card(
                         .text_size(gpui::rems(12.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.peach_ink)
-                        .child(icon(Icon::Fire, 14.5, true, th.peach))
+                        .child(icon(Icon::Streak, 14.5, true, th.peach))
                         .child(format!("{streak}-day streak")),
                 )
                 .child(
@@ -954,7 +1154,7 @@ fn render_recent_shelf(
                             this.navigate(Route::Library, cx);
                         }))
                         .child("See all")
-                        .child(icon(Icon::CaretRight, 11.5, false, th.muted)),
+                        .child(icon(Icon::Next, 11.5, false, th.muted)),
                 ),
         )
         .child(shelf)
@@ -1146,7 +1346,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                     this.open_library_stats(cx);
                                 }))
                                 .child("Full stats")
-                                .child(icon(Icon::CaretRight, 11.0, false, th.blue_ink)),
+                                .child(icon(Icon::Next, 11.0, false, th.blue_ink)),
                         ),
                 )
                 .child(activity_heatmap_interactive(
@@ -1296,7 +1496,7 @@ fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(Icon::BookOpen, 30.0, true, th.mauve_ink)),
+                .child(icon(Icon::Reader, 30.0, true, th.mauve_ink)),
         )
         .child(
             div()
@@ -1326,7 +1526,7 @@ fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
                     button(
                         "welcome-open-files",
                         "Add books from files…",
-                        Some(Icon::FolderOpen),
+                        Some(Icon::Import),
                         ButtonVariant::Primary,
                         false,
                         th,
@@ -1339,7 +1539,7 @@ fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
                     button(
                         "welcome-anki",
                         "Connect Anki…",
-                        Some(Icon::Star),
+                        Some(Icon::Flashcard),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1352,7 +1552,7 @@ fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
                     button(
                         "welcome-levels",
                         "Vocabulary levels…",
-                        Some(Icon::ListChecks),
+                        Some(Icon::Vocabulary),
                         ButtonVariant::Secondary,
                         false,
                         th,

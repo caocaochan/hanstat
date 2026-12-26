@@ -11,3 +11,9 @@ Licensed under Creative Commons Attribution-ShareAlike 4.0 International
 
 Changes: only each kanji's <grade> field is kept. This extract is shared
 under the same licence, CC BY-SA 4.0.
+
+data/Characters-ja.txt
+
+The 2,500 most frequent kanji, in the order of KANJIDIC2's <freq> field, from
+the same project and under the same licence. Downloaded 2026-12-26 from
+http://www.edrdg.org/kanjidic/kanjidic2.xml.gz

@@ -7,12 +7,14 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-/// 2 added the Progress history, 3 the list of comics. Older ones still open.
-pub const VERSION: u32 = 3;
+/// 2 added the Progress history, 3 the list of comics, 4 Review cards and media.
+pub const VERSION: u32 = 4;
 /// Progress as the pages of sync. Not in a backup of version 1.
 pub const PROGRESS: &str = "progress.jsonl";
 /// The list of comics, without their files. Missing when there are none.
 pub const COMICS: &str = "comics.json";
+/// Compressed copy of `review.db` (undo tables stripped). Missing when there are no cards.
+pub const REVIEW: &str = "review.db.zst";
 const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 
@@ -24,6 +26,7 @@ pub enum Scope {
     FontsAndBackgrounds,
     Audio,
     Dictionaries,
+    ReviewMedia,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,13 +73,14 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 fn valid_scope(path: &str, scope: &Scope) -> bool {
     match scope {
-        Scope::Profile => ["profile.json", PROGRESS, COMICS].contains(&path),
+        Scope::Profile => ["profile.json", PROGRESS, COMICS, REVIEW].contains(&path),
         Scope::Books => path.starts_with("books/"),
         Scope::FontsAndBackgrounds => {
             path.starts_with("fonts/") || path.starts_with("vn-backgrounds/")
         }
         Scope::Audio => path.starts_with("audio/"),
         Scope::Dictionaries => path.starts_with("dictionaries/"),
+        Scope::ReviewMedia => path.starts_with("review-media/"),
     }
 }
 
@@ -184,9 +188,15 @@ pub fn export(
             .compression_method(CompressionMethod::Stored)
             .large_file(true);
         let mut manifest = Manifest {
-            // So that an older 夜读 still opens a backup without comics.
-            format_version: if inputs.iter().any(|i| i.path == COMICS) {
+            // Keep the lowest version that covers the included files so older 夜读
+            // still opens backups without comics or review cards.
+            format_version: if inputs
+                .iter()
+                .any(|i| i.path == REVIEW || i.scope == Scope::ReviewMedia)
+            {
                 VERSION
+            } else if inputs.iter().any(|i| i.path == COMICS) {
+                3
             } else {
                 2
             },
@@ -201,9 +211,9 @@ pub fn export(
         let mut progress = Progress { done: 0, total };
         notify(progress);
         for input in inputs {
-            // Text of our own shrinks to a tenth. The other files are compressed already.
+            // Text of our own shrinks to a tenth. Already-compressed files stay stored.
             let method = match input.scope {
-                Scope::Profile => CompressionMethod::Deflated,
+                Scope::Profile if input.path != REVIEW => CompressionMethod::Deflated,
                 _ => CompressionMethod::Stored,
             };
             zip.start_file(&input.path, options.compression_method(method))

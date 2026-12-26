@@ -152,6 +152,13 @@ pub struct WebTab {
     pub full: bool,
     pub area: Bounds<Pixels>,
     pub above: Above,
+    /// Holes from the most recent full `YeduApp::render`.
+    pub app_above: Vec<(Bounds<Pixels>, f32)>,
+    /// Holes from `MascotOverlayView` (figure and speech bubble), replaced on
+    /// every mascot paint so independent mascot repaints never accumulate.
+    pub mascot_above: Above,
+    /// Last applied mascot holes so we only re-place the web view when they change.
+    pub applied_mascot_above: Vec<(Bounds<Pixels>, f32)>,
     /// The same, once everything is drawn.
     covered: Vec<Bounds<Pixels>>,
     taken: Taken,
@@ -198,6 +205,9 @@ impl WebTab {
             full: false,
             area: Bounds::default(),
             above: Above::default(),
+            app_above: Vec::new(),
+            mascot_above: Above::default(),
+            applied_mascot_above: Vec::new(),
             covered: Vec::new(),
             taken: Taken::default(),
             left: None,
@@ -431,9 +441,13 @@ impl YeduApp {
         (self.web.section == part).then_some(page)
     }
 
-    /// Text comes from pictures, a comic's or a website's: there is no book.
+    /// Text comes from pictures, a comic's or a website's, or from a card: there
+    /// is no book.
     pub fn no_book_shown(&self) -> bool {
-        self.comic_shown().is_some() || self.web_shown().is_some() || self.bili_text_shown()
+        self.comic_shown().is_some()
+            || self.web_shown().is_some()
+            || self.bili_text_shown()
+            || self.card_text_shown()
     }
 
     /// *My comics*, *Bilibili* or *Web*.
@@ -1650,7 +1664,12 @@ impl YeduApp {
         }
         *self.web.taken.borrow_mut() = taken;
         let area = self.web.area;
-        let above = std::mem::take(&mut *self.web.above.borrow_mut());
+        let app_above = std::mem::take(&mut *self.web.above.borrow_mut());
+        self.web.app_above = app_above.clone();
+        let mascot_above = self.web.mascot_above.borrow().clone();
+        self.web.applied_mascot_above = mascot_above.clone();
+        let mut above = app_above;
+        above.extend(mascot_above);
         self.web.covered = above.iter().map(|a| a.0).collect();
         let Some(page) = self.web.page.as_mut() else {
             return;
@@ -1668,5 +1687,28 @@ impl YeduApp {
         }
         page.view.enable(!covered);
         self.place_web_keyboard(covered || word, window, cx);
+    }
+
+    /// Re-apply web view click-through holes when `MascotOverlayView` repaints
+    /// independently of `YeduApp::render`.
+    pub fn sync_mascot_web_holes(&mut self, window: &mut Window) {
+        let mascot_above = self.web.mascot_above.borrow().clone();
+        if mascot_above == self.web.applied_mascot_above {
+            return;
+        }
+        self.web.applied_mascot_above = mascot_above.clone();
+        let shown = self.web_shown().is_some();
+        let area = self.web.area;
+        let mut above = self.web.app_above.clone();
+        above.extend(mascot_above);
+        self.web.covered = above.iter().map(|a| a.0).collect();
+        let Some(page) = self.web.page.as_mut() else {
+            return;
+        };
+        let screen = window.scale_factor();
+        let ready = page.chapter().is_none_or(|c| c.is_ready());
+        if shown && page.failed.is_none() && ready {
+            page.view.place(area, screen, &above);
+        }
     }
 }

@@ -47,6 +47,7 @@ impl YeduApp {
         }
         self.save_comic_clock();
         self.flush_reading_session();
+        self.flush_review();
         hanstat::reading_stats::flush();
         hanstat::saver::flush();
         hanstat::tts_core::local::shutdown();
@@ -59,7 +60,22 @@ impl YeduApp {
     }
 
     pub fn push_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
-        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+        self.push_toast_for(msg, 4, None, cx);
+    }
+
+    pub fn push_toast_for(
+        &mut self,
+        msg: impl Into<String>,
+        secs: u64,
+        reminder_kind: Option<hanstat_reading_core::reminders::Kind>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast = Some(AppToast {
+            msg: msg.into(),
+            until: Instant::now() + Duration::from_secs(secs.max(1)),
+            reminder_kind,
+            card: None,
+        });
         cx.notify();
     }
 
@@ -94,7 +110,8 @@ impl YeduApp {
 
         // Keep the caption controls reachable even at the minimum window width.
         let comics = self.store.settings.comics;
-        let more = if comics { 90.0 } else { 0.0 };
+        let review = self.store.settings.review;
+        let more = if comics { 90.0 } else { 0.0 } + if review { 120.0 } else { 0.0 };
         let short_nav = window.viewport_size().width < th.sz(970.0 + more);
         let short_actions = window.viewport_size().width < th.sz(1120.0 + more);
         let left = div()
@@ -105,7 +122,7 @@ impl YeduApp {
                 compact_button(
                     "nav-home",
                     if short_nav { "" } else { "Home" },
-                    Some(Icon::House),
+                    Some(Icon::Home),
                     None,
                     self.route == Route::Home,
                     false,
@@ -118,7 +135,7 @@ impl YeduApp {
                 compact_button(
                     "nav-library",
                     if short_nav { "" } else { "Library" },
-                    Some(Icon::Books),
+                    Some(Icon::Library),
                     None,
                     self.route == Route::Library,
                     false,
@@ -127,11 +144,31 @@ impl YeduApp {
                 .tooltip(tip("Library — Books, Reading Path & full Statistics (Ctrl+2)", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Library, cx))),
             )
+            .when(review, |d| d.child({
+                let waiting = self.review_waiting();
+                let about = if waiting == 0 {
+                    "Review — flashcards (Ctrl+6)".to_owned()
+                } else {
+                    format!("Review — {} wait (Ctrl+6)", crate::views::review::today::many(waiting, "card"))
+                };
+                compact_button(
+                    "nav-review",
+                    if short_nav { "" } else { "Review" },
+                    Some(Icon::Review),
+                    None,
+                    self.route == Route::Review,
+                    false,
+                    &th,
+                )
+                .when(waiting > 0, |b| b.child(crate::views::review::today::badge(waiting, &th)))
+                .tooltip(tip(about, th.dark))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Review, cx)))
+            }))
             .child(
                 compact_button(
                     "nav-progress",
                     if short_nav { "" } else { "Progress" },
-                    Some(Icon::Calendar),
+                    Some(Icon::Progress),
                     None,
                     self.route == Route::Progress,
                     false,
@@ -144,7 +181,7 @@ impl YeduApp {
                 compact_button(
                     "nav-book",
                     if short_nav { "" } else { "Book" },
-                    Some(Icon::BookBookmark),
+                    Some(Icon::BookAnalysis),
                     None,
                     self.route == Route::Book,
                     !has_book,
@@ -166,7 +203,7 @@ impl YeduApp {
                 compact_button(
                     "nav-reader",
                     if short_nav { "" } else { "Reader" },
-                    Some(Icon::BookOpen),
+                    Some(Icon::Reader),
                     None,
                     self.route == Route::Reader,
                     !has_book && last_book_id.is_none(),
@@ -185,7 +222,7 @@ impl YeduApp {
                 compact_button(
                     "nav-comics",
                     if short_nav { "" } else { "Comics" },
-                    Some(Icon::Comic),
+                    Some(Icon::Comics),
                     None,
                     self.route == Route::Comics,
                     false,
@@ -199,8 +236,8 @@ impl YeduApp {
                 compact_button(
                     "menu-add-books",
                     if short_actions { "" } else { "Add books" },
-                    Some(Icon::FolderOpen),
-                    Some(Icon::CaretDown),
+                    Some(Icon::AddBooks),
+                    Some(Icon::Expand),
                     self.open_menu == Some(OpenMenu::AddBooks),
                     false,
                     &th,
@@ -226,7 +263,7 @@ impl YeduApp {
                 compact_button(
                     "menu-vocab",
                     if short_actions { "" } else { "Vocabulary" },
-                    Some(Icon::ListChecks),
+                    Some(Icon::Vocabulary),
                     None,
                     self.active_modal == Some(ActiveModal::Vocabulary),
                     false,
@@ -247,8 +284,8 @@ impl YeduApp {
                 compact_button(
                     "menu-help",
                     if short_actions { "" } else { "Help" },
-                    Some(Icon::Info),
-                    Some(Icon::CaretDown),
+                    Some(Icon::Help),
+                    Some(Icon::Expand),
                     self.open_menu == Some(OpenMenu::Help),
                     false,
                     &th,
@@ -306,7 +343,7 @@ impl YeduApp {
             .child(
                 icon_button(
                     "btn-sync-devices",
-                    Icon::ArrowClockwise,
+                    Icon::Sync,
                     self.active_modal == Some(ActiveModal::Sync),
                     self.sync_needs_attention().then_some(th.yellow),
                     &th,
@@ -325,7 +362,7 @@ impl YeduApp {
             .child(
                 icon_button(
                     "btn-theme-menu",
-                    Icon::Palette,
+                    Icon::Theme,
                     self.open_menu == Some(OpenMenu::Theme),
                     None,
                     &th,
@@ -343,7 +380,7 @@ impl YeduApp {
             .child(
                 icon_button(
                     "btn-settings",
-                    Icon::Gear,
+                    Icon::Settings,
                     self.active_modal == Some(ActiveModal::Settings),
                     if self.installed_update.is_some() {
                         Some(th.green)
@@ -406,7 +443,7 @@ impl YeduApp {
                         .cursor(CursorStyle::PointingHand)
                         .hover(move |s| s.bg(th.hover_fill))
                         .window_control_area(WindowControlArea::Min)
-                        .child(icon(Icon::Minus, 14.0, false, th.subtext1)),
+                        .child(icon(Icon::Minimise, 14.0, false, th.subtext1)),
                 )
                 .child(
                     div()
@@ -420,7 +457,11 @@ impl YeduApp {
                         .hover(move |s| s.bg(th.hover_fill))
                         .window_control_area(WindowControlArea::Max)
                         .child(icon(
-                            if is_max { Icon::Copy } else { Icon::Square },
+                            if is_max {
+                                Icon::Restore
+                            } else {
+                                Icon::Maximise
+                            },
                             13.0,
                             false,
                             th.subtext1,
@@ -437,7 +478,7 @@ impl YeduApp {
                         .cursor(CursorStyle::PointingHand)
                         .hover(|s| s.bg(hex(0xc42b1c)))
                         .window_control_area(WindowControlArea::Close)
-                        .child(icon(Icon::X, 14.0, false, th.subtext1)),
+                        .child(icon(Icon::Close, 14.0, false, th.subtext1)),
                 );
         } else if linux_csd {
             let controls = window.window_controls();
@@ -455,7 +496,7 @@ impl YeduApp {
                         .hover(move |s| s.bg(th.hover_fill))
                         .tooltip(tip("Minimize", th.dark))
                         .on_click(|_, window, _| window.minimize_window())
-                        .child(icon(Icon::Minus, 14.0, false, th.subtext1)),
+                        .child(icon(Icon::Minimise, 14.0, false, th.subtext1)),
                 );
             }
             if controls.maximize {
@@ -472,7 +513,11 @@ impl YeduApp {
                         .tooltip(tip(if is_max { "Restore" } else { "Maximize" }, th.dark))
                         .on_click(|_, window, _| window.zoom_window())
                         .child(icon(
-                            if is_max { Icon::Copy } else { Icon::Square },
+                            if is_max {
+                                Icon::Restore
+                            } else {
+                                Icon::Maximise
+                            },
                             13.0,
                             false,
                             th.subtext1,
@@ -493,7 +538,7 @@ impl YeduApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_window(window, cx);
                     }))
-                    .child(icon(Icon::X, 14.0, false, th.subtext1)),
+                    .child(icon(Icon::Close, 14.0, false, th.subtext1)),
             );
         }
 
@@ -520,11 +565,19 @@ impl YeduApp {
             12.0
         };
         let vp_w: f32 = window.viewport_size().width.into();
-        let (more, more_short) = if self.store.settings.comics {
+        let (mut more, mut more_short) = if self.store.settings.comics {
             (94.0, 38.0)
         } else {
             (0.0, 0.0)
         };
+        if self.store.settings.review {
+            let badge = match self.review_waiting() {
+                0 => 0.0,
+                n => 22.0 + 7.0 * n.min(1000).ilog10() as f32,
+            };
+            more += 84.0 + badge;
+            more_short += 38.0 + badge;
+        }
         let nav_width = if vp_w < (970.0 + more) * th.ui_scale {
             230.0 + more_short
         } else {
@@ -563,7 +616,7 @@ impl YeduApp {
                         menu_row(
                             "m-add-files",
                             "From files…",
-                            Some(Icon::FolderOpen),
+                            Some(Icon::Import),
                             Some("Ctrl+O"),
                             &th,
                         )
@@ -572,7 +625,7 @@ impl YeduApp {
                     .child(divider_h(&th))
                     .when(self.store.settings.duchinese.enabled, |d| {
                         d.child(
-                            menu_row("m-add-du", "DuChinese…", Some(Icon::BookOpen), None, &th)
+                            menu_row("m-add-du", "DuChinese…", Some(Icon::Browse), None, &th)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_catalogue_modal(CatalogueTab::DuChinese, cx);
                                 })),
@@ -582,7 +635,7 @@ impl YeduApp {
                         menu_row(
                             "m-add-jj",
                             "JJWXC (晋江文学城)…",
-                            Some(Icon::Download),
+                            Some(Icon::Browse),
                             None,
                             &th,
                         )
@@ -591,7 +644,7 @@ impl YeduApp {
                         })),
                     )
                     .child(
-                        menu_row("m-add-sc", "Slow Chinese…", Some(Icon::Play), None, &th)
+                        menu_row("m-add-sc", "Slow Chinese…", Some(Icon::Browse), None, &th)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_catalogue_modal(CatalogueTab::SlowChinese, cx);
                             })),
@@ -600,7 +653,7 @@ impl YeduApp {
                         menu_row(
                             "m-add-kr",
                             "두루책방 (Korean)…",
-                            Some(Icon::Books),
+                            Some(Icon::Browse),
                             None,
                             &th,
                         )
@@ -613,7 +666,7 @@ impl YeduApp {
                         menu_row(
                             "m-add-hbook",
                             "Import audio package (.hbook)…",
-                            Some(Icon::ArrowSquareIn),
+                            Some(Icon::Audiobook),
                             None,
                             &th,
                         )
@@ -631,17 +684,23 @@ impl YeduApp {
                     .flex_col()
                     .gap(px(2.0))
                     .child(
-                        menu_row("m-help-whatsnew", "What’s new", Some(Icon::Star), None, &th)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_whats_new(cx);
-                            })),
+                        menu_row(
+                            "m-help-whatsnew",
+                            "What’s new",
+                            Some(Icon::WhatsNew),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_whats_new(cx);
+                        })),
                     )
                     .child(divider_h(&th))
                     .child(
                         menu_row(
                             "m-help-method",
                             "How analysis works",
-                            Some(Icon::Lightbulb),
+                            Some(Icon::Help),
                             None,
                             &th,
                         )
@@ -654,7 +713,7 @@ impl YeduApp {
                         menu_row(
                             "m-help-keys",
                             "Keyboard shortcuts",
-                            Some(Icon::List),
+                            Some(Icon::Shortcuts),
                             None,
                             &th,
                         )
@@ -894,7 +953,7 @@ impl YeduApp {
                 button(
                     "upd-pop-restart",
                     "Restart 夜读",
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -927,7 +986,7 @@ impl YeduApp {
                                 "upd-pop-install-restart",
                                 primary_label,
                                 Some(if self.update_installing {
-                                    Icon::ArrowClockwise
+                                    Icon::Refresh
                                 } else {
                                     Icon::Download
                                 }),
@@ -979,7 +1038,7 @@ impl YeduApp {
                     button(
                         "upd-pop-releases",
                         "Open Releases page",
-                        Some(Icon::Export),
+                        Some(Icon::GoToSource),
                         ButtonVariant::Primary,
                         false,
                         th,
@@ -1002,7 +1061,7 @@ impl YeduApp {
                     } else {
                         "Check for updates"
                     },
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     ButtonVariant::Secondary,
                     self.update_checking,
                     th,
@@ -1022,10 +1081,16 @@ impl YeduApp {
                 .flex_col()
                 .gap(px(2.0))
                 .child(
-                    menu_row("upd-pop-whatsnew", "What’s new", Some(Icon::Star), None, th)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_whats_new(cx);
-                        })),
+                    menu_row(
+                        "upd-pop-whatsnew",
+                        "What’s new",
+                        Some(Icon::WhatsNew),
+                        None,
+                        th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_whats_new(cx);
+                    })),
                 )
                 .child(
                     menu_row(
@@ -1133,7 +1198,7 @@ impl YeduApp {
                     format!("{vtag} installed — Click to restart 夜读"),
                     th.dark,
                 ))
-                .child(icon(Icon::ArrowClockwise, 11.5, false, th.green_ink))
+                .child(icon(Icon::Refresh, 11.5, false, th.green_ink))
                 .child(format!("v{ver} · Restart to {vtag}"))
         } else if let Some(rel) = &self.pending_update {
             let vtag = format_update_tag(&rel.tag);
@@ -1233,7 +1298,7 @@ impl YeduApp {
             menu_row(
                 "hc-overview",
                 "Overview",
-                Some(Icon::BookBookmark),
+                Some(Icon::BookAnalysis),
                 None,
                 &th,
             )
@@ -1284,9 +1349,9 @@ impl YeduApp {
                     "Mark as read or started…"
                 },
                 Some(if marked_read {
-                    Icon::CheckCircle
+                    Icon::Complete
                 } else {
-                    Icon::Check
+                    Icon::Confirm
                 }),
                 None,
                 &th,
@@ -1305,7 +1370,7 @@ impl YeduApp {
                 menu_row(
                     "hc-hide",
                     "Remove from recently read",
-                    Some(Icon::EyeSlash),
+                    Some(Icon::Hidden),
                     None,
                     &th,
                 )
@@ -1320,7 +1385,7 @@ impl YeduApp {
                 menu_row(
                     "hc-reset",
                     "Reset reading data…",
-                    Some(Icon::ArrowCounterClockwise),
+                    Some(Icon::Undo),
                     None,
                     &th,
                 )
@@ -1348,7 +1413,7 @@ impl YeduApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_remove_book_from_library(&id_del, cx);
                 }))
-                .child(icon(Icon::Trash, 14.5, false, th.red_ink))
+                .child(icon(Icon::Delete, 14.5, false, th.red_ink))
                 .child("Delete from Library"),
         );
 
@@ -1422,17 +1487,18 @@ impl YeduApp {
             let id_ov = book_id.clone();
             pop = pop
                 .child(
-                    menu_row("sb-open", "Open in Reader", Some(Icon::BookOpen), None, &th)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    menu_row("sb-open", "Open in Reader", Some(Icon::Reader), None, &th).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.stats_book_menu = None;
                             this.open_book_in_reader(&id_read, cx);
-                        })),
+                        }),
+                    ),
                 )
                 .child(
                     menu_row(
                         "sb-overview",
                         "Overview",
-                        Some(Icon::BookBookmark),
+                        Some(Icon::BookAnalysis),
                         None,
                         &th,
                     )
@@ -1453,7 +1519,7 @@ impl YeduApp {
                     } else {
                         "Mark as read or started…"
                     },
-                    Some(Icon::CheckCircle),
+                    Some(Icon::Complete),
                     None,
                     &th,
                 )
@@ -1483,7 +1549,7 @@ impl YeduApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_delete_book_stats_modal(&id_del, cx);
                     }))
-                    .child(icon(Icon::Trash, 14.5, false, th.red_ink))
+                    .child(icon(Icon::Delete, 14.5, false, th.red_ink))
                     .child("Delete reading stats…"),
             );
         }
@@ -1628,7 +1694,7 @@ impl YeduApp {
                 button(
                     "del-confirm-ok",
                     confirm_label,
-                    Some(Icon::Trash),
+                    Some(Icon::Delete),
                     ButtonVariant::Danger,
                     false,
                     &th,
@@ -1638,7 +1704,7 @@ impl YeduApp {
                 })),
             );
 
-        let close_btn = icon_button("del-confirm-x", Icon::X, false, None, &th)
+        let close_btn = icon_button("del-confirm-x", Icon::Close, false, None, &th)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_active_modal(Some(window), cx);
             }))
@@ -1727,14 +1793,14 @@ impl YeduApp {
                         (true, false) => "Delete from this device",
                         _ => "Delete",
                     },
-                    Some(Icon::Trash),
+                    Some(Icon::Delete),
                     ButtonVariant::Danger,
                     false,
                     &th,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.confirm_delete_file(cx))),
             );
-        let close = icon_button("fdel-x", Icon::X, false, None, &th)
+        let close = icon_button("fdel-x", Icon::Close, false, None, &th)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_active_modal(Some(window), cx);
             }))
@@ -1849,6 +1915,7 @@ impl YeduApp {
     pub(super) fn render_floating_notifications(
         &self,
         in_reader: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let th = self.theme();
@@ -1856,8 +1923,8 @@ impl YeduApp {
         let active_toast = self
             .toast
             .as_ref()
-            .filter(|(_, until)| now < *until)
-            .map(|(m, _)| m.clone());
+            .filter(|t| now < t.until)
+            .map(|t| (t.msg.clone(), t.reminder_kind, t.card.clone()));
         let active_undo = self
             .pending_book_undo
             .as_ref()
@@ -1877,7 +1944,9 @@ impl YeduApp {
             return None;
         }
 
-        let bottom_offset = if self.comic_shown().is_some() {
+        let bottom_offset = if self.studying() {
+            96.0
+        } else if self.comic_shown().is_some() {
             56.0
         } else if in_reader {
             if self.bottom_bar.has_any_text() {
@@ -1943,21 +2012,57 @@ impl YeduApp {
             );
         }
 
-        if let Some(msg) = active_toast {
-            stack = stack.child(
-                div()
-                    .id("floating-toast")
-                    .max_w(th.sz(400.0))
-                    .px(th.sz(12.0))
-                    .py(th.sz(8.0))
-                    .rounded(px(10.0))
-                    .bg(th.popover_bg)
-                    .border_1()
-                    .border_color(with_alpha(th.mauve, 0.40))
-                    .shadow(th.popover_shadow())
-                    .flex()
-                    .items_center()
-                    .gap(th.sz(8.0))
+        if let Some((msg, reminder_kind, card)) = active_toast {
+            let mut toast = div()
+                .id("floating-toast")
+                .relative()
+                .max_w(th.sz(420.0))
+                .px(th.sz(12.0))
+                .py(th.sz(8.0))
+                .rounded(px(10.0))
+                .bg(th.popover_bg)
+                .border_1()
+                .border_color(with_alpha(th.mauve, 0.40))
+                .shadow(th.popover_shadow())
+                .flex()
+                .items_center()
+                .gap(th.sz(10.0));
+
+            if let Some(kind) = reminder_kind {
+                let cat = rs::with(|st| st.settings.remind_cat);
+                let dpr = window.scale_factor();
+                toast = toast
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toast = None;
+                        cx.notify();
+                    }));
+                if let Some(img_rc) =
+                    crate::app::reminders::reminder_icon_image(cat, kind, 56.0, dpr, th.dark)
+                {
+                    toast = toast.child(
+                        gpui::img(img_rc)
+                            .flex_none()
+                            .w(px(56.0))
+                            .h(px(56.0))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    );
+                }
+                toast = toast.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(th.sz(12.5))
+                        .line_height(th.sz(18.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(msg),
+                );
+                if self.web_shown().is_some() {
+                    toast = toast.child(crate::views::web::lies_above(self, 10.0));
+                }
+            } else {
+                toast = toast
                     .child(icon(Icon::Info, 14.0, false, th.mauve_ink))
                     .child(
                         div()
@@ -1967,8 +2072,30 @@ impl YeduApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(th.text)
                             .child(msg),
-                    ),
-            );
+                    );
+                if let Some(card) = card {
+                    toast = toast.child(
+                        div()
+                            .id("undo-added-card")
+                            .flex_none()
+                            .px(th.sz(9.0))
+                            .py(th.sz(3.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(th.mauve, 0.16))
+                            .hover(|s| s.bg(with_alpha(th.mauve, 0.26)))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(th.sz(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.mauve_ink)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.undo_added_card(card.clone(), cx);
+                            }))
+                            .child("Undo"),
+                    );
+                }
+            }
+
+            stack = stack.child(toast);
         }
 
         Some(stack)

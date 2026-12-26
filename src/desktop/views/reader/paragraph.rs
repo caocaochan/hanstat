@@ -259,6 +259,7 @@ pub(super) fn css_spans_in_slice(
                 opacity: sp.opacity,
                 valign: sp.valign,
                 font_family,
+                object: None,
             })
         })
         .collect();
@@ -279,6 +280,7 @@ pub(super) fn css_spans_in_slice(
                 opacity: 1.0,
                 valign: 0,
                 font_family: None,
+                object: None,
             });
         }
     }
@@ -324,7 +326,7 @@ pub(super) fn emphasis_in_slice(
 /// A paragraph's typesetting options with the book's alignment (`None`:
 /// the reader's own, as for Chinese and Korean).
 /// The fallback chain for paragraphs set with `opts`.
-pub(super) fn typo_fallbacks(opts: TypographyOpts) -> gpui::FontFallbacks {
+pub(crate) fn typo_fallbacks(opts: TypographyOpts) -> gpui::FontFallbacks {
     use hanstat_reading_core::typeset::ScriptLang;
     let script = if opts.japanese {
         ScriptLang::Ja
@@ -416,6 +418,134 @@ pub(super) fn paint_mark_centred(
 /// Characters that get an emphasis mark: delegates to shared `typeset::takes_emphasis`.
 pub(super) fn takes_emphasis(c: char) -> bool {
     hanstat_reading_core::typeset::takes_emphasis(c)
+}
+
+/// What [`paint_ruby`] draws, over text that is typeset already.
+pub(crate) struct RubyPaint<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) ruby: &'a [RubySpan],
+    pub(crate) font_family: &'a SharedString,
+    pub(crate) opts: TypographyOpts,
+    pub(crate) ink: Hsla,
+    pub(crate) generated_ink: Hsla,
+    pub(crate) reveal_bytes: Option<usize>,
+}
+
+/// Ruby: drawn in the space above each line's em box; the text's own
+/// layout is untouched. Place all runs on the line so settled positions never shift,
+/// then paint only runs whose base has been revealed.
+pub(crate) fn paint_ruby(
+    typeset: &TypesetParagraph,
+    of: &RubyPaint,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let fs = f32::from(typeset.font_size);
+    let lh = f32::from(typeset.line_height);
+    if of.ruby.is_empty() {
+        return;
+    }
+    let Some(rs) = ruby_size(fs, lh - fs) else {
+        return;
+    };
+    let v_pad = ((lh - fs) * 0.32).max(1.0);
+    let mut f = font(of.font_family.clone());
+    f.fallbacks = Some(typo_fallbacks(of.opts));
+    let ink = with_alpha(of.ink, 0.9);
+    let gen_ink = with_alpha(of.generated_ink, 0.9);
+    let shape = |t: String, generated: bool, window: &mut Window| {
+        let run = gpui::TextRun {
+            len: t.len(),
+            font: f.clone(),
+            color: if generated { gen_ink } else { ink },
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(SharedString::from(t), px(rs), &[run], None)
+    };
+    // Per line: (line top, base runs, their reading characters, whether revealed).
+    type RubyLine = (f32, Vec<RubyRun>, Vec<Vec<gpui::ShapedLine>>, Vec<bool>);
+    let mut lines: Vec<RubyLine> = Vec::new();
+    for span in of.ruby {
+        let span_revealed = of.reveal_bytes.is_none_or(|lim| span.bytes.end <= lim);
+        let rects = typeset.highlight_rects(bounds, &span.bytes);
+        let widths: Vec<f32> = rects.iter().map(|b| f32::from(b.size.width)).collect();
+        for (rect, part) in rects.iter().zip(split_ruby(&span.text, &widths)) {
+            if part.is_empty() {
+                continue;
+            }
+            let top = f32::from(rect.origin.y) - v_pad;
+            let glyphs: Vec<gpui::ShapedLine> = part
+                .chars()
+                .map(|c| shape(c.to_string(), span.generated, window))
+                .collect();
+            let adv: Vec<f32> = glyphs.iter().map(|g| f32::from(g.width)).collect();
+            let b0 = f32::from(rect.origin.x);
+            let b1 = f32::from(rect.origin.x + rect.size.width);
+            let mut run = if hanstat_reading_core::typeset::is_pinyin_reading(&part) {
+                RubyRun::pinyin(b0, b1, adv)
+            } else {
+                RubyRun::kana(b0, b1, adv)
+            };
+            // JLREQ §3.3.8: limit ruby overhang against adjacent kanji vs kana.
+            if let Some(prev_ch) = of.text[..span.bytes.start].chars().next_back() {
+                run.max_overhang_l = if hanstat_reading_core::chars::is_han(prev_ch) {
+                    0.0
+                } else {
+                    rs
+                };
+            }
+            if let Some(next_ch) = of.text[span.bytes.end..].chars().next() {
+                run.max_overhang_r = if hanstat_reading_core::chars::is_han(next_ch) {
+                    0.0
+                } else {
+                    rs
+                };
+            }
+            match lines.iter_mut().find(|l| (l.0 - top).abs() < 0.5) {
+                Some(l) => {
+                    l.1.push(run);
+                    l.2.push(glyphs);
+                    l.3.push(span_revealed);
+                }
+                None => lines.push((top, vec![run], vec![glyphs], vec![span_revealed])),
+            }
+        }
+    }
+    for (top, mut runs, mut glyphs, revealed_flags) in lines {
+        let mut order: Vec<usize> = (0..runs.len()).collect();
+        order.sort_by(|&a, &b| runs[a].b0.total_cmp(&runs[b].b0));
+        let sorted_runs: Vec<RubyRun> = order
+            .iter()
+            .map(|&k| RubyRun {
+                b0: runs[k].b0,
+                b1: runs[k].b1,
+                advances: std::mem::take(&mut runs[k].advances),
+                solid: runs[k].solid,
+                max_overhang_l: runs[k].max_overhang_l,
+                max_overhang_r: runs[k].max_overhang_r,
+            })
+            .collect();
+        let placed = place_ruby(
+            &sorted_runs,
+            f32::from(bounds.origin.x),
+            f32::from(bounds.right()),
+        );
+        let em_top = top + (lh - fs) * 0.5;
+        let y = em_top - rs - 1.0;
+        for (pos, &k) in placed.iter().zip(&order) {
+            if !revealed_flags[k] {
+                continue;
+            }
+            for (x, g) in pos.iter().zip(std::mem::take(&mut glyphs[k])) {
+                let _ = g.paint(point(px(*x), px(y)), px(rs), window, cx);
+            }
+        }
+    }
 }
 
 impl ReaderParagraph {
@@ -799,112 +929,23 @@ impl Element for ReaderParagraph {
             window,
         );
 
-        // Ruby: drawn in the space above each line's em box; the text's own
-        // layout is untouched. Place all runs on the line so settled positions never shift,
-        // then paint only runs whose base has been revealed.
+        paint_ruby(
+            &typeset,
+            &RubyPaint {
+                text: &self.text,
+                ruby: &self.ruby,
+                font_family: &self.font_family,
+                opts: self.typo_opts,
+                ink: self.ink,
+                generated_ink: self.secondary_ink,
+                reveal_bytes,
+            },
+            bounds,
+            window,
+            cx,
+        );
         let fs = f32::from(self.font_size);
         let lh = f32::from(self.line_height);
-        if !self.ruby.is_empty()
-            && let Some(rs) = ruby_size(fs, lh - fs)
-        {
-            let v_pad = ((lh - fs) * 0.32).max(1.0);
-            let mut f = font(self.font_family.clone());
-            f.fallbacks = Some(typo_fallbacks(self.typo_opts));
-            let ink = with_alpha(self.ink, 0.9);
-            let gen_ink = with_alpha(self.secondary_ink, 0.9);
-            let shape = |t: String, generated: bool, window: &mut Window| {
-                let run = gpui::TextRun {
-                    len: t.len(),
-                    font: f.clone(),
-                    color: if generated { gen_ink } else { ink },
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(SharedString::from(t), px(rs), &[run], None)
-            };
-            // Per line: (line top, base runs, their reading characters, whether revealed).
-            type RubyLine = (f32, Vec<RubyRun>, Vec<Vec<gpui::ShapedLine>>, Vec<bool>);
-            let mut lines: Vec<RubyLine> = Vec::new();
-            for span in &self.ruby {
-                let span_revealed = reveal_bytes.is_none_or(|lim| span.bytes.end <= lim);
-                let rects = typeset.highlight_rects(bounds, &span.bytes);
-                let widths: Vec<f32> = rects.iter().map(|b| f32::from(b.size.width)).collect();
-                for (rect, part) in rects.iter().zip(split_ruby(&span.text, &widths)) {
-                    if part.is_empty() {
-                        continue;
-                    }
-                    let top = f32::from(rect.origin.y) - v_pad;
-                    let glyphs: Vec<gpui::ShapedLine> = part
-                        .chars()
-                        .map(|c| shape(c.to_string(), span.generated, window))
-                        .collect();
-                    let adv: Vec<f32> = glyphs.iter().map(|g| f32::from(g.width)).collect();
-                    let b0 = f32::from(rect.origin.x);
-                    let b1 = f32::from(rect.origin.x + rect.size.width);
-                    let mut run = if hanstat_reading_core::typeset::is_pinyin_reading(&part) {
-                        RubyRun::pinyin(b0, b1, adv)
-                    } else {
-                        RubyRun::kana(b0, b1, adv)
-                    };
-                    // JLREQ §3.3.8: limit ruby overhang against adjacent kanji vs kana.
-                    if let Some(prev_ch) = self.text[..span.bytes.start].chars().next_back() {
-                        run.max_overhang_l = if hanstat_reading_core::chars::is_han(prev_ch) {
-                            0.0
-                        } else {
-                            rs
-                        };
-                    }
-                    if let Some(next_ch) = self.text[span.bytes.end..].chars().next() {
-                        run.max_overhang_r = if hanstat_reading_core::chars::is_han(next_ch) {
-                            0.0
-                        } else {
-                            rs
-                        };
-                    }
-                    match lines.iter_mut().find(|l| (l.0 - top).abs() < 0.5) {
-                        Some(l) => {
-                            l.1.push(run);
-                            l.2.push(glyphs);
-                            l.3.push(span_revealed);
-                        }
-                        None => lines.push((top, vec![run], vec![glyphs], vec![span_revealed])),
-                    }
-                }
-            }
-            for (top, mut runs, mut glyphs, revealed_flags) in lines {
-                let mut order: Vec<usize> = (0..runs.len()).collect();
-                order.sort_by(|&a, &b| runs[a].b0.total_cmp(&runs[b].b0));
-                let sorted_runs: Vec<RubyRun> = order
-                    .iter()
-                    .map(|&k| RubyRun {
-                        b0: runs[k].b0,
-                        b1: runs[k].b1,
-                        advances: std::mem::take(&mut runs[k].advances),
-                        solid: runs[k].solid,
-                        max_overhang_l: runs[k].max_overhang_l,
-                        max_overhang_r: runs[k].max_overhang_r,
-                    })
-                    .collect();
-                let placed = place_ruby(
-                    &sorted_runs,
-                    f32::from(bounds.origin.x),
-                    f32::from(bounds.right()),
-                );
-                let em_top = top + (lh - fs) * 0.5;
-                let y = em_top - rs - 1.0;
-                for (pos, &k) in placed.iter().zip(&order) {
-                    if !revealed_flags[k] {
-                        continue;
-                    }
-                    for (x, g) in pos.iter().zip(std::mem::take(&mut glyphs[k])) {
-                        let _ = g.paint(point(px(*x), px(y)), px(rs), window, cx);
-                    }
-                }
-            }
-        }
 
         // Emphasis marks (傍点): a mark centred over (or under) each character,
         // in the space between lines; the text does not move.

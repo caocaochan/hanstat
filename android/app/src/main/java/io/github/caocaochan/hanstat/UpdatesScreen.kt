@@ -283,7 +283,12 @@ private fun LicenceNoticeSection() {
         if (expanded) {
             val notices = listOf(
                 "• Catppuccin palette — MIT Licence",
-                "• Phosphor Icons — MIT Licence",
+                "• fsrs (fsrs-rs 7.0.0) — BSD-3-Clause (Open Spaced Repetition)",
+                "• ts-fsrs (6.0.1) — MIT Licence (Open Spaced Repetition)",
+                "• RaTeX (ratex-svg) — MIT Licence; KaTeX fonts — SIL OFL 1.1",
+                "• Make Me a Hanzi stroke data — Arphic Public License",
+                "• KanjiVG stroke data — CC BY-SA 3.0 (Ulrich Apel)",
+                "• Characters-zh.txt (from jieba) — MIT; Characters-ja.txt (KANJIDIC2 / EDRDG) — CC BY-SA 4.0",
                 "• Jieba-rs & LTP (Language Technology Platform) — MIT / Apache-2.0",
                 "• Kiwi Korean Morphological Analyzer — LGPL-2.1",
                 "• OpenCC character conversion tables — Apache-2.0",

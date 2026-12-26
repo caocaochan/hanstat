@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import io.github.caocaochan.hanstat.readerbridge.jaPitchContour
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,8 +77,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
+import io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation
+import io.github.caocaochan.hanstat.readerbridge.explainKoreanGrammarOffline
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadgesForLang
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.text.selection.DisableSelection
 
@@ -96,6 +104,8 @@ private class LookupFrame(
     var foldVersion by mutableIntStateOf(0)
     val openDictBars = mutableStateMapOf<String, Boolean>()
     val deferredLoaded = mutableStateMapOf<String, List<GlossLine>>()
+    val openGrammar = mutableStateMapOf<Int, Boolean>()
+    val grammarCache = mutableStateMapOf<Int, KoGrammarExplanation>()
     var page by mutableIntStateOf(0)
 }
 
@@ -132,8 +142,8 @@ internal fun ReaderLookupSheet(
     onSampleMarkKnown: (PreviewWord, Boolean) -> Unit,
     onAnki: (String, String) -> Unit,
     onAnkiGroup: ((DictionaryLookupGroup, String, String) -> Unit)? = null,
-    onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String, BookLanguage) -> AnkiAddResult)? = null,
-    onQuickAddPlainAnki: (suspend (String, BookLanguage) -> AnkiAddResult)? = null,
+    onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String, BookLanguage, preview: Boolean) -> AnkiAddResult)? = null,
+    onQuickAddPlainAnki: (suspend (String, BookLanguage, preview: Boolean) -> AnkiAddResult)? = null,
     quickAddAnki: Boolean = false,
     allowAnkiDuplicates: Boolean = false,
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
@@ -154,6 +164,8 @@ internal fun ReaderLookupSheet(
     appPalette: YeduPalette = LocalYedu.current,
     /** Look up glossary text or an explicit Yomitan cross-reference with full line context and bilingual fallback. */
     onNestedLookup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
+    /** On-demand Korean conjugation & grammar breakdown (curated offline notes + live KRDICT/STDICT excerpts). */
+    onExplainKoreanGrammar: (suspend (String, String, List<String>) -> KoGrammarExplanation)? = null,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val savedThemes: List<SavedReaderTheme> = remember(ctx, popupSettings.popupThemeId) {
@@ -253,6 +265,7 @@ internal fun ReaderLookupSheet(
                     is AnkiAddResult.Failed -> {
                         notifyFeedback(res.message, isError = true, openAnki = res.openAnki)
                     }
+                    AnkiAddResult.Settled -> {}
                 }
             } finally {
                 ankiAddingTerms.remove(key)
@@ -324,6 +337,14 @@ internal fun ReaderLookupSheet(
                 }
             }
             if (updates.isNotEmpty()) ankiDuplicates.putAll(updates)
+        }
+    }
+    // Flashcards of 夜读, unless new cards of this language go to Anki only.
+    val cards = LocalCardMaker.current?.takeIf { onQuickAddAnki != null && it.goes(activeLanguage) != Goes.Anki }
+    if (visible && cards != null) {
+        LaunchedEffect(orderedGroups, activeLanguage, cards.turn, activeSelectedText) {
+            val groups = orderedGroups ?: return@LaunchedEffect
+            cards.look(activeLanguage, groups.map { listOf(it.term, it.written).distinct() }.ifEmpty { listOf(listOf(activeSelectedText.trim().take(16))) })
         }
     }
     // Skip measuring the entire popup tree while hidden so page turns, scrolls, and timers pay zero layout cost.
@@ -433,6 +454,29 @@ internal fun ReaderLookupSheet(
                             }
                             val dupKey = ankiTermKey(term, activeLanguage)
                             val isDup = ankiDuplicates[dupKey] == true
+                            val note = cards?.note(activeLanguage, term)
+                            val showKoGrammar = activeLanguage == BookLanguage.Korean && group.trace.isNotEmpty()
+                            val grammarOpen = showKoGrammar && frame.openGrammar[index] == true
+                            val toggleGrammar: (() -> Unit)? = if (!showKoGrammar) null else {
+                                {
+                                    val nextOpen = !grammarOpen
+                                    frame.openGrammar[index] = nextOpen
+                                    if (nextOpen && frame.grammarCache[index] == null) {
+                                        val surface = group.written.ifBlank { group.term }
+                                        val headword = group.term
+                                        val trace = group.trace
+                                        sheetScope.launch {
+                                            val explained = runCatching {
+                                                onExplainKoreanGrammar?.invoke(surface, headword, trace)
+                                                    ?: explainKoreanGrammarOffline(surface, headword, trace)
+                                            }.getOrElse {
+                                                explainKoreanGrammarOffline(surface, headword, trace)
+                                            }
+                                            frame.grammarCache[index] = explained
+                                        }
+                                    }
+                                }
+                            }
                             LookupTerm(
                                 group, activeLanguage, status, named, info, popupSettings, frequencyTitles, openNested,
                                 allowLatinLookup = hasLatinDicts,
@@ -446,27 +490,56 @@ internal fun ReaderLookupSheet(
                                     }
                                 },
                                 onAnki = {
-                                    if (isDup && !allowAnkiDuplicates) {
+                                    if (cards != null) {
+                                        val typed = typedUnlisted[term]
+                                        if (note != null) cards.edit(note)
+                                        else runQuickAdd(term, activeLanguage) {
+                                            onQuickAddAnki!!(group, typed?.first.orEmpty(), typed?.second.orEmpty(), activeLanguage, false)
+                                        }
+                                    } else if (isDup && !allowAnkiDuplicates) {
                                         notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
                                     } else {
                                         val typed = typedUnlisted[term]
                                         if (quickAddAnki && ankiReady && onQuickAddAnki != null) {
                                             runQuickAdd(term, activeLanguage) {
-                                                onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty(), activeLanguage)
+                                                onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty(), activeLanguage, false)
                                             }
                                         } else {
                                             openAnkiDialog()
                                         }
                                     }
                                 },
-                                onAnkiLongPress = openAnkiDialog,
+                                onAnkiLongPress = {
+                                    if (cards == null) openAnkiDialog()
+                                    else runQuickAdd(term, activeLanguage) {
+                                        val typed = typedUnlisted[term]
+                                        onQuickAddAnki!!(group, typed?.first.orEmpty(), typed?.second.orEmpty(), activeLanguage, true)
+                                    }
+                                },
                                 onHistory = onWordHistory?.let { open -> { open(activeLanguage, word) } },
                                 modifier = Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
-                                ankiDuplicate = isDup,
-                                allowAnkiDuplicates = allowAnkiDuplicates,
+                                ankiDuplicate = if (cards != null) note != null else isDup,
+                                allowAnkiDuplicates = cards == null && allowAnkiDuplicates,
+                                ownCards = cards != null,
                                 ankiDuplicateScope = ankiDuplicateScope,
                                 ankiAdding = ankiAddingTerms[dupKey] == true,
+                                koreanGrammarOpen = grammarOpen,
+                                onToggleKoreanGrammar = toggleGrammar,
                             )
+                        }
+                        if (activeLanguage == BookLanguage.Korean && group.trace.isNotEmpty() && frame.openGrammar[index] == true) {
+                            item(key = "ko-grammar-$index", contentType = "grammar") {
+                                KoreanGrammarCard(
+                                    explanation = frame.grammarCache[index],
+                                    palette = palette,
+                                    onClose = { frame.openGrammar[index] = false },
+                                    onOpenEnding = openNested?.let { open ->
+                                        { query ->
+                                            open(NestedLookupRequest(text = query, isExplicitLink = true))
+                                        }
+                                    },
+                                )
+                            }
                         }
                         if (group.unlisted) {
                             item(key = "unlisted-$index", contentType = "unlisted") { UnlistedFields(group.term) }
@@ -684,24 +757,32 @@ internal fun ReaderLookupSheet(
                                     val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
                                     val dupKey = ankiTermKey(term, activeLanguage)
                                     val isDup = ankiDuplicates[dupKey] == true
+                                    val note = cards?.note(activeLanguage, term)
                                     LookupActions(
                                         status = status,
                                         named = named,
                                         onMarkKnown = { onMarkKnown(term, activeLanguage, !status.listedOrStudied) },
                                         onToggleName = { onToggleName(term, activeLanguage) },
                                         onAnki = {
-                                            if (isDup && !allowAnkiDuplicates) {
+                                            if (cards != null) {
+                                                if (note != null) cards.edit(note)
+                                                else runQuickAdd(term, activeLanguage) { onQuickAddPlainAnki!!(term, activeLanguage, false) }
+                                            } else if (isDup && !allowAnkiDuplicates) {
                                                 notifyFeedback("\"$term\" is already in ${ankiDuplicateScope.locationNoun} (long-press to add anyway)")
                                             } else if (quickAddAnki && ankiReady && onQuickAddPlainAnki != null) {
-                                                runQuickAdd(term, activeLanguage) { onQuickAddPlainAnki(term, activeLanguage) }
+                                                runQuickAdd(term, activeLanguage) { onQuickAddPlainAnki(term, activeLanguage, false) }
                                             } else {
                                                 onAnki(term, "")
                                             }
                                         },
-                                        onAnkiLongPress = { onAnki(term, "") },
+                                        onAnkiLongPress = {
+                                            if (cards == null) onAnki(term, "")
+                                            else runQuickAdd(term, activeLanguage) { onQuickAddPlainAnki!!(term, activeLanguage, true) }
+                                        },
                                         onHistory = onWordHistory?.let { open -> { open(activeLanguage, term) } },
-                                        ankiDuplicate = isDup,
-                                        allowAnkiDuplicates = allowAnkiDuplicates,
+                                        ankiDuplicate = if (cards != null) note != null else isDup,
+                                        allowAnkiDuplicates = cards == null && allowAnkiDuplicates,
+                                        ownCards = cards != null,
                                         ankiDuplicateScope = ankiDuplicateScope,
                                         ankiAdding = ankiAddingTerms[dupKey] == true,
                                     )
@@ -828,7 +909,7 @@ private fun UnlistedFields(word: String) {
     val typed = typedUnlisted[word]
     Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         PopupText(
-            "Not in your dictionaries. Type a reading and a definition for an Anki card (both optional).",
+            "Not in your dictionaries. Type a reading and a definition for a card (both optional).",
             style = MaterialTheme.typography.labelSmall,
             color = palette.muted,
         )
@@ -922,8 +1003,11 @@ private fun LookupTerm(
     allowLatinLookup: Boolean = true,
     ankiDuplicate: Boolean = false,
     allowAnkiDuplicates: Boolean = false,
+    ownCards: Boolean = false,
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
     ankiAdding: Boolean = false,
+    koreanGrammarOpen: Boolean = false,
+    onToggleKoreanGrammar: (() -> Unit)? = null,
 ) {
     val palette = LocalYedu.current
     val isChinese = language == BookLanguage.Simplified || language == BookLanguage.Traditional
@@ -1012,11 +1096,286 @@ private fun LookupTerm(
                 onHistory = onHistory,
                 ankiDuplicate = ankiDuplicate,
                 allowAnkiDuplicates = allowAnkiDuplicates,
+                ownCards = ownCards,
                 ankiDuplicateScope = ankiDuplicateScope,
                 ankiAdding = ankiAdding,
             )
         }
-        LookupInfoLine(badgeLine, frequencyBadges, group.trace, info)
+        if (onToggleKoreanGrammar != null && group.trace.isNotEmpty()) {
+            LookupInfoLine(badgeLine, frequencyBadges, emptyList(), info)
+            KoreanTraceRow(
+                trace = group.trace,
+                open = koreanGrammarOpen,
+                onToggle = onToggleKoreanGrammar,
+            )
+        } else {
+            LookupInfoLine(badgeLine, frequencyBadges, group.trace, info)
+        }
+    }
+}
+
+@Composable
+private fun KoreanTraceRow(
+    trace: List<String>,
+    open: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = LocalYedu.current
+    val chain = remember(trace) { trace.asReversed().joinToString(" + ") }
+    val chipShape = RoundedCornerShape(6.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        DisableSelection {
+            Box(
+                modifier = Modifier
+                    .clip(chipShape)
+                    .let { m ->
+                        if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, chipShape)
+                        else m.background(palette.accentText.copy(alpha = if (palette.dark) 0.16f else 0.12f))
+                    }
+                    .clickable(role = Role.Button, onClickLabel = if (open) "Hide grammar explanation" else "Explain conjugation and grammar") {
+                        onToggle()
+                    }
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = chain,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (BuildConfig.EREADER_BUILD) palette.text else palette.accentText,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onToggle() }
+                    .semantics {
+                        contentDescription = if (open) "Hide Korean grammar explanation" else "Explain Korean conjugation and grammar"
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Symbol(
+                    glyph = Glyph.Grammar,
+                    color = if (open) palette.accentText else palette.muted,
+                    size = 16,
+                    filled = open,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KoreanGrammarCard(
+    explanation: KoGrammarExplanation?,
+    palette: YeduPalette,
+    onClose: () -> Unit,
+    onOpenEnding: ((String) -> Unit)?,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 6.dp)
+            .clip(shape)
+            .let { m ->
+                if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
+                else m
+                    .background(palette.accentText.copy(alpha = if (palette.dark) 0.10f else 0.06f))
+                    .border(1.dp, palette.accentText.copy(alpha = if (palette.dark) 0.28f else 0.20f), shape)
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DisableSelection {
+                    Symbol(Glyph.Grammar, if (BuildConfig.EREADER_BUILD) palette.text else palette.accentText, size = 14, filled = true)
+                    Text(
+                        "Conjugation & Grammar",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (BuildConfig.EREADER_BUILD) palette.text else palette.accentText,
+                    )
+                }
+            }
+            DisableSelection {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { onClose() }
+                        .semantics { contentDescription = "Close grammar explanation" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Symbol(Glyph.Close, palette.muted, size = 14)
+                }
+            }
+        }
+        if (explanation == null) {
+            PopupText("Loading grammar breakdown…", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+            return@Column
+        }
+        val stepBoxShape = RoundedCornerShape(6.dp)
+        if (explanation.steps.isNotEmpty() || (explanation.surface.isNotEmpty() && explanation.surface != explanation.headword)) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(stepBoxShape)
+                    .let { m ->
+                        if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, stepBoxShape)
+                        else m.background(palette.muted.copy(alpha = if (palette.dark) 0.14f else 0.09f))
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    explanation.headword,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                if (explanation.steps.isEmpty()) {
+                    Text("→", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                    Text(
+                        explanation.surface,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (BuildConfig.EREADER_BUILD) palette.text else palette.accentText,
+                    )
+                } else {
+                    explanation.steps.forEachIndexed { idx, step ->
+                        val isLast = idx == explanation.steps.lastIndex
+                        Text("→", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                        Text(
+                            step.to,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isLast && !BuildConfig.EREADER_BUILD) palette.accentText else palette.text,
+                        )
+                        if (step.label.isNotEmpty()) {
+                            Text(
+                                "(${step.label})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.muted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        explanation.notes.forEachIndexed { ni, note ->
+            if (ni > 0) {
+                HorizontalDivider(color = palette.border.copy(alpha = 0.65f))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val primaryQuery = note.dictGlosses.firstOrNull()?.query
+                    val pillShape = RoundedCornerShape(5.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .let { m ->
+                                if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, pillShape)
+                                else m.background(palette.accentText.copy(alpha = if (palette.dark) 0.18f else 0.13f))
+                            }
+                            .let { m ->
+                                if (primaryQuery != null && onOpenEnding != null) {
+                                    m.clickable(role = Role.Button) { onOpenEnding(primaryQuery) }
+                                } else m
+                            }
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            note.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (BuildConfig.EREADER_BUILD) palette.text else palette.accentText,
+                        )
+                    }
+                    Text(
+                        note.shortGloss,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                    )
+                    Text(
+                        "· ${note.category}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.muted,
+                    )
+                    note.niklLevel?.let { lvl ->
+                        val lvlShape = RoundedCornerShape(4.dp)
+                        Box(
+                            modifier = Modifier
+                                .clip(lvlShape)
+                                .let { m ->
+                                    if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, lvlShape)
+                                    else m.background(palette.tealText.copy(alpha = if (palette.dark) 0.18f else 0.13f))
+                                }
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                "NIKL $lvl",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (BuildConfig.EREADER_BUILD) palette.text else palette.tealText,
+                            )
+                        }
+                    }
+                }
+                PopupText(
+                    note.explanation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.text,
+                )
+                note.dictGlosses.forEach { dg ->
+                    val barColor = if (BuildConfig.EREADER_BUILD) palette.border else palette.accentText.copy(alpha = 0.45f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let { m ->
+                                if (onOpenEnding != null) {
+                                    m.clip(RoundedCornerShape(4.dp)).clickable(role = Role.Button) { onOpenEnding(dg.query) }
+                                } else m
+                            }
+                            .drawBehind {
+                                val stroke = 2.dp.toPx()
+                                drawLine(
+                                    color = barColor,
+                                    start = Offset(stroke / 2f, 2.dp.toPx()),
+                                    end = Offset(stroke / 2f, size.height - 2.dp.toPx()),
+                                    strokeWidth = stroke,
+                                )
+                            }
+                            .padding(start = 9.dp, top = 2.dp, bottom = 2.dp),
+                    ) {
+                        Text(
+                            "${dg.dictTitle} (${dg.headword}): ${dg.summary}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.muted,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1099,34 +1458,43 @@ internal fun LookupActions(
     onHistory: (() -> Unit)? = null,
     ankiDuplicate: Boolean = false,
     allowAnkiDuplicates: Boolean = false,
+    ownCards: Boolean = false,
     ankiDuplicateScope: AnkiDuplicateScope = AnkiDuplicateScope.Deck,
     ankiAdding: Boolean = false,
+    koreanGrammarOpen: Boolean = false,
+    onToggleKoreanGrammar: (() -> Unit)? = null,
 ) {
     val palette = LocalYedu.current
     val haptics = LocalHapticFeedback.current
     val ankiStudied = isWordAnkiStudied(status)
-    val inAnki = isWordInAnki(status, ankiDuplicate)
+    val inAnki = if (ownCards) ankiDuplicate else isWordInAnki(status, ankiDuplicate)
     val dupBlocked = inAnki && !allowAnkiDuplicates
     val known = status.listedOrStudied
     Row {
         if (ankiStudied) {
             val mature = status == WordKnowledgeStatus.ANKI_MATURE
+            val studiedLabel = when {
+                ownCards -> if (mature) "Known (Mature)" else "Known (Young)"
+                mature -> "Anki Mature"
+                else -> "Anki Young"
+            }
             LookupIcon(
-                Glyph.CheckCircle, if (mature) "Anki Mature" else "Anki Young", onClick = null, on = true,
+                Glyph.KnownWord, studiedLabel, onClick = null, on = true,
                 tint = if (BuildConfig.EREADER_BUILD) palette.text else if (mature) palette.green else palette.tealText,
             )
         } else {
-            LookupIcon(Glyph.CheckCircle, if (known) "Known (tap to unmark)" else "Mark known", onMarkKnown, on = known)
+            LookupIcon(Glyph.KnownWord, if (known) "Known (tap to unmark)" else "Mark known", onMarkKnown, on = known)
         }
-        LookupIcon(Glyph.Person, if (named) "Name (tap to unmark)" else "Mark as a name", onToggleName, on = named)
+        LookupIcon(Glyph.ProperName, if (named) "Name (tap to unmark)" else "Mark as a name", onToggleName, on = named)
         if (onToggleSaveWord != null) {
-            LookupIcon(Glyph.Bookmark, if (saved) "Saved word (tap to remove)" else "Save word", onToggleSaveWord, on = saved)
+            LookupIcon(Glyph.SaveWord, if (saved) "Saved word (tap to remove)" else "Save word", onToggleSaveWord, on = saved)
         }
-        if (onHistory != null) LookupIcon(Glyph.History, "Word history", onHistory)
+        if (onHistory != null) LookupIcon(Glyph.WordHistory, "Word history", onHistory)
         LookupIcon(
-            if (dupBlocked) Glyph.Check else Glyph.Add,
+            if (dupBlocked) Glyph.Confirm else Glyph.AddCard,
             when {
-                ankiAdding -> "Adding to Anki"
+                ankiAdding -> if (ownCards) "Adding the card" else "Adding to Anki"
+                ownCards -> if (inAnki) "Open the card" else "Add a card"
                 dupBlocked -> "Already in ${ankiDuplicateScope.locationNoun}"
                 inAnki -> "Already in ${ankiDuplicateScope.locationNoun}, tap to add another"
                 else -> "Add to Anki"
@@ -1134,6 +1502,7 @@ internal fun LookupActions(
             onAnki,
             tint = when {
                 ankiAdding -> palette.muted.copy(alpha = 0.7f)
+                ownCards && inAnki -> palette.tealText
                 dupBlocked -> palette.muted.copy(alpha = 0.55f)
                 inAnki -> palette.tealText
                 else -> palette.text
@@ -1143,7 +1512,7 @@ internal fun LookupActions(
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onAnkiLongPress()
             },
-            longClickLabel = "Customize Anki card",
+            longClickLabel = if (ownCards) "Look at the card first" else "Customize Anki card",
         )
     }
 }

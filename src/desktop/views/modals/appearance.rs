@@ -63,7 +63,7 @@ pub(crate) fn appearance_picker(
             .child(dots)
             .child(div().flex_1().child(choice.title()))
             .when(active, |row| {
-                row.child(icon(Icon::Check, 14., false, th.mauve_ink))
+                row.child(icon(Icon::Confirm, 14., false, th.mauve_ink))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.set_theme_mode(choice, cx)));
         let cell = if menu {
@@ -384,9 +384,9 @@ pub(super) fn render_settings_appearance(
                         )
                         .child(icon(
                             if is_open {
-                                Icon::CaretUp
+                                Icon::Collapse
                             } else {
-                                Icon::CaretDown
+                                Icon::Expand
                             },
                             11.5,
                             false,
@@ -458,7 +458,7 @@ pub(super) fn render_settings_appearance(
                                             .child("Default"),
                                     )
                                     .when(is_default_sel, |d| {
-                                        d.child(icon(Icon::Check, 11.5, false, th.blue_ink))
+                                        d.child(icon(Icon::Confirm, 11.5, false, th.blue_ink))
                                     }),
                             );
 
@@ -502,7 +502,7 @@ pub(super) fn render_settings_appearance(
                                             .child(fam_label),
                                     )
                                     .when(selected, |d| {
-                                        d.child(icon(Icon::Check, 11.5, false, th.blue_ink))
+                                        d.child(icon(Icon::Confirm, 11.5, false, th.blue_ink))
                                     }),
                             );
                         }

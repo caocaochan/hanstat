@@ -150,7 +150,7 @@ impl BiliTab {
     pub fn new(cx: &mut Context<YeduApp>) -> Self {
         let app = cx.entity().downgrade();
         let finding = app.clone();
-        let glass = Some(crate::icons::Icon::MagnifyingGlass);
+        let glass = Some(crate::icons::Icon::Find);
         let search = cx.new(|cx| {
             TextInput::new("Search Bilibili Manga", glass, cx).on_submit(
                 move |typed, window, cx| {

@@ -446,6 +446,29 @@ internal data class LanSyncSession(
         }
 }
 
+internal data class LanReminderSettings(
+    val on: Boolean = false,
+    val aloud: Boolean = true,
+    val cat: String? = null,
+    val eyesOn: Boolean = true,
+    val eyesMins: Int = 20,
+    val postureOn: Boolean = true,
+    val postureMins: Int = 30,
+    val waterOn: Boolean = true,
+    val waterMins: Int = 60,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("on", on)
+        .put("aloud", aloud)
+        .apply { if (!cat.isNullOrBlank()) put("cat", cat) }
+        .put("eyes_on", eyesOn)
+        .put("eyes_mins", eyesMins.coerceIn(5, 120))
+        .put("posture_on", postureOn)
+        .put("posture_mins", postureMins.coerceIn(5, 120))
+        .put("water_on", waterOn)
+        .put("water_mins", waterMins.coerceIn(5, 120))
+}
+
 internal data class LanTrackerSettings(
     val dailyGoalMinutes: Int = 25,
     val dailyGoalChars: Int = 0,
@@ -455,6 +478,7 @@ internal data class LanTrackerSettings(
     val goalListening: Boolean = false,
     val speedAudio: Boolean = false,
     val sessionSummaryPopup: Boolean = true,
+    val reminders: LanReminderSettings? = null,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("daily_goal_minutes", dailyGoalMinutes)
@@ -465,6 +489,7 @@ internal data class LanTrackerSettings(
         .put("goal_listening", goalListening)
         .put("speed_audio", speedAudio)
         .put("session_summary_popup", sessionSummaryPopup)
+        .apply { if (reminders != null) put("reminders", reminders.json()) }
 }
 
 internal data class LanCustomColumnDef(
@@ -821,6 +846,8 @@ internal data class LanPeerSyncPrefs(
     val vnBackgrounds: Boolean = false,
     val dictBundles: Boolean = false,
     val appAppearance: Boolean = false,
+    val reviewCards: Boolean = true,
+    val reviewMedia: Boolean = false,
 ) {
     /**
      * Decision D2 migration from config version < 4:
@@ -931,6 +958,8 @@ internal data class LanPeerSyncPrefs(
         .put("vn_backgrounds", vnBackgrounds)
         .put("dict_bundles", dictBundles)
         .put("app_appearance", appAppearance)
+        .put("review_cards", reviewCards)
+        .put("review_media", reviewMedia)
 
     companion object {
         fun fromJson(obj: JSONObject?): LanPeerSyncPrefs {
@@ -977,6 +1006,8 @@ internal data class LanPeerSyncPrefs(
                 vnBackgrounds = obj.optBoolean("vn_backgrounds", false),
                 dictBundles = obj.optBoolean("dict_bundles", false),
                 appAppearance = obj.optBoolean("app_appearance", false),
+                reviewCards = obj.optBoolean("review_cards", true),
+                reviewMedia = obj.optBoolean("review_media", false),
             )
         }
     }
@@ -1440,6 +1471,12 @@ internal data class LanChoice(
 internal fun LanPeerSyncPrefs.progressMask(): Int = progress and (1 +
     (if (sessions) 2 else 0) + (if (vocabulary && savedWords && sessions) 4 else 0) + (if (vocabulary) 8 else 0))
 
+internal fun LanPeerSyncPrefs.reviewMask(reviewOn: Boolean): Int = when {
+    !reviewOn || !reviewCards -> 0
+    reviewMedia -> 3
+    else -> 1
+}
+
 internal data class LanProposal(
     val download: List<LanChoice>,
     val upload: List<LanOffer>,
@@ -1456,11 +1493,15 @@ internal data class LanProposal(
     /** While pairing: what to sync from now on. Null if the computer is not to be remembered. */
     val prefs: LanPeerSyncPrefs? = null,
     val prefsAt: Long = 0L,
+    val review: Int = 0,
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
         .put("download_settings", downloadSettings.json())
-        .apply { if (progress != 0) put("progress", progress) }
+        .apply {
+            if (progress != 0) put("progress", progress)
+            if (review != 0) put("review", review)
+        }
         .put("upload_settings", uploadSettings.json())
         .put("download_sessions", downloadSessions)
         .put("upload_sessions", JSONArray(uploadSessions.map(LanSyncSession::json)))
@@ -1485,6 +1526,7 @@ internal data class LanPlan(
     val progress: Int = 0,
     /** How much of the files the computer has from a sync that broke off. */
     val have: Map<String, Long> = emptyMap(),
+    val review: Int = 0,
 )
 
 internal data class LanReceipt(
@@ -1498,6 +1540,8 @@ internal data class LanReceipt(
     val sessions: Int = 0,
     val audioFiles: Int = 0,
     val assets: Int = 0,
+    val reviewItems: Int = 0,
+    val reviewMedia: Int = 0,
 ) {
     fun json() = JSONObject().put("stored", JSONArray(stored)).put("places", JSONArray(places)).put("errors", JSONArray(errors))
         .put("options", JSONArray(options))
@@ -1507,6 +1551,8 @@ internal data class LanReceipt(
         .put("sessions", sessions)
         .put("audio_files", audioFiles)
         .put("assets", assets)
+        .put("review_items", reviewItems)
+        .put("review_media", reviewMedia)
 }
 
 internal fun JSONObject.manifest(): LanManifest {
@@ -1794,6 +1840,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         uploadAssets,
         optInt("progress", 0).also { require((it and proposal.progress) == it) },
         optJSONObject("have")?.let { o -> o.keys().asSequence().associateWith { o.optLong(it, 0L).coerceAtLeast(0L) } }.orEmpty(),
+        optInt("review", 0).also { require((it and proposal.review) == it) },
     )
 }
 
@@ -1817,6 +1864,8 @@ internal fun JSONObject.receipt(
     val sessions = optInt("sessions", 0)
     val audioFiles = optInt("audio_files", 0)
     val assets = optInt("assets", 0)
+    val reviewItems = optInt("review_items", 0)
+    val reviewMedia = optInt("review_media", 0)
     if (stored.size != stored.distinct().size || places.size != places.distinct().size ||
         stored.any { it !in files } || places.any { it !in positions } || changed.any { it !in options } ||
         changed.size != changed.distinct().size || shelf.any { it !in shelfPicks } ||
@@ -1829,7 +1878,7 @@ internal fun JSONObject.receipt(
     }
     return LanReceipt(
         stored, places, getJSONArray("errors").values { getString(it).take(1000) },
-        changed, shelf, settings, savedItems, sessions, audioFiles, assets,
+        changed, shelf, settings, savedItems, sessions, audioFiles, assets, reviewItems, reviewMedia,
     )
 }
 
@@ -2166,6 +2215,24 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
             goalListening = t.optBoolean("goal_listening", false),
             speedAudio = t.optBoolean("speed_audio", false),
             sessionSummaryPopup = t.optBoolean("session_summary_popup", true),
+            reminders = t.optJSONObject("reminders")?.let { r ->
+                val rawCat = if (r.isNull("cat") || !r.has("cat")) {
+                    null
+                } else {
+                    r.optString("cat").trim().takeIf { it.isNotEmpty() && it.length <= 32 }
+                }
+                LanReminderSettings(
+                    on = r.optBoolean("on", false),
+                    aloud = r.optBoolean("aloud", true),
+                    cat = rawCat,
+                    eyesOn = r.optBoolean("eyes_on", true),
+                    eyesMins = r.optInt("eyes_mins", 20).coerceIn(5, 120),
+                    postureOn = r.optBoolean("posture_on", true),
+                    postureMins = r.optInt("posture_mins", 30).coerceIn(5, 120),
+                    waterOn = r.optBoolean("water_on", true),
+                    waterMins = r.optInt("water_mins", 60).coerceIn(5, 120),
+                )
+            },
         )
     }
     val customColumns = optJSONObject("custom_columns")?.readCustomColumnsSync(filterBookIds = true)?.takeIf { it.any }

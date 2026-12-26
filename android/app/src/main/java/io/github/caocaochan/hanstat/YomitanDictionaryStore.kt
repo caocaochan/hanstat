@@ -7,6 +7,7 @@ import io.github.caocaochan.hanstat.readerbridge.DictLookupGroup
 import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
 import io.github.caocaochan.hanstat.readerbridge.GlossRef
+import io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.ankiHarmonicRank
 import io.github.caocaochan.hanstat.readerbridge.dictDefaultSpecs
@@ -451,6 +452,13 @@ internal class YomitanDictionaryStore(
         }
         return PopupLookupResult(raw.groups.map { it.toModel() }, resolvedLang)
     }
+
+    /** On-demand Korean conjugation breakdown with live KRDICT/STDICT ending excerpts. */
+    fun explainKoreanGrammar(
+        surface: String,
+        headword: String,
+        trace: List<String>,
+    ): KoGrammarExplanation = openEngine().explainKoreanGrammar(surface, headword, trace)
 
     /** The styled lines of a sense the lookup left for later (about 0.1–0.5 ms). */
     fun glossLines(ref: GlossRef): List<GlossLine> {

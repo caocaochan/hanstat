@@ -1010,16 +1010,18 @@ impl Page<'_> {
         let measure = |m: &MetricId| {
             let g = m.goal(self.lang);
             let icon = match m {
-                MetricId::Reading | MetricId::Fluency => "hourglass",
+                MetricId::Reading => "duration",
+                MetricId::Fluency => "pace",
                 MetricId::Listening => "headphones",
                 MetricId::ActiveDays => "calendar",
                 MetricId::Book | MetricId::Volume | MetricId::Coverage => "book",
                 MetricId::Finished | MetricId::Series | MetricId::Accessible => "books",
                 MetricId::Characters => "glyph",
-                MetricId::Curriculum => "list",
-                MetricId::Independence => "search",
-                MetricId::Cards => "star",
-                _ => "cards",
+                MetricId::Curriculum => "word-list",
+                MetricId::Independence => "dictionary",
+                MetricId::Cards => "add-card",
+                MetricId::Combined => "combine-goals",
+                _ => "vocabulary",
             };
             let stock = g.stock || matches!(m, MetricId::Book | MetricId::Series);
             json!({"glyph":icon,"title":g.name,"sub":g.evidence,"button":button(g.name,fresh(json!({"tab":"Goal","g_new":true,"g_metric":m,"g_heading":g.name,
@@ -1071,7 +1073,7 @@ impl Page<'_> {
         b.links("Other options", vec![
             link("calendar", "Choose your schedule", button("Choose your schedule", fresh(json!({"tab":"Goal","g_new":true,"g_cycle":"Week","g_target":"120","g_open":"more","g_heading":"Read on your own schedule"})), false)),
             link("books", "Finish a series", button("Finish a series", fresh(json!({"tab":"Goal","g_new":true,"g_metric":"Series","g_scope":"series","g_life":true,"g_end":format_ymd(ahead),"g_heading":"Finish a series"})), false)),
-            link("cards", "Create Anki cards", button("Create Anki cards", fresh(json!({"tab":"Goal","g_new":true,"g_metric":"Cards","g_cycle":"Week","g_target":"20","g_heading":"Create Anki cards"})), false)),
+            link("add-card", "Create Anki cards", button("Create Anki cards", fresh(json!({"tab":"Goal","g_new":true,"g_metric":"Cards","g_cycle":"Week","g_target":"20","g_heading":"Create Anki cards"})), false)),
         ]);
         Ok(b.0)
     }

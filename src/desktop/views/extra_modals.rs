@@ -94,7 +94,7 @@ pub fn render_report_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     .child(t.name.trim_start_matches("Catppuccin ")),
             );
         if selected {
-            row = row.child(icon(Icon::Check, 15., false, t.ink()));
+            row = row.child(icon(Icon::Confirm, 15., false, t.ink()));
         }
         for color in [t.accent, t.cyan, t.orange, t.red] {
             row = row.child(div().size(th.sz(11.)).rounded_full().bg(gpui::rgb(color)));
@@ -173,7 +173,7 @@ pub fn render_report_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         } else {
                             "Save general PNG…"
                         },
-                        Some(Icon::Download),
+                        Some(Icon::SaveFile),
                         ButtonVariant::Primary,
                         !ready,
                         th,
@@ -328,7 +328,7 @@ pub fn render_audiobook_export_modal(
                                 .justify_center()
                                 .when(checked, |d| {
                                     d.bg(with_alpha(accent, 0.16)).child(icon(
-                                        Icon::Check,
+                                        Icon::Confirm,
                                         12.0,
                                         true,
                                         accent,
@@ -471,7 +471,7 @@ pub fn render_audiobook_export_modal(
                     button(
                         "ab-open-reader",
                         "Open Reader",
-                        Some(Icon::BookOpen),
+                        Some(Icon::Reader),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -686,7 +686,7 @@ pub fn render_audiobook_export_modal(
             button(
                 "ab-export-go",
                 export_btn_label,
-                Some(Icon::SpeakerHigh),
+                Some(Icon::Audiobook),
                 ButtonVariant::Primary,
                 !can_export,
                 th,
@@ -1311,7 +1311,7 @@ pub fn render_quote_modal(
                                 button(
                                     "q-save-png",
                                     "Save PNG…",
-                                    Some(Icon::Download),
+                                    Some(Icon::SaveFile),
                                     ButtonVariant::Primary,
                                     false,
                                     th,
@@ -1612,7 +1612,7 @@ pub fn render_catalogues_modal(
                                     } else {
                                         "Refresh"
                                     },
-                                    Some(Icon::ArrowClockwise),
+                                    Some(Icon::Refresh),
                                     ButtonVariant::Secondary,
                                     app.du_loading,
                                     th,
@@ -1752,9 +1752,9 @@ pub fn render_catalogues_modal(
                                 "du-filters-toggle",
                                 format!("Options ({active_du_opts})"),
                                 Some(if app.du_filters_open {
-                                    Icon::CaretUp
+                                    Icon::Collapse
                                 } else {
-                                    Icon::CaretDown
+                                    Icon::Expand
                                 }),
                                 if app.du_filters_open {
                                     ButtonVariant::Primary
@@ -1967,7 +1967,7 @@ pub fn render_catalogues_modal(
                                         d.child(gpui::img(rimg).w(px(34.0)).h(px(46.0)))
                                     })
                                     .when(!app.du_covers.contains_key(&item.course.id), |d| {
-                                        d.child(icon(Icon::BookOpen, 14.0, false, th.muted))
+                                        d.child(icon(Icon::Reader, 14.0, false, th.muted))
                                     }),
                             )
                             .child(
@@ -2074,7 +2074,7 @@ pub fn render_catalogues_modal(
                                             button(
                                                 ("du-aud", i),
                                                 if audio_busy { "Audio…" } else { "Audio" },
-                                                Some(Icon::SpeakerHigh),
+                                                Some(Icon::Sound),
                                                 ButtonVariant::Secondary,
                                                 audio_busy,
                                                 th,
@@ -2097,7 +2097,7 @@ pub fn render_catalogues_modal(
                                             button(
                                                 ("du-open", i),
                                                 "Open",
-                                                Some(Icon::BookOpen),
+                                                Some(Icon::Reader),
                                                 ButtonVariant::Secondary,
                                                 false,
                                                 th,
@@ -2302,7 +2302,7 @@ pub fn render_catalogues_modal(
                                 } else {
                                     "Look up"
                                 },
-                                Some(Icon::MagnifyingGlass),
+                                Some(Icon::Find),
                                 ButtonVariant::Primary,
                                 app.jj_loading || downloading,
                                 th,
@@ -2655,7 +2655,7 @@ pub fn render_catalogues_modal(
                                         })
                                         .when(checked, |d| {
                                             d.child(icon(
-                                                Icon::Check,
+                                                Icon::Confirm,
                                                 10.0,
                                                 false,
                                                 if owned { th.green_ink } else { th.on_accent },
@@ -3065,7 +3065,7 @@ pub fn render_catalogues_modal(
                                         button(
                                             ("jj-more", si),
                                             "Chapters",
-                                            Some(Icon::ListChecks),
+                                            Some(Icon::Contents),
                                             ButtonVariant::Secondary,
                                             app.jj_loading || downloading,
                                             th,
@@ -3083,7 +3083,7 @@ pub fn render_catalogues_modal(
                                         button(
                                             ("jj-open", si),
                                             "Open",
-                                            Some(Icon::BookOpen),
+                                            Some(Icon::Reader),
                                             ButtonVariant::Secondary,
                                             !p_open.is_file(),
                                             th,
@@ -3160,7 +3160,7 @@ pub fn render_catalogues_modal(
                                     } else {
                                         "Refresh"
                                     },
-                                    Some(Icon::ArrowClockwise),
+                                    Some(Icon::Refresh),
                                     ButtonVariant::Secondary,
                                     app.slow_loading,
                                     th,
@@ -3291,7 +3291,7 @@ pub fn render_catalogues_modal(
                                             } else {
                                                 "Import & Read"
                                             },
-                                            Some(Icon::Download),
+                                            Some(Icon::Import),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,
@@ -3550,7 +3550,7 @@ pub fn render_catalogues_modal(
                                     cx.notify();
                                 }))
                                 .when(checked, |d| {
-                                    d.child(icon(Icon::Check, 11.0, true, th.on_accent))
+                                    d.child(icon(Icon::Confirm, 11.0, true, th.on_accent))
                                 }),
                         )
                         .child(
@@ -3639,11 +3639,7 @@ pub fn render_catalogues_modal(
                                     button(
                                         ("duru-dl", i),
                                         if in_lib { "Open" } else { "Download & Read" },
-                                        Some(if in_lib {
-                                            Icon::BookOpen
-                                        } else {
-                                            Icon::Download
-                                        }),
+                                        Some(if in_lib { Icon::Reader } else { Icon::Download }),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,
@@ -4430,7 +4426,7 @@ pub fn render_custom_theme_modal(
                                         button(
                                             "ct-save",
                                             "Save & Apply",
-                                            Some(Icon::Check),
+                                            Some(Icon::Confirm),
                                             ButtonVariant::Primary,
                                             false,
                                             th,
@@ -4656,13 +4652,13 @@ pub fn render_voice_designer_modal(
                                 )
                                 .when(has_sample, |row| {
                                     row.child(
-                                        button("vd-replay", "Replay", Some(Icon::Play), ButtonVariant::Secondary, false, th)
+                                        button("vd-replay", "Replay", Some(Icon::Replay), ButtonVariant::Secondary, false, th)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.audition_designed_voice_sample(cx);
                                             })),
                                     )
                                     .child(
-                                        button("vd-save", "Save Voice", Some(Icon::Check), ButtonVariant::Primary, false, th)
+                                        button("vd-save", "Save Voice", Some(Icon::Confirm), ButtonVariant::Primary, false, th)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.save_designed_voice(cx);
                                             })),
@@ -4688,7 +4684,7 @@ pub fn render_voice_designer_modal(
 }
 
 pub(super) fn modal_close_btn(th: &YeduTheme, cx: &mut Context<YeduApp>) -> gpui::AnyElement {
-    icon_button("extra-modal-close", Icon::X, false, None, th)
+    icon_button("extra-modal-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, win, cx| {
             this.close_active_modal(Some(win), cx);
         }))

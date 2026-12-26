@@ -969,10 +969,10 @@ internal fun ReadingAppearancePanel(
         )
     }
     if (layout.visualNovel && onVnSettings != null) {
-        ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.Layout, onClick = onVnSettings)
+        ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.PageLayout, onClick = onVnSettings)
     }
     afterModes()
-    ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Layout, onClick = onFonts)
+    ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Type, onClick = onFonts)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         YeduDropdown(
             label = "Spacing",
@@ -1021,7 +1021,7 @@ internal fun ReadingAppearancePanel(
             )
         }
         Symbol(
-            if (showFineLayout) Glyph.CaretUp else Glyph.CaretDown,
+            if (showFineLayout) Glyph.Collapse else Glyph.Expand,
             if (showFineLayout) p.accentText else p.muted,
             16,
         )
@@ -1242,7 +1242,7 @@ internal fun ReadingAppearancePanel(
     }
     ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
     if (!BuildConfig.EREADER_BUILD) {
-        ActionRow("Page colours", theme.title, Glyph.Layout, onClick = onTheme)
+        ActionRow("Page colours", theme.title, Glyph.Theme, onClick = onTheme)
     }
 }
 

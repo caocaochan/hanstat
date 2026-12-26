@@ -5,7 +5,7 @@
 //! All dates count from the scan, not from the day a page is opened: nothing is
 //! known about the days in between.
 use super::*;
-use reviews::{Card, Limit};
+use reviews::{Batch, Card, Limit};
 mod boards;
 mod check;
 mod curve;
@@ -270,7 +270,7 @@ impl Snapshot {
             ..Default::default()
         };
         let picked = || {
-            study
+            let mut list: Vec<(&String, &Batch)> = study
                 .sources
                 .iter()
                 .filter(|(id, _)| {
@@ -278,7 +278,18 @@ impl Snapshot {
                         .as_str()
                         .is_none_or(|x| x.is_empty() || x == id.as_str())
                 })
-                .map(|(_, a)| &a.batch)
+                .map(|(id, a)| (id, a.batch.as_ref()))
+                .collect();
+            list.sort_by(|(id_a, a), (id_b, b)| {
+                b.scanned
+                    .cmp(&a.scanned)
+                    .then_with(|| {
+                        (b.source_name.as_deref() == Some("夜读 Review"))
+                            .cmp(&(a.source_name.as_deref() == Some("夜读 Review")))
+                    })
+                    .then_with(|| id_a.cmp(id_b))
+            });
+            list.into_iter().map(|(_, b)| b)
         };
         s.day = picked()
             .map(|b| (b.scanned / 86400000) as i32)
@@ -305,6 +316,9 @@ impl Snapshot {
         let recent = s.day - 28..s.day;
         let (mut count, mut ms, mut timed, mut spent) = (0usize, 0i64, 0usize, 0i64);
         let (mut held_days, mut down, mut up) = (0i64, 0i64, 0i64);
+        // Deduplicate cards present in both Anki and 夜读 (same `guid`) so
+        // forecasts and totals count each card once.
+        let mut seen_guids = Set::<&str>::new();
         for (collection, b) in picked().enumerate() {
             // Deck names identify a limit only inside their own collection.
             // Keep the hierarchy intact for parent limits and queue ordering.
@@ -313,7 +327,13 @@ impl Snapshot {
             let own = b
                 .cards
                 .iter()
-                .filter(|c| study::selected(c, v))
+                .filter(|c| {
+                    study::selected(c, v)
+                        && c.guid
+                            .as_deref()
+                            .filter(|g| !g.is_empty())
+                            .is_none_or(|g| seen_guids.insert(g))
+                })
                 .map(|c| (c.id, c))
                 .collect::<Map<i64, &Card>>();
             for r in &b.reviews {

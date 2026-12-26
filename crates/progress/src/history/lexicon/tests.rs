@@ -216,3 +216,80 @@ fn progress_second_eligible_card_protects_word_on_lapse() -> Result<()> {
     assert!(chart.to_string().contains("+1 first +0 recovered +0 lost"));
     Ok(())
 }
+
+#[test]
+fn progress_deduplicates_cards_and_reviews_by_guid_across_anki_and_yedu() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    let mut anki: Value = serde_json::from_str(include_str!("../reviews-fixture.json"))?;
+    for card in anki["cards"].as_array_mut().unwrap() {
+        let id = card["id"].as_i64().unwrap();
+        card["guid"] = json!(format!("shared-guid-{id}:0"));
+    }
+    let mut yedu = anki.clone();
+    yedu["identity"] = json!("b".repeat(64));
+    yedu["source_name"] = json!("夜读 Review");
+    for card in yedu["cards"].as_array_mut().unwrap() {
+        let id = card["id"].as_i64().unwrap();
+        card["id"] = json!(id + 1000);
+    }
+    for r in yedu["reviews"].as_array_mut().unwrap() {
+        let c = r["card"].as_i64().unwrap();
+        r["card"] = json!(c + 1000);
+    }
+
+    commit(&mut db, &anki.to_string())?;
+    let study_one = study::Study::load(&db.0, "zh", 20002, &json!({"tab": "Anki Today"}))?;
+    let total_one: usize = study_one.counts.values().sum();
+
+    commit(&mut db, &yedu.to_string())?;
+    let study_both = study::Study::load(&db.0, "zh", 20002, &json!({"tab": "Anki Today"}))?;
+    let total_both: usize = study_both.counts.values().sum();
+
+    assert_eq!(study_both.sources.len(), 2);
+    assert_eq!(study_both.mature, study_one.mature);
+    assert_eq!(study_both.waiting, study_one.waiting);
+    assert_eq!(study_both.due, study_one.due);
+    assert_eq!(total_both, total_one);
+    Ok(())
+}
+
+#[test]
+fn progress_prefers_newest_scan_over_alphabetical_identity() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    let mut anki: Value = serde_json::from_str(include_str!("../reviews-fixture.json"))?;
+    // Give Anki a lexicographically earlier identity ("000...") and an OLDER scanned timestamp.
+    anki["identity"] = json!("0".repeat(64));
+    anki["source_name"] = json!("Anki");
+    anki["scanned"] = json!(1_700_000_000);
+    for card in anki["cards"].as_array_mut().unwrap() {
+        let id = card["id"].as_i64().unwrap();
+        card["guid"] = json!(format!("shared-priority-{id}:0"));
+        card["status"] = json!("New");
+    }
+
+    let mut yedu = anki.clone();
+    // Give 夜读 Review a lexicographically later identity ("fff...") and a NEWER scanned timestamp,
+    // with the same guid promoted to Mature.
+    yedu["identity"] = json!("f".repeat(64));
+    yedu["source_name"] = json!("夜读 Review");
+    yedu["scanned"] = json!(1_750_000_000);
+    for card in yedu["cards"].as_array_mut().unwrap() {
+        let id = card["id"].as_i64().unwrap();
+        card["id"] = json!(id + 2000);
+        card["status"] = json!("Mature");
+    }
+    for r in yedu["reviews"].as_array_mut().unwrap() {
+        let c = r["card"].as_i64().unwrap();
+        r["card"] = json!(c + 2000);
+    }
+
+    commit(&mut db, &anki.to_string())?;
+    commit(&mut db, &yedu.to_string())?;
+    let study = study::Study::load(&db.0, "zh", 20002, &json!({"tab": "Anki Today"}))?;
+    // The newer 夜读 Review Mature status must win over Anki's older New status despite "000" < "fff".
+    assert!(
+        study.mature > 0,
+        "expected newest scan's Mature card to win"
+    );
+    Ok(())
+}

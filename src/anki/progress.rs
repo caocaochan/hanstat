@@ -110,6 +110,7 @@ pub fn scan(seg: &SegConfig, job: &Scan) -> Result<Batch> {
         suspended: s.include_suspended,
         cards: cursor.cards,
         reviews: cursor.reviews,
+        source_name: None,
     };
     batch.fingerprint = digest(serde_json::to_vec(&batch)?);
     batch.scanned = clock["at"].as_i64().unwrap();
@@ -236,7 +237,20 @@ fn read(
             Ok(())
         }
     };
-    let mut cards=db.prepare("SELECT c.id,c.nid,c.did,c.odid,c.queue,c.type,c.ivl,CASE WHEN json_valid(c.data) THEN json_extract(c.data,'$.s') END,n.mid,n.flds,CASE WHEN c.odid!=0 THEN c.odue ELSE c.due END,(SELECT crt FROM col) FROM cards c JOIN notes n ON n.id=c.nid WHERE c.id>? ORDER BY c.id LIMIT 256")?;
+    let has_guid = db
+        .prepare("PRAGMA table_info(notes)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .any(|c| c.as_deref() == Ok("guid"));
+    let has_ord = db
+        .prepare("PRAGMA table_info(cards)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .any(|c| c.as_deref() == Ok("ord"));
+    let guid_col = if has_guid { "n.guid" } else { "''" };
+    let ord_col = if has_ord { "c.ord" } else { "0" };
+    let cards_sql = format!(
+        "SELECT c.id,c.nid,c.did,c.odid,c.queue,c.type,c.ivl,CASE WHEN json_valid(c.data) THEN json_extract(c.data,'$.s') END,n.mid,n.flds,CASE WHEN c.odid!=0 THEN c.odue ELSE c.due END,(SELECT crt FROM col),{guid_col},{ord_col} FROM cards c JOIN notes n ON n.id=c.nid WHERE c.id>? ORDER BY c.id LIMIT 256"
+    );
+    let mut cards = db.prepare(&cards_sql)?;
     loop {
         progress(p)?;
         let mut rows = cards.query([p.last_card])?;
@@ -329,10 +343,13 @@ fn read(
                 // The first day starts at the rollover, whatever ours is.
                 _ => Some(study_day(r.get::<_, i64>(11)? + hour * 3600) + due),
             };
+            let guid: String = r.get(12)?;
+            let ord: i64 = r.get(13)?;
             p.cards.push(Card {
                 due: due
                     .and_then(|d| i32::try_from(d).ok())
                     .filter(|d| (-25567..=2932896).contains(d)),
+                guid: (!guid.is_empty()).then(|| format!("{guid}:{ord}")),
                 id: p.last_card,
                 note: r.get(1)?,
                 deck: deck.clone(),
@@ -563,6 +580,7 @@ mod tests {
             suspended: false,
             cards: first.cards,
             reviews: first.reviews,
+            source_name: None,
         };
         let mut history = Store::open(Path::new(":memory:"))?;
         for i in 0..3 {

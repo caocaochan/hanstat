@@ -98,7 +98,7 @@ impl Choice {
                             })
                             .child(value),
                     )
-                    .child(icon(Icon::CaretDown, 14.0, false, th.subtext1)),
+                    .child(icon(Icon::Expand, 14.0, false, th.subtext1)),
             )
     }
 }
@@ -129,16 +129,14 @@ impl AnkiPicker {
             Choice::Model => "Search note types…",
         };
         let input = cx.new(|cx| {
-            TextInput::new(placeholder, Some(Icon::MagnifyingGlass), cx).on_change(
-                move |query, _, cx| {
-                    let _ = parent.update(cx, |app, cx| {
-                        if let Some(picker) = &mut app.anki_picker {
-                            picker.filter(&app.anki_schema, query, "");
-                            cx.notify();
-                        }
-                    });
-                },
-            )
+            TextInput::new(placeholder, Some(Icon::Find), cx).on_change(move |query, _, cx| {
+                let _ = parent.update(cx, |app, cx| {
+                    if let Some(picker) = &mut app.anki_picker {
+                        picker.filter(&app.anki_schema, query, "");
+                        cx.notify();
+                    }
+                });
+            })
         });
         input.read(cx).focus(window);
         let mut picker = Self {
@@ -285,7 +283,7 @@ impl AnkiPicker {
                         button(
                             "ac-retry",
                             "Retry",
-                            Some(Icon::ArrowClockwise),
+                            Some(Icon::Refresh),
                             ButtonVariant::Secondary,
                             false,
                             th,
@@ -337,7 +335,7 @@ impl AnkiPicker {
                                         .child(name.clone()),
                                 )
                                 .when(selected, |d| {
-                                    d.child(icon(Icon::Check, 15.0, true, th.mauve_ink))
+                                    d.child(icon(Icon::Confirm, 15.0, true, th.mauve_ink))
                                 })
                         })
                         .collect()
@@ -397,9 +395,10 @@ impl AnkiPicker {
                                 )
                             })
                             .child(
-                                icon_button("ac-picker-close", Icon::X, false, None, th).on_click(
-                                    cx.listener(|app, _, win, cx| Self::close(app, win, cx)),
-                                ),
+                                icon_button("ac-picker-close", Icon::Close, false, None, th)
+                                    .on_click(
+                                        cx.listener(|app, _, win, cx| Self::close(app, win, cx)),
+                                    ),
                             ),
                     )
                     .child(text_input(&self.input, th, window, cx))

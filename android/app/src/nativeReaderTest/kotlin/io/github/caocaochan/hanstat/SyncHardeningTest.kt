@@ -3,7 +3,12 @@ package io.github.caocaochan.hanstat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.NativeReminderClock
 import io.github.caocaochan.hanstat.readerbridge.RawBookSessionRecord
+import io.github.caocaochan.hanstat.readerbridge.SharedReminderSettings
+import io.github.caocaochan.hanstat.readerbridge.reminderClipName
+import io.github.caocaochan.hanstat.readerbridge.reminderLineText
+import io.github.caocaochan.hanstat.readerbridge.reminderPlainText
 import io.github.caocaochan.hanstat.readerbridge.statsMergeBookSessions
 import io.github.caocaochan.hanstat.readerbridge.statsShouldShowSessionSummary
 import io.github.caocaochan.hanstat.readerbridge.syncMergeCataloguesJson
@@ -417,5 +422,113 @@ class SyncHardeningTest {
             payload.bookStyleRatingsJson?.optJSONObject("ratings")?.optJSONObject("b".repeat(64))?.optDouble("style_offset") ?: 0.0,
             1e-6,
         )
+    }
+
+    @Test
+    fun breakRemindersBridgeAndSyncRoundTrip() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // 1. Legacy tracker JSON without `reminders` parses to null (leaving local settings untouched).
+        val legacy = JSONObject()
+            .put("tracker", JSONObject().put("daily_goal_minutes", 30))
+            .readPortableSettings()
+        assertEquals(null, legacy.tracker?.reminders)
+
+        // 2. Reminder sync JSON round-trips all fields including cat ID.
+        val wire = LanTrackerSettings(
+            reminders = LanReminderSettings(
+                on = true,
+                aloud = false,
+                cat = "calico",
+                eyesOn = true,
+                eyesMins = 15,
+                postureOn = false,
+                postureMins = 35,
+                waterOn = true,
+                waterMins = 50,
+            ),
+        )
+        val parsed = JSONObject().put("tracker", wire.json()).readPortableSettings()
+        val rem = parsed.tracker?.reminders
+        assertNotNull(rem)
+        assertEquals(true, rem!!.on)
+        assertEquals(false, rem.aloud)
+        assertEquals("calico", rem.cat)
+        assertEquals(15, rem.eyesMins)
+        assertEquals(false, rem.postureOn)
+        assertEquals(35, rem.postureMins)
+        assertEquals(50, rem.waterMins)
+
+        // 3. Cat ID canonicalization & unknown ID handling.
+        assertEquals("ginger", canonicalReminderCatId(null))
+        assertEquals("ginger", canonicalReminderCatId("unknown"))
+        assertEquals(null, validReminderCatIdOrNull("siamese"))
+        for (cat in ReminderCat.entries) {
+            assertEquals(cat.id, canonicalReminderCatId(cat.id))
+            assertEquals(cat.id, validReminderCatIdOrNull(cat.id))
+            for (kind in ReminderKind.entries) {
+                val bmp = loadReminderIconCached(ctx, cat, kind, 56, 2f, dark = true)
+                assertNotNull("Expected dark-rimmed bitmap for ${cat.id}/${kind.id}", bmp)
+                val bmpLight = loadReminderIconCached(ctx, cat, kind, 56, 2f, dark = false)
+                assertNotNull("Expected light bitmap for ${cat.id}/${kind.id}", bmpLight)
+            }
+        }
+
+        // 4. NativeReminderClock UniFFI bridge: preserves elapsed time across cat change and fires on schedule.
+        val clock = NativeReminderClock(42uL)
+        var settings = SharedReminderSettings(
+            on = true,
+            aloud = true,
+            catId = "ginger",
+            eyesOn = true,
+            eyesMins = 5u,
+            postureOn = false,
+            postureMins = 30u,
+            waterOn = false,
+            waterMins = 60u,
+        )
+        var t = 0uL
+        assertEquals(null, clock.tick(t, true, 0uL, 0uL, true, settings))
+        repeat(180) {
+            t += 1_000uL
+            assertEquals(null, clock.tick(t, true, 0uL, 0uL, true, settings))
+        }
+        assertEquals(180_000uL, clock.elapsedMs(0u))
+        // Switch cat mid-session: elapsed time must remain intact.
+        settings = settings.copy(catId = "tuxedo")
+        repeat(119) {
+            t += 1_000uL
+            assertEquals(null, clock.tick(t, true, 0uL, 0uL, true, settings))
+        }
+        t += 1_000uL
+        val fired = clock.tick(t, true, 0uL, 0uL, true, settings)
+        assertNotNull(fired)
+        assertEquals("eyes", fired!!.kindId)
+        assertTrue(reminderLineText(1u, fired.kindIndex, fired.line).isNotEmpty())
+        assertEquals("zh-male-eyes-${fired.line + 1u}", reminderClipName(8u, fired.kindIndex, fired.line))
+        assertTrue(reminderPlainText(0u).contains("20 seconds"))
+
+        // Preview cycles through all 3 kinds.
+        val p1 = clock.preview()
+        val p2 = clock.preview()
+        val p3 = clock.preview()
+        assertEquals(listOf("eyes", "posture", "water"), listOf(p1.kindId, p2.kindId, p3.kindId))
+
+        // 5. All 126 reminder voice clips exist in res/raw and contain non-empty Opus audio.
+        val seenClips = mutableSetOf<String>()
+        for (design in 1..48) {
+            for (kind in ReminderKind.entries) {
+                for (line in 0..2) {
+                    val stem = reminderClipName(design.toUByte(), kind.index.toUByte(), line.toUInt())
+                    if (!seenClips.add(stem)) continue
+                    val resName = "mascot_rest_" + stem.replace('-', '_')
+                    val resId = ctx.resources.getIdentifier(resName, "raw", ctx.packageName)
+                    assertTrue("Missing raw clip $resName", resId != 0)
+                    val size = ctx.resources.openRawResource(resId).use { it.readBytes().size }
+                    assertTrue("Empty raw clip $resName", size > 500)
+                }
+            }
+        }
+        assertEquals(126, seenClips.size)
     }
 }

@@ -191,7 +191,61 @@ pub(super) fn default_session_summary_popup() -> bool {
     true
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+fn default_true() -> bool {
+    true
+}
+
+fn default_eyes_mins() -> u16 {
+    20
+}
+
+fn default_posture_mins() -> u16 {
+    30
+}
+
+fn default_water_mins() -> u16 {
+    60
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ReminderSync {
+    pub on: bool,
+    #[serde(default = "default_true")]
+    pub aloud: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cat: Option<String>,
+    #[serde(default = "default_true")]
+    pub eyes_on: bool,
+    #[serde(default = "default_eyes_mins")]
+    pub eyes_mins: u16,
+    #[serde(default = "default_true")]
+    pub posture_on: bool,
+    #[serde(default = "default_posture_mins")]
+    pub posture_mins: u16,
+    #[serde(default = "default_true")]
+    pub water_on: bool,
+    #[serde(default = "default_water_mins")]
+    pub water_mins: u16,
+}
+
+impl Default for ReminderSync {
+    fn default() -> Self {
+        Self {
+            on: false,
+            aloud: true,
+            cat: None,
+            eyes_on: true,
+            eyes_mins: 20,
+            posture_on: true,
+            posture_mins: 30,
+            water_on: true,
+            water_mins: 60,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct TrackerSyncSettings {
     pub daily_goal_minutes: u32,
@@ -203,6 +257,8 @@ pub struct TrackerSyncSettings {
     pub speed_audio: bool,
     #[serde(default = "default_session_summary_popup")]
     pub session_summary_popup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<ReminderSync>,
 }
 
 impl Default for TrackerSyncSettings {
@@ -216,6 +272,7 @@ impl Default for TrackerSyncSettings {
             goal_listening: false,
             speed_audio: false,
             session_summary_popup: true,
+            reminders: None,
         }
     }
 }

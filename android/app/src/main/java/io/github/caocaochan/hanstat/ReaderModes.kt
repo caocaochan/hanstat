@@ -339,7 +339,7 @@ internal fun LivePlaybackControls(
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphButton(Glyph.Previous, "Previous sentence", enabled = state.sentenceIndex > 0, onClick = onPrevious)
-            GlyphButton(Glyph.Restart, "Restart sentence", enabled = state.totalSentences > 0, onClick = onRestart)
+            GlyphButton(Glyph.Replay, "Restart sentence", enabled = state.totalSentences > 0, onClick = onRestart)
             GlyphButton(
                 if (state.playing) Glyph.Pause else Glyph.Play,
                 if (state.playing) "Pause read aloud" else "Play read aloud",
@@ -365,7 +365,7 @@ internal fun LivePlaybackControls(
                 }
                 Text(statusText, color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            GlyphButton(Glyph.Close, "Stop read aloud", onClick = onStop)
+            GlyphButton(Glyph.Stop, "Stop read aloud", onClick = onStop)
         }
     }
 }
@@ -393,7 +393,7 @@ internal fun PreviewPlaybackControls(
         ) {
             Text("Sample playback", color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        GlyphButton(Glyph.Close, "Stop preview", onClick = onStop)
+        GlyphButton(Glyph.Stop, "Stop preview", onClick = onStop)
     }
 }
 
@@ -430,7 +430,7 @@ internal fun ReaderTranslationPreview(sentence: ReaderSentence, onOpen: () -> Un
         else -> Text(translation, style = MaterialTheme.typography.bodyLarge)
     }
     if (ready && !unavailable) TextButton(onClick = { unavailable = true }) { Text("Preview missing model") }
-    ActionRow("Open in reader", glyph = Glyph.Open, onClick = onOpen)
+    ActionRow("Open in reader", glyph = Glyph.Reader, onClick = onOpen)
 }
 
 @Composable

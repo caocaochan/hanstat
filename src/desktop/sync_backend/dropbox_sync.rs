@@ -130,6 +130,7 @@ pub struct DropboxSyncOutcome {
     pub need_custom_themes_reload: bool,
     pub need_saved_words_reload: bool,
     pub need_comics_reload: bool,
+    pub need_review_reload: bool,
     pub need_tts_reload: bool,
     pub need_recompute: bool,
 }
@@ -157,6 +158,27 @@ impl DropboxSyncOutcome {
             choice.reader_prefs &= !newer("reader_prefs");
         }
     }
+}
+
+pub(super) fn sync_review_cloud(
+    client: &Client,
+    sync_media: bool,
+) -> Result<hanstat_review::sync::SyncOutcome, String> {
+    let places = hanstat_review::desk::Places::within(&hanstat::models::app_dir());
+    if let Some(parent) = places.cards.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut store = hanstat_review::Store::open(&places.cards).map_err(|e| e.to_string())?;
+    hanstat_review::sync::sync_cloud_with(
+        &mut store,
+        &places.media,
+        dropbox::REVIEW_FOLDER,
+        dropbox::REVIEW_MEDIA_FOLDER,
+        sync_media,
+        |dir| Ok(client.list(dir)?.into_iter().map(|f| f.path).collect()),
+        |path, max| client.get(path, max),
+        |path, bytes| client.put(path, bytes),
+    )
 }
 
 pub(super) fn sync_progress_cloud(client: &Client, mask: u8) -> Result<(), String> {
@@ -350,6 +372,16 @@ pub(super) fn sync_dropbox_with(
     {
         client.check()?;
         pre_warnings.push(format!("Reading history was not synced: {e}"));
+    }
+    let mut review_sync = hanstat_review::sync::SyncOutcome::default();
+    if input.settings.review && prefs.review_cards {
+        match sync_review_cloud(client, prefs.review_media) {
+            Ok(out) => review_sync = out,
+            Err(e) => {
+                client.check()?;
+                pre_warnings.push(format!("Review cards were not synced: {e}"));
+            }
+        }
     }
 
     // 2. List & download all remote device states (+ optional `_extra.json` sidecars), `/books`, and `/audio` (paginated)
@@ -1162,9 +1194,9 @@ pub(super) fn sync_dropbox_with(
             settings_applied = true;
         }
         if prefs.tracker
-            && let Some(tracker) = rset.tracker
+            && let Some(ref tracker) = rset.tracker
             && ts.should_apply("tracker", rts("tracker"))
-            && reading_stats::apply_tracker_sync_settings(tracker).is_ok()
+            && reading_stats::apply_tracker_sync_settings(tracker.clone()).is_ok()
         {
             ts.adopt("tracker", rts("tracker"));
             settings_applied = true;
@@ -2190,6 +2222,17 @@ pub(super) fn sync_dropbox_with(
     part(places_applied, "position", "positions", "");
     part(sessions_added, "reading session", "reading sessions", "");
     part(saved_merged, "book’s notes", "books’ notes", "");
+    let review_updates = review_sync.total_items() as usize
+        + review_sync.uploaded_packs
+        + usize::from(review_sync.uploaded_state && review_sync.merged.reviews == 0);
+    part(review_updates, "review update", "review updates", "");
+    part(
+        review_sync.media_downloaded + review_sync.media_uploaded,
+        "card media file",
+        "card media files",
+        "",
+    );
+    outcome.need_review_reload |= review_sync.merged.any() || review_sync.media_downloaded > 0;
     if settings_applied {
         parts.push("settings".to_owned());
     }

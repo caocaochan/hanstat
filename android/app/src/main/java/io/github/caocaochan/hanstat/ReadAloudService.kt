@@ -415,6 +415,7 @@ internal object ReadAloudEngine {
         exo.addListener(
             object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    noteBackgroundPlayback(isPlaying)
                     if (_state.value.active) {
                         _state.value = _state.value.copy(playing = isPlaying)
                     }
@@ -1031,6 +1032,59 @@ internal object ReadAloudEngine {
         if (pausedByLookup && _state.value.active) {
             pausedByLookup = false
             if (!pausedByGoalSound) exo.play()
+        }
+    }
+
+    private val bgListenLock = Any()
+    private var appInFront = true
+    private var bgListenStartElapsedMs: Long? = null
+    private var bgListenedAccumMs: Long = 0L
+
+    private fun noteBackgroundPlayback(isPlaying: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(bgListenLock) {
+            if (appInFront) {
+                bgListenStartElapsedMs = null
+                return
+            }
+            if (isPlaying) {
+                if (bgListenStartElapsedMs == null) bgListenStartElapsedMs = now
+            } else {
+                bgListenStartElapsedMs?.let { start ->
+                    bgListenedAccumMs += (now - start).coerceAtLeast(0L)
+                }
+                bgListenStartElapsedMs = null
+            }
+        }
+    }
+
+    fun setAppInFront(inFront: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val currentlyPlaying = player?.isPlaying == true
+        synchronized(bgListenLock) {
+            if (inFront) {
+                bgListenStartElapsedMs?.let { start ->
+                    bgListenedAccumMs += (now - start).coerceAtLeast(0L)
+                }
+                bgListenStartElapsedMs = null
+            } else if (appInFront && currentlyPlaying) {
+                bgListenStartElapsedMs = now
+            }
+            appInFront = inFront
+        }
+    }
+
+    fun drainBackgroundListenedMs(): Long {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val currentlyPlaying = player?.isPlaying == true
+        synchronized(bgListenLock) {
+            bgListenStartElapsedMs?.let { start ->
+                bgListenedAccumMs += (now - start).coerceAtLeast(0L)
+                bgListenStartElapsedMs = if (!appInFront && currentlyPlaying) now else null
+            }
+            val total = bgListenedAccumMs
+            bgListenedAccumMs = 0L
+            return total
         }
     }
 

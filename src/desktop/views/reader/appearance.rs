@@ -293,7 +293,7 @@ pub(super) fn render_aa_popover(
                             this.reader_font_dropdown = None;
                             cx.notify();
                         }))
-                        .child(icon(Icon::X, 13.0, false, rth.muted())),
+                        .child(icon(Icon::Close, 13.0, false, rth.muted())),
                 ),
         )
         .child(tab_strip);
@@ -1203,7 +1203,7 @@ pub(super) fn render_aa_popover(
                                                         );
                                                     }))
                                                     .child(icon(
-                                                        Icon::Trash,
+                                                        Icon::Delete,
                                                         11.0,
                                                         false,
                                                         rth.muted(),
@@ -1466,7 +1466,14 @@ pub(super) fn render_aa_popover(
                             .items_center()
                             .text_color(rth.text())
                             .text_size(px(12.0))
-                            .child("Auto-advance")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(icon(Icon::AutoAdvance, 15., false, rth.subtle()))
+                                    .child("Auto-advance"),
+                            )
                             .child(
                                 vn_toggle("vn-run", app.vn_auto.running).on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -2071,9 +2078,9 @@ pub(super) fn render_aa_popover(
                                         )
                                         .child(icon(
                                             if is_open {
-                                                Icon::CaretUp
+                                                Icon::Collapse
                                             } else {
-                                                Icon::CaretDown
+                                                Icon::Expand
                                             },
                                             11.0,
                                             false,
@@ -2144,7 +2151,7 @@ pub(super) fn render_aa_popover(
                                                 .child(format!("Default ({default_name})")),
                                         )
                                         .when(is_default_sel, |d| {
-                                            d.child(icon(Icon::Check, 11.0, false, rth.accent()))
+                                            d.child(icon(Icon::Confirm, 11.0, false, rth.accent()))
                                         }),
                                 );
 
@@ -2243,7 +2250,7 @@ pub(super) fn render_aa_popover(
                                                         );
                                                     }))
                                                     .child(icon(
-                                                        Icon::Trash,
+                                                        Icon::Delete,
                                                         11.0,
                                                         false,
                                                         rth.muted(),
@@ -2251,7 +2258,7 @@ pub(super) fn render_aa_popover(
                                             )
                                         })
                                         .when(selected, |d| {
-                                            d.child(icon(Icon::Check, 11.0, false, rth.accent()))
+                                            d.child(icon(Icon::Confirm, 11.0, false, rth.accent()))
                                         }),
                                 );
                             }

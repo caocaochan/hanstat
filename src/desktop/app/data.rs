@@ -691,6 +691,7 @@ impl YeduApp {
         match self.route {
             Route::Library => &["--tab", "library"],
             Route::Comics => &["--tab", "comics"],
+            Route::Review => &["--tab", "review"],
             _ => &[],
         }
     }

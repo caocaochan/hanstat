@@ -21,7 +21,11 @@ pub(super) fn render_settings_audio(
             button(
                 ("tts-slot", i),
                 sl.label(),
-                if slot == sl { Some(Icon::Check) } else { None },
+                if slot == sl {
+                    Some(Icon::Confirm)
+                } else {
+                    None
+                },
                 if slot == sl {
                     ButtonVariant::Primary
                 } else {
@@ -63,7 +67,7 @@ pub(super) fn render_settings_audio(
                         "▾"
                     }
                 ),
-                Some(Icon::Globe),
+                Some(Icon::Website),
                 ButtonVariant::Secondary,
                 false,
                 th,
@@ -181,7 +185,7 @@ pub(super) fn render_settings_audio(
         button(
             "az-fetch-all",
             "Fetch all voices…",
-            Some(Icon::ArrowClockwise),
+            Some(Icon::Refresh),
             ButtonVariant::Ghost,
             false,
             th,
@@ -569,7 +573,7 @@ pub(super) fn render_settings_audio(
                                         button(
                                             "loc-import-voices",
                                             "Import voices…",
-                                            Some(Icon::FolderOpen),
+                                            Some(Icon::Import),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,
@@ -681,7 +685,7 @@ pub(super) fn render_settings_audio(
                                         this.settings_tts_engine_open = !this.settings_tts_engine_open;
                                         cx.notify();
                                     }))
-                                    .child(if app.settings_tts_engine_open { "▾" } else { "▸" })
+                                    .child(icon(if app.settings_tts_engine_open { Icon::Expand } else { Icon::Next }, 12., false, th.subtext1))
                                     .child("Local engine & GPU controls"),
                             )
                             .when(app.settings_tts_engine_open, |d| {
@@ -1106,7 +1110,7 @@ pub(super) fn render_settings_audio(
                                 button(
                                     "sys-voice-refresh",
                                     "Refresh OS voices",
-                                    Some(Icon::ArrowClockwise),
+                                    Some(Icon::Refresh),
                                     ButtonVariant::Ghost,
                                     false,
                                     th,
@@ -1318,7 +1322,7 @@ pub(super) fn render_book_audio_dashboard_modal(
                                 button(
                                     "audio-dash-hbook",
                                     "Export .hbook…",
-                                    Some(Icon::Export),
+                                    Some(Icon::Audiobook),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -1337,7 +1341,7 @@ pub(super) fn render_book_audio_dashboard_modal(
                                     button(
                                         "audio-dash-clear",
                                         "Clear audio",
-                                        Some(Icon::Trash),
+                                        Some(Icon::Delete),
                                         ButtonVariant::Danger,
                                         false,
                                         th,
@@ -1397,7 +1401,7 @@ pub(super) fn render_book_audio_dashboard_modal(
                         .child(title),
                 )
                 .child(
-                    icon_button("audio-dash-close", Icon::X, false, None, th).on_click(
+                    icon_button("audio-dash-close", Icon::Close, false, None, th).on_click(
                         cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)),
                     ),
                 ),

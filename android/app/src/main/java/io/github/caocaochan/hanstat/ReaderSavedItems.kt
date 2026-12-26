@@ -396,7 +396,8 @@ internal fun ReaderSavedItemsList(
         val chapter = book.chapters.getOrNull(item.position.chapter)?.title.orEmpty()
         val preview = item.passage?.replace('\n', ' ') ?: item.label
         val detail = if (item.note.isBlank()) chapter else "$chapter · ${item.note.take(90)}"
-        ActionRow(if (preview.length > 120) preview.take(119) + "…" else preview, detail, Glyph.Bookmark) {
+        val glyph = if (item.passage == null) Glyph.Bookmark else Glyph.SavePassage
+        ActionRow(if (preview.length > 120) preview.take(119) + "…" else preview, detail, glyph) {
             onOpen(item)
         }
     }

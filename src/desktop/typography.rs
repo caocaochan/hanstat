@@ -131,6 +131,13 @@ pub struct StyledTextSpan {
     pub valign: u8,
     /// Optional inline font family override (e.g. CSS `font-family: kai` / `serif` / `sans`).
     pub font_family: Option<SharedString>,
+    /// The text only keeps a place, this wide, for something that isn't text (a formula).
+    pub object: Option<f32>,
+}
+
+/// The font size of superscripts and subscripts beside text of size `fs`.
+fn raised_size(fs: f32) -> f32 {
+    (fs * 0.68).max(8.0)
 }
 
 impl TypesetParagraph {
@@ -270,8 +277,8 @@ impl TypesetParagraph {
                 glyph_color.a *= opacity;
                 let fs = f32::from(self.font_size);
                 let (draw_fs, y_shift) = match valign {
-                    1 => (px((fs * 0.68).max(8.0)), px(-fs * 0.32)),
-                    2 => (px((fs * 0.68).max(8.0)), px(fs * 0.22)),
+                    1 => (px(raised_size(fs)), px(-fs * 0.32)),
+                    2 => (px(raised_size(fs)), px(fs * 0.22)),
                     _ => (self.font_size, px(0.0)),
                 };
                 for g in &atom.glyphs {
@@ -564,6 +571,13 @@ pub fn typeset_paragraph_cached_styled(
     let style_runs_hash = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for sp in spans {
+            if let Some(w) = sp.object {
+                sp.bytes.start.hash(&mut h);
+                w.to_bits().hash(&mut h);
+            }
+            if sp.valign != 0 {
+                sp.bytes.hash(&mut h);
+            }
             if sp.italic || sp.bold || sp.small_caps || sp.font_family.is_some() {
                 sp.bytes.start.hash(&mut h);
                 sp.bytes.end.hash(&mut h);
@@ -703,10 +717,12 @@ fn build_text_runs(text: &str, base_font: &Font, spans: &[StyledTextSpan]) -> Ve
         // Work around gpui 0.2.2 `WindowTextSystem::layout_line` merging adjacent `TextRun`s
         // without calling `resolve_font` whenever `color`/`underline`/`strikethrough` match.
         // (`typeset_paragraph` paints glyphs with its own theme color and ignores `TextRun.color`.)
-        let sentinel_rgba = ((u32::from(italic) * 0x40) << 24)
-            | ((u32::from(bold) * 0x40) << 16)
-            | ((u32::from(small_caps) * 0x40) << 8)
-            | 0xff;
+        // Every other run gets another color, so that a change of only the font family counts too.
+        let sentinel_rgba = if runs.len() % 2 == 0 {
+            0xff
+        } else {
+            0x4040_40ff
+        };
         let sentinel_color: Hsla = gpui::rgba(sentinel_rgba).into();
         runs.push(TextRun {
             len: b - a,
@@ -849,6 +865,28 @@ fn typeset_paragraph(
             em: fp,
             punct,
         });
+    }
+
+    for sp in spans {
+        let first = bytes.partition_point(|b| b.start < sp.bytes.start);
+        let end = bytes.partition_point(|b| b.start < sp.bytes.end);
+        if sp.valign != 0 {
+            // Painted smaller, so narrower too.
+            let part = raised_size(fp) / fp;
+            for i in first..end {
+                cells[i].w *= part;
+                cells[i].punct = None;
+                for g in &mut glyphs[i] {
+                    g.rel_x *= part;
+                }
+            }
+        }
+        let Some(w) = sp.object else { continue };
+        for i in first..end {
+            glyphs[i].clear();
+            cells[i].w = if i == first { w } else { 0.0 };
+            cells[i].punct = None;
+        }
     }
 
     // `keep`: byte ranges never broken inside (a group ruby's base, JLREQ

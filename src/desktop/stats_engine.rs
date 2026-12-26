@@ -557,7 +557,38 @@ pub fn load_combined_knowledge(
     }
 
     if !cfg!(test) {
+        // Record Anki-only knowledge into Progress BEFORE merging 夜读 Review
+        // words so Review cards are never misattributed to `"anki:<hash>"`.
         hanstat::progress_history::knowledge(known_settings, lang, &knowledge, &anki_settings);
+    }
+
+    // Second source: 夜读 Review cards (only read when Review is enabled and
+    // review.db already exists; off means absent).
+    if !cfg!(test) {
+        let app_settings = Settings::load();
+        if app_settings.review {
+            let cards_path =
+                hanstat_review::desk::Places::within(&hanstat::models::app_dir()).cards;
+            if cards_path.is_file()
+                && let Ok(db) = hanstat_review::Store::reader(&cards_path)
+                && let Ok(decks) = hanstat_review::rules::Decks::read(&db)
+                && let Ok(words) = hanstat_review::known::known_words(
+                    &db,
+                    &decks,
+                    anki_settings.mature_by_stability,
+                    f64::from(anki_settings.mature_stability_days),
+                    anki_settings.include_suspended,
+                )
+            {
+                let before = knowledge.words.values().filter(|s| s.is_known()).count();
+                hanstat_review::known::merge_into(&mut knowledge.table, lang, &words);
+                let after = knowledge.words.values().filter(|s| s.is_known()).count();
+                if words.iter().any(|w| w.lang == Some(lang)) {
+                    anki_words = anki_words.max(after).max(before);
+                    source_parts.push("夜读 Review".to_owned());
+                }
+            }
+        }
     }
     if !lang.is_zh() {
         if let Some(k) = known_settings.lang_knowledge(lang, Some(&knowledge)) {

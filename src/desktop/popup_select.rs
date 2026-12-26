@@ -202,13 +202,17 @@ impl YeduApp {
 
     /// Text is selected or being selected: the popup stays.
     pub fn popup_select_busy(&self) -> bool {
-        self.popup_select.dragging.is_some() || self.popup_has_selection()
+        // The question where cards go belongs to the popup, too.
+        self.popup_select.dragging.is_some()
+            || self.popup_has_selection()
+            || self.review.ask.is_some()
     }
 
     /// Whether moving the pointer must not look words up now. With a held key other than Ctrl
     /// it may, as that is no key of copying.
     pub fn popup_lookup_off(&self) -> bool {
         self.popup_select.dragging.is_some()
+            || self.review.ask.is_some()
             || self.popup_has_selection()
                 && matches!(
                     self.dict_engine.modifier,

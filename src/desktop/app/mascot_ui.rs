@@ -163,6 +163,40 @@ impl YeduApp {
         self.push_toast("Removed custom mascot line", cx);
     }
 
+    /// Temporarily pause Read aloud while the mascot speaks a goal cheer or
+    /// spoken break reminder, resuming automatically once it finishes.
+    pub fn pause_read_aloud_for_mascot(&mut self, secs: f64) {
+        if self.tts.is_playing() {
+            self.tts.set_goal_sound_pause(true);
+            let dur_s = if secs > 0.2 {
+                (secs + 0.35).clamp(1.2, 12.0)
+            } else {
+                2.0
+            };
+            self.goal_sound_resume_at = Some(Instant::now() + Duration::from_secs_f64(dur_s));
+        }
+    }
+
+    pub fn resume_read_aloud_from_mascot(&mut self) {
+        if self.goal_sound_resume_at.take().is_some() {
+            self.tts.set_goal_sound_pause(false);
+        }
+    }
+
+    pub fn dismiss_mascot_reminder(&mut self, cx: &mut Context<Self>) -> bool {
+        let dismissed = self.mascot_view.update(cx, |mv, cx| {
+            let was = mv.state.dismiss_reminder();
+            if was {
+                cx.notify();
+            }
+            was
+        });
+        if dismissed {
+            self.resume_read_aloud_from_mascot();
+        }
+        dismissed
+    }
+
     pub fn check_goal_celebration(&mut self, cx: &mut Context<Self>) -> bool {
         let now_met = if let Some(goal) = self.store.summary.goal {
             let today = self
@@ -227,14 +261,8 @@ impl YeduApp {
                 &gs_made,
                 sound,
             );
-            if sound && self.tts.is_playing() {
-                self.tts.set_goal_sound_pause(true);
-                let dur_s = if cheer_secs > 0.2 {
-                    (cheer_secs + 0.35).clamp(1.2, 12.0)
-                } else {
-                    2.0
-                };
-                self.goal_sound_resume_at = Some(Instant::now() + Duration::from_secs_f64(dur_s));
+            if sound {
+                self.pause_read_aloud_for_mascot(cheer_secs);
             }
             let settings = self.store.settings.clone();
             self.mascot_view.update(cx, |mv, cx| {
@@ -332,13 +360,25 @@ impl YeduApp {
                 let _ = self.store.settings.save();
                 touch_sync_settings(&["mascot_sound"]);
             } else {
-                let settings = self.store.settings.clone();
-                let custom_lines = self.mascot_custom_lines.clone();
-                self.mascot_view.update(cx, |mv, cx| {
+                let dismissed = self.mascot_view.update(cx, |mv, cx| {
                     mv.state.set_dragging(false);
-                    mv.state.on_click_for(&settings, &custom_lines);
-                    cx.notify();
+                    if mv.state.dismiss_reminder() {
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
                 });
+                if dismissed {
+                    self.resume_read_aloud_from_mascot();
+                } else {
+                    let settings = self.store.settings.clone();
+                    let custom_lines = self.mascot_custom_lines.clone();
+                    self.mascot_view.update(cx, |mv, cx| {
+                        mv.state.on_click_for(&settings, &custom_lines);
+                        cx.notify();
+                    });
+                }
             }
         }
     }

@@ -30,6 +30,22 @@ mod dict_popup;
 mod emblems;
 #[path = "desktop/fonts.rs"]
 mod fonts;
+#[path = "desktop/review_browse.rs"]
+mod review_browse;
+#[path = "desktop/review_controller.rs"]
+mod review_controller;
+#[path = "desktop/review_deck.rs"]
+mod review_deck;
+#[path = "desktop/review_edit.rs"]
+mod review_edit;
+#[path = "desktop/review_import.rs"]
+mod review_import;
+#[path = "desktop/review_link.rs"]
+mod review_link;
+#[path = "desktop/review_sound.rs"]
+mod review_sound;
+#[path = "desktop/review_tab.rs"]
+mod review_tab;
 use hanstat_dict::gloss;
 #[path = "desktop/dropbox_link.rs"]
 mod dropbox_link;
@@ -116,6 +132,13 @@ fn main() -> std::process::ExitCode {
         return hanstat::ocr::run_worker(std::env::args_os().skip(2));
     }
 
+    // Cards of a folder to look at, before there is a tab for them.
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--cards") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return views::review::gallery::run(&args);
+    }
+
     diagnostics::install_panic_log();
     hanstat::saver::defer();
 
@@ -127,6 +150,7 @@ fn main() -> std::process::ExitCode {
         if a == "--tab" {
             match args.next().as_deref().and_then(|a| a.to_str()) {
                 Some("comics") => initial_route = Route::Comics,
+                Some("review") => initial_route = Route::Review,
                 Some("progress") => initial_route = Route::Progress,
                 Some("library" | "history" | "path" | "stats") => initial_route = Route::Library,
                 _ => {}
@@ -136,146 +160,151 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    Application::new().run(move |cx: &mut App| {
-        icons::register_ui_fonts(cx);
+    Application::new()
+        .with_assets(icons::ReedAssets)
+        .run(move |cx: &mut App| {
+            icons::register_ui_fonts(cx);
 
-        let saved = load_window_geometry();
-        let win_size = size(
-            px(saved.width.clamp(MIN_WINDOW_W, 3840.0)),
-            px(saved.height.clamp(MIN_WINDOW_H, 2400.0)),
-        );
-        let (display_id, bounds) = match (saved.x, saved.y) {
-            (Some(x), Some(y)) => {
-                let candidate = Bounds::new(point(px(x), px(y)), win_size);
-                let center = candidate.center();
-                if let Some(display) = cx
-                    .displays()
-                    .into_iter()
-                    .find(|d| d.bounds().contains(&center))
-                {
-                    (Some(display.id()), candidate)
-                } else {
-                    (None, Bounds::centered(None, win_size, cx))
+            let saved = load_window_geometry();
+            let win_size = size(
+                px(saved.width.clamp(MIN_WINDOW_W, 3840.0)),
+                px(saved.height.clamp(MIN_WINDOW_H, 2400.0)),
+            );
+            let (display_id, bounds) = match (saved.x, saved.y) {
+                (Some(x), Some(y)) => {
+                    let candidate = Bounds::new(point(px(x), px(y)), win_size);
+                    let center = candidate.center();
+                    if let Some(display) = cx
+                        .displays()
+                        .into_iter()
+                        .find(|d| d.bounds().contains(&center))
+                    {
+                        (Some(display.id()), candidate)
+                    } else {
+                        (None, Bounds::centered(None, win_size, cx))
+                    }
                 }
-            }
-            _ => (None, Bounds::centered(None, win_size, cx)),
-        };
-        let window_bounds = if saved.maximized {
-            WindowBounds::Maximized(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
-        };
+                _ => (None, Bounds::centered(None, win_size, cx)),
+            };
+            let window_bounds = if saved.maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            };
 
-        let options = WindowOptions {
-            window_bounds: Some(window_bounds),
-            display_id,
-            window_min_size: Some(size(px(MIN_WINDOW_W), px(MIN_WINDOW_H))),
-            window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("io.github.caocaochan.hanstat".to_owned()),
-            titlebar: Some(TitlebarOptions {
-                title: Some("夜读".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(14.0), px(14.0))),
-            }),
-            ..Default::default()
-        };
+            let options = WindowOptions {
+                window_bounds: Some(window_bounds),
+                display_id,
+                window_min_size: Some(size(px(MIN_WINDOW_W), px(MIN_WINDOW_H))),
+                window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("io.github.caocaochan.hanstat".to_owned()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("夜读".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.0), px(14.0))),
+                }),
+                ..Default::default()
+            };
 
-        let handle = cx
-            .open_window(options, |window, cx| {
-                // Explicitly set the window title after creation so GPUI's X11 backend
-                // writes `_NET_WM_NAME` (`UTF8_STRING`) instead of only Latin-1 `WM_NAME`.
-                window.set_window_title("夜读");
-                let app_entity = cx.new(|cx| {
-                    let mut app = YeduApp::new(initial_route, cx);
-                    app.sync_system_appearance(window);
-                    app.focus_handle.focus(window);
-                    app.attach_window_observers(window, saved.maximized, cx);
-                    app_icon::apply(window, app.store.settings.app_icon);
-                    if app.route == app::Route::Comics {
-                        app.enter_comics(cx);
-                    }
-                    if !files.is_empty() {
-                        app.open_paths(files, cx);
-                    }
-                    app
-                });
-                let app_for_close = app_entity.clone();
-                // Persist window size, reading place, and live reading session on window close.
-                window.on_window_should_close(cx, move |window, cx| {
-                    if app_for_close.read(cx).data_dir_moving.is_some() {
-                        app_for_close.update(cx, |app, cx| {
-                            app.push_toast(
-                                "Wait for the data folder move to finish before closing",
-                                cx,
-                            );
+            let handle = cx
+                .open_window(options, |window, cx| {
+                    // Explicitly set the window title after creation so GPUI's X11 backend
+                    // writes `_NET_WM_NAME` (`UTF8_STRING`) instead of only Latin-1 `WM_NAME`.
+                    window.set_window_title("夜读");
+                    let app_entity = cx.new(|cx| {
+                        let mut app = YeduApp::new(initial_route, cx);
+                        app.sync_system_appearance(window);
+                        app.focus_handle.focus(window);
+                        app.attach_window_observers(window, saved.maximized, cx);
+                        app_icon::apply(window, app.store.settings.app_icon);
+                        if app.route == app::Route::Comics {
+                            app.enter_comics(cx);
+                        }
+                        if !files.is_empty() {
+                            app.open_paths(files, cx);
+                        }
+                        app
+                    });
+                    let app_for_close = app_entity.clone();
+                    // Persist window size, reading place, and live reading session on window close.
+                    window.on_window_should_close(cx, move |window, cx| {
+                        if app_for_close.read(cx).data_dir_moving.is_some() {
+                            app_for_close.update(cx, |app, cx| {
+                                app.push_toast(
+                                    "Wait for the data folder move to finish before closing",
+                                    cx,
+                                );
+                            });
+                            return false;
+                        }
+                        persist_window_bounds(window);
+                        app_for_close.update(cx, |app, _| {
+                            app.tts.stop();
+                            app.save_reading_position();
+                            app.flush_reading_session();
+                            app.flush_review();
+                            if app.route == Route::Reader
+                                && let Some(b) = &app.store.open_book
+                            {
+                                let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
+                                app.lt_on_reader_close(&bid, sp);
+                            }
                         });
-                        return false;
-                    }
-                    persist_window_bounds(window);
-                    app_for_close.update(cx, |app, _| {
-                        app.tts.stop();
-                        app.save_reading_position();
-                        app.flush_reading_session();
-                        if app.route == Route::Reader
-                            && let Some(b) = &app.store.open_book
-                        {
-                            let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
-                            app.lt_on_reader_close(&bid, sp);
-                        }
+                        hanstat::reading_stats::flush();
+                        hanstat::saver::flush();
+                        hanstat::tts_core::local::shutdown();
+                        hanstat::llm::shutdown();
+                        hanstat::ocr::shutdown();
+                        true
                     });
-                    hanstat::reading_stats::flush();
-                    hanstat::saver::flush();
-                    hanstat::tts_core::local::shutdown();
-                    hanstat::llm::shutdown();
-                    hanstat::ocr::shutdown();
-                    true
-                });
-                let app_for_quit = app_entity.clone();
-                // On macOS Cmd+Q / Dock Quit, `on_app_quit` fires even when window close doesn't.
-                cx.on_app_quit(move |cx| {
-                    app_for_quit.update(cx, |app, _| {
-                        app.tts.stop();
-                        app.save_reading_position();
-                        app.flush_reading_session();
-                        if app.route == Route::Reader
-                            && let Some(b) = &app.store.open_book
-                        {
-                            let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
-                            app.lt_on_reader_close(&bid, sp);
-                        }
-                    });
-                    hanstat::reading_stats::flush();
-                    hanstat::saver::flush();
-                    hanstat::tts_core::local::shutdown();
-                    hanstat::llm::shutdown();
-                    hanstat::ocr::shutdown();
-                    async {}
+                    let app_for_quit = app_entity.clone();
+                    // On macOS Cmd+Q / Dock Quit, `on_app_quit` fires even when window close doesn't.
+                    cx.on_app_quit(move |cx| {
+                        app_for_quit.update(cx, |app, _| {
+                            app.tts.stop();
+                            app.save_reading_position();
+                            app.flush_reading_session();
+                            app.flush_review();
+                            if app.route == Route::Reader
+                                && let Some(b) = &app.store.open_book
+                            {
+                                let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
+                                app.lt_on_reader_close(&bid, sp);
+                            }
+                        });
+                        hanstat::reading_stats::flush();
+                        hanstat::saver::flush();
+                        hanstat::tts_core::local::shutdown();
+                        hanstat::llm::shutdown();
+                        hanstat::ocr::shutdown();
+                        async {}
+                    })
+                    .detach();
+                    app_entity
                 })
-                .detach();
-                app_entity
-            })
-            .expect("open 夜读 GPUI window");
+                .expect("open 夜读 GPUI window");
 
-        let _ = handle;
-        cx.defer(|cx| {
-            icons::register_literary_font(cx);
-            // Pre-resolve the popup's CJK-native font face off the critical hover path so
-            // even the very first dictionary lookup skips DirectWrite's cold font-face load (~5 ms).
-            let mut f = gpui::font(icons::popup_body_font(hanstat_reading_core::lang::Lang::Zh));
-            f.fallbacks = Some(icons::popup_body_fallbacks(
-                hanstat_reading_core::lang::Lang::Zh,
-            ));
-            let _ = cx.text_system().resolve_font(&f);
+            let _ = handle;
+            cx.defer(|cx| {
+                icons::register_literary_font(cx);
+                // Pre-resolve the popup's CJK-native font face off the critical hover path so
+                // even the very first dictionary lookup skips DirectWrite's cold font-face load (~5 ms).
+                let mut f =
+                    gpui::font(icons::popup_body_font(hanstat_reading_core::lang::Lang::Zh));
+                f.fallbacks = Some(icons::popup_body_fallbacks(
+                    hanstat_reading_core::lang::Lang::Zh,
+                ));
+                let _ = cx.text_system().resolve_font(&f);
+            });
+            #[cfg(target_os = "linux")]
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
         });
-        #[cfg(target_os = "linux")]
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
     hanstat::reading_stats::flush();
     hanstat::saver::flush();
     hanstat::llm::shutdown();

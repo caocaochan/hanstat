@@ -3,8 +3,57 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     icon();
+    reed_icons();
     font_previews();
     analysis_fingerprint();
+}
+
+// The same SVG filenames define the Android Glyph enum. No hand-maintained
+// registry or font codepoints. Only older Progress keys need aliases.
+fn reed_icons() {
+    let dir = Path::new("assets/icons/reed");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut names = BTreeSet::new();
+    let mut entries = String::new();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|x| x == "svg") {
+            names.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
+        }
+    }
+    let mut aliases = std::collections::BTreeMap::new();
+    for line in std::fs::read_to_string(dir.join("aliases.txt"))
+        .unwrap()
+        .lines()
+    {
+        let (alias, name) = line.split_once(' ').unwrap();
+        assert!(
+            names.contains(name) && !names.contains(alias),
+            "bad Reed alias {line}"
+        );
+        assert!(aliases.insert(alias.to_owned(), name.to_owned()).is_none());
+    }
+    for name in &names {
+        let variant: String = name
+            .split('-')
+            .map(|word| {
+                assert!(
+                    !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()),
+                    "invalid icon name {name}"
+                );
+                word[..1].to_ascii_uppercase() + &word[1..]
+            })
+            .collect();
+        entries.push_str(&format!("    {variant} => {name:?}"));
+        for (alias, target) in &aliases {
+            if target == name {
+                entries.push_str(&format!(" | {alias:?}"));
+            }
+        }
+        entries.push_str(",\n");
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("reed.rs"), format!("reed! {{\n{entries}}}\n")).unwrap();
 }
 
 // Share the wizard's offline glyph samples with Android, even before a font is installed.

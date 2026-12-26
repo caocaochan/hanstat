@@ -2898,6 +2898,11 @@ fn fetch_or_cache_mp3(
 }
 
 pub fn decode_mp3_mono(bytes: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
+    decode_audio_mono(bytes, "mp3")
+}
+
+/// Sound in one of the usual formats. `ending`: of the file it is from.
+pub fn decode_audio_mono(bytes: Vec<u8>, ending: &str) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error;
     use symphonia::core::formats::probe::Hint;
@@ -2907,8 +2912,8 @@ pub fn decode_mp3_mono(bytes: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
 
     let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("mp3");
-    let bad = |e: Error| format!("MP3 decode error: {e}");
+    hint.with_extension(ending);
+    let bad = |e: Error| format!("Audio decode error: {e}");
     let mut format = symphonia::default::get_probe()
         .probe(
             &hint,
@@ -2919,12 +2924,12 @@ pub fn decode_mp3_mono(bytes: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
         .map_err(bad)?;
     let track = format
         .default_track(TrackType::Audio)
-        .ok_or_else(|| "No audio track in MP3".to_owned())?;
+        .ok_or_else(|| "No audio track in the file".to_owned())?;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|p| p.audio())
-        .ok_or_else(|| "No audio codec params in MP3".to_owned())?
+        .ok_or_else(|| "No audio codec params in the file".to_owned())?
         .clone();
     let track_id = track.id;
     let mut rate = params.sample_rate.unwrap_or(24_000);

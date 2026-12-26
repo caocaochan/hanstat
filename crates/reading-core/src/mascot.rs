@@ -492,6 +492,225 @@ pub fn goal_met_text(design: u8) -> &'static str {
     }
 }
 
+/// Which kind of Review finish line the mascot should speak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewMood {
+    DoneToday,
+    Strong,
+    Tough,
+    NewMedal,
+    StreakMilestone,
+    PracticeOrDeck,
+}
+
+/// Picks the Review finish mood from the round's outcome.
+pub fn review_mood(
+    cards: u32,
+    remembered: u32,
+    practice_or_deck: bool,
+    has_new_medal: bool,
+    streak: u32,
+) -> ReviewMood {
+    if has_new_medal {
+        return ReviewMood::NewMedal;
+    }
+    if matches!(streak, 7 | 30 | 100 | 365) && cards > 0 && !practice_or_deck {
+        return ReviewMood::StreakMilestone;
+    }
+    if practice_or_deck {
+        return ReviewMood::PracticeOrDeck;
+    }
+    if cards >= 5 && remembered.saturating_mul(10) >= cards.saturating_mul(9) {
+        return ReviewMood::Strong;
+    }
+    if cards >= 3 && remembered.saturating_mul(10) < cards.saturating_mul(7) {
+        return ReviewMood::Tough;
+    }
+    ReviewMood::DoneToday
+}
+
+struct ReviewVoice {
+    done_today: [&'static str; 3],
+    strong: [&'static str; 2],
+    tough: [&'static str; 2],
+    new_medal: &'static str,
+    streak: &'static str,
+    practice: &'static str,
+}
+
+const REVIEW_EN: ReviewVoice = ReviewVoice {
+    done_today: [
+        "All caught up! See you in your book.",
+        "That's today's stack cleared. Nice work!",
+        "Every card done for today.",
+    ],
+    strong: ["Sharp memory today!", "Those words are really sticking."],
+    tough: [
+        "Tricky batch—forgetting is part of learning them.",
+        "Tough cards today, and you saw them through.",
+    ],
+    new_medal: "A new medal for the shelf!",
+    streak: "Look at that streak—steady every day.",
+    practice: "Good practice round!",
+};
+
+const REVIEW_ZH: ReviewVoice = ReviewVoice {
+    done_today: [
+        "今天的卡片都复习完啦，回去看书吧！",
+        "今天的卡片全清完啦，真棒！",
+        "今天的复习全部完成咯！",
+    ],
+    strong: ["今天记性真好！", "这些词真的都记牢啦！"],
+    tough: [
+        "这一组有点难，忘了也是记住的过程哦。",
+        "今天卡片不容易，你都坚持下来了！",
+    ],
+    new_medal: "书架上又多了一枚新勋章！",
+    streak: "看这连续打卡，每天都很稳呢！",
+    practice: "这轮练习很不错哦！",
+};
+
+const REVIEW_WANGLIN: ReviewVoice = ReviewVoice {
+    done_today: [
+        "今日功课已毕，回去继续读卷吧。",
+        "今日所温，尽数了结。",
+        "案头卡片已清，去吧。",
+    ],
+    strong: ["今日记性甚佳，过目不忘。", "这些字词，已入你心。"],
+    tough: [
+        "难记之词，忘了便再斩一回。",
+        "今日这一关不易，你倒撑过来了。",
+    ],
+    new_medal: "又得一枚勋章，不负此行。",
+    streak: "日复一日，道心稳固。",
+    practice: "此番演练尚可。",
+};
+
+const REVIEW_JP: ReviewVoice = ReviewVoice {
+    done_today: [
+        "今日の分は全部終わったよ！本の続きを読もう。",
+        "今日のカード、きれいに片付いたね！すごいよ！",
+        "今日の復習、ぜんぶ完了だね。",
+    ],
+    strong: [
+        "今日は記憶が冴えてるね！",
+        "言葉がしっかり身についてきてるよ。",
+    ],
+    tough: [
+        "難しいのが多かったね。忘れるのも覚えるうちだよ。",
+        "手強いカードばかりだったけど、最後までやりきったね。",
+    ],
+    new_medal: "棚に新しいメダルが増えたよ！",
+    streak: "この連続記録、毎日コツコツすごいね。",
+    practice: "いい練習だったね！",
+};
+
+const REVIEW_KR: ReviewVoice = ReviewVoice {
+    done_today: [
+        "오늘 복습은 다 끝났어요! 이제 다시 책으로 돌아가요.",
+        "오늘 카드도 깔끔하게 다 마쳤어요. 정말 잘했어요!",
+        "오늘 할 카드는 모두 끝났어요.",
+    ],
+    strong: [
+        "오늘 기억력이 아주 또렷하네요!",
+        "단어들이 정말 잘 자리 잡고 있어요.",
+    ],
+    tough: [
+        "까다로운 묶음이었어요. 잊어버리는 것도 배우는 과정이에요.",
+        "오늘은 어려운 카드가 많았는데 끝까지 해냈어요.",
+    ],
+    new_medal: "선반에 새 메달이 하나 더 늘었어요!",
+    streak: "이 연속 기록 좀 보세요—매일 꾸준히 대단해요.",
+    practice: "알찬 연습이었어요!",
+};
+
+const REVIEW_ES: ReviewVoice = ReviewVoice {
+    done_today: [
+        "¡Todo al día! Nos vemos en tu libro.",
+        "Terminaste la pila de hoy. ¡Buen trabajo!",
+        "Todas las tarjetas de hoy están listas.",
+    ],
+    strong: [
+        "¡Qué memoria tan aguda hoy!",
+        "Esas palabras de verdad se están quedando.",
+    ],
+    tough: [
+        "Tanda difícil—olvidar también es parte de aprenderlas.",
+        "Tarjetas duras hoy, y las sacaste adelante.",
+    ],
+    new_medal: "¡Una nueva medalla para la estantería!",
+    streak: "Mira esa racha—constancia cada día.",
+    practice: "¡Buena ronda de práctica!",
+};
+
+const REVIEW_DE: ReviewVoice = ReviewVoice {
+    done_today: [
+        "Alles geschafft! Bis gleich in deinem Buch.",
+        "Der Stapel für heute ist durch. Stark gemacht!",
+        "Alle Karten für heute sind erledigt.",
+    ],
+    strong: [
+        "Heute sitzt das Gedächtnis richtig gut!",
+        "Diese Wörter bleiben wirklich hängen.",
+    ],
+    tough: [
+        "Knifflige Runde – Vergessen gehört zum Lernen dazu.",
+        "Schwere Karten heute, und du hast durchgehalten.",
+    ],
+    new_medal: "Eine neue Medaille fürs Regal!",
+    streak: "Schau dir diese Serie an – jeden Tag dran.",
+    practice: "Gute Übungsrunde!",
+};
+
+const REVIEW_FR: ReviewVoice = ReviewVoice {
+    done_today: [
+        "Tout est à jour ! On se retrouve dans ton livre.",
+        "La pile du jour est terminée. Bravo !",
+        "Toutes les cartes du jour sont faites.",
+    ],
+    strong: [
+        "Quelle mémoire vive aujourd'hui !",
+        "Ces mots s'ancrent vraiment bien.",
+    ],
+    tough: [
+        "Série corsée — oublier fait aussi partie de l'apprentissage.",
+        "Des cartes difficiles aujourd'hui, et tu es allé jusqu'au bout.",
+    ],
+    new_medal: "Une nouvelle médaille pour l'étagère !",
+    streak: "Regarde cette série — régulier jour après jour.",
+    practice: "Bonne séance d'entraînement !",
+};
+
+/// Returns a Review finish speech line matching the mascot's design and language.
+pub fn review_finish_text(design: u8, mood: ReviewMood, seed: u64) -> &'static str {
+    let voice = if is_wanglin(design) {
+        &REVIEW_WANGLIN
+    } else if is_japanese(design) {
+        &REVIEW_JP
+    } else if is_korean(design) {
+        &REVIEW_KR
+    } else if is_english(design) {
+        &REVIEW_EN
+    } else if is_spanish(design) {
+        &REVIEW_ES
+    } else if is_german(design) {
+        &REVIEW_DE
+    } else if is_french(design) {
+        &REVIEW_FR
+    } else {
+        &REVIEW_ZH
+    };
+    let idx = seed as usize;
+    match mood {
+        ReviewMood::DoneToday => voice.done_today[idx % voice.done_today.len()],
+        ReviewMood::Strong => voice.strong[idx % voice.strong.len()],
+        ReviewMood::Tough => voice.tough[idx % voice.tough.len()],
+        ReviewMood::NewMedal => voice.new_medal,
+        ReviewMood::StreakMilestone => voice.streak,
+        ReviewMood::PracticeOrDeck => voice.practice,
+    }
+}
+
 /// Night from `start` to `end` (minutes after midnight), wrapping across
 /// midnight when `end <= start` (so equal ends mean night all day).
 pub fn is_night(start: u16, end: u16, now_minute: u16) -> bool {

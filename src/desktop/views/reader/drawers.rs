@@ -17,7 +17,7 @@ pub(super) fn chapter_audio_badge(
         .text_size(gpui::rems(11.0 / 16.0))
         .text_color(color)
         .tooltip(tip(audio.detail.clone(), dark))
-        .child(icon(Icon::SpeakerHigh, 13.0, true, color))
+        .child(icon(Icon::Sound, 13.0, true, color))
         .child(
             div()
                 .max_w(gpui::rems(6.5))
@@ -282,7 +282,7 @@ pub(super) fn render_contents_drawer(
                                                     );
                                                 }))
                                                 .child(icon(
-                                                    Icon::Pencil,
+                                                    Icon::Notes,
                                                     12.0,
                                                     has_note,
                                                     if has_note {
@@ -304,7 +304,14 @@ pub(super) fn render_contents_drawer(
                                                 .justify_center()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .hover(move |s| s.bg(act_hover))
-                                                .tooltip(tip("Create Anki card", app_th.dark))
+                                                .tooltip(tip(
+                                                    if app.store.settings.review {
+                                                        "Make a card"
+                                                    } else {
+                                                        "Create Anki card"
+                                                    },
+                                                    app_th.dark,
+                                                ))
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation();
                                                 })
@@ -318,7 +325,12 @@ pub(super) fn render_contents_drawer(
                                                         cx,
                                                     );
                                                 }))
-                                                .child(icon(Icon::Cards, 12.0, false, rth.muted())),
+                                                .child(icon(
+                                                    Icon::AddCard,
+                                                    12.0,
+                                                    false,
+                                                    rth.muted(),
+                                                )),
                                         )
                                         .child(
                                             div()
@@ -344,7 +356,12 @@ pub(super) fn render_contents_drawer(
                                                         cx,
                                                     );
                                                 }))
-                                                .child(icon(Icon::Trash, 12.5, false, rth.muted())),
+                                                .child(icon(
+                                                    Icon::Delete,
+                                                    12.5,
+                                                    false,
+                                                    rth.muted(),
+                                                )),
                                         ),
                                 )
                                 .child(
@@ -489,7 +506,7 @@ pub(super) fn render_contents_drawer(
                                                     );
                                                 }))
                                                 .child(icon(
-                                                    Icon::Pencil,
+                                                    Icon::Notes,
                                                     12.0,
                                                     has_note,
                                                     if has_note {
@@ -511,7 +528,14 @@ pub(super) fn render_contents_drawer(
                                                 .justify_center()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .hover(move |s| s.bg(act_hover))
-                                                .tooltip(tip("Create Anki card", app_th.dark))
+                                                .tooltip(tip(
+                                                    if app.store.settings.review {
+                                                        "Make a card"
+                                                    } else {
+                                                        "Create Anki card"
+                                                    },
+                                                    app_th.dark,
+                                                ))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.create_anki_card_from_text(
                                                         ps_excerpt_anki.clone(),
@@ -522,7 +546,12 @@ pub(super) fn render_contents_drawer(
                                                         cx,
                                                     );
                                                 }))
-                                                .child(icon(Icon::Cards, 12.0, false, rth.muted())),
+                                                .child(icon(
+                                                    Icon::AddCard,
+                                                    12.0,
+                                                    false,
+                                                    rth.muted(),
+                                                )),
                                         )
                                         .child(
                                             div()
@@ -545,7 +574,12 @@ pub(super) fn render_contents_drawer(
                                                         cx,
                                                     );
                                                 }))
-                                                .child(icon(Icon::Trash, 12.5, false, rth.muted())),
+                                                .child(icon(
+                                                    Icon::Delete,
+                                                    12.5,
+                                                    false,
+                                                    rth.muted(),
+                                                )),
                                         ),
                                 )
                                 .child(
@@ -665,7 +699,7 @@ pub(super) fn render_contents_drawer(
                                             this.reader_contents_open = false;
                                             cx.notify();
                                         }))
-                                        .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                                        .child(icon(Icon::Close, 15.0, false, rth.subtle())),
                                 ),
                         ),
                 )
@@ -794,11 +828,11 @@ pub(super) fn render_search_drawer(
 
     let prev_btn = nav_btn(
         "search-hit-prev",
-        Icon::CaretUp,
+        Icon::Collapse,
         "Previous match (Shift+Enter)",
         -1,
     );
-    let next_btn = nav_btn("search-hit-next", Icon::CaretDown, "Next match (Enter)", 1);
+    let next_btn = nav_btn("search-hit-next", Icon::Expand, "Next match (Enter)", 1);
     let close_btn = div()
         .id("search-pop-close")
         .flex_none()
@@ -815,7 +849,7 @@ pub(super) fn render_search_drawer(
             this.focus_handle.focus(window);
             cx.notify();
         }))
-        .child(icon(Icon::X, 15.0, false, rth.subtle()));
+        .child(icon(Icon::Close, 15.0, false, rth.subtle()));
     let count_pill = (!count_label.is_empty()).then(|| {
         div()
             .flex_none()
@@ -888,7 +922,7 @@ pub(super) fn render_search_drawer(
                                 this.reader_search_panel = SearchPanel::Right;
                                 cx.notify();
                             }))
-                            .child(icon(Icon::List, 15.0, false, rth.subtle())),
+                            .child(icon(Icon::Contents, 15.0, false, rth.subtle())),
                     )
                     .child(close_btn),
             )
@@ -1054,7 +1088,7 @@ pub(super) fn render_search_drawer(
             .flex_col()
             .items_center()
             .gap(px(8.0))
-            .child(icon(Icon::MagnifyingGlass, 22.0, false, rth.muted()))
+            .child(icon(Icon::Find, 22.0, false, rth.muted()))
             .child(
                 div()
                     .text_center()
@@ -1329,7 +1363,7 @@ pub(super) fn render_vn_backlog_drawer(
                                             this.vn_speak_slide_idx(idx, cx);
                                         });
                                     })
-                                    .child(icon(Icon::Play, 12.0, false, rth_bl.accent())),
+                                    .child(icon(Icon::Replay, 12.0, false, rth_bl.accent())),
                             )
                         }),
                 ),
@@ -1425,7 +1459,7 @@ pub(super) fn render_vn_backlog_drawer(
                                     this.vn_backlog_open = false;
                                     cx.notify();
                                 }))
-                                .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                                .child(icon(Icon::Close, 15.0, false, rth.subtle())),
                         ),
                 )
                 .child(rows)

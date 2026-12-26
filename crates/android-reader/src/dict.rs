@@ -205,6 +205,78 @@ pub struct DictPopupLookupResult {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct KoConjugationStep {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    pub mechanical: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct KoGrammarDictGloss {
+    pub dict_title: String,
+    pub headword: String,
+    pub summary: String,
+    pub query: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct KoGrammarNote {
+    pub label: String,
+    pub category: String,
+    pub short_gloss: String,
+    pub explanation: String,
+    pub nikl_level: Option<u8>,
+    pub dict_glosses: Vec<KoGrammarDictGloss>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct KoGrammarExplanation {
+    pub surface: String,
+    pub headword: String,
+    pub steps: Vec<KoConjugationStep>,
+    pub notes: Vec<KoGrammarNote>,
+}
+
+/// Offline-only Korean conjugation and grammar breakdown (without installed
+/// dictionary excerpts), used as a fallback in previews or tests.
+#[uniffi::export]
+pub fn explain_korean_grammar_offline(
+    surface: String,
+    headword: String,
+    trace: Vec<String>,
+) -> KoGrammarExplanation {
+    let refs: Vec<&str> = trace.iter().map(String::as_str).collect();
+    let base = hanstat_reading_core::ko_grammar::explain(&surface, &headword, &refs);
+    KoGrammarExplanation {
+        surface: base.surface,
+        headword: base.headword,
+        steps: base
+            .steps
+            .into_iter()
+            .map(|s| KoConjugationStep {
+                from: s.from,
+                to: s.to,
+                label: s.label,
+                mechanical: s.mechanical,
+            })
+            .collect(),
+        notes: base
+            .notes
+            .into_iter()
+            .map(|n| KoGrammarNote {
+                label: n.label,
+                category: n.category,
+                short_gloss: n.short_gloss,
+                explanation: n.explanation,
+                nikl_level: n.nikl_level,
+                dict_glosses: Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct JaPitchContour {
     pub downstep: u8,
     pub pattern_name: String,
@@ -715,6 +787,81 @@ impl DictionaryEngine {
         // As in the lookup: the forms are shown under the headword.
         crate::gloss::take_forms(&mut lines);
         lines
+    }
+
+    /// On-demand Korean conjugation & grammar breakdown combining curated
+    /// offline explanations with live KRDICT/STDICT ending excerpts from the
+    /// user's enabled Korean dictionaries.
+    pub fn explain_korean_grammar(
+        &self,
+        surface: String,
+        headword: String,
+        trace: Vec<String>,
+    ) -> KoGrammarExplanation {
+        let refs: Vec<&str> = trace.iter().map(String::as_str).collect();
+        let base = hanstat_reading_core::ko_grammar::explain(&surface, &headword, &refs);
+        let mut l = self.loaded.lock().unwrap();
+        let mut notes = Vec::with_capacity(base.notes.len());
+        for n in base.notes {
+            let mut dict_glosses = Vec::new();
+            if !n.dict_queries.is_empty() {
+                let res = l.engine.lookup_korean_ending(&n.dict_queries, 2, false);
+                for g in res.groups.iter().take(2) {
+                    for part in g.parts.iter().take(2) {
+                        let dict_title = l
+                            .engine
+                            .dicts
+                            .get(part.dict)
+                            .map(|d| d.title.clone())
+                            .unwrap_or_default();
+                        let raw_refs: Vec<&str> = part
+                            .glossaries
+                            .iter()
+                            .filter_map(|gl| gl.json.as_deref().ok())
+                            .collect();
+                        let summary =
+                            hanstat_dict::gloss::ending_gloss_summary(&raw_refs, &g.headword);
+                        if !summary.is_empty() {
+                            dict_glosses.push(KoGrammarDictGloss {
+                                dict_title,
+                                headword: g.headword.clone(),
+                                summary,
+                                query: g.headword.clone(),
+                            });
+                            if dict_glosses.len() >= 2 {
+                                break;
+                            }
+                        }
+                    }
+                    if dict_glosses.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            notes.push(KoGrammarNote {
+                label: n.label,
+                category: n.category,
+                short_gloss: n.short_gloss,
+                explanation: n.explanation,
+                nikl_level: n.nikl_level,
+                dict_glosses,
+            });
+        }
+        KoGrammarExplanation {
+            surface: base.surface,
+            headword: base.headword,
+            steps: base
+                .steps
+                .into_iter()
+                .map(|s| KoConjugationStep {
+                    from: s.from,
+                    to: s.to,
+                    label: s.label,
+                    mechanical: s.mechanical,
+                })
+                .collect(),
+            notes,
+        }
     }
 }
 
@@ -1489,7 +1636,7 @@ mod tests {
         assert_eq!(g[0].term, "渡口");
         assert_eq!(g[0].readings, ["dùkǒu"]);
         assert_eq!(g[0].freqs[0].display, "5000");
-        assert_eq!(g[0].senses[0].glosses, ["n.", "ferry crossing"]);
+        assert_eq!(g[0].senses[0].glosses, ["n. ferry crossing"]);
         let g = engine.lookup("说".to_string());
         assert_eq!(g[0].term, "说");
         assert_eq!(
@@ -2041,6 +2188,66 @@ mod tests {
             engine.lookup_in_popup("Gift".into(), 0, "de".into(), Some(de_info.id), true, false);
         assert_eq!(r_link.resolved_lang, "de");
         assert_eq!(r_link.groups[0].term, "Gift");
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn korean_grammar_explanation_combines_steps_notes_and_dict_glosses() {
+        let root = std::env::temp_dir().join(format!("hanstat-ko-gram-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+
+        let make_zip = |index_json: &str, bank_json: &str| -> Vec<u8> {
+            use std::io::Write;
+            use zip::write::SimpleFileOptions;
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut z = zip::ZipWriter::new(&mut buf);
+                let opts = SimpleFileOptions::default();
+                z.start_file("index.json", opts).unwrap();
+                z.write_all(index_json.as_bytes()).unwrap();
+                z.start_file("term_bank_1.json", opts).unwrap();
+                z.write_all(bank_json.as_bytes()).unwrap();
+                z.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        let ko_zip = make_zip(
+            r#"{"title":"KRDICT EN","revision":"1","format":3,"sourceLanguage":"ko","targetLanguage":"en"}"#,
+            r#"[
+                ["먹다","","v","v",0,["to eat"],1,""],
+                ["-었-","","","",0,["A prefinal ending indicating past tense."],2,""],
+                ["-어요","","","",0,["A polite informal sentence-final ending."],3,""]
+            ]"#,
+        );
+        engine.install_bytes(&ko_zip, "krdict.zip", None).unwrap();
+        engine.set_book_language("ko".into());
+
+        let exp = engine.explain_korean_grammar(
+            "먹었어요".into(),
+            "먹다".into(),
+            vec!["-아/어요".into(), "-았/었-".into()],
+        );
+        assert_eq!(exp.steps.first().map(|s| s.from.as_str()), Some("먹다"));
+        assert_eq!(exp.steps.last().map(|s| s.to.as_str()), Some("먹었어요"));
+        assert_eq!(exp.notes.len(), 2);
+        assert_eq!(exp.notes[0].label, "-았/었-");
+        assert_eq!(exp.notes[0].nikl_level, Some(1));
+        assert_eq!(exp.notes[0].dict_glosses.len(), 1);
+        assert_eq!(exp.notes[0].dict_glosses[0].headword, "-었-");
+        assert!(exp.notes[0].dict_glosses[0].summary.contains("past tense"));
+        assert_eq!(exp.notes[1].label, "-아/어요");
+        assert_eq!(exp.notes[1].dict_glosses.len(), 1);
+        assert_eq!(exp.notes[1].dict_glosses[0].headword, "-어요");
+
+        // Tapping an ending query inside popup resolves it in Korean.
+        let nested = engine.lookup_in_popup("-었-".into(), 0, "ko".into(), None, true, false);
+        assert_eq!(nested.resolved_lang, "ko");
+        assert_eq!(nested.groups.len(), 1);
+        assert_eq!(nested.groups[0].term, "-었-");
 
         drop(engine);
         let _ = fs::remove_dir_all(&root);

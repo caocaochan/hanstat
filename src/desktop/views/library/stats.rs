@@ -151,7 +151,7 @@ pub(super) fn render_collection_stats(
         let add_btn = button(
             "stats-col-add",
             "Add books…",
-            Some(Icon::FolderOpen),
+            Some(Icon::AddBooks),
             ButtonVariant::Primary,
             false,
             th,
@@ -161,7 +161,7 @@ pub(super) fn render_collection_stats(
         }))
         .into_any_element();
         return placeholder_message(
-            Icon::Books,
+            Icon::Library,
             "No books in this language yet",
             "Add EPUB or TXT books to see collection length, difficulty bands, and reading estimates.",
             Some(add_btn),
@@ -520,7 +520,7 @@ pub(super) fn render_collection_stats(
                                     button(
                                         ("col-ip-rd", idx),
                                         "Read",
-                                        Some(Icon::Play),
+                                        Some(Icon::Reader),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,

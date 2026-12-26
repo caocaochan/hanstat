@@ -135,6 +135,19 @@ pub struct Candidate {
     pub kind: CandidateKind,
 }
 
+/// One forward step in a word's conjugation from dictionary form to surface
+/// form (`춥다` → `춥` → `추워` → `추워요`), produced on demand for the popup's
+/// grammar explanation panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConjugationStep {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    /// True for mechanical orthographic steps (stem extraction, regular vowel
+    /// contractions, regular ㄹ drop) rather than named grammar endings.
+    pub mechanical: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateKind {
     Normal,
@@ -849,6 +862,273 @@ pub fn deinflect_jamo(jamo: &[char], word: &str) -> Vec<Candidate> {
             });
         }
     }
+    out
+}
+
+/// Human-readable description for an unlabeled orthographic rule (when run forward).
+fn mechanical_step_label(r: &Rule) -> Option<&'static str> {
+    if !r.label.is_empty() {
+        return None;
+    }
+    if r.cin == ST && r.cout == (V | A | I) {
+        return Some("stem");
+    }
+    if r.cin == SL && r.cout == ST && r.from.is_empty() && r.to == ['ㄹ'] {
+        return Some("ㄹ drop");
+    }
+    if r.cin == AF {
+        return match (r.from.as_slice(), r.to.as_slice()) {
+            (['ㅇ', 'ㅓ'], []) | (['ㅇ', 'ㅏ'], []) => Some(""),
+            (['ㅎ', 'ㅏ', 'ㅇ', 'ㅕ'], ['ㅎ', 'ㅏ']) => Some("하 + 여"),
+            (['ㅎ', 'ㅐ'], ['ㅎ', 'ㅏ']) => Some("하 + 여 → 해"),
+            (['ㅜ', 'ㅓ'], ['ㅜ']) => Some("ㅜ + ㅓ → ㅝ"),
+            (['ㅗ', 'ㅏ'], ['ㅗ']) => Some("ㅗ + ㅏ → ㅘ"),
+            (['ㅕ'], ['ㅣ']) => Some("ㅣ + ㅓ → ㅕ"),
+            (['ㅗ', 'ㅐ'], ['ㅗ', 'ㅣ']) => Some("ㅚ + ㅓ → ㅙ"),
+            (['ㄴ', 'ㅗ', 'ㅏ'], ['ㄴ', 'ㅗ', 'ㅎ']) => Some("놓 + 아 → 놔"),
+            (['ㅓ'], ['ㅡ']) | (['ㅏ'], ['ㅡ']) => Some("ㅡ drop"),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Reconstruct the forward conjugation chain (dictionary form → surface form)
+/// for `surface` reaching `headword`. Runs on demand when the user opens the
+/// grammar explanation, so normal lookups pay zero extra cost.
+pub fn explain_conjugation(
+    surface: &str,
+    headword: &str,
+    expected_trace: &[&str],
+) -> Option<Vec<ConjugationStep>> {
+    if surface.is_empty() || headword.is_empty() || surface == headword {
+        return None;
+    }
+    if expected_trace == ["stem"] && format!("{surface}다") == headword {
+        return Some(vec![ConjugationStep {
+            from: headword.to_owned(),
+            to: surface.to_owned(),
+            label: "stem".to_owned(),
+            mechanical: true,
+        }]);
+    }
+
+    #[derive(Clone)]
+    struct RawStep {
+        before: Vec<char>,
+        after: Vec<char>,
+        label: &'static str,
+        mechanical_label: Option<&'static str>,
+    }
+
+    struct TraceState {
+        jamo: Vec<char>,
+        class: u32,
+        stems: u32,
+        trace: Vec<&'static str>,
+        steps: Vec<RawStep>,
+        depth: usize,
+        fallback: bool,
+    }
+
+    let jamo = hangul::decompose(surface);
+    let rules = rules();
+    let mut queue = VecDeque::from([TraceState {
+        jamo: jamo.clone(),
+        class: ANY,
+        stems: STEM,
+        trace: Vec::new(),
+        steps: Vec::new(),
+        depth: 0,
+        fallback: false,
+    }]);
+    let mut seen = HashSet::from([(jamo, ANY, STEM, false)]);
+    let mut best_any: Option<Vec<RawStep>> = None;
+
+    while let Some(TraceState {
+        jamo: j,
+        class,
+        stems,
+        trace,
+        steps,
+        depth,
+        fallback,
+    }) = queue.pop_front()
+    {
+        if depth >= MAX_DEPTH {
+            continue;
+        }
+        let tail = j.last().copied();
+        let ending = tail
+            .and_then(|c| rules.by_last.get(&c))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        for r in ending.iter().chain(rules.empty.iter()) {
+            if r.cin & class == 0 || !j.ends_with(&r.from) {
+                continue;
+            }
+            let next_stems = r.stems.apply(stems);
+            if next_stems == 0 {
+                continue;
+            }
+            let rest = &j[..j.len() - r.from.len()];
+            if !guard_ok(r.guard, rest) {
+                continue;
+            }
+            let mut next = Vec::with_capacity(rest.len() + r.to.len());
+            next.extend_from_slice(rest);
+            next.extend_from_slice(&r.to);
+            let limit = if r.cout == N {
+                MIN_NOUN_SYLLABLES + 1
+            } else {
+                r.min_syllables
+            };
+            let count = syllables(&next, limit);
+            if count < r.min_syllables {
+                continue;
+            }
+            let fallback = fallback || r.fallback || (r.cout == N && count == MIN_NOUN_SYLLABLES);
+            let mut t = trace.clone();
+            if !r.label.is_empty() {
+                t.push(r.label);
+            }
+            let mut next_steps = steps.clone();
+            next_steps.push(RawStep {
+                before: j.clone(),
+                after: next.clone(),
+                label: r.label,
+                mechanical_label: mechanical_step_label(r),
+            });
+            if r.cout & DICT != 0 {
+                let text = hangul::compose(&next);
+                let cls = if r.cout & PREDICATE == 0 {
+                    r.cout
+                } else {
+                    predicate_flags(&text, next_stems) & r.cout
+                };
+                if cls != 0 && text == headword && korean_words(&text) {
+                    if expected_trace.is_empty() || t == expected_trace {
+                        best_any = Some(next_steps);
+                        queue.clear();
+                        break;
+                    }
+                    if best_any.is_none() {
+                        best_any = Some(next_steps);
+                    }
+                }
+            } else if seen.len() < MAX_CANDIDATES
+                && seen.insert((next.clone(), r.cout, next_stems, fallback))
+            {
+                queue.push_back(TraceState {
+                    jamo: next,
+                    class: r.cout,
+                    stems: next_stems,
+                    trace: t,
+                    steps: next_steps,
+                    depth: depth + 1,
+                    fallback,
+                });
+            }
+        }
+    }
+
+    let raw = best_any?;
+    // Reverse backward BFS steps into forward dictionary → surface steps.
+    let mut forward: Vec<ConjugationStep> = Vec::new();
+    for s in raw.into_iter().rev() {
+        let from = hangul::compose(&s.after);
+        let to = hangul::compose(&s.before);
+        if s.label.is_empty() {
+            match s.mechanical_label {
+                Some("") if from != to => {
+                    // Plain vowel-harmony bridge (먹 → 먹어) that immediately feeds -았/었- or -아/어요.
+                    forward.push(ConjugationStep {
+                        from,
+                        to,
+                        label: String::new(),
+                        mechanical: true,
+                    });
+                }
+                Some(m) if !m.is_empty() && from != to => {
+                    forward.push(ConjugationStep {
+                        from,
+                        to,
+                        label: m.to_owned(),
+                        mechanical: true,
+                    });
+                }
+                _ => {}
+            }
+        } else if from != to || s.label == "-아/어" {
+            forward.push(ConjugationStep {
+                from,
+                to,
+                label: s.label.to_owned(),
+                mechanical: false,
+            });
+        }
+    }
+
+    // Collapse empty vowel-harmony bridges into the immediately following labeled step
+    // (e.g. `먹 → 먹어` + `먹어 → 먹었 (-았/었-)` becomes `먹 → 먹었 (-았/었-)`),
+    // and drop redundant bare `-아/어` when `from == to` already shows the contraction.
+    let mut clean: Vec<ConjugationStep> = Vec::with_capacity(forward.len());
+    let mut i = 0;
+    while i < forward.len() {
+        if forward[i].mechanical && forward[i].label.is_empty() {
+            if let Some(next) = forward.get(i + 1)
+                && !next.mechanical
+            {
+                clean.push(ConjugationStep {
+                    from: forward[i].from.clone(),
+                    to: next.to.clone(),
+                    label: next.label.clone(),
+                    mechanical: false,
+                });
+                i += 2;
+                continue;
+            }
+            // Standalone bare -아/어 bridge with no following labeled step.
+            clean.push(ConjugationStep {
+                from: forward[i].from.clone(),
+                to: forward[i].to.clone(),
+                label: "-아/어".to_owned(),
+                mechanical: false,
+            });
+            i += 1;
+            continue;
+        }
+        if forward[i].label == "-아/어" && forward[i].from == forward[i].to {
+            i += 1;
+            continue;
+        }
+        clean.push(forward[i].clone());
+        i += 1;
+    }
+
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// All distinct non-empty trace labels produced by the Korean deinflector rules.
+#[cfg(test)]
+pub(crate) fn all_rule_labels() -> Vec<&'static str> {
+    let rules = rules();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for r in rules
+        .by_last
+        .values()
+        .flat_map(|v| v.iter())
+        .chain(rules.empty.iter())
+    {
+        if !r.label.is_empty() && seen.insert(r.label) {
+            out.push(r.label);
+        }
+    }
+    if seen.insert("stem") {
+        out.push("stem");
+    }
+    out.sort_unstable();
     out
 }
 

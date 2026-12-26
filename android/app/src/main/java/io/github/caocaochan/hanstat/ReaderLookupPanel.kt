@@ -231,7 +231,7 @@ internal fun LookupStrip(
                 )
             } else if (playback != null) {
                 Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                    LookupStripButton(Glyph.Sync, "Replay sentence", playback.onReplay)
+                    LookupStripButton(Glyph.Replay, "Replay sentence", playback.onReplay)
                     if (playback.loading) {
                         Box(Modifier.size(40.dp, 24.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(16.dp), color = p.text, strokeWidth = 2.dp)
@@ -243,7 +243,7 @@ internal fun LookupStrip(
                             playback.onPlayPause,
                         )
                     }
-                    LookupStripButton(Glyph.SkipForward, "Next sentence", playback.onNext)
+                    LookupStripButton(Glyph.Next, "Next sentence", playback.onNext)
                 }
                 if (onTools != null) {
                     Box(Modifier.align(Alignment.CenterEnd)) { LookupStripButton(Glyph.More, "Tools", onTools, filled = false) }

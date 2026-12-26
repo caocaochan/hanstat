@@ -4,5 +4,6 @@
     <cache-path name="anki_audio" path="anki-audio/" />
     <files-path name="word_audio" path="word-audio-cache/" />
     <files-path name="anki_waiting" path="anki-waiting/" />
+    <files-path name="review_media" path="review-media/" />
     <cache-path name="pictures" path="shared-pictures/" />
 </paths>

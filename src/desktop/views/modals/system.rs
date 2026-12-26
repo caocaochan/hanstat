@@ -111,7 +111,10 @@ pub(super) fn render_settings_shortcuts(
         "NAVIGATION & WORKSPACE",
         "READER & TYPOGRAPHY",
         "DICTIONARY, TRANSLATION & READ ALOUD",
+        "REVIEW",
     ];
+    let review = app.store.settings.review;
+    let groups = groups.into_iter().filter(|g| *g != "REVIEW" || review);
     let has_custom = !app.store.settings.shortcuts.is_empty();
 
     let mut root = div().flex().flex_col().gap(px(14.0)).child(
@@ -161,7 +164,11 @@ pub(super) fn render_settings_shortcuts(
         for (i, spec) in crate::app::SHORTCUT_SPECS
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.group == heading && (s.id != "comics" || app.store.settings.comics))
+            .filter(|(_, s)| {
+                s.group == heading
+                    && (s.id != "comics" || app.store.settings.comics)
+                    && (s.id != "review" || review)
+            })
         {
             let sid = spec.id;
             let capturing = app.capturing_shortcut.as_deref() == Some(sid);
@@ -265,6 +272,7 @@ pub(super) fn render_settings_shortcuts(
 pub(super) fn render_settings_storage(
     app: &YeduApp,
     th: &YeduTheme,
+    window: &gpui::Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let models = hanstat::models::all();
@@ -333,49 +341,52 @@ pub(super) fn render_settings_storage(
         }
         let open = app.settings_models_open[gi];
         let downloaded_n = items.iter().filter(|(_, m)| m.is_cached()).count();
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .pt(if gi == 0 { px(2.0) } else { px(8.0) })
-            .when(gi > 0, |d| {
-                d.border_t_1().border_color(with_alpha(th.hairline, 0.5))
-            })
-            .child(
-                div()
-                    .id(("st-mdl-grp", gi))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .py(px(3.0))
-                    .cursor(CursorStyle::PointingHand)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings_models_open[gi] = !this.settings_models_open[gi];
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(th.sz(11.5))
-                                    .text_color(th.muted)
-                                    .child(if open { "▾" } else { "▸" }),
-                            )
-                            .child(kicker(
-                                format!("{} ({})", group_titles[gi], items.len()),
-                                th.subtext1,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(th.sz(11.0))
-                            .text_color(th.muted)
-                            .child(format!("{downloaded_n} downloaded")),
-                    ),
-            );
+        let mut section =
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .pt(if gi == 0 { px(2.0) } else { px(8.0) })
+                .when(gi > 0, |d| {
+                    d.border_t_1().border_color(with_alpha(th.hairline, 0.5))
+                })
+                .child(
+                    div()
+                        .id(("st-mdl-grp", gi))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .py(px(3.0))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings_models_open[gi] = !this.settings_models_open[gi];
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(div().text_size(th.sz(11.5)).text_color(th.muted).child(
+                                    icon(
+                                        if open { Icon::Expand } else { Icon::Next },
+                                        12.,
+                                        false,
+                                        th.muted,
+                                    ),
+                                ))
+                                .child(kicker(
+                                    format!("{} ({})", group_titles[gi], items.len()),
+                                    th.subtext1,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(th.sz(11.0))
+                                .text_color(th.muted)
+                                .child(format!("{downloaded_n} downloaded")),
+                        ),
+                );
 
         if open {
             for (i, m) in items {
@@ -534,7 +545,7 @@ pub(super) fn render_settings_storage(
                     button(
                         "open-app-dir",
                         "Open folder",
-                        Some(Icon::FolderOpen),
+                        Some(Icon::Folder),
                         ButtonVariant::Secondary,
                         is_moving_dir,
                         th,
@@ -648,7 +659,7 @@ pub(super) fn render_settings_storage(
                         } else {
                             "Choose folder…"
                         },
-                        Some(Icon::FolderOpen),
+                        Some(Icon::Folder),
                         ButtonVariant::Secondary,
                         is_moving_dir,
                         th,
@@ -700,7 +711,7 @@ pub(super) fn render_settings_storage(
                     button(
                         "open-cache-dir",
                         "Open cache",
-                        Some(Icon::FolderOpen),
+                        Some(Icon::Folder),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -821,9 +832,297 @@ pub(super) fn render_settings_storage(
                         ),
                 ),
         )
+        .children(render_review_storage_card(app, th, window, cx))
         .child(crate::backup::render(app, th, cx))
         .child(data_dir_card)
         .child(mc)
+}
+
+fn render_review_storage_card(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &gpui::Window,
+    cx: &mut Context<YeduApp>,
+) -> Option<Div> {
+    let summary = app.review_storage.summary.as_ref();
+    let exists = summary.is_some_and(|s| s.exists);
+    if !app.store.settings.review && !exists {
+        return None;
+    }
+    let busy = app.review_storage.busy;
+    let mut c = card(th)
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(kicker("REVIEW STORAGE", th.mauve_ink));
+
+    if let Some(s) = summary {
+        c = c
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(th.sz(12.5))
+                    .text_color(th.text)
+                    .child(format!(
+                        "Cards database ({} notes, {} cards, {} reviews)",
+                        fmt_int(s.notes as u64),
+                        fmt_int(s.cards as u64),
+                        fmt_int(s.reviews as u64),
+                    ))
+                    .child(fmt_mb(s.cards_db_bytes)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(th.sz(12.5))
+                    .text_color(th.text)
+                    .child(format!(
+                        "Card pictures and audio ({} {})",
+                        fmt_int(s.media_files as u64),
+                        if s.media_files == 1 { "file" } else { "files" },
+                    ))
+                    .child(fmt_mb(s.media_bytes)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(th.sz(12.5))
+                    .text_color(th.text)
+                    .child(format!(
+                        "Automatic backups ({} {}, up to 7 daily + 7 pre-import)",
+                        fmt_int(s.backup_files as u64),
+                        if s.backup_files == 1 {
+                            "copy"
+                        } else {
+                            "copies"
+                        },
+                    ))
+                    .child(fmt_mb(s.backup_bytes)),
+            );
+    } else {
+        c = c.child(
+            div()
+                .text_size(th.sz(12.0))
+                .text_color(th.muted)
+                .child("Measuring review storage…"),
+        );
+    }
+
+    let unused_n = app.review_storage.unused.map_or(0, |u| u.files);
+    let mut actions = div().flex().flex_wrap().gap(px(8.0)).child(
+        button(
+            "review-find-unused",
+            if busy {
+                "Working…"
+            } else {
+                "Find unused media"
+            },
+            None,
+            ButtonVariant::Secondary,
+            busy,
+            th,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.find_unused_review_media(cx))),
+    );
+    if unused_n > 0 {
+        actions = actions.child(
+            button(
+                "review-remove-unused",
+                format!("Remove {unused_n} unused"),
+                None,
+                ButtonVariant::Secondary,
+                busy,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.remove_unused_review_media(cx))),
+        );
+    }
+    let backup_n = summary.map_or(0, |s| s.backup_files);
+    if backup_n > 0 {
+        actions = actions.child(
+            button(
+                "review-backups-toggle",
+                if app.review_storage.backups_open {
+                    "Hide backups"
+                } else {
+                    "Restore backup…"
+                },
+                None,
+                ButtonVariant::Secondary,
+                busy,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_review_backups(cx))),
+        );
+    }
+    if exists {
+        actions = actions.child(
+            button(
+                "review-delete-open",
+                if app.review_storage.delete_open {
+                    "Cancel deletion"
+                } else {
+                    "Delete all review data…"
+                },
+                None,
+                ButtonVariant::Danger,
+                busy,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.review_storage.delete_open = !this.review_storage.delete_open;
+                if this.review_storage.delete_open && this.review_storage.delete_input.is_none() {
+                    let inp = cx.new(|cx| {
+                        crate::text_input::TextInput::new("Type DELETE to confirm", None, cx)
+                    });
+                    this.review_storage.delete_input = Some(inp);
+                }
+                cx.notify();
+            })),
+        );
+    }
+    c = c.child(actions);
+
+    if app.review_storage.backups_open {
+        let mut blist = div()
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .bg(th.mantle)
+            .border_1()
+            .border_color(th.card_border)
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+        if app.review_storage.backups.is_empty() {
+            blist = blist.child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .text_color(th.muted)
+                    .child("No automatic backups found."),
+            );
+        } else {
+            for (i, copy) in app.review_storage.backups.iter().enumerate() {
+                let p = copy.path.clone();
+                let armed = app.review_storage.restore_confirm.as_ref() == Some(&copy.path);
+                let dt = jiff::Timestamp::from_millisecond(copy.at)
+                    .map(|ts| {
+                        ts.to_zoned(jiff::tz::TimeZone::system())
+                            .strftime("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|_| "Unknown date".into());
+                let kind_lbl = match copy.why.as_str() {
+                    "daily" => "Daily copy",
+                    "import" => "Before import",
+                    "restore" => "Before restore",
+                    other => other,
+                };
+                blist = blist.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(th.sz(12.0))
+                                .text_color(th.text)
+                                .child(format!("{dt} · {kind_lbl} ({})", fmt_mb(copy.size))),
+                        )
+                        .child(
+                            button(
+                                ("review-restore-copy", i),
+                                if armed { "Confirm restore" } else { "Restore" },
+                                None,
+                                if armed {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                },
+                                busy,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(10.0))
+                            .text_size(th.sz(11.5))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if armed {
+                                        this.restore_review_backup(p.clone(), cx);
+                                    } else {
+                                        this.review_storage.restore_confirm = Some(p.clone());
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+        c = c.child(blist);
+    }
+
+    if app.review_storage.delete_open {
+        let ready = app
+            .review_storage
+            .delete_input
+            .as_ref()
+            .is_some_and(|i| i.read(cx).value.trim() == "DELETE");
+        let mut confirm_box = div()
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .bg(with_alpha(th.red, if th.dark { 0.14 } else { 0.08 }))
+            .border_1()
+            .border_color(with_alpha(th.red, 0.40))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(th.sz(12.0))
+                    .text_color(th.red_ink)
+                    .child("This permanently removes all flashcards, review history, card media, and automatic review backups from this device. Type DELETE to confirm."),
+            );
+        if let Some(inp) = &app.review_storage.delete_input {
+            confirm_box = confirm_box.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .child(crate::components::text_input(inp, th, window, cx)),
+                    )
+                    .child(
+                        button(
+                            "review-delete-confirm",
+                            "Delete everything",
+                            None,
+                            ButtonVariant::Danger,
+                            !ready || busy,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.delete_all_review_data(cx))),
+                    ),
+            );
+        }
+        c = c.child(confirm_box);
+    }
+
+    if let Some(msg) = &app.review_storage.message {
+        c = c.child(
+            div()
+                .text_size(th.sz(12.0))
+                .text_color(th.subtext1)
+                .child(msg.clone()),
+        );
+    }
+    Some(c)
 }
 
 pub(super) fn render_settings_system(
@@ -845,7 +1144,7 @@ pub(super) fn render_settings_system(
             button(
                 ("sys-studied-lang", l as usize),
                 format!("{} {}", l.spec().native, l.name()),
-                if on { Some(Icon::Check) } else { None },
+                if on { Some(Icon::Confirm) } else { None },
                 if on {
                     ButtonVariant::Primary
                 } else {
@@ -901,7 +1200,7 @@ pub(super) fn render_settings_system(
                     button(
                         "sys-run-wizard",
                         "Run setup wizard…",
-                        Some(Icon::Globe),
+                        Some(Icon::Website),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1161,7 +1460,7 @@ pub(super) fn render_settings_about(
                                 } else {
                                     "Check for updates"
                                 },
-                                Some(Icon::ArrowClockwise),
+                                Some(Icon::Refresh),
                                 if app.pending_update.is_some() || app.installed_update.is_some() {
                                     ButtonVariant::Secondary
                                 } else {
@@ -1186,7 +1485,7 @@ pub(super) fn render_settings_about(
                                         "Restart to {}",
                                         crate::app::format_update_tag(&tag)
                                     ),
-                                    Some(Icon::ArrowClockwise),
+                                    Some(Icon::Refresh),
                                     ButtonVariant::Primary,
                                     false,
                                     th,
@@ -1216,7 +1515,7 @@ pub(super) fn render_settings_about(
                                         "about-install-restart-upd",
                                         primary_label,
                                         Some(if app.update_installing {
-                                            Icon::ArrowClockwise
+                                            Icon::Refresh
                                         } else {
                                             Icon::Download
                                         }),
@@ -1271,7 +1570,7 @@ pub(super) fn render_settings_about(
                             button(
                                 "about-whats-new",
                                 "What's new / Changelog",
-                                Some(Icon::Info),
+                                Some(Icon::WhatsNew),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -1286,7 +1585,7 @@ pub(super) fn render_settings_about(
                             button(
                                 "about-website",
                                 "Website",
-                                Some(Icon::Globe),
+                                Some(Icon::Website),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,

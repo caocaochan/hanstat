@@ -130,7 +130,8 @@ fn progress_backup_fixture() {
         .iter()
         .map(|b| (b.id.clone(), b.path.clone()))
         .collect::<Vec<_>>();
-    let made = crate::backup::export(&out, &profile, &books, [true, false, false, false]).unwrap();
+    let made =
+        crate::backup::export(&out, &profile, &books, [true, false, false, false, false]).unwrap();
     let ready = crate::backup::prepare(&out).unwrap();
     assert_eq!(ready.manifest.files.len(), made.files.len());
     println!(
@@ -291,7 +292,13 @@ fn progress_profile_step() {
             .iter()
             .map(|b| (b.id.clone(), b.path.clone()))
             .collect::<Vec<_>>();
-        crate::backup::export(&archive, &profile, &books, [true, false, false, false]).unwrap();
+        crate::backup::export(
+            &archive,
+            &profile,
+            &books,
+            [true, false, false, false, false],
+        )
+        .unwrap();
     } else {
         for _ in 0..2 {
             let prepared = crate::backup::prepare(&archive).unwrap();
@@ -736,8 +743,14 @@ fn progress_isolated_peer() {
                         },
                         ..Default::default()
                     };
-                    let (plan, ..) =
-                        build_transfer_plan(&shelf, &mut revisions, &proposal, prefs, "fixture");
+                    let (plan, ..) = build_transfer_plan(
+                        &shelf,
+                        &mut revisions,
+                        &proposal,
+                        prefs,
+                        false,
+                        "fixture",
+                    );
                     assert_eq!(plan.progress, [0, 4, 4, 1, 1, 1, 1, 8][i]);
                     if i == 0 {
                         assert!(

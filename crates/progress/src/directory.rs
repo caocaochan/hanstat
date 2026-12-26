@@ -24,11 +24,11 @@ pub const SECTIONS: [Section; 8] = [
     section(
         "vocabulary",
         "Vocabulary",
-        "cards",
+        "vocabulary",
         "Which words do I know and keep?",
     ),
     section("books", "Books", "books", "What can I read next?"),
-    section("anki", "Anki", "star", "Is my study plan working?"),
+    section("anki", "Anki", "flashcard", "Is my study plan working?"),
     section(
         "journal",
         "Journal",
@@ -38,7 +38,7 @@ pub const SECTIONS: [Section; 8] = [
     section(
         "data",
         "Data & privacy",
-        "gear",
+        "private",
         "What does the app record?",
     ),
 ];
@@ -111,23 +111,23 @@ places! {
     "goals/detail" "Goal detail" "Goal" "Goal" "target" false ""
     "goals/new" "New goal" "Create a goal" "New goal" "plus" true "add goal|set a goal|read more|finish a book|learn words|20 minutes"
     "goals/edit" "Goal" "Goal details" "Create a goal" "pencil" false ""
-    "goals/schedule" "Schedules" "Schedules" "Schedule and breaks" "calendar" true "weekdays|rest day|holiday|pause|break|repeat|carry over"
-    "goals/milestones" "Milestones" "Milestones" "Milestones" "trophy" true "steps|stages|next step|5000 words"
-    "goals/combined" "Combined goals" "Combined goals" "Combined goals" "layers" true "annual|year plan|several goals|weights|objective"
+    "goals/schedule" "Schedules" "Schedules" "Schedule and breaks" "schedule" true "weekdays|rest day|holiday|pause|break|repeat|carry over"
+    "goals/milestones" "Milestones" "Milestones" "Milestones" "milestone" true "steps|stages|next step|5000 words"
+    "goals/combined" "Combined goals" "Combined goals" "Combined goals" "combine-goals" true "annual|year plan|several goals|weights|objective"
     "goals/simulate" "Try schedule" "Try a schedule" "Try a schedule" "sliders" true "simulate|what if i read more|when will i finish|estimate"
-    "reading/activity" "Activity" "Activity" "Reading activity" "book" true "reading activity|sessions|heatmap|when did i read|streak|time per book|statistics"
+    "reading/activity" "Activity" "Activity" "Reading activity" "reading-log" true "reading activity|sessions|heatmap|when did i read|streak|time per book|statistics"
     "reading/time" "Time" "Time breakdown" "Where my time went" "hourglass" true "time|listening|read aloud|reviewing|mining time|making cards|audio|how long"
-    "reading/pace" "Pace" "Reading speed" "Reading speed" "hourglass" true "pace|speed|cpm|wpm|characters per minute|why am i slower|am i faster"
-    "reading/lookups" "Lookups" "Dictionary use" "Dictionary use" "search" true "lookups|dictionary|popup|how often do i look up|interruptions"
+    "reading/pace" "Pace" "Reading speed" "Reading speed" "pace" true "pace|speed|cpm|wpm|characters per minute|why am i slower|am i faster"
+    "reading/lookups" "Lookups" "Dictionary use" "Dictionary use" "dictionary" true "lookups|dictionary|popup|how often do i look up|interruptions"
     "reading/difficult" "Difficult words" "Difficult words" "Words I keep checking" "words" true "words i keep checking|hard words|looked up again|repeat lookups|forgotten"
     "reading/learned" "Learned" "Words learned" "Words learned while reading" "sprout" true "learned|encounters|how many times|learned from reading|familiar"
     "reading/comfort" "Comfort" "Comfort range" "My comfortable reading range" "book" true "comfort|coverage and speed|too hard|too easy|right level"
     "reading/rereads" "Rereads" "Rereads" "Reading again" "repeat" true "reread|read again|second time|compare readings"
     "vocabulary/growth" "Vocabulary" "Word growth" "Word growth" "chart" true "vocabulary|known words|how many words|why did my vocabulary jump|import jump"
-    "vocabulary/word" "Word" "Word history" "Word history" "words" false "history of a word"
+    "vocabulary/word" "Word" "Word history" "Word history" "word-history" false "history of a word"
     "vocabulary/retention" "Cohorts" "Retention" "How well words stick" "check" true "cohorts|retention|forgetting|still mature|mature|lapsed|stick"
     "vocabulary/hanzi" "Characters" "Hanzi" "Hanzi" "glyph" true "characters|kanji|hanzi|glyphs|single characters"
-    "vocabulary/lists" "Levels" "Word lists" "Word lists" "list" true "levels|hsk|tocfl|jlpt|topik|cefr|word list|exam|curriculum|missing words"
+    "vocabulary/lists" "Levels" "Word lists" "Word lists" "word-list" true "levels|hsk|tocfl|jlpt|topik|cefr|word list|exam|curriculum|missing words"
     "vocabulary/common" "Frequency" "Common words" "Common words" "bars" true "frequency|most common|rank|top 1000|corpus"
     "books/library" "Collection" "My Library" "My Library" "books" true "collection|library|my books|length|difficulty|book difficulty"
     "books/coverage" "Coverage" "Coverage" "How much I can read" "chart" true "coverage|percent known|unknown words|how much can i read|book difficulty"
@@ -136,17 +136,17 @@ places! {
     "books/transfer" "Transfer" "Transfer" "What this book taught me" "sprout" true "what a book taught me|transfer|learned from this book|after finishing|other books"
     "books/value" "Productive books" "Learning by book" "Learning by book" "bars" true "productive|words per hour|which book taught me most|compare books"
     "books/again" "Reinforce" "Read again" "Read recent words again" "repeat" true "reinforce|reading order|reading path|recent words|review by reading"
-    "anki/reviews" "Anki Today" "Reviews today" "Reviews today" "cards" true "anki today|reviews|due|streak|review time"
-    "anki/cards" "Mining" "Card creation" "From lookup to review" "star" true "mining|cards made|saved words|lookup to card|funnel"
-    "anki/forecast" "Forecast" "Forecast" "Vocabulary forecast" "chart" true "forecast|when will i know|prediction|estimate|new cards run out|plateau"
+    "anki/reviews" "Anki Today" "Reviews today" "Reviews today" "review" true "anki today|reviews|due|streak|review time"
+    "anki/cards" "Mining" "Card creation" "From lookup to review" "add-card" true "mining|cards made|saved words|lookup to card|funnel"
+    "anki/forecast" "Forecast" "Forecast" "Vocabulary forecast" "forecast" true "forecast|when will i know|prediction|estimate|new cards run out|plateau"
     "anki/plan" "What if" "Try a study plan" "Try a study plan" "sliders" true "what if|simulator|fewer cards|more cards|workload|review minutes"
-    "anki/data" "Import" "Review data" "Review data" "download" true "import|scan anki|progress file|review history|collection|decks|undo import"
+    "anki/data" "Import" "Review data" "Review data" "import" true "import|scan anki|progress file|review history|collection|decks|undo import"
     "journal/calendar" "Calendar" "Calendar" "Calendar" "calendar" true "last tuesday|which day|month|heatmap|what did i read"
     "journal/timeline" "Timeline" "Timeline" "Timeline" "timeline" true "timeline|events|story|when did i start"
     "journal/bests" "Records" "Personal bests" "Personal bests" "trophy" true "records|best day|longest|fastest|personal best"
     "journal/recap" "Recap" "Recap" "Reading recap" "sparkle" true "recap|year in review|monthly recap|month in review|share|picture"
     "journal/achievements" "Achievements" "Achievements" "Achievements" "medal" true "achievements|badges|awards|emblems|points"
-    "data/privacy" "Privacy" "Data & privacy" "Data & privacy" "gear" true "privacy|recording|pause history|sync|backup|export history|storage|repair|what is recorded"
+    "data/privacy" "Privacy" "Data & privacy" "Data & privacy" "private" true "privacy|recording|pause history|sync|backup|export history|storage|repair|what is recorded"
     "data/remove" "Remove history" "Remove history" "Remove history" "trash" false "delete history|erase|clear history|forget"
 }
 

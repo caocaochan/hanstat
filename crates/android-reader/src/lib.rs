@@ -22,6 +22,14 @@ mod korean;
 mod library;
 mod library_stats;
 mod progress;
+mod review;
+mod review_bring;
+mod review_browse;
+mod review_desk;
+mod review_edit;
+mod review_extras;
+mod review_link;
+mod review_sync;
 mod script;
 mod shared_ui;
 mod stats;
@@ -753,6 +761,10 @@ impl ReaderBook {
         self.with_chapter(position.spine, |_, chapter| {
             chapter.tree.source_excerpt(position.source)
         })
+    }
+
+    pub(crate) fn chapter_plain_text(&self, spine: u32) -> Result<String, ReaderError> {
+        self.with_chapter(spine, |_, chapter| chapter.tree.chars.iter().collect())
     }
 
     pub fn chapter(&self, spine: u32) -> Result<ChapterSource, ReaderError> {

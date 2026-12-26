@@ -1,5 +1,7 @@
 # Yedu icon sets
 
+[Reed](reed/README.md) contains the shared interface icons for desktop and Android. The other folders contain launcher artwork.
+
 **Default** is Yedu's original book and firefly, built into every package. The other designs can be chosen in the app. **Blossom Lake** is the branch-free version with the summit centred above the spine.
 
 ![Default, Moonrise, Echo, Rooftop and Blossom Lake at desktop and launcher sizes](preview.png)

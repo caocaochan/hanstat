@@ -34,7 +34,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -177,53 +176,61 @@ internal fun SettingsPreview(
                     ) {
                         Symbol(Glyph.Settings, p.accentText, if (surface.eink) 16 else 18)
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Interface scale", style = MaterialTheme.typography.titleSmall, color = p.text)
-                        Text(
-                            "75%–150%",
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = p.muted,
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedButton(
-                            onClick = { onUiScale((uiScale - 0.05f).coerceAtLeast(0.75f)) },
-                            enabled = uiScale > 0.76f,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.minimumInteractiveComponentSize(),
-                        ) { Text("−") }
-                        Text(
-                            "$scalePct%",
-                            style = MaterialTheme.typography.titleSmall.tabular(),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.widthIn(min = 42.dp),
-                        )
-                        OutlinedButton(
-                            onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(1.50f)) },
-                            enabled = uiScale < 1.49f,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.minimumInteractiveComponentSize(),
-                        ) { Text("+") }
-                    }
-                    if (scalePct != 100) {
-                        TextButton(
-                            onClick = { onUiScale(1f) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        ) { Text("Reset") }
+                    // The buttons go below the title when both don't fit. "Reset" stands in the
+                    // title, so that + and − stay where they are.
+                    FlowRow(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val changed = scalePct != 100
+                        Column(
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = changed, onClickLabel = "Reset to 100%", role = Role.Button) { onUiScale(1f) }
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text("Interface scale", style = MaterialTheme.typography.titleSmall, color = p.text)
+                            Text(
+                                if (changed) "Reset to 100%" else "75%–150%",
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = if (changed) p.accentText else p.muted,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(
+                                onClick = { onUiScale((uiScale - 0.05f).coerceAtLeast(0.75f)) },
+                                enabled = uiScale > 0.76f,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize(),
+                            ) { Text("−") }
+                            Text(
+                                "$scalePct%",
+                                style = MaterialTheme.typography.titleSmall.tabular(),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.widthIn(min = 42.dp),
+                            )
+                            OutlinedButton(
+                                onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(1.50f)) },
+                                enabled = uiScale < 1.49f,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize(),
+                            ) { Text("+") }
+                        }
                     }
                 }
                 PreferenceDivider()
                 PreferenceRow(
                     title = "Chinese UI font",
                     detail = if (chineseFonts == null) "Scanning fonts…" else "$selectedZhLabel · Book titles & chapters",
-                    glyph = Glyph.Layout,
+                    glyph = Glyph.Type,
                     onClick = { showFontSheet = true },
                 )
                 PreferenceDivider()
                 PreferenceRow(
                     title = "App icon",
                     detail = "${currentIcon.label} · Launcher icon design",
-                    glyph = Glyph.Open,
+                    glyph = Glyph.AppIcon,
                     onClick = { showIconSheet = true },
                 )
                 PreferenceDivider()
@@ -245,7 +252,7 @@ internal fun SettingsPreview(
                             PreferenceRow(
                                 title = "Seasonal effects",
                                 detail = "Snow on Home and a Santa hat all December",
-                                glyph = Glyph.Home,
+                                glyph = Glyph.Seasonal,
                             )
                         }
                         YeduSwitch(checked = seasonal, onCheckedChange = null)
@@ -260,7 +267,7 @@ internal fun SettingsPreview(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.weight(1f)) {
-                            PreferenceRow(title = "Reduced motion", detail = "Limit transitions and seasonal animation", glyph = Glyph.Home)
+                            PreferenceRow(title = "Reduced motion", detail = "Limit transitions and seasonal animation", glyph = Glyph.ReducedMotion)
                         }
                         YeduSwitch(checked = reduced.value, onCheckedChange = null)
                     }
@@ -275,7 +282,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.Reader.title,
                     detail = SettingsGroup.Reader.detail,
-                    glyph = Glyph.Open,
+                    glyph = Glyph.Reader,
                     selected = selectedGroup == SettingsGroup.Reader,
                     onClick = { onDetail(SettingsGroup.Reader) },
                 )
@@ -283,7 +290,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.Dictionary.title,
                     detail = SettingsGroup.Dictionary.detail,
-                    glyph = Glyph.Books,
+                    glyph = Glyph.Dictionary,
                     badge = badges.dictBadge,
                     badgeColor = if (badges.dictHasUpdates) p.peach else p.accentText,
                     selected = selectedGroup == SettingsGroup.Dictionary,
@@ -294,7 +301,7 @@ internal fun SettingsPreview(
                     PreferenceRow(
                         title = SettingsGroup.Voices.title,
                         detail = SettingsGroup.Voices.detail,
-                        glyph = Glyph.Play,
+                        glyph = Glyph.ReadAloud,
                         selected = selectedGroup == SettingsGroup.Voices,
                         onClick = { onDetail(SettingsGroup.Voices) },
                     )
@@ -303,7 +310,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.Shortcuts.title,
                     detail = SettingsGroup.Shortcuts.detail,
-                    glyph = Glyph.More,
+                    glyph = Glyph.Shortcuts,
                     selected = selectedGroup == SettingsGroup.Shortcuts,
                     onClick = { onDetail(SettingsGroup.Shortcuts) },
                 )
@@ -318,7 +325,7 @@ internal fun SettingsPreview(
                     title = SettingsGroup.Goals.title,
                     detail = if (badges.readingGoalMinutes > 0) "${badges.readingGoalMinutes} min/day goal · speed, listening & timer"
                     else SettingsGroup.Goals.detail,
-                    glyph = Glyph.Today,
+                    glyph = Glyph.Goal,
                     selected = selectedGroup == SettingsGroup.Goals,
                     onClick = { onDetail(SettingsGroup.Goals) },
                 )
@@ -326,7 +333,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.Analysis.title,
                     detail = SettingsGroup.Analysis.detail,
-                    glyph = Glyph.Stats,
+                    glyph = Glyph.BookAnalysis,
                     badge = badges.analysisBadge,
                     badgeColor = p.green,
                     selected = selectedGroup == SettingsGroup.Analysis,
@@ -336,7 +343,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.HowAnalysisWorks.title,
                     detail = SettingsGroup.HowAnalysisWorks.detail,
-                    glyph = Glyph.Info,
+                    glyph = Glyph.Help,
                     selected = selectedGroup == SettingsGroup.HowAnalysisWorks,
                     onClick = { onDetail(SettingsGroup.HowAnalysisWorks) },
                 )
@@ -344,9 +351,17 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.Comics.title,
                     detail = SettingsGroup.Comics.detail,
-                    glyph = Glyph.Comic,
+                    glyph = Glyph.Comics,
                     selected = selectedGroup == SettingsGroup.Comics,
                     onClick = { onDetail(SettingsGroup.Comics) },
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = SettingsGroup.Review.title,
+                    detail = SettingsGroup.Review.detail,
+                    glyph = Glyph.Review,
+                    selected = selectedGroup == SettingsGroup.Review,
+                    onClick = { onDetail(SettingsGroup.Review) },
                 )
             }
         }
@@ -358,7 +373,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = "Sync with Dropbox",
                     detail = "Syncs also when your computer is off",
-                    glyph = Glyph.Sync,
+                    glyph = Glyph.Cloud,
                     badge = badges.dropboxBadge,
                     badgeColor = if (badges.dropboxError) p.red else p.tealText,
                     onClick = onDropbox,
@@ -367,7 +382,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = "Sync with a computer",
                     detail = "Over Wi-Fi, without an account",
-                    glyph = Glyph.Sync,
+                    glyph = Glyph.LocalLink,
                     onClick = onSync,
                 )
                 PreferenceDivider()
@@ -403,21 +418,21 @@ internal fun SettingsPreview(
                     } else {
                         studiedLanguages.joinToString(", ") { BookLanguage.fromTag(it).groupLabel }
                     },
-                    glyph = Glyph.Books,
+                    glyph = Glyph.Languages,
                     onClick = { showStudiedSheet = true },
                 )
                 PreferenceDivider()
                 PreferenceRow(
                     title = "Run setup wizard…",
                     detail = "Choose languages, models, starter dictionaries, fonts & Anki",
-                    glyph = Glyph.Home,
+                    glyph = Glyph.Setup,
                     onClick = onRunSetupWizard,
                 )
                 PreferenceDivider()
                 PreferenceRow(
                     title = SettingsGroup.EInk.title,
                     detail = SettingsGroup.EInk.detail,
-                    glyph = Glyph.Settings,
+                    glyph = Glyph.EInkRefresh,
                     selected = selectedGroup == SettingsGroup.EInk,
                     onClick = { onDetail(SettingsGroup.EInk) },
                 )
@@ -426,7 +441,7 @@ internal fun SettingsPreview(
                     PreferenceRow(
                         title = SettingsGroup.Mascot.title,
                         detail = SettingsGroup.Mascot.detail,
-                        glyph = Glyph.Person,
+                        glyph = Glyph.Mascot,
                         selected = selectedGroup == SettingsGroup.Mascot,
                         onClick = { onDetail(SettingsGroup.Mascot) },
                     )
@@ -435,7 +450,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = SettingsGroup.Storage.title,
                     detail = SettingsGroup.Storage.detail,
-                    glyph = Glyph.Contents,
+                    glyph = Glyph.Storage,
                     selected = selectedGroup == SettingsGroup.Storage,
                     onClick = { onDetail(SettingsGroup.Storage) },
                 )
@@ -550,7 +565,7 @@ internal fun SettingsPreview(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (isSelected) Symbol(Glyph.Check, p.accentText, 18)
+                            if (isSelected) Symbol(Glyph.Confirm, p.accentText, 18)
                         }
                     }
                 }

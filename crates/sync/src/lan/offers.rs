@@ -403,6 +403,8 @@ pub(super) fn is_zero_u32(n: &u32) -> bool {
 pub struct Proposal {
     #[serde(default)]
     pub progress: u8,
+    #[serde(default, skip_serializing_if = "no_progress")]
+    pub review: u8,
     /// Phone's proposed downloads, picked from the desktop's manifest.
     pub download: Vec<Choice>,
     /// Phone's selected books to offer to desktop.
@@ -437,6 +439,8 @@ pub struct Proposal {
 pub struct TransferPlan {
     #[serde(default, skip_serializing_if = "no_progress")]
     pub progress: u8,
+    #[serde(default, skip_serializing_if = "no_progress")]
+    pub review: u8,
     pub download: Vec<Choice>,
     pub upload: Vec<Choice>,
     #[serde(default)]
@@ -476,6 +480,10 @@ pub struct Receipt {
     pub audio_files: u32,
     #[serde(default)]
     pub assets: u32,
+    #[serde(default)]
+    pub review_items: u32,
+    #[serde(default)]
+    pub review_media: u32,
     pub errors: Vec<String>,
 }
 
@@ -530,6 +538,16 @@ pub fn sync_summary(phone: &Receipt, desktop: &Receipt) -> String {
             both(|r| r.saved_items.len()),
             "book’s notes",
             "books’ notes",
+        ),
+        (
+            both(|r| r.review_items as usize),
+            "review update",
+            "review updates",
+        ),
+        (
+            both(|r| r.review_media as usize),
+            "card media file",
+            "card media files",
         ),
     ] {
         if n > 0 {

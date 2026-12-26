@@ -215,8 +215,8 @@ pub fn anki_harmonic_rank(grouped_ranks: Vec<Vec<i64>>) -> Option<i64> {
     )
 }
 
-#[uniffi::export]
-pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> String {
+/// Without the tags of its files.
+pub(crate) fn card_data(input: AnkiTemplateInput) -> anki_template::AnkiCardData {
     let lang = Lang::from_code(&input.lang_code).unwrap_or(Lang::Zh);
     let headword = if !input.headword.is_empty() {
         input.headword.as_str()
@@ -239,7 +239,7 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
         .and_then(|gd| gd.article(lang))
         .unwrap_or("")
         .to_owned();
-    let data = anki_template::AnkiCardData {
+    anki_template::AnkiCardData {
         headword: input.headword,
         book_word: input.book_word,
         reading: input.reading,
@@ -283,12 +283,17 @@ pub fn anki_expand_template(template: String, input: AnkiTemplateInput) -> Strin
             multi_span_html: (!input.multi_span_html.is_empty()).then_some(input.multi_span_html),
         },
         book_title: input.book_title,
-    };
+    }
+}
+
+#[uniffi::export]
+pub fn anki_expand_template(template: String, mut input: AnkiTemplateInput) -> String {
     let audio = anki_template::AnkiCardMedia {
-        word: input.word_audio_tag,
-        sentence: input.sentence_audio_tag,
-        picture: input.picture_tag,
+        word: std::mem::take(&mut input.word_audio_tag),
+        sentence: std::mem::take(&mut input.sentence_audio_tag),
+        picture: std::mem::take(&mut input.picture_tag),
     };
+    let data = card_data(input);
     anki_template::expand_template_for_card(&template, &data, &audio)
 }
 

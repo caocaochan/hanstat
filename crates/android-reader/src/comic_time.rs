@@ -123,4 +123,12 @@ impl ComicClock {
     pub fn summary(&self) -> String {
         self.clock().summary()
     }
+
+    pub fn last_counted(&self) -> bool {
+        self.clock().last_counted()
+    }
+
+    pub fn last_taken_back_ms(&self) -> u64 {
+        self.clock().last_taken_back_ms()
+    }
 }

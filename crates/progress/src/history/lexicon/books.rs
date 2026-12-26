@@ -439,8 +439,8 @@ fn board(x: &Ctx, first: i32, all: &[Book], least: i64) -> Value {
         let all = [
             ("hourglass", "Reading time", "1-", 1),
             ("chart", "New words an hour", "3-", 3),
-            ("book", "Confirmed words", "2-", 2),
-            ("star", "Cards made", "4-", 4),
+            ("known-word", "Confirmed words", "2-", 2),
+            ("add-card", "Cards made", "4-", 4),
         ];
         b.links(
             "Rank by",

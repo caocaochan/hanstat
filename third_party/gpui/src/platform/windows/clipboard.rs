@@ -289,6 +289,12 @@ where
             });
         }
     }
+    // A screenshot may be there as a bitmap only.
+    if let Some(entry) = read_dib_from_clipboard() {
+        return Some(ClipboardItem {
+            entries: vec![entry],
+        });
+    }
     // log the formats that we don't support yet.
     {
         clipboard_format = 0;
@@ -372,18 +378,48 @@ fn read_image_for_type(format_number: u32, format: ImageFormat) -> Option<Clipbo
     Some(ClipboardEntry::Image(Image { format, bytes, id }))
 }
 
+/// A bitmap, with the head a file has before it.
+fn read_dib_from_clipboard() -> Option<ClipboardEntry> {
+    unsafe { IsClipboardFormatAvailable(CF_DIB.0 as u32).ok()? };
+    let bytes = with_clipboard_data(CF_DIB.0 as u32, |data_ptr, size| {
+        if data_ptr.is_null() || size < 40 {
+            return None;
+        }
+        let dib = unsafe { std::slice::from_raw_parts(data_ptr as *const u8, size) };
+        let n = |at: usize| u32::from_le_bytes(dib[at..at + 4].try_into().unwrap());
+        let (head, bits, how) = (n(0), n(12) >> 16, n(16));
+        // Three masks come after an old head, and then the palette.
+        let masks = if head == 40 && how == 3 { 12 } else { 0 };
+        let colors = match (n(32), bits) {
+            (0, 1..=8) => 1 << bits,
+            (used, _) => used.min(256),
+        };
+        let start = 14u32.checked_add(head)?.checked_add(masks + colors * 4)?;
+        let mut file = b"BM".to_vec();
+        for n in [14 + size as u32, 0, start] {
+            file.extend(n.to_le_bytes());
+        }
+        file.extend(dib);
+        Some(file)
+    })??;
+    let id = hash(&bytes);
+    Some(ClipboardEntry::Image(Image {
+        format: ImageFormat::Bmp,
+        bytes,
+        id,
+    }))
+}
+
 fn read_files_from_clipboard() -> Option<ClipboardEntry> {
     let text = with_clipboard_data(CF_HDROP.0 as u32, |data_ptr, _size| {
         let hdrop = HDROP(data_ptr);
-        let mut filenames = String::new();
-        with_file_names(hdrop, |file_name| {
-            filenames.push_str(&file_name);
-        });
-        filenames
+        let mut filenames = Vec::new();
+        with_file_names(hdrop, |file_name| filenames.push(file_name));
+        filenames.join("\n")
     })?;
     Some(ClipboardEntry::String(ClipboardString {
         text,
-        metadata: None,
+        metadata: Some(crate::CLIPBOARD_FILES.to_owned()),
     }))
 }
 

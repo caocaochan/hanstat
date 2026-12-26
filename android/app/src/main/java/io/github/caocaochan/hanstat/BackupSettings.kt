@@ -24,7 +24,15 @@ import org.json.JSONObject
 internal fun BackupSettings(model: OfflineLibraryModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selected by remember { mutableStateOf(listOf(true, false, false, false)) }
+    var selected by remember { mutableStateOf(listOf(true, false, false, false, false)) }
+    val hasReview by produceState(model.review.enabled, model.review.enabled) {
+        value = model.review.enabled || withContext(Dispatchers.IO) {
+            runCatching {
+                JSONObject(io.github.caocaochan.hanstat.readerbridge.reviewStorageSummaryJson(context.filesDir.path))
+                    .optBoolean("exists", false)
+            }.getOrDefault(false)
+        }
+    }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var prepared by remember { mutableStateOf<File?>(null) }
@@ -54,6 +62,10 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             add("profile.json", "profile", data)
                             add(ProgressBackup, "profile", File(temp, ProgressBackup).also(model.history::writeBackup))
                             model.comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }
+                            val reviewBackup = File(temp, "review.db.zst")
+                            if (io.github.caocaochan.hanstat.readerbridge.reviewBackupExport(context.filesDir.path, reviewBackup.path)) {
+                                add("review.db.zst", "profile", reviewBackup)
+                            }
                             if (selected[0]) books.forEach { add("books/${it.id}/${it.filename}", "books", it.document) }
                             if (selected[1]) {
                                 collect(File(context.filesDir, "fonts"), "fonts", "fonts_and_backgrounds")
@@ -61,6 +73,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                             }
                             if (selected[2]) collect(File(context.filesDir, "audio"), "audio", "audio")
                             if (selected[3]) collect(File(context.filesDir, "dictionaries"), "dictionaries", "dictionaries")
+                            if (selected[4]) collect(File(context.filesDir, "review-media"), "review-media", "review_media")
                             val archive = File(temp, "export.yedubak")
                             backupExport(archive.path, "android", sources.toString())
                             requireNotNull(context.contentResolver.openOutputStream(uri)).use { output -> archive.inputStream().use { it.copyTo(output) } }
@@ -100,7 +113,8 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Backup and restore", style = MaterialTheme.typography.titleMedium)
         Text("Profile & Data is always included. Sign-in tokens and API keys are excluded.")
-        listOf("Books", "Custom fonts & VN backgrounds", "Generated audio", "Dictionaries").forEachIndexed { index, label ->
+        listOf("Books", "Custom fonts & VN backgrounds", "Generated audio", "Dictionaries", "Card pictures and audio").forEachIndexed { index, label ->
+            if (index == 4 && !hasReview) return@forEachIndexed
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(selected[index], { selected = selected.mapIndexed { i, v -> if (i == index) it else v } }, enabled = !busy); Text(label) }
         }
         OutlinedButton({ exporter.launch("夜读.yedubak") }, enabled = !busy) { Text("Create backup") }
@@ -113,6 +127,7 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
                 "fonts_and_backgrounds" to "Fonts & VN backgrounds",
                 "audio" to "Generated audio",
                 "dictionaries" to "Dictionaries",
+                "review_media" to "Card pictures and audio",
             )
             val summaryLines = scopeLabels.mapNotNull { (key, label) ->
                 var count = 0

@@ -841,6 +841,8 @@ private fun RealBookAnalysisScreen(
                             else -> Unit
                         }
                     }.joinToString(" · ")
+                    val maker = LocalCardMaker.current
+                    val cardScope = rememberCoroutineScope()
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -850,6 +852,24 @@ private fun RealBookAnalysisScreen(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(row.word, style = MaterialTheme.typography.titleMedium)
                             Text(subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (maker != null) {
+                            GlyphButton(Glyph.AddCard, "Make a card") {
+                                cardScope.launch {
+                                    val group = offlineLibrary.lookupWord(row.word, reportLang)
+                                        .firstOrNull { it.term == row.word }
+                                    maker.make(
+                                        AnkiCardContext(
+                                            word = row.word,
+                                            language = reportLang,
+                                            bookTitle = book.title,
+                                            group = group,
+                                            bookId = imported.id,
+                                        ),
+                                        reportLang,
+                                    )
+                                }
+                            }
                         }
                         if (!isKnown && row.word !in activeNames) {
                             TextButton(onClick = { offlineLibrary.addNames(listOf(row.word), reportLang) }) {
@@ -1257,39 +1277,39 @@ private fun RealBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SectionHeading("Export book analysis", "Close") { exportOpen = false }
-                ActionRow("Book overview card (.png)", "Preview & customize General/Personal mode + 4 themes", Glyph.Export) {
+                ActionRow("Book overview card (.png)", "Preview & customize General/Personal mode + 4 themes", Glyph.Picture) {
                     exportOpen = false
                     pngPreviewOpen = true
                 }
-                ActionRow("Unknown study list (.tsv)", "Unknown words with counts, frequency ranks and the first paragraph each is in", Glyph.Export) {
+                ActionRow("Unknown study list (.tsv)", "Unknown words with counts, frequency ranks and the first paragraph each is in", Glyph.WordList) {
                     launchExport(AnalysisExportKind.StudyTsv)
                 }
-                ActionRow("Words (.csv)", "All words with rank, count, %, cumulative %, status, levels", Glyph.Export) {
+                ActionRow("Words (.csv)", "All words with rank, count, %, cumulative %, status, levels", Glyph.Words) {
                     launchExport(AnalysisExportKind.WordsCsv)
                 }
-                ActionRow("Saved words (.csv)", "Words saved from the lookup popup in this book", Glyph.Export) {
+                ActionRow("Saved words (.csv)", "Words saved from the lookup popup in this book", Glyph.SaveWord) {
                     launchExport(AnalysisExportKind.SavedWordsCsv)
                 }
-                ActionRow("Master word list (.csv)", "All saved words across every book in your library", Glyph.Books) {
+                ActionRow("Master word list (.csv)", "All saved words across every book in your library", Glyph.WordList) {
                     launchExport(AnalysisExportKind.MasterSavedWordsCsv)
                 }
                 if (onOpenAudioExports != null) {
-                    ActionRow("Audio package (.hbook) & Audiobook", "Export synced .hbook bundle or MP3/Opus + subtitles", Glyph.Play) {
+                    ActionRow("Audio package (.hbook) & Audiobook", "Export synced .hbook bundle or MP3/Opus + subtitles", Glyph.Audiobook) {
                         exportOpen = false
                         onOpenAudioExports()
                     }
                 }
-                ActionRow("Characters (.csv)", "All characters with Unicode codepoint, count, %, cumulative %", Glyph.Export) {
+                ActionRow("Characters (.csv)", "All characters with Unicode codepoint, count, %, cumulative %", Glyph.Hanzi) {
                     launchExport(AnalysisExportKind.CharsCsv)
                 }
-                ActionRow("Unknown words (.txt)", "One unknown word per line in frequency order", Glyph.Export) {
+                ActionRow("Unknown words (.txt)", "One unknown word per line in frequency order", Glyph.MarkUnknown) {
                     launchExport(AnalysisExportKind.UnknownTxt)
                 }
                 ActionRow("Full report (.json)", "Complete structured analysis report", Glyph.Export) {
                     launchExport(AnalysisExportKind.ReportJson)
                 }
                 if (imported.format == ImportFormat.EPUB) {
-                    ActionRow("EPUB file (.epub)", "Save a clean copy of the book's EPUB", Glyph.Export) {
+                    ActionRow("EPUB file (.epub)", "Save a clean copy of the book's EPUB", Glyph.SaveFile) {
                         launchExport(AnalysisExportKind.EpubCopy)
                     }
                 }

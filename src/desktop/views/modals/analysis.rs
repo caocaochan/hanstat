@@ -153,7 +153,7 @@ pub(super) fn render_settings_analysis(
                             button(
                                 "style-rate-now",
                                 format!("Rate {unrated} book(s)"),
-                                Some(Icon::Lightbulb),
+                                Some(Icon::Rating),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -475,7 +475,7 @@ pub(super) fn render_settings_path(
                                 this.on_read_rule_changed(0, cx);
                             })),
                     )
-                    .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("×")),
+                    .child(icon(Icon::Close, 12., false, th.muted)),
                 th,
             ))
             .child(setting_row(
@@ -484,7 +484,7 @@ pub(super) fn render_settings_path(
                 button(
                     "sp-open-learned",
                     "View learned words…",
-                    Some(Icon::Books),
+                    Some(Icon::Vocabulary),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -555,7 +555,7 @@ pub(super) fn render_book_analysis_options_modal(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let close_btn = icon_button("bao-close", Icon::X, false, None, th)
+    let close_btn = icon_button("bao-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|this, _, w, cx| this.close_active_modal(Some(w), cx)))
         .into_any_element();
 
@@ -566,7 +566,7 @@ pub(super) fn render_book_analysis_options_modal(
             button(
                 ("bao-lang", i),
                 choice.label(),
-                if active { Some(Icon::Check) } else { None },
+                if active { Some(Icon::Confirm) } else { None },
                 if active {
                     ButtonVariant::Primary
                 } else {
@@ -598,7 +598,7 @@ pub(super) fn render_book_analysis_options_modal(
             button(
                 ("bao-seg", i),
                 lbl,
-                if active { Some(Icon::Check) } else { None },
+                if active { Some(Icon::Confirm) } else { None },
                 if active {
                     ButtonVariant::Primary
                 } else {
@@ -624,7 +624,7 @@ pub(super) fn render_book_analysis_options_modal(
             button(
                 ("bao-enc", i),
                 enc.label(),
-                if active { Some(Icon::Check) } else { None },
+                if active { Some(Icon::Confirm) } else { None },
                 if active {
                     ButtonVariant::Primary
                 } else {
@@ -693,7 +693,7 @@ pub(super) fn render_book_analysis_options_modal(
             button(
                 "bao-save",
                 "Save & Reanalyse",
-                Some(Icon::ArrowClockwise),
+                Some(Icon::Refresh),
                 ButtonVariant::Primary,
                 false,
                 th,

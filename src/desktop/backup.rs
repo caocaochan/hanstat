@@ -11,7 +11,8 @@ pub struct Prepared {
     pub profile: Profile,
 }
 pub struct State {
-    pub scopes: [bool; 4],
+    /// `[Books, Fonts & backgrounds, Audio, Dictionaries, Card pictures and audio]`
+    pub scopes: [bool; 5],
     pub busy: bool,
     pub replace_armed: bool,
     pub prepared: Option<Prepared>,
@@ -20,7 +21,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            scopes: [true, false, false, false],
+            scopes: [true, false, false, false, false],
             busy: false,
             replace_armed: false,
             prepared: None,
@@ -69,7 +70,18 @@ pub fn export(
     path: &Path,
     profile: &Profile,
     books: &[(String, PathBuf)],
-    scopes: [bool; 4],
+    scopes: [bool; 5],
+) -> Result<Manifest, String> {
+    let app = hanstat::models::app_dir();
+    export_with_app_dir(path, profile, books, scopes, &app)
+}
+
+fn export_with_app_dir(
+    path: &Path,
+    profile: &Profile,
+    books: &[(String, PathBuf)],
+    scopes: [bool; 5],
+    app: &Path,
 ) -> Result<Manifest, String> {
     let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
     let profile_path = temporary.path().join("profile.json");
@@ -118,7 +130,17 @@ pub fn export(
             }
         }
     }
-    let app = hanstat::models::app_dir();
+    let review_places = hanstat_review::desk::Places::within(app);
+    if review_places.cards.is_file() {
+        let review_out = temporary.path().join(backup::REVIEW);
+        let db = hanstat_review::Store::reader(&review_places.cards).map_err(|e| e.to_string())?;
+        hanstat_review::backup::write_zst(&db, &review_out).map_err(|e| e.to_string())?;
+        inputs.push(Input {
+            path: backup::REVIEW.into(),
+            scope: Scope::Profile,
+            source: review_out,
+        });
+    }
     if scopes[1] {
         collect(
             &app.join("fonts"),
@@ -146,6 +168,14 @@ pub fn export(
             &hanstat::dict::root(),
             "dictionaries",
             Scope::Dictionaries,
+            &mut inputs,
+        )?;
+    }
+    if scopes[4] {
+        collect(
+            &review_places.media,
+            "review-media",
+            Scope::ReviewMedia,
             &mut inputs,
         )?;
     }
@@ -198,6 +228,34 @@ fn restore_comics(directory: &Path, replace: bool) -> Result<(), String> {
     let saved = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     hanstat::comics::restore(&saved, replace)
 }
+/// Restores `review.db.zst` from a backup; on replace with no review backup, clears local Review data.
+fn restore_review(directory: &Path, replace: bool) -> Result<(), String> {
+    let file = directory.join(backup::REVIEW);
+    let places = hanstat_review::desk::Places::within(&hanstat::models::app_dir());
+    if !file.is_file() {
+        if replace {
+            hanstat_review::storage::delete_all(&places).map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    if let Some(parent) = places.cards.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut store = hanstat_review::Store::open(&places.cards).map_err(|e| e.to_string())?;
+    if replace {
+        store
+            .restore(&file, &places.backups)
+            .map_err(|e| e.to_string())?;
+    } else {
+        std::fs::create_dir_all(&places.work).map_err(|e| e.to_string())?;
+        let _ = hanstat_review::backup::keep(&store, &places.backups, "restore");
+        hanstat_review::backup::with_opened(&file, &places.work, |other| {
+            hanstat_review::sync::merge_from_db(&mut store, other)
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 /// Everything a restore does below the window. Replacing moves the assets it
 /// takes away to `replace`. The caller makes the rollback backup first.
 pub fn restore(
@@ -247,6 +305,7 @@ pub fn restore(
     let outcome = crate::sync_backend::merge_backup(store, prepared.profile, files)?;
     restore_progress(&prepared.directory, replace.is_some())?;
     restore_comics(&prepared.directory, replace.is_some())?;
+    restore_review(&prepared.directory, replace.is_some())?;
     Ok(outcome)
 }
 pub fn merge_assets(prepared: &Prepared) -> Result<(), String> {
@@ -309,6 +368,7 @@ pub fn replace_assets(prepared: &Prepared, rollback_root: &Path) -> Result<(), S
             hanstat::models::cache_dir().join("tts"),
         ),
         ("dictionaries", Scope::Dictionaries, hanstat::dict::root()),
+        ("review-media", Scope::ReviewMedia, app.join("review-media")),
     ];
     for (prefix, scope, live_dir) in specs {
         let has_scope = prepared
@@ -483,6 +543,7 @@ impl YeduApp {
                 self.dict_engine.reload();
                 self.trigger_library_recompute(cx);
                 self.reload_comics(None, cx);
+                self.review_synced(cx);
                 self.backup.replace_armed = false;
                 self.backup.message = Some("Merged backup into the current profile.".into());
             }
@@ -532,6 +593,7 @@ impl YeduApp {
             has_scope(Scope::FontsAndBackgrounds),
             has_scope(Scope::Audio),
             has_scope(Scope::Dictionaries),
+            has_scope(Scope::ReviewMedia),
         ];
 
         let result = (|| {
@@ -542,7 +604,14 @@ impl YeduApp {
                 &current_books,
                 rollback_scopes,
             )?;
-            // Windows does not move a folder that has open files.
+            // Windows does not move a folder that has open files: release dictionary
+            // and Review handles (active study, audio, and SQLite worker) before replacing.
+            self.leave_study(cx);
+            if let Some(desk) = self.review.desk.take() {
+                desk.flush();
+                drop(desk);
+            }
+            self.review.summary = None;
             self.dict_engine.unload();
             restore(&mut self.store, prepared, Some(&rollback_assets_dir))
         })();
@@ -561,6 +630,7 @@ impl YeduApp {
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
                 self.trigger_library_recompute(cx);
                 self.reload_comics(None, cx);
+                self.review_synced(cx);
                 self.backup.message = Some(format!(
                     "Replaced local profile. Automatic rollback saved to backups/{rollback_name}."
                 ));
@@ -585,15 +655,25 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
         .gap(px(10.))
         .child("Backup and restore")
         .child("Profile & Data is always included. Backups contain no sign-in tokens or API keys.");
+    let has_review = app.store.settings.review
+        || app
+            .review_storage
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.exists);
     for (index, label) in [
         "Books",
         "Custom fonts & VN backgrounds",
         "Generated audio",
         "Dictionaries",
+        "Card pictures and audio",
     ]
     .into_iter()
     .enumerate()
     {
+        if index == 4 && !has_review {
+            continue;
+        }
         let checked = app.backup.scopes[index];
         body = body.child(
             button(
@@ -645,6 +725,7 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
             (Scope::FontsAndBackgrounds, "Fonts & VN backgrounds"),
             (Scope::Audio, "Generated audio"),
             (Scope::Dictionaries, "Dictionaries"),
+            (Scope::ReviewMedia, "Card pictures and audio"),
         ] {
             let mut count = 0usize;
             let mut bytes = 0u64;
@@ -766,11 +847,12 @@ mod tests {
         });
 
         let archive = tmp.path().join("out.yedubak");
-        let manifest = export(
+        let manifest = export_with_app_dir(
             &archive,
             &profile,
             &[(book_id.clone(), book_file)],
-            [true, false, false, false],
+            [true, false, false, false, false],
+            tmp.path(),
         )
         .unwrap();
         assert_eq!(manifest.files.len(), 3);

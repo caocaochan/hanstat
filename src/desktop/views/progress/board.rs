@@ -206,7 +206,7 @@ impl<'a> Page<'a> {
             .text_color(th.mauve_ink)
             .hover(|s| s.bg(with_alpha(th.mauve, 0.1)))
             .child(text(b, "label").to_owned())
-            .child(icon(Icon::CaretRight, 13., false, th.mauve_ink));
+            .child(icon(Icon::Next, 13., false, th.mauve_ink));
         self.press(el, b, cx).into_any_element()
     }
     fn primary(&self, b: &Value, wide: bool, cx: &mut Context<YeduApp>) -> Stateful<Div> {
@@ -328,7 +328,7 @@ impl<'a> Page<'a> {
             )
             .when_some(lead, |d, i| d.child(icon(i, 16., false, th.subtext1)))
             .child(label)
-            .child(icon(Icon::CaretDown, 13., false, th.subtext1))
+            .child(icon(Icon::Expand, 13., false, th.subtext1))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |a, _, _, cx| {
                 let m = &mut a.progress.vocab.menu;
@@ -365,7 +365,7 @@ impl<'a> Page<'a> {
                 cx.notify()
             }));
         for (i, b) in choices.into_iter().enumerate() {
-            let lead = on(&b).then_some(Icon::Check);
+            let lead = on(&b).then_some(Icon::Confirm);
             // A long title does not stretch the list.
             let mut label = text(&b, "label").chars().take(56).collect::<String>();
             if label.len() < text(&b, "label").len() {
@@ -503,7 +503,7 @@ impl<'a> Page<'a> {
                 .rounded(px(7.))
                 .hover(|s| s.bg(th.hover_fill))
                 .tooltip(tip("Back (Esc)", th.dark))
-                .child(icon(Icon::ArrowLeft, 20., false, th.subtext1));
+                .child(icon(Icon::Back, 20., false, th.subtext1));
             title = title.child(self.press(el, &b["back"], cx))
         }
         title = title.child(
@@ -527,8 +527,8 @@ impl<'a> Page<'a> {
         if period.is_object() {
             let mut group = div().flex().items_center().gap(px(4.));
             for (k, i, say) in [
-                ("prev", Icon::CaretLeft, "Earlier (Page Up)"),
-                ("next", Icon::CaretRight, "Later (Page Down)"),
+                ("prev", Icon::Previous, "Earlier (Page Up)"),
+                ("next", Icon::Next, "Later (Page Down)"),
             ] {
                 if k == "next" {
                     let label = div()
@@ -618,7 +618,7 @@ impl<'a> Page<'a> {
                 .gap(px(8.))
                 .text_size(th.sz(15.))
                 .hover(|s| s.bg(th.hover_fill))
-                .child(icon(Icon::Sliders, 17., false, th.subtext1))
+                .child(icon(Icon::Filter, 17., false, th.subtext1))
                 .child(text(f, "label").to_owned());
             chips = if f["menu"].is_array() {
                 chips.child(self.opens("filters".into(), f, el, false, cx))
@@ -644,7 +644,7 @@ impl<'a> Page<'a> {
         self.menu(
             "language",
             &Value::Null,
-            Some(Icon::Globe),
+            Some(Icon::Languages),
             self.plain(here.name()),
             v,
             false,
@@ -1007,7 +1007,7 @@ impl<'a> Page<'a> {
             )
             .child(right)
             .when(acts(b) || r["menu"].is_array(), |d| {
-                d.child(icon(Icon::CaretRight, 14., false, th.subtext1))
+                d.child(icon(Icon::Next, 14., false, th.subtext1))
             });
         if r["menu"].is_array() {
             return self
@@ -1264,11 +1264,7 @@ impl<'a> Page<'a> {
                             th.dark,
                         ))
                         .child(icon(
-                            if shown {
-                                Icon::CheckCircle
-                            } else {
-                                Icon::Circle
-                            },
+                            if shown { Icon::Complete } else { Icon::Pending },
                             17.,
                             false,
                             if shown { c } else { th.muted },
@@ -1424,7 +1420,7 @@ impl<'a> Page<'a> {
             "funnel" => self.funnel(items(v, "rows"), cx).into_any_element(),
             "welcome" => {
                 let star =
-                    |size: f32, c: Hsla| div().absolute().child(icon(Icon::Star, size, true, c));
+                    |size: f32, c: Hsla| div().absolute().child(icon(Icon::Rating, size, true, c));
                 div()
                     .pt(px(44.))
                     .pb(px(50.))
@@ -1448,7 +1444,7 @@ impl<'a> Page<'a> {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(Icon::BookOpen, 66., false, th.mauve)),
+                                    .child(icon(Icon::Reader, 66., false, th.mauve)),
                             )
                             .child(star(16., th.lavender).left(px(13.)).top(px(30.)))
                             .child(star(24., th.yellow).right(px(17.)).top(px(16.))),
@@ -1638,9 +1634,9 @@ impl<'a> Page<'a> {
                     .child(text(v, "label").to_owned())
                     .child(icon(
                         if v["open"] == true {
-                            Icon::CaretDown
+                            Icon::Expand
                         } else {
-                            Icon::CaretRight
+                            Icon::Next
                         },
                         13.,
                         false,
@@ -1971,8 +1967,8 @@ impl<'a> Page<'a> {
     fn turns(&self, v: &Value, mut d: Div, cx: &mut Context<YeduApp>) -> Div {
         let th = self.th;
         for (k, i, say) in [
-            ("prev", Icon::CaretLeft, "Earlier (Page Up)"),
-            ("next", Icon::CaretRight, "Later (Page Down)"),
+            ("prev", Icon::Previous, "Earlier (Page Up)"),
+            ("next", Icon::Next, "Later (Page Down)"),
         ] {
             if v.get(k).is_none() {
                 continue;
@@ -3420,7 +3416,7 @@ impl<'a> Page<'a> {
                 .text_size(th.sz(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .min_w_0()
-                .child(icon(Icon::Target, 19., false, th.mauve_ink))
+                .child(icon(Icon::Goal, 19., false, th.mauve_ink))
                 .child(div().min_w_0().truncate().child(s))
         };
         let Some(c) = self.p.goals.card() else {
@@ -3508,7 +3504,7 @@ impl<'a> Page<'a> {
                     .text_size(th.sz(15.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.yellow_ink)
-                    .child(icon(Icon::Trophy, 22., true, th.yellow))
+                    .child(icon(Icon::Record, 22., true, th.yellow))
                     .child(text(v, "title").to_owned()),
             )
             .child(
@@ -3584,7 +3580,7 @@ impl<'a> Page<'a> {
                             .truncate()
                             .child(text(r, "title").to_owned()),
                     )
-                    .child(icon(Icon::CaretRight, 14., false, th.subtext1))
+                    .child(icon(Icon::Next, 14., false, th.subtext1))
             };
             if r["menu"].is_array() {
                 d = d.child(self.opens(format!("link-{i}"), r, face(self.id("link")), true, cx))

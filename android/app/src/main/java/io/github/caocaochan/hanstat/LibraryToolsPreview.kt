@@ -190,12 +190,12 @@ internal fun ShelfToolsPreview(
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var deletingColumnId by rememberSaveable { mutableStateOf<String?>(null) }
     PreviewPanel {
-        ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
+        ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Audiobook) { onOpen(LibraryTool.Audio) }
         if (onAutoDetectSeries != null && hasImportedBooks) {
             ActionRow(
                 "Auto-detect series & volumes",
                 "Fill series and volume numbers from book titles",
-                Glyph.Books,
+                Glyph.Library,
             ) {
                 scope.launch {
                     val count = onAutoDetectSeries()
@@ -574,7 +574,7 @@ internal fun CollectionPreview(
                         }
                     }
                 }
-                if (onActivity != null) ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
+                if (onActivity != null) ActionRow("Reading activity", glyph = Glyph.ReadingLog, onClick = onActivity)
                 CollectionImageExport(lang.groupLabel, selected, report, offlineLibrary.shelfSummaries)
             }
         }
@@ -686,7 +686,7 @@ internal fun CollectionPreview(
                 ActionRow(
                     title = rb.title,
                     detail = detail,
-                    glyph = Glyph.Check,
+                    glyph = Glyph.Confirm,
                     showChevron = shelfBook != null,
                     onClick = shelfBook?.let { b -> { onOpenBook(b) } },
                 )
@@ -695,7 +695,7 @@ internal fun CollectionPreview(
         item { SectionHeading("In progress") }
         if (reading.isEmpty()) item { Text("No books in progress", color = p.muted) }
         items(reading, key = { it.id }) { book ->
-            ActionRow(book.title, "${book.progress}% read", Glyph.Books) { onOpenBook(book) }
+            ActionRow(book.title, "${book.progress}% read", Glyph.Library) { onOpenBook(book) }
         }
     }
 }
@@ -709,7 +709,7 @@ private fun SmallCover(book: LibraryBook) {
         value = withContext(Dispatchers.IO) { file?.isFile == true }
     }
     if (there) Cover(book, Modifier.width(36.dp))
-    else Box(Modifier.width(36.dp), Alignment.Center) { Symbol(Glyph.Books, LocalYedu.current.accent, 21) }
+    else Box(Modifier.width(36.dp), Alignment.Center) { Symbol(Glyph.Library, LocalYedu.current.accent, 21) }
 }
 
 @Composable
@@ -1368,7 +1368,7 @@ internal fun ReadingPathPreview(
             if (fallbackOrdered.isEmpty()) item { Text("No unread books in this language", color = p.muted) }
             items(fallbackOrdered, key = { it.id }) { book ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionRow(book.title, listOfNotNull("${book.coverage} sample coverage", series[book.id]).joinToString(" · "), Glyph.Books) {
+                    ActionRow(book.title, listOfNotNull("${book.coverage} sample coverage", series[book.id]).joinToString(" · "), Glyph.Library) {
                         if (studyFirst) expandedBook = book.id else onOpenBook(book)
                     }
                     if (studyFirst && expandedBook == book.id) {

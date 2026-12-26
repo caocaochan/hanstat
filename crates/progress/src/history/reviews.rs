@@ -16,6 +16,10 @@ pub struct Card {
     /// The scheduled day. Absent for a new card, and when the source has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<i32>,
+    /// Stable cross-source card identity (`<note.guid>:<card.ord>`) so a card
+    /// present in both Anki and 夜读 counts once in forecasts and totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guid: Option<String>,
 }
 /// Daily limits of one selected deck. `None` is unknown, never zero.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -53,6 +57,9 @@ pub struct Batch {
     /// Empty when the source supplies no deck limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<Limit>,
+    /// Optional human-readable source name (e.g. `"夜读 Review"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
 }
 /// Local-only restart state. It contains normalized rows and stable IDs, never
 /// note fields. No feed entry exists until the user accepts a complete batch.
@@ -123,6 +130,7 @@ impl Batch {
                 || !ids.insert(card.id)
                 || card.deck.len() > 512
                 || card.due.is_some_and(|d| !(-25567..=2932896).contains(&d))
+                || card.guid.as_ref().is_some_and(|g| g.len() > 256)
                 || !matches!(
                     card.status.as_str(),
                     "New" | "Learning" | "Young" | "Mature"

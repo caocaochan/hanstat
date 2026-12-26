@@ -20,12 +20,15 @@ use hanstat_sync::sync_choices::{CHOICES, State, missing, on_parts, set_part};
 use hanstat_sync::sync_report;
 use qrcodegen::{QrCode, QrCodeEcc};
 
-/// Choices that this build doesn't have.
-const HIDDEN: &[&str] = if cfg!(feature = "lastingtales") {
-    &[]
-} else {
-    &["lastingtales"]
-};
+/// Choices that this build or current settings hide (Rule 1: Review off means absent).
+fn hidden_parts(review_on: bool) -> &'static [&'static str] {
+    match (cfg!(feature = "lastingtales"), review_on) {
+        (true, true) => &[],
+        (true, false) => &["review_cards", "review_media"],
+        (false, true) => &["lastingtales"],
+        (false, false) => &["lastingtales", "review_cards", "review_media"],
+    }
+}
 
 pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let tab = app.sync_tab;
@@ -246,13 +249,19 @@ fn choices(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
+    let hidden = hidden_parts(app.store.settings.review);
     let on = on_parts(prefs);
     let id = |what: &str| SharedString::from(format!("{key}/{what}"));
     let open = app.sync_open.contains(&format!("choices:{key}"));
-    let shown = CHOICES
+    let shown_choices: Vec<_> = CHOICES
         .iter()
-        .filter(|c| c.state(&on, HIDDEN) != State::Off);
-    let names: Vec<_> = shown.map(|c| c.name).collect();
+        .filter(|c| c.parts.iter().any(|p| !p.extra && !hidden.contains(&p.key)))
+        .collect();
+    let names: Vec<_> = shown_choices
+        .iter()
+        .filter(|c| c.state(&on, hidden) != State::Off)
+        .map(|c| c.name)
+        .collect();
     let mut out = div()
         .pt(px(10.0))
         .border_t_1()
@@ -278,7 +287,7 @@ fn choices(
     }
     let mut group = "";
     let mut row = div();
-    for c in CHOICES {
+    for &c in &shown_choices {
         if c.group != group {
             if !group.is_empty() {
                 out = out.child(row);
@@ -287,11 +296,16 @@ fn choices(
             out = out.child(kicker(group, th.text));
             row = div().flex().flex_wrap().gap_x(px(18.0)).gap_y(px(10.0));
         }
-        let state = c.state(&on, HIDDEN);
-        let name = match (c.id, app.sync_dictionaries) {
-            ("dictionaries", Some((n, bytes))) if n > 0 => {
-                format!("{} ({n}, {})", c.name, size_text(bytes))
-            }
+        let state = c.state(&on, hidden);
+        let name = match c.id {
+            "dictionaries" => match app.sync_dictionaries {
+                Some((n, bytes)) if n > 0 => format!("{} ({n}, {})", c.name, size_text(bytes)),
+                _ => c.name.to_owned(),
+            },
+            "review_media" => match app.sync_review_media {
+                Some((n, bytes)) if n > 0 => format!("{} ({n}, {})", c.name, size_text(bytes)),
+                _ => c.name.to_owned(),
+            },
             _ => c.name.to_owned(),
         };
         let set = set.clone();
@@ -301,7 +315,7 @@ fn choices(
                 .flex()
                 .gap(px(10.0))
                 .child(toggle_switch(id(c.id), state == State::On, th).on_click(
-                    cx.listener(move |this, _, _, cx| set(this, c.toggle(prefs, HIDDEN), cx)),
+                    cx.listener(move |this, _, _, cx| set(this, c.toggle(prefs, hidden), cx)),
                 ))
                 .child(
                     div()
@@ -343,9 +357,9 @@ fn choices(
         cx,
     )));
     if more {
-        for c in CHOICES.iter().filter(|c| c.parts.len() > 1) {
+        for &c in shown_choices.iter().filter(|c| c.parts.len() > 1) {
             let mut chips = div().flex().flex_wrap().gap(px(5.0));
-            for p in c.parts.iter().filter(|p| !HIDDEN.contains(&p.key)) {
+            for p in c.parts.iter().filter(|p| !hidden.contains(&p.key)) {
                 let is_on = on.contains(&p.key);
                 let set = set.clone();
                 chips = chips.child(chip(id(p.key), p.name, is_on, th).on_click(cx.listener(
@@ -547,7 +561,7 @@ fn pair_card(
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let new_code = left(
-        small_button("lan-new-code", "New code", Some(Icon::ArrowClockwise), th)
+        small_button("lan-new-code", "New code", Some(Icon::Refresh), th)
             .on_click(cx.listener(|this, _, _, cx| this.refresh_lan_qr(cx))),
     );
     let title = |text: &'static str| {
@@ -762,7 +776,7 @@ fn dropbox(app: &YeduApp, body: Div, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                 } else {
                     "Connect Dropbox…"
                 },
-                Some(Icon::ArrowSquareIn),
+                Some(Icon::Cloud),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -778,7 +792,7 @@ fn dropbox(app: &YeduApp, body: Div, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                 button(
                     "dbx-sync-now",
                     if busy { "Syncing…" } else { "Sync now" },
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Sync),
                     ButtonVariant::Primary,
                     busy,
                     th,
@@ -856,7 +870,7 @@ fn cloud_books(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                     } else {
                         "Show the list"
                     },
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     ButtonVariant::Secondary,
                     app.dropbox_cloud_loading,
                     th,
@@ -967,7 +981,7 @@ fn cloud_books(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                         button(
                             gpui::SharedString::from(format!("dbx-ul-book-{ui}")),
                             if busy { "Uploading…" } else { "Upload" },
-                            Some(Icon::Export),
+                            Some(Icon::Upload),
                             ButtonVariant::Secondary,
                             app.dropbox_cloud_busy_id.is_some(),
                             th,

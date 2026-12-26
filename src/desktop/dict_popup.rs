@@ -630,6 +630,33 @@ pub struct PopupGroup {
     pub entries: Vec<DictEntry>,
 }
 
+/// One installed dictionary's concise excerpt for a Korean grammar ending.
+#[derive(Clone, Debug)]
+pub struct KoreanGrammarDictGloss {
+    pub dict_title: String,
+    pub headword: String,
+    pub summary: String,
+    /// Query to pass to nested lookup when clicking to open the full entry.
+    pub query: String,
+}
+
+/// One grammar piece (ending, prefinal, irregular rule, or contraction) inside
+/// the popup's Korean grammar explanation panel.
+#[derive(Clone, Debug)]
+pub struct KoreanGrammarNoteCard {
+    pub note: hanstat_reading_core::ko_grammar::GrammarNote,
+    pub dict_glosses: Vec<KoreanGrammarDictGloss>,
+}
+
+/// On-demand conjugation and grammar breakdown for a Korean popup entry.
+#[derive(Clone, Debug)]
+pub struct KoreanGrammarCard {
+    pub surface: String,
+    pub headword: String,
+    pub steps: Vec<hanstat_reading_core::ko::ConjugationStep>,
+    pub notes: Vec<KoreanGrammarNoteCard>,
+}
+
 /// Active Shift-hover dictionary lookup state anchored to exact word bounds.
 #[derive(Clone, Debug)]
 pub struct ActiveLookup {
@@ -1026,6 +1053,69 @@ impl DictPopupEngine {
             build_meta_and_markers(&hanstat::dict::root(), loaded_langs.as_ref());
         self.meta_rows = meta_rows;
         self.anki_markers = anki_markers;
+    }
+
+    /// Compute the on-demand Korean conjugation & grammar breakdown (curated
+    /// offline notes + live KRDICT/STDICT ending excerpts from installed
+    /// Korean dictionaries).
+    pub fn explain_korean_grammar(
+        &self,
+        surface: &str,
+        headword: &str,
+        trace: &[String],
+    ) -> KoreanGrammarCard {
+        let trace_refs: Vec<&str> = trace.iter().map(String::as_str).collect();
+        let base = hanstat_reading_core::ko_grammar::explain(surface, headword, &trace_refs);
+        let mut notes = Vec::with_capacity(base.notes.len());
+        let mut guard = self.inner.lock().ok();
+        for note in base.notes {
+            let mut dict_glosses = Vec::new();
+            if !note.dict_queries.is_empty()
+                && let Some(ref mut inner) = guard
+            {
+                let res = inner
+                    .engine
+                    .lookup_korean_ending(&note.dict_queries, 2, false);
+                for g in res.groups.iter().take(2) {
+                    for part in g.parts.iter().take(2) {
+                        let dict_title = inner
+                            .engine
+                            .dicts
+                            .get(part.dict)
+                            .map(|d| d.title.clone())
+                            .unwrap_or_default();
+                        let raw_refs: Vec<&str> = part
+                            .glossaries
+                            .iter()
+                            .filter_map(|gl| gl.json.as_deref().ok())
+                            .collect();
+                        let summary =
+                            hanstat_dict::gloss::ending_gloss_summary(&raw_refs, &g.headword);
+                        if !summary.is_empty() {
+                            dict_glosses.push(KoreanGrammarDictGloss {
+                                dict_title,
+                                headword: g.headword.clone(),
+                                summary,
+                                query: g.headword.clone(),
+                            });
+                            if dict_glosses.len() >= 2 {
+                                break;
+                            }
+                        }
+                    }
+                    if dict_glosses.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            notes.push(KoreanGrammarNoteCard { note, dict_glosses });
+        }
+        KoreanGrammarCard {
+            surface: base.surface,
+            headword: base.headword,
+            steps: base.steps,
+            notes,
+        }
     }
 
     /// Lazily parse `GlossLine`s for a collapsed dictionary entry when the user expands it.

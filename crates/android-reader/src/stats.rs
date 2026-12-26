@@ -249,6 +249,7 @@ pub fn stats_format_bytes(bytes: u64) -> String {
 pub struct NativeTimerTick {
     pub seconds: u32,
     pub trimmed_now: bool,
+    pub trimmed_ms: u64,
     pub idle_paused: bool,
 }
 
@@ -313,6 +314,7 @@ impl NativeReadingTimer {
         NativeTimerTick {
             seconds: (res.active_ms / 1_000) as u32,
             trimmed_now: res.trimmed_now,
+            trimmed_ms: res.trimmed_ms,
             idle_paused: res.idle_paused,
         }
     }

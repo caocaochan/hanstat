@@ -35,9 +35,16 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +70,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -130,7 +139,8 @@ internal class MainActivity : ComponentActivity() {
     }
 
     private fun receiveIntent(intent: android.content.Intent) {
-        if (intent.action == android.content.Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent.action == ReviewReminder.OPEN) offlineLibrary.review.wanted = true
+        else if (intent.action == android.content.Intent.ACTION_SEND && intent.type == "text/plain") {
             val text = intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString().orEmpty()
             if (text.isNotBlank()) offlineLibrary.incoming = IncomingRead.Text(
                 text, intent.getStringExtra(android.content.Intent.EXTRA_SUBJECT),
@@ -160,7 +170,7 @@ internal class MainActivity : ComponentActivity() {
         // Let reader commands reach both the Compose controls and the focused WebView.
         window.callback = object : Window.Callback by activityCallback {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                readerKeyInput.handle?.invoke(event) == true || activityCallback.dispatchKeyEvent(event)
+                offlineLibrary.review.let { it.maker.editor == null && it.bringer.page == null && it.decks.page == null } && readerKeyInput.handle?.invoke(event) == true || activityCallback.dispatchKeyEvent(event)
         }
         enableEdgeToEdge()
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
@@ -273,8 +283,22 @@ internal class MainActivity : ComponentActivity() {
 }
 
 private enum class Destination(val title: String, val glyph: Glyph) {
-    Home("Home", Glyph.Home), Library("Library", Glyph.Books), Comics("Comics", Glyph.Comic),
-    Vocabulary("Vocabulary", Glyph.Vocabulary), Stats("Progress", Glyph.Stats), Settings("Settings", Glyph.Settings),
+    Home("Home", Glyph.Home), Library("Library", Glyph.Library), Comics("Comics", Glyph.Comics),
+    Review("Review", Glyph.Review),
+    Vocabulary("Vocabulary", Glyph.Vocabulary), Stats("Progress", Glyph.Progress), Settings("Settings", Glyph.Settings),
+}
+
+@Composable
+private fun DestinationIcon(destination: Destination, on: Boolean, waiting: Int) {
+    val p = LocalYedu.current
+    val icon = @Composable { Symbol(destination.glyph, if (on) p.accentText else p.muted, filled = on) }
+    if (destination != Destination.Review || waiting == 0) return icon()
+    BadgedBox({
+        // Beside the icon rather than over it.
+        Badge(Modifier.offset(x = 5.dp, y = (-2).dp), containerColor = if (BuildConfig.EREADER_BUILD) p.text else p.accent, contentColor = if (BuildConfig.EREADER_BUILD) p.base else p.onAccent) {
+            Text(if (waiting > 999) "999+" else "$waiting")
+        }
+    }) { icon() }
 }
 
 private enum class DetailScreen(val title: String) {
@@ -377,10 +401,12 @@ private fun YeduApp(
     var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
     var whatsNewReleases by remember { mutableStateOf<List<ChangelogRelease>>(emptyList()) }
+    var newsRead by remember { mutableStateOf(false) }
     LaunchedEffect(showFirstRunWizard) {
         if (!showFirstRunWizard) {
             startupUpdate = startupUpdateCheck(appContext)
             whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
+            newsRead = true
         }
     }
     if (!showFirstRunWizard && whatsNewReleases.isNotEmpty() && startupUpdate == null) {
@@ -397,6 +423,17 @@ private fun YeduApp(
             release,
             onUpdate = { startupUpdate = null; updateToInstall = release; detail = DetailScreen.Updates },
             onLater = { startupUpdate = null },
+        )
+    }
+    // Whoever used 夜读 before it had flashcards is asked once: after what is new, and not over a book.
+    val unasked = offlineLibrary.review
+    val quiet = newsRead && whatsNewReleases.isEmpty() && startupUpdate == null && !showFirstRunWizard && activeWizardMode == null && !unasked.asked
+    var offering by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(quiet) { if (quiet && offering == null) offering = detail == null }
+    if (quiet && offering == true) {
+        ReviewOffer(
+            yes = { unasked.enable(true); unasked.wanted = true },
+            no = { unasked.wasAsked(); unasked.notice = "Flashcards stay off. They are in Settings → Review." to null },
         )
     }
     var bookId by rememberSaveable { mutableStateOf(library.continuingBook?.id) }
@@ -572,8 +609,43 @@ private fun YeduApp(
         offlineLibrary.vocabularyHistory = null
         openReader(book)
     }
+    val reviewWays = ReviewWays(
+        visibleLibrary.continuingBook?.takeIf { it.id !in offlineLibrary.hiddenRecentIds && it.imported != null }, openReader,
+    ) { at, word ->
+        val book = visibleLibrary.books.firstOrNull { it.imported?.id == at.book || it.id == at.book }
+        val imp = book?.imported
+        if (book != null && imp != null) {
+            val position = io.github.caocaochan.hanstat.readerbridge.SourcePosition(at.chapter.toUInt(), at.offset.toUInt())
+            passagePlace = book.id to (offlineLibrary.currentPlace(imp.id)?.copy(position = position)
+                ?: ImportedPlace(position, book.progress, System.currentTimeMillis(), "", null))
+            offlineLibrary.review.sentenceReturn = ReviewSentenceReturn(imp.id, word, at.sentence, at.chapter, at.offset)
+            openReader(book)
+        }
+        imp != null
+    }
     var comicId by rememberSaveable { mutableStateOf<String?>(null) }
-    val destinations = Destination.entries.filter { it != Destination.Comics || offlineLibrary.comics.enabled }
+    val review = offlineLibrary.review
+    // Six fit at the bottom of a phone. Settings is at the top then.
+    val settingsAbove = offlineLibrary.comics.enabled && review.enabled && !LocalWindowSizeClass.current.useRail
+    val destinations = Destination.entries.filter {
+        when (it) {
+            Destination.Comics -> offlineLibrary.comics.enabled
+            Destination.Review -> review.enabled
+            Destination.Settings -> !settingsAbove
+            else -> true
+        }
+    }
+    var beforeSettings by rememberSaveable { mutableStateOf(Destination.Home) }
+    LaunchedEffect(tab) { if (tab != Destination.Settings) beforeSettings = tab }
+    LaunchedEffect(review.enabled) { if (!review.enabled && tab == Destination.Review) tab = Destination.Home }
+    LaunchedEffect(review.wanted) {
+        if (review.wanted) {
+            review.wanted = false
+            if (review.enabled) { tab = Destination.Review; detail = null }
+        }
+    }
+    val openSettings: (() -> Unit)? = if (settingsAbove) ({ tab = Destination.Settings; detail = null }) else null
+    val leaveSettings = { tab = beforeSettings }
     var comicSeries by rememberSaveable { mutableStateOf<String?>(null) }
     var comicParent by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
     var comicSearching by rememberSaveable { mutableStateOf(false) }
@@ -652,7 +724,11 @@ private fun YeduApp(
         val wasSyncOrDropbox = detail == DetailScreen.Sync || detail == DetailScreen.Dropbox
         if (detail == DetailScreen.Sync) offlineLibrary.lan.reset()
         if (detail == DetailScreen.Updates) updateToInstall = null
-        if (wasSyncOrDropbox && returnToWizard != null) {
+        if (detail == DetailScreen.Reader && review.sentenceReturn != null) {
+            review.sentenceReturn = null
+            detail = null
+            tab = Destination.Review
+        } else if (wasSyncOrDropbox && returnToWizard != null) {
             detail = null
             activeWizardMode = returnToWizard
             returnToWizard = null
@@ -779,6 +855,18 @@ private fun YeduApp(
             offlineLibrary.comics.web.notice = null
         }
     }
+    val reviewNotice = review.notice
+    LaunchedEffect(reviewNotice) {
+        if (reviewNotice != null) {
+            val undone = snackbarHostState.showSnackbar(reviewNotice.first, if (reviewNotice.second != null) "Undo" else null, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed
+            if (review.notice === reviewNotice) review.notice = null
+            if (undone) reviewNotice.second?.invoke()
+        }
+    }
+    val studying = detail == null && tab == Destination.Review && review.round != null
+    LifecycleStartEffect(review) {
+        onStopOrDispose { review.rest() }
+    }
     val ankiNotice = offlineLibrary.ankiNotice
     LaunchedEffect(ankiNotice) {
         if (ankiNotice != null) {
@@ -786,7 +874,7 @@ private fun YeduApp(
             offlineLibrary.ankiNotice = null
         }
     }
-    val makesCards = detail in setOf(DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili)
+    val makesCards = studying || detail in setOf(DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili)
     LifecycleStartEffect(makesCards) {
         if (makesCards) offlineLibrary.holdAnki(true)
         onStopOrDispose { if (makesCards) offlineLibrary.holdAnki(false) }
@@ -816,11 +904,49 @@ private fun YeduApp(
     val context = androidx.compose.ui.platform.LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
     var seasonal by remember(preferences) { mutableStateOf(preferences.getBoolean(SEASONAL_EFFECTS, true)) }
+    val reminderLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val inReadingScreenNow by rememberUpdatedState(
+        detail == DetailScreen.Reader ||
+            detail == DetailScreen.Comic ||
+            detail == DetailScreen.ComicWeb ||
+            detail == DetailScreen.Bilibili,
+    )
+    val reminderExtraBlocked by rememberUpdatedState(
+        offlineLibrary.achievement != null ||
+            activeSessionSummary != null ||
+            offlineLibrary.working != null ||
+            offlineLibrary.pendingImport != null ||
+            offlineLibrary.pendingImportConflict != null ||
+            offlineLibrary.comicToCopy != null ||
+            jjwxcOpen ||
+            lastingTalesModal != null,
+    )
+    LaunchedEffect(reminderLifecycle, offlineLibrary) {
+        reminderLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            ReadAloudEngine.setAppInFront(true)
+            try {
+                while (true) {
+                    offlineLibrary.breakReminders.tick(
+                        context = context,
+                        settings = offlineLibrary.trackerSettings,
+                        inReadingScreen = inReadingScreenNow,
+                        extraBlocked = reminderExtraBlocked,
+                    )
+                    kotlinx.coroutines.delay(1_000)
+                }
+            } finally {
+                ReadAloudEngine.setAppInFront(false)
+            }
+        }
+    }
     CompositionLocalProvider(
         LocalYeduSnackbar provides snackbarHostState,
         LocalSeason provides rememberSeason(seasonal),
         LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
+        LocalOpenSettings provides openSettings,
+        LocalCardMaker provides review.maker.takeIf { review.enabled },
     ) {
+    Box(Modifier.fillMaxSize()) {
     if (detail == DetailScreen.Comic && comicId != null) {
         Box(Modifier.fillMaxSize()) {
             ComicReaderScreen(
@@ -831,6 +957,12 @@ private fun YeduApp(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 520.dp),
             )
+        }
+    } else if (studying && !LocalWindowSizeClass.current.isExpanded) {
+        // The bar below is hidden, so that the answers are not under it.
+        Box(Modifier.fillMaxSize().background(if (BuildConfig.EREADER_BUILD) p.base else p.mantle)) {
+            review.round?.let { ReviewStudyScreen(review, it, readerKeyInput, reviewWays, edges = WindowInsets.safeDrawing) }
+            YeduSnackbarHost(hostState = snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp).widthIn(max = 520.dp))
         }
     } else if (detail == DetailScreen.ComicWeb && comicWebsite != null) {
         Box(Modifier.fillMaxSize()) {
@@ -866,6 +998,10 @@ private fun YeduApp(
                     native = session,
                     position = position,
                     showSaved = savedItem,
+                    reviewSentence = review.sentenceReturn?.takeIf { it.bookId == (imported?.id ?: selectedBook.id) }?.let { it.chapter to it.sentence },
+                    onPrepareNextChapter = imported?.takeIf { scratch == null && review.enabled && review.sentenceReturn == null }?.let { target ->
+                        { nextSpine -> review.prepare.openForBook(target, nextSpine) }
+                    },
                     fullscreen = fullscreen,
                     tapToToggle = tapToToggle,
                     defaultVertical = defaultVertical,
@@ -888,7 +1024,7 @@ private fun YeduApp(
                     onAddAnkiNoteFields = { lang, f, h, ctx, force ->
                         offlineLibrary.addAnkiNoteFields(lang, f, h, ctx, force)
                     },
-                    onQuickAddAnkiCard = offlineLibrary::quickAddAnkiCard,
+                    onQuickAddAnkiCard = offlineLibrary.review.maker::make,
                     wordKnowledgeStatus = offlineLibrary::wordStatus,
                     onSetWordKnown = offlineLibrary::setWordKnown,
                     isName = offlineLibrary::isName,
@@ -911,6 +1047,7 @@ private fun YeduApp(
                     todaySeconds = offlineLibrary.todayStats.secondsToday,
                     todaySummary = offlineLibrary.todayStats,
                     trackerSettings = offlineLibrary.trackerSettings,
+                    breakReminders = offlineLibrary.breakReminders,
                     bottomBarSettings = offlineLibrary.bottomBarSettings,
                     bookTotalChars = offlineLibrary.shelfSummaries[selectedBook.id]?.totalCharacters?.toInt() ?: 0,
                     onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
@@ -931,8 +1068,8 @@ private fun YeduApp(
                     onProgress = move,
                     onSourceProgress = save,
                     onSaveScratch = scratch?.let { offlineLibrary::saveScratch },
-                    onRecordSession = { record, sync -> if (scratch == null) offlineLibrary.recordSession(record, sync) },
-                    onTrackingStarted = { if (scratch == null) imported?.let(offlineLibrary::trackingStarted) },
+                    onRecordSession = { record, sync -> if (scratch == null && review.sentenceReturn == null) offlineLibrary.recordSession(record, sync) },
+                    onTrackingStarted = { if (scratch == null && review.sentenceReturn == null) imported?.let(offlineLibrary::trackingStarted) },
                     loadBookTotals = offlineLibrary::loadBookTotals,
                     hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
                     popupSettings = offlineLibrary.popupSettings,
@@ -941,6 +1078,7 @@ private fun YeduApp(
                     lookupWord = { offlineLibrary.lookupWord(it, selectedBook.language) },
                     lookupLatinContext = { para, off -> offlineLibrary.lookupLatinContext(para, off, selectedBook.language) },
                     lookupInPopup = { req, lang -> offlineLibrary.lookupInPopup(req, lang) },
+                    explainKoreanGrammar = { surface, headword, trace -> offlineLibrary.explainKoreanGrammar(surface, headword, trace) },
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
                     loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
                     loadBookAudioProfiles = { imp -> offlineLibrary.scanBookAudioSummary(imp)?.profiles.orEmpty() },
@@ -977,13 +1115,14 @@ private fun YeduApp(
                     onChapterChanged = imported?.takeIf { scratch == null }?.let { target ->
                         { spine ->
                             offlineLibrary.lastingTales.onReaderChapterChanged(target.id, spine)
+                            if (review.enabled && review.sentenceReturn == null) review.updateBookOrder(target, spine)
                         }
                     },
                     onWarmLookupContext = {
                         offlineLibrary.warmReaderLookupContext(selectedBook.id)
                     },
-                    onSessionEnded = if (scratch != null) null else { { offlineLibrary.checkAchievements(selectedBook.language) } },
-                    onSessionFinished = if (scratch != null) null else { snapshot, startProg, endProg, canResume ->
+                    onSessionEnded = if (scratch != null || review.sentenceReturn != null) null else { { offlineLibrary.checkAchievements(selectedBook.language) } },
+                    onSessionFinished = if (scratch != null || review.sentenceReturn != null) null else { snapshot, startProg, endProg, canResume ->
                         val ts = offlineLibrary.trackerSettings
                         val today = offlineLibrary.todayStats
                         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
@@ -1048,6 +1187,7 @@ private fun YeduApp(
                     }
                     OfflineReader(imported, initialPlace, defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
                         lastReaderSpine = position.spine.toInt()
+                        if (review.sentenceReturn != null) return@OfflineReader
                         if (scratch != null) {
                             offlineLibrary.scratchPlace = ImportedPlace(position, progress, openedAt, newPlaceRevision(), null)
                         } else offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
@@ -1056,6 +1196,13 @@ private fun YeduApp(
                         read(session, position, move, save, display, changeDisplay)
                     }
                 }
+            }
+            review.sentenceReturn?.let { ret ->
+                ReviewReturnBar(
+                    ret = ret,
+                    onBack = back,
+                    modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 560.dp),
+                )
             }
             YeduSnackbarHost(
                 hostState = snackbarHostState,
@@ -1136,6 +1283,10 @@ private fun YeduApp(
                     bookId = targetBook.id
                     detail = DetailScreen.Analysis
                 },
+                onPrepareChapter = if (review.enabled && imported != null) ({
+                    val ch = offlineLibrary.currentPlace(imported.id)?.position?.spine?.toInt() ?: 0
+                    review.prepare.openForBook(imported, ch)
+                }) else null,
                 onRead = { openReader(targetBook) },
                 onOptions = { editingBook = targetBook.id },
                 dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
@@ -1445,6 +1596,7 @@ private fun YeduApp(
                     detail = DetailScreen.Sync
                 },
                 onFinish = { commit, codes ->
+                    if (currentWizard !is SetupWizardMode.AddLanguages) offlineLibrary.review.wasAsked()
                     when (currentWizard) {
                         SetupWizardMode.FirstRun -> {
                             if (commit && codes.isNotEmpty()) {
@@ -1468,6 +1620,7 @@ private fun YeduApp(
                     returnToWizard = null
                 },
             )
+            if (review.enabled) CardBringScreen(review, review.bringer)
             return@CompositionLocalProvider
         }
 
@@ -1482,21 +1635,29 @@ private fun YeduApp(
                     modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding(),
                     containerColor = if (BuildConfig.EREADER_BUILD) p.base else p.crust,
                 ) {
-                    destinations.forEach { destination ->
-                        NavigationRailItem(
-                            selected = tab == destination,
-                            onClick = {
-                                tab = destination
-                                detail = null
-                            },
-                            icon = { Symbol(destination.glyph, if (tab == destination) p.accentText else p.muted, filled = tab == destination) },
-                            label = { FitText(destination.title, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 2.dp)) },
-                            colors = NavigationRailItemDefaults.colors(
-                                indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
-                                selectedTextColor = p.text,
-                                unselectedTextColor = p.muted,
-                            ),
-                        )
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        destinations.forEach { destination ->
+                            NavigationRailItem(
+                                selected = tab == destination,
+                                onClick = {
+                                    if (tab == Destination.Review && destination != Destination.Review && review.round != null) {
+                                        review.leave()
+                                    }
+                                    tab = destination
+                                    detail = null
+                                },
+                                icon = { DestinationIcon(destination, tab == destination, review.waiting) },
+                                label = { FitText(destination.title, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 2.dp)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
+                                    selectedTextColor = p.text,
+                                    unselectedTextColor = p.muted,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -1513,8 +1674,8 @@ private fun YeduApp(
                         modifier = Modifier.widthIn(max = 520.dp),
                     )
                 },
-                // Progress has a header of its own, with its pages in it.
-                topBar = if (effectiveDetail == null && tab == Destination.Stats && statsPage == StatsPage.Overview) ({}) else ({
+                // Progress and Review have headers of their own.
+                topBar = if (effectiveDetail == null && (tab == Destination.Review || tab == Destination.Stats && statsPage == StatsPage.Overview)) ({}) else ({
                     val scrolled = topBarScrollBehavior.state.overlappedFraction.coerceIn(0f, 1f)
                     val topBarColor = if (BuildConfig.EREADER_BUILD) p.base else lerp(p.base, p.mantle, scrolled)
                     Surface(color = topBarColor) {
@@ -1529,6 +1690,7 @@ private fun YeduApp(
                         ) {
                             val inside = effectiveDetail == null && tab == Destination.Stats
                             if (inside) GlyphButton(Glyph.Back, "Back") { statsPage = StatsPage.Overview }
+                            if (effectiveDetail == null && tab == Destination.Settings && settingsAbove) GlyphButton(Glyph.Back, "Back", onClick = leaveSettings)
                             if (effectiveDetail != null) {
                                 GlyphButton(Glyph.Back, "Back") {
                                     if (backDispatcher != null) backDispatcher.onBackPressed() else back()
@@ -1616,6 +1778,7 @@ private fun YeduApp(
                                     activeLangCodes = activeLangCodes,
                                 )
                             }
+                            if (openSettings != null && effectiveDetail == null && tab != Destination.Settings) GlyphButton(Glyph.Settings, "Settings", onClick = openSettings)
                         }
                         if (scrolled > 0.02f) {
                             HorizontalDivider(
@@ -1639,8 +1802,10 @@ private fun YeduApp(
                                     selected = tab == destination,
                                     onClick = { tab = destination },
                                     alwaysShowLabel = named,
-                                    modifier = Modifier.semantics { contentDescription = destination.title },
-                                    icon = { Symbol(destination.glyph, if (tab == destination) p.accentText else p.muted, filled = tab == destination) },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = destination.title + if (destination == Destination.Review && review.waiting > 0) ", ${many(review.waiting, "card")} waiting" else ""
+                                    },
+                                    icon = { DestinationIcon(destination, tab == destination, review.waiting) },
                                     label = { FitText(destination.title, MaterialTheme.typography.labelSmall, Modifier.padding(horizontal = 2.dp)) },
                                     colors = NavigationBarItemDefaults.colors(
                                         indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
@@ -1676,7 +1841,7 @@ private fun YeduApp(
                         }
                     }
                 }
-                val contentMaxWidth = if (effectiveDetail == null && tab == Destination.Stats && statsPage == StatsPage.Overview) androidx.compose.ui.unit.Dp.Unspecified
+                val contentMaxWidth = if (effectiveDetail == null && (tab == Destination.Review || tab == Destination.Stats && statsPage == StatsPage.Overview)) androidx.compose.ui.unit.Dp.Unspecified
                     else if (twoPaneLibrary || twoPaneSettings || tab == Destination.Comics && effectiveDetail != DetailScreen.ComicDetails) 1440.dp else 1060.dp
                 Box(
                     modifier = Modifier
@@ -1856,6 +2021,20 @@ private fun YeduApp(
                                         loadTodaySummaryForLang = offlineLibrary::loadTodaySummaryForLang,
                                         knownWordCount = wordIds.size,
                                         goalCard = { lang -> GoalHome(offlineLibrary, lang) },
+                                        reviewCard = if (review.enabled) ({
+                                            LaunchedEffect(review.enabled) { review.open() }
+                                            ReviewHomeCard(
+                                                tab = review,
+                                                onDecks = { tab = Destination.Review; detail = null },
+                                                onStart = {
+                                                    tab = Destination.Review
+                                                    detail = null
+                                                    if ((review.summary?.counts?.all ?: 0) > 0) {
+                                                        review.study(io.github.caocaochan.hanstat.readerbridge.ReviewWhat.All)
+                                                    }
+                                                },
+                                            )
+                                        }) else null,
                                         comics = offlineLibrary.comics.run {
                                             LaunchedEffect(enabled) { reloadHome() }
                                             home
@@ -1910,6 +2089,15 @@ private fun YeduApp(
                                 Destination.Comics -> screenState.SaveableStateProvider("comics") {
                                     ComicsScreen(offlineLibrary.comics, comicSearching, { comicSearching = it }, comicActions)
                                 }
+                                Destination.Review -> Row(Modifier.fillMaxSize().statusBarsPadding()) {
+                                    val round = review.round
+                                    // Beside each other where there is room.
+                                    ReviewScreen(review, openSettings, if (round != null) Modifier.width(400.dp) else Modifier.weight(1f))
+                                    if (round != null) {
+                                        VerticalDivider(thickness = 1.dp, color = p.border)
+                                        ReviewStudyScreen(review, round, readerKeyInput, reviewWays, Modifier.weight(1f))
+                                    }
+                                }
                                 Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
                                     VocabularyScreen(
                                         offlineLibrary = offlineLibrary,
@@ -1934,6 +2122,7 @@ private fun YeduApp(
                                     )
                                 }
                                 Destination.Settings -> {
+                                    BackHandler(settingsAbove && effectiveDetail == null, leaveSettings)
                                     YeduListDetailLayout(
                                         isExpanded = twoPaneSettings,
                                         showDetail = twoPaneSettings,
@@ -1948,6 +2137,25 @@ private fun YeduApp(
                 }
             }
         }
+    }
+    if (review.enabled) {
+        DeckScreen(review, review.decks)
+        CardBringScreen(review, review.bringer)
+    }
+    review.maker.editor?.let { CardEditScreen(it) }
+    review.maker.question?.let { GoesSheet(it) }
+    val activeReminder = offlineLibrary.breakReminders.active
+    BreakReminderOverlay(
+        controller = offlineLibrary.breakReminders,
+        catId = offlineLibrary.trackerSettings.remindCat,
+        modifier = Modifier.align(
+            if (activeReminder?.withMascot == true && !BuildConfig.EREADER_BUILD) {
+                Alignment.BottomEnd
+            } else {
+                Alignment.BottomCenter
+            },
+        ),
+    )
     }
     }
     (filePickerError ?: offlineLibrary.error)?.let { error ->
@@ -2039,6 +2247,8 @@ private fun YeduApp(
             offlineLibrary.update(book, options)
         }, { editingBook = null })
     }
+    ReviewPrepareSheet(review)
+    ReviewControlsSheet(review, readerKeyInput)
     // The summary of the session says it itself, and the page being read is left alone.
     offlineLibrary.achievement?.takeIf { activeSessionSummary == null && detail != DetailScreen.Reader }
         ?.let { AchievementNote(it) { offlineLibrary.achievement = null } }

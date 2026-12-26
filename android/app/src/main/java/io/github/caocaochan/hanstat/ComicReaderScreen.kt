@@ -245,7 +245,7 @@ private fun OpenedComic(
         if (!asked && !spoken && sheet == null) bars = false
     }
     LaunchedEffect(reading) { model.refreshComicOcr() }
-    ReadsComic(model.comicTime) {
+    ReadsComic(model.comicTime, blocked = { lookup.state.visible || sheet != null }) {
         ComicOpen(
             comic = reading.comic.id, title = reading.comic.title, place = "${reading.place()} ${lookup.place()}",
             texts = reading.shown.flatMap { comicTexts("$it", reading.words[it]) },
@@ -735,11 +735,11 @@ private fun TopBar(reading: ComicReading, sheet: ComicSheet?, onBack: () -> Unit
                     Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 }
             }
-            GlyphToggle(if (reading.settings.words) Glyph.Eye else Glyph.EyeSlash, reading.settings.words, "Mark unknown words") {
+            GlyphToggle(if (reading.settings.words) Glyph.MarkUnknown else Glyph.Hidden, reading.settings.words, "Mark unknown words") {
                 reading.set(reading.settings.copy(words = !reading.settings.words))
             }
-            GlyphToggle(Glyph.Contents, sheet == ComicSheet.Text, "Text on this page") { onSheet(ComicSheet.Text) }
-            GlyphToggle(Glyph.Sliders, sheet == ComicSheet.View, "Pages, direction and size") { onSheet(ComicSheet.View) }
+            GlyphToggle(Glyph.TextFile, sheet == ComicSheet.Text, "Text on this page") { onSheet(ComicSheet.Text) }
+            GlyphToggle(Glyph.PageLayout, sheet == ComicSheet.View, "Pages, direction and size") { onSheet(ComicSheet.View) }
         }
         BarEdge(p)
     }
@@ -965,8 +965,8 @@ private fun BubbleRow(
                 SelectionContainer { Text(bubble.text, color = p.text, style = MaterialTheme.typography.bodyLarge) }
                 if (bubble.corrected) Text("Edited", color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
-            if (bubble.corrected) GlyphButton(Glyph.Restart, "Use the text that was read", onClick = onUndo)
-            GlyphButton(Glyph.Pencil, "Correct this text") { onEdit(true) }
+            if (bubble.corrected) GlyphButton(Glyph.Undo, "Use the text that was read", onClick = onUndo)
+            GlyphButton(Glyph.Edit, "Correct this text") { onEdit(true) }
         }
     }
 }

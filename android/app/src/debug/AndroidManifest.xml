@@ -5,5 +5,9 @@
         <activity android:name=".ProgressGallery" android:exported="true" android:launchMode="singleTask"
             android:theme="@style/Theme.Yedu"
             android:configChanges="orientation|screenSize|uiMode|density|fontScale" />
+        <!-- Flashcards of a test deck, to look at and to measure. Not in a release. -->
+        <activity android:name=".CardGallery" android:exported="true" android:launchMode="singleTask"
+            android:theme="@style/Theme.Yedu"
+            android:configChanges="orientation|screenSize|uiMode|density|fontScale" />
     </application>
 </manifest>

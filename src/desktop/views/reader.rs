@@ -63,10 +63,10 @@ mod bars;
 mod drawers;
 mod lookup;
 mod menus;
-mod paragraph;
+pub(crate) mod paragraph;
 mod popovers;
 mod popup;
-mod popup_row;
+pub(crate) mod popup_row;
 mod spoiler;
 mod stage;
 mod tts;
@@ -175,7 +175,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                         button(
                             "reader-empty-home",
                             "Return to Home",
-                            Some(Icon::ArrowLeft),
+                            Some(Icon::Back),
                             ButtonVariant::Primary,
                             false,
                             &app_th,
@@ -695,7 +695,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                                 this.tts.clear_error();
                                 cx.notify();
                             }))
-                            .child(icon(Icon::X, 13.0, false, app_th.red_ink)),
+                            .child(icon(Icon::Close, 13.0, false, app_th.red_ink)),
                     ),
             )
         })
@@ -763,6 +763,10 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         root = root.child(render_tts_mini_bar(app, rth, &app_th, cx));
     }
 
+    if let Some(ret) = app.review.return_to.clone() {
+        root = root.child(render_review_return_bar(&ret, rth, &app_th, cx));
+    }
+
     if app.reader_more_open {
         root = root.child(render_more_popover(
             app,
@@ -791,6 +795,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             &open,
             ch_idx,
             window.viewport_size(),
+            app.store.settings.review,
             rth,
             &app_th,
             cx,
@@ -821,6 +826,91 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
 }
 
 use hanstat_reading_core::typeset::{RubyRun, place_ruby, ruby_size, split_ruby};
+
+fn render_review_return_bar(
+    ret: &crate::review_link::ReviewReturn,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let title = if ret.word.trim().is_empty() {
+        "Card source".to_owned()
+    } else {
+        format!("Card: {}", ret.word)
+    };
+    div()
+        .id("reader-review-return-bar")
+        .occlude()
+        .absolute()
+        .bottom(px(20.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .flex()
+        .justify_center()
+        .px(px(20.0))
+        .child(
+            div()
+                .w(px(540.0))
+                .max_w_full()
+                .px(px(18.0))
+                .py(px(12.0))
+                .rounded(px(14.0))
+                .bg(rth.page())
+                .border_1()
+                .border_color(with_alpha(rth.accent(), 0.45))
+                .shadow(app_th.popover_shadow())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(icon(Icon::Review, 20.0, false, rth.accent()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(14.5 / 16.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.text())
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(12.5 / 16.0))
+                                        .text_color(rth.subtle())
+                                        .truncate()
+                                        .child("You are looking at where it came from."),
+                                ),
+                        ),
+                )
+                .child(
+                    button(
+                        "reader-back-to-review",
+                        "Back to review",
+                        Some(Icon::Back),
+                        ButtonVariant::Primary,
+                        false,
+                        app_th,
+                    )
+                    .h(app_th.sz(36.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.return_to_review(cx);
+                    })),
+                ),
+        )
+}
 
 fn render_end_of_book_banner(
     btn_id: &'static str,

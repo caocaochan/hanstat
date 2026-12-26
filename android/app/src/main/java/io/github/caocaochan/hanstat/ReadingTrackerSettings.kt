@@ -48,6 +48,18 @@ internal data class ReadingTrackerSettings(
     val speedAudio: Boolean = false,
     /** Show the reading session summary popup when stopping tracking or leaving the reader after > 5 min. */
     val sessionSummaryPopup: Boolean = true,
+    /** Optional break reminders during reading. */
+    val remindOn: Boolean = false,
+    /** Speak reminders aloud when a mascot is enabled. */
+    val remindAloud: Boolean = true,
+    /** Selected reminder cat icon set (`ginger`, `tuxedo`, `calico`). */
+    val remindCat: String = "ginger",
+    val remindEyesOn: Boolean = true,
+    val remindEyesMins: Int = 20,
+    val remindPostureOn: Boolean = true,
+    val remindPostureMins: Int = 30,
+    val remindWaterOn: Boolean = true,
+    val remindWaterMins: Int = 60,
     /** Optional manual Chinese reading speed in chars/min (0 = use 30-day measured speed). */
     val manualChineseCpm: Int = 0,
     /** Optional manual Korean reading speed in syllables/min (0 = use 30-day measured speed). */
@@ -150,6 +162,15 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             goalListening = prefs.getBoolean("tracker_goal_listening", false),
             speedAudio = prefs.getBoolean("tracker_speed_audio", false),
             sessionSummaryPopup = prefs.getBoolean("tracker_session_summary_popup", true),
+            remindOn = prefs.getBoolean("remind_on", false),
+            remindAloud = prefs.getBoolean("remind_aloud", true),
+            remindCat = canonicalReminderCatId(prefs.getString("remind_cat", null)),
+            remindEyesOn = prefs.getBoolean("remind_eyes_on", true),
+            remindEyesMins = prefs.getInt("remind_eyes_mins", 20).coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES),
+            remindPostureOn = prefs.getBoolean("remind_posture_on", true),
+            remindPostureMins = prefs.getInt("remind_posture_mins", 30).coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES),
+            remindWaterOn = prefs.getBoolean("remind_water_on", true),
+            remindWaterMins = prefs.getInt("remind_water_mins", 60).coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES),
             manualChineseCpm = prefs.getInt("manual_cpm_zh", 0).coerceIn(0, 5_000),
             manualKoreanCpm = prefs.getInt("manual_cpm_ko", 0).coerceIn(0, 5_000),
             manualJapaneseCpm = prefs.getInt("manual_cpm_ja", 0).coerceIn(0, 5_000),
@@ -181,6 +202,15 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putBoolean("tracker_goal_listening", settings.goalListening)
             putBoolean("tracker_speed_audio", settings.speedAudio)
             putBoolean("tracker_session_summary_popup", settings.sessionSummaryPopup)
+            putBoolean("remind_on", settings.remindOn)
+            putBoolean("remind_aloud", settings.remindAloud)
+            putString("remind_cat", canonicalReminderCatId(settings.remindCat))
+            putBoolean("remind_eyes_on", settings.remindEyesOn)
+            putInt("remind_eyes_mins", settings.remindEyesMins.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES))
+            putBoolean("remind_posture_on", settings.remindPostureOn)
+            putInt("remind_posture_mins", settings.remindPostureMins.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES))
+            putBoolean("remind_water_on", settings.remindWaterOn)
+            putInt("remind_water_mins", settings.remindWaterMins.coerceIn(REMINDER_MIN_MINUTES, REMINDER_MAX_MINUTES))
             putInt("manual_cpm_zh", settings.manualChineseCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ko", settings.manualKoreanCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ja", settings.manualJapaneseCpm.coerceIn(0, 5_000))
@@ -255,6 +285,7 @@ internal fun computeSpeedCpm(chars: Int, seconds: Double, minSeconds: Double = 1
 internal data class ReadingTimerTickResult(
     val seconds: Int,
     val trimmedNow: Boolean,
+    val trimmedMs: Long,
     val idlePaused: Boolean,
 )
 
@@ -302,6 +333,7 @@ internal class ReadingTimerEngine(initialSeconds: Int = 0, nowMs: Long = 0L) {
         return ReadingTimerTickResult(
             seconds = res.seconds.toInt(),
             trimmedNow = res.trimmedNow,
+            trimmedMs = res.trimmedMs.toLong(),
             idlePaused = res.idlePaused,
         )
     }

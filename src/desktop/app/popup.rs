@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// Pending hover-scan timer state for nested (child) dictionary popups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChildPopupScan {
+    seq: u64,
+    level: Option<usize>,
+}
+
+impl ChildPopupScan {
+    pub fn arm(&mut self, level: usize) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.level = Some(level);
+        self.seq
+    }
+
+    pub fn cancel(&mut self) {
+        self.seq = self.seq.wrapping_add(1);
+        self.level = None;
+    }
+
+    pub fn cancel_level(&mut self, level: usize) {
+        if self.level == Some(level) {
+            self.cancel();
+        }
+    }
+
+    pub fn cancel_above(&mut self, level: usize) {
+        if self.level.is_some_and(|lv| lv > level) {
+            self.cancel();
+        }
+    }
+
+    pub fn matches(&self, seq: u64) -> bool {
+        self.seq == seq
+    }
+}
+
+/// Delay before hover-scanning when Lookup key is `No key`, or `None` for immediate lookup.
+pub fn hover_scan_delay_ms(
+    lookup_key: crate::dict_popup::LookupModifier,
+    scan_delay_ms: u32,
+) -> Option<u64> {
+    (lookup_key == crate::dict_popup::LookupModifier::None && scan_delay_ms > 0)
+        .then(|| u64::from(scan_delay_ms))
+}
+
 impl YeduApp {
     /// The comic on the screen, else the open book.
     pub fn popup_source(&self) -> Option<PopupSource> {
@@ -28,6 +73,9 @@ impl YeduApp {
         if let Some(source) = self.bili_source() {
             return Some(source);
         }
+        if let Some(source) = self.card_source() {
+            return Some(source);
+        }
         self.store.open_book.as_ref().map(|b| PopupSource {
             id: b.id.clone(),
             title: b.title.clone(),
@@ -47,6 +95,9 @@ impl YeduApp {
         if self.bili_text_shown() {
             return self.bili_text(para_idx);
         }
+        if self.card_text_shown() {
+            return self.card_text(para_idx);
+        }
         let chapter = self.store.open_book.as_ref()?.chapters.get(chapter_idx)?;
         chapter.original_paragraph(para_idx).cloned()
     }
@@ -61,6 +112,9 @@ impl YeduApp {
         }
         if self.bili_text_shown() {
             return Lang::Zh;
+        }
+        if let Some(source) = self.card_source() {
+            return source.lang;
         }
         self.store.open_book.as_ref().map_or(fallback, |b| b.lang)
     }
@@ -338,13 +392,16 @@ impl YeduApp {
         let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
         self.popup_children.clear();
         self.popup_select = Default::default();
+        self.review.ask = None;
         self.popup_placed = None;
         self.popup_open_folds.clear();
+        self.popup_ko_grammar.clear();
         self.popup_show_all_groups = false;
         self.popup_hover_levels = 0;
         self.popup_auto_hide_armed = false;
         self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
         self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
+        self.popup_child_scan.cancel();
         self.popup_dwell_seq = self.popup_dwell_seq.wrapping_add(1);
         self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
         self.popup_lookup_latest
@@ -380,6 +437,19 @@ impl YeduApp {
         self.popup_hover_levels & ((1u8 << open) - 1) != 0
     }
 
+    /// Whether the pointer is currently over open popup `level`.
+    pub fn popup_level_hovered(&self, level: usize) -> bool {
+        self.active_lookup.is_some()
+            && level <= self.popup_children.len()
+            && level < 8
+            && (self.popup_hover_levels & (1u8 << level)) != 0
+    }
+
+    /// Cancel any pending delayed hover lookup inside a popup.
+    pub fn cancel_child_popup_scan(&mut self) {
+        self.popup_child_scan.cancel();
+    }
+
     /// Track pointer enter/leave on popup `level` for auto-hide and scanning.
     pub fn set_popup_hovered(&mut self, level: usize, hovered: bool, cx: &mut Context<Self>) {
         let bit = 1u8 << level.min(7);
@@ -388,6 +458,7 @@ impl YeduApp {
             self.keep_child_popups();
         } else {
             self.popup_hover_levels &= !bit;
+            self.popup_child_scan.cancel_level(level);
         }
         if self.popup_hovered() {
             if self.popup_auto_hide_armed {
@@ -397,8 +468,11 @@ impl YeduApp {
             // A word passed over on the way into the popup must not replace it
             // once the scan delay runs out.
             self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
-        } else if self.dict_engine.config.auto_hide && self.active_lookup.is_some() {
-            self.schedule_popup_auto_hide(None, cx);
+        } else {
+            self.popup_child_scan.cancel();
+            if self.dict_engine.config.auto_hide && self.active_lookup.is_some() {
+                self.schedule_popup_auto_hide(None, cx);
+            }
         }
     }
 
@@ -456,6 +530,7 @@ impl YeduApp {
                     && !app.popup_select_busy()
                 {
                     app.popup_children.truncate(level);
+                    app.popup_child_scan.cancel_above(level);
                     app.sync_unlisted_inputs(cx);
                     app.notify_dict_popup(cx);
                 }
@@ -561,19 +636,20 @@ impl YeduApp {
         anchor: Option<crate::views::reader::LookupAnchor>,
         cx: &mut Context<Self>,
     ) {
-        if self.dict_engine.config.lookup_key == crate::dict_popup::LookupModifier::None
-            && self.dict_engine.config.scan_delay_ms > 0
-        {
+        if let Some(delay_ms) = hover_scan_delay_ms(
+            self.dict_engine.config.lookup_key,
+            self.dict_engine.config.scan_delay_ms,
+        ) {
             if let Some(cur) = &self.active_lookup
                 && cur.chapter_idx == chapter_idx
                 && cur.para_idx == para_idx
                 && cur.byte_start == byte_offset + byte_idx
             {
+                self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
                 return;
             }
             self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
             let seq = self.popup_scan_seq;
-            let delay_ms = u64::from(self.dict_engine.config.scan_delay_ms);
             let text_owned = text.to_owned();
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -781,6 +857,38 @@ impl YeduApp {
                 && let Some(entry) = group.entries.get_mut(ei)
             {
                 self.dict_engine.ensure_entry_lines(entry);
+            }
+        }
+        self.popup_layout_rev[level.min(2)] = self.popup_layout_rev[level.min(2)].wrapping_add(1);
+        self.notify_dict_popup(cx);
+    }
+
+    /// Toggle the inline Korean conjugation & grammar explanation card for popup
+    /// `level` and group `gi`, computing it lazily on first open.
+    pub fn toggle_korean_grammar(&mut self, level: usize, gi: usize, cx: &mut Context<Self>) {
+        let key = format!("ko-gram/{level}/{gi}");
+        let currently_open = self.popup_open_folds.get(&key).copied().unwrap_or(false);
+        if currently_open {
+            self.popup_open_folds.insert(key, false);
+        } else {
+            if !self.popup_ko_grammar.contains_key(&key) {
+                let lookup_opt = if level == 0 {
+                    self.active_lookup.as_ref()
+                } else {
+                    self.popup_children.get(level - 1)
+                };
+                if let Some(lookup) = lookup_opt
+                    && let Some(g) = lookup.groups.get(gi)
+                    && !g.trace.is_empty()
+                {
+                    let card =
+                        self.dict_engine
+                            .explain_korean_grammar(&g.written, &g.headword, &g.trace);
+                    self.popup_ko_grammar.insert(key.clone(), card);
+                }
+            }
+            if self.popup_ko_grammar.contains_key(&key) {
+                self.popup_open_folds.insert(key, true);
             }
         }
         self.popup_layout_rev[level.min(2)] = self.popup_layout_rev[level.min(2)].wrapping_add(1);
@@ -1059,7 +1167,9 @@ impl YeduApp {
         self.reader_timer.note_activity();
         self.tts.set_popup_pause(true);
         self.popup_children.clear();
+        self.popup_child_scan.cancel();
         self.popup_open_folds.clear();
+        self.popup_ko_grammar.clear();
         self.popup_show_all_groups = false;
         self.popup_lookup_rev[0] = self.popup_lookup_rev[0].wrapping_add(1);
         self.popup_layout_rev[0] = self.popup_layout_rev[0].wrapping_add(1);
@@ -1123,6 +1233,114 @@ impl YeduApp {
         cx.notify();
     }
 
+    /// Whether `source_text` at `byte_start` in `parent_level` is a valid, not-yet-open
+    /// nested lookup target.
+    fn can_open_child_popup(
+        &self,
+        parent_level: usize,
+        source_text: &str,
+        byte_start: usize,
+        is_explicit_link: bool,
+    ) -> bool {
+        if parent_level >= 2
+            || self.active_lookup.is_none()
+            || parent_level > self.popup_children.len()
+        {
+            return false;
+        }
+        let Some(slice) = source_text.get(byte_start..) else {
+            return false;
+        };
+        let Some(first_ch) = slice.chars().next() else {
+            return false;
+        };
+        if !is_explicit_link && first_ch.is_whitespace() {
+            return false;
+        }
+        let is_latin_char = first_ch.is_alphabetic()
+            && !hanstat::chars::is_han(first_ch)
+            && !hanstat_reading_core::chars::is_kana(first_ch)
+            && !hanstat::korean::is_syllable(first_ch);
+        if is_latin_char && !self.dict_engine.has_latin_term_dicts {
+            return false;
+        }
+        !self.child_is_from(parent_level, source_text.len(), byte_start)
+    }
+
+    /// Either open a nested child popup immediately (modifier key held or 0 ms scan delay)
+    /// or wait `scan_delay_ms` when Lookup key is set to `No key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_or_open_child_popup(
+        &mut self,
+        parent_level: usize,
+        source_text: &str,
+        byte_start: usize,
+        source_dict_idx: Option<usize>,
+        is_explicit_link: bool,
+        is_example_line: bool,
+        anchor_pos: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(delay_ms) = hover_scan_delay_ms(
+            self.dict_engine.config.lookup_key,
+            self.dict_engine.config.scan_delay_ms,
+        ) {
+            self.popup_child_scan.cancel();
+            if !self.can_open_child_popup(parent_level, source_text, byte_start, is_explicit_link) {
+                return;
+            }
+            let seq = self.popup_child_scan.arm(parent_level);
+            let parent_lookup_rev = self.popup_lookup_rev[parent_level];
+            let parent_layout_rev = self.popup_layout_rev[parent_level];
+            let source_owned = source_text.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay_ms))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.popup_child_scan.matches(seq)
+                        && app.is_reading()
+                        && app.active_lookup.is_some()
+                        && parent_level <= app.popup_children.len()
+                        && app.popup_lookup_rev[parent_level] == parent_lookup_rev
+                        && app.popup_layout_rev[parent_level] == parent_layout_rev
+                        && app.popup_level_hovered(parent_level)
+                        && app.popup_resize_drag.is_none()
+                        && !app.popup_lookup_off()
+                        && hover_scan_delay_ms(
+                            app.dict_engine.config.lookup_key,
+                            app.dict_engine.config.scan_delay_ms,
+                        )
+                        .is_some()
+                    {
+                        app.open_child_popup(
+                            parent_level,
+                            &source_owned,
+                            byte_start,
+                            source_dict_idx,
+                            is_explicit_link,
+                            is_example_line,
+                            anchor_pos,
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.open_child_popup(
+            parent_level,
+            source_text,
+            byte_start,
+            source_dict_idx,
+            is_explicit_link,
+            is_example_line,
+            anchor_pos,
+            cx,
+        );
+    }
+
     /// Open a real cascading child popup (level 1 or level 2, max 3 levels total) when
     /// Shift-hovering or Shift-clicking text inside popup `parent_level`.
     /// Uses shared multi-language `lookup_popup_context_coalesced` so European languages
@@ -1139,31 +1357,16 @@ impl YeduApp {
         anchor_pos: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.popup_child_scan.cancel();
         // Max 3 levels total: level 0 (main) + level 1 + level 2.
-        if parent_level >= 2 || self.active_lookup.is_none() {
+        if !self.can_open_child_popup(parent_level, source_text, byte_start, is_explicit_link) {
             return;
         }
-        let Some(slice) = source_text.get(byte_start..) else {
-            return;
-        };
-        let Some(first_ch) = slice.chars().next() else {
-            return;
-        };
-        if !is_explicit_link && first_ch.is_whitespace() {
-            return;
-        }
+        let first_ch = source_text[byte_start..].chars().next().unwrap();
         let is_latin_char = first_ch.is_alphabetic()
             && !hanstat::chars::is_han(first_ch)
             && !hanstat_reading_core::chars::is_kana(first_ch)
             && !hanstat::korean::is_syllable(first_ch);
-        if is_latin_char && !self.dict_engine.has_latin_term_dicts {
-            return;
-        }
-        let child_idx = parent_level; // level 0 -> popup_children[0], level 1 -> popup_children[1]
-        // Avoid redundant churn if the exact same child word/span is already open.
-        if self.child_is_from(child_idx, source_text.len(), byte_start) {
-            return;
-        }
         let source_len = source_text.len();
         let parent_lang = if parent_level == 0 {
             self.active_lookup
@@ -1345,5 +1548,49 @@ impl YeduApp {
         let groups = self.dict_engine.lookup_word_standalone(&word, lang);
         self.book_lookup = Some((word, groups));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict_popup::LookupModifier;
+
+    #[test]
+    fn scan_delay_applies_only_when_lookup_key_is_none_and_nonzero() {
+        assert_eq!(hover_scan_delay_ms(LookupModifier::None, 250), Some(250));
+        assert_eq!(hover_scan_delay_ms(LookupModifier::None, 0), None);
+        assert_eq!(hover_scan_delay_ms(LookupModifier::Shift, 250), None);
+        assert_eq!(hover_scan_delay_ms(LookupModifier::Ctrl, 250), None);
+        assert_eq!(hover_scan_delay_ms(LookupModifier::Alt, 250), None);
+    }
+
+    #[test]
+    fn child_popup_scan_tracks_level_and_cancellation() {
+        let mut scan = ChildPopupScan::default();
+        let s0 = scan.arm(0);
+        assert!(scan.matches(s0));
+
+        // Leaving a different level does not cancel an armed scan (e.g. parent
+        // hover-out arriving after child hover-in in GPUI bubble order).
+        let s1 = scan.arm(1);
+        assert!(!scan.matches(s0));
+        assert!(scan.matches(s1));
+        scan.cancel_level(0);
+        assert!(scan.matches(s1));
+
+        // Leaving the armed level cancels it.
+        scan.cancel_level(1);
+        assert!(!scan.matches(s1));
+
+        // Truncating children above `level` preserves a scan armed on `level`,
+        // while cancelling any scan armed on a closed child level.
+        let s_parent = scan.arm(0);
+        scan.cancel_above(0);
+        assert!(scan.matches(s_parent));
+
+        let s_child = scan.arm(1);
+        scan.cancel_above(0);
+        assert!(!scan.matches(s_child));
     }
 }

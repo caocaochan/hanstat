@@ -1,0 +1,39 @@
+[package]
+name = "hanstat-review"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Flashcards for the desktop app and Android: cards, reviews, undo, media, backups"
+
+[dependencies]
+# FSRS-7. BSD-3-Clause.
+fsrs = "7.0.0"
+ego-tree = "0.11"
+getrandom = "0.4.3"
+hanstat-dict = { path = "../dict" }
+hanstat-reading-core = { path = "../reading-core" }
+# Copied pictures are made smaller.
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png"] }
+imagesize = "0.13.0"
+# Formulas. MIT, its fonts (KaTeX) OFL-1.1. Pinned: young, and its pictures are
+# looked at once per version (docs/review-probes/formulas.txt).
+ratex-layout = { version = "=0.1.16", features = ["mhchem"] }
+ratex-parser = "=0.1.16"
+ratex-svg = { version = "=0.1.16", features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+resvg = { version = "0.45.1", default-features = false, features = ["system-fonts", "text"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["backup", "bundled", "cache", "collation", "fallible_uint", "limits"] }
+scraper = "0.29.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Anki names the first field and media files by SHA-1.
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+unicode-normalization = "0.1.26"
+zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zstd = "0.14.4"
+
+[dev-dependencies]
+png = "0.18"
+tempfile = "3.27.0"

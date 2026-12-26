@@ -1061,7 +1061,7 @@ private fun SyncFinishedScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Symbol(Glyph.Check, p.teal, 28)
+                    Symbol(Glyph.Confirm, p.teal, 28)
                     Column {
                         Text(
                             "Sync finished",
@@ -1163,7 +1163,7 @@ internal fun SyncOptionChip(label: String, selected: Boolean, onClick: () -> Uni
         leadingIcon = if (selected) {
             {
                 Symbol(
-                    Glyph.Check,
+                    Glyph.Confirm,
                     if (BuildConfig.EREADER_BUILD) p.onAccent else p.mauve,
                     14,
                 )

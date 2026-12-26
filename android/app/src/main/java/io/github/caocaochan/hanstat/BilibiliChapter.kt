@@ -286,7 +286,10 @@ private fun OpenedChapter(
     LaunchedEffect(web) { web.readScreens() }
     LaunchedEffect(web, model.vocabVersion, words) { web.markAgain(words) }
     LaunchedEffect(web) { model.refreshComicOcr() }
-    ReadsComic(model.comicTime) {
+    ReadsComic(
+        model.comicTime,
+        blocked = { lookup.state.visible || sheet != null || asks || shown || waiting || now.ended || elsewhere },
+    ) {
         ComicOpen(
             comic = "bilibili:${now.comic}", title = comicTitle, place = "${now.url} ${web.moves} ${lookup.place()}",
             texts = comicTexts(now.url, web.pictures), language = web.language.dictCode, away = !now.shown || asks || now.ended,
@@ -523,15 +526,15 @@ private fun ChapterTop(
                 )
             }
             if (whole) {
-                GlyphToggle(if (words) Glyph.Eye else Glyph.EyeSlash, words, "Mark unknown words", onClick = onWords)
+                GlyphToggle(if (words) Glyph.MarkUnknown else Glyph.Hidden, words, "Mark unknown words", onClick = onWords)
                 GlyphButton(Glyph.Contents, "Chapters") { onSheet(BiliSheet.Chapters) }
-                GlyphButton(Glyph.Sliders, "How pages are shown") { onSheet(BiliSheet.Settings) }
+                GlyphButton(Glyph.PageLayout, "How pages are shown") { onSheet(BiliSheet.Settings) }
             }
             Box {
                 GlyphButton(Glyph.More, "More") { menu = true }
                 DropdownMenu(menu, { menu = false }, containerColor = p.mantle) {
-                    DropdownMenuItem({ Text("Load again", color = p.text) }, { menu = false; onAgain() }, leadingIcon = { Symbol(Glyph.Restart, p.muted, 20) })
-                    DropdownMenuItem({ Text("Open the original page", color = p.text) }, { menu = false; onOriginal() }, leadingIcon = { Symbol(Glyph.Open, p.muted, 20) })
+                    DropdownMenuItem({ Text("Load again", color = p.text) }, { menu = false; onAgain() }, leadingIcon = { Symbol(Glyph.Refresh, p.muted, 20) })
+                    DropdownMenuItem({ Text("Open the original page", color = p.text) }, { menu = false; onOriginal() }, leadingIcon = { Symbol(Glyph.GoToSource, p.muted, 20) })
                 }
             }
         }
@@ -554,7 +557,7 @@ private fun ChapterBottom(now: BiliReading, act: (BiliTurn) -> Unit) {
             .heightIn(min = 56.dp).padding(horizontal = 4.dp),
         Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
     ) {
-        if (now.prev) GlyphButton(Glyph.SkipBack, "Previous chapter") { act(BiliTurn.Chapter(next = false)) } else Box(Modifier.size(48.dp))
+        if (now.prev) GlyphButton(Glyph.PrevChapter, "Previous chapter") { act(BiliTurn.Chapter(next = false)) } else Box(Modifier.size(48.dp))
         if (pages > 1) CompositionLocalProvider(LocalLayoutDirection provides if (now.rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr) {
             Slider(
                 state = rememberSyncedSliderState(value, 1f..last), onValueChange = { held = it },
@@ -566,7 +569,7 @@ private fun ChapterBottom(now: BiliReading, act: (BiliTurn) -> Unit) {
             )
         } else Box(Modifier.weight(1f))
         if (pages > 0) Text("${value.roundToInt().coerceAtMost(pages)} / $pages", color = p.text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-        if (now.next) GlyphButton(Glyph.SkipForward, "Next chapter") { act(BiliTurn.Chapter(next = true)) } else Box(Modifier.size(48.dp))
+        if (now.next) GlyphButton(Glyph.NextChapter, "Next chapter") { act(BiliTurn.Chapter(next = true)) } else Box(Modifier.size(48.dp))
     }
 }
 
@@ -581,7 +584,7 @@ private fun EndCard(now: BiliReading, onNext: () -> Unit, onAll: () -> Unit, onB
     ) {
         YeduCard(Modifier.padding(24.dp).widthIn(max = 420.dp).clickable(interactionSource = null, indication = null) {}) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Symbol(Glyph.CheckCircle, p.green, 24)
+                Symbol(Glyph.Complete, p.green, 24)
                 Text(now.endName, color = p.text, fontFamily = LocalChineseUiFont.current, style = MaterialTheme.typography.titleMedium)
             }
             if (now.summary.isNotEmpty()) Text(now.summary, color = p.muted, style = MaterialTheme.typography.bodyMedium)
@@ -613,7 +616,7 @@ private fun ChapterList(chapter: OpenChapter, onOpen: (Int) -> Unit) {
                     row.label, Modifier.weight(1f), color = if (on) p.accentText else if (row.locked) p.muted else p.text,
                     fontFamily = LocalChineseUiFont.current, fontWeight = if (on) FontWeight.SemiBold else null, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                if (row.locked) Symbol(Glyph.Lock, p.muted, 16)
+                if (row.locked) Symbol(Glyph.Locked, p.muted, 16)
             }
         }
     }

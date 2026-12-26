@@ -421,7 +421,7 @@ pub fn compute_book_level_bars(
                             '4' => Some(3),
                             '5' => Some(4),
                             '6' => Some(5),
-                            '7' | '8' | '9' => Some(6),
+                            '7'..='9' => Some(6),
                             _ => None,
                         }
                     })
@@ -1116,6 +1116,21 @@ impl VocabMatcher {
 
     pub(crate) fn table(&self, lang: Lang) -> &Knowledge {
         &self.tables[lang]
+    }
+
+    pub(crate) fn chinese_cutter_for_text(
+        &self,
+        _text: &str,
+    ) -> Option<reader_words::ChineseCutter> {
+        reader_words::ChineseCutter::new(
+            SegmenterKind::Jieba,
+            &self.seg_user[Lang::Zh],
+            &self.seg_known_zh,
+            None,
+            &[],
+            hanstat_reading_core::script::Variant::Unknown,
+        )
+        .ok()
     }
 
     /// A word's status, as the desktop's `Knowledge::word`. Names are not

@@ -6,18 +6,18 @@
 //! Also reuses the exact same step components in compact `AddLanguages` mode whenever
 //! the user later imports a book in an unconfigured language for the first time.
 
-use crate::app::{ActiveModal, SettingsPage, SyncTab, YeduApp};
+use crate::app::{ActiveModal, SyncTab, YeduApp};
 use crate::components::{
     ButtonVariant, button, card, choice_card, divider_h, inline_banner, kicker, pill_badge,
     progress_bar, segmented_item, segmented_track, toggle_switch,
 };
-use crate::icons::{FONT_LITERARY, Icon, anki_icon, icon};
+use crate::icons::{FONT_LITERARY, Icon, icon};
 use crate::mascot;
 use crate::sync_backend::is_dropbox_connected;
 use crate::theme::{YeduTheme, with_alpha};
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, ObjectFit, SharedString, Stateful, div, img,
-    prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, FontWeight, ObjectFit, SharedString, Stateful, Window,
+    div, img, prelude::*, px,
 };
 use hanstat::known;
 use hanstat::settings::MascotDesign;
@@ -64,7 +64,7 @@ impl WizardStep {
             Self::Fonts => "Reader fonts",
             Self::AiAndTts => "AI & Read-aloud",
             Self::Vocabulary => "Vocabulary",
-            Self::AnkiAndSync => "Anki & Sync",
+            Self::AnkiAndSync => "Cards & Sync",
             Self::Personalize => "Personalize",
             Self::Finish => "Finish",
         }
@@ -72,16 +72,16 @@ impl WizardStep {
 
     pub fn icon(self) -> Icon {
         match self {
-            Self::Welcome => Icon::House,
-            Self::Languages => Icon::Globe,
-            Self::Models => Icon::Download,
-            Self::Dictionaries => Icon::BookBookmark,
-            Self::Fonts => Icon::BookOpen,
-            Self::AiAndTts => Icon::Lightbulb,
-            Self::Vocabulary => Icon::ListChecks,
-            Self::AnkiAndSync => Icon::Cards,
-            Self::Personalize => Icon::Sun,
-            Self::Finish => Icon::CheckCircle,
+            Self::Welcome => Icon::Home,
+            Self::Languages => Icon::Languages,
+            Self::Models => Icon::Models,
+            Self::Dictionaries => Icon::Dictionary,
+            Self::Fonts => Icon::Type,
+            Self::AiAndTts => Icon::Models,
+            Self::Vocabulary => Icon::Vocabulary,
+            Self::AnkiAndSync => Icon::Review,
+            Self::Personalize => Icon::Theme,
+            Self::Finish => Icon::Complete,
         }
     }
 }
@@ -273,6 +273,8 @@ pub struct WizardDownloadItem {
 /// Live state for the Desktop Setup Wizard.
 #[derive(Clone, Debug)]
 pub struct WizardState {
+    /// Cards in Anki, once the user has said so here.
+    pub anki: Option<bool>,
     pub mode: WizardMode,
     pub step: WizardStep,
     pub selected_langs: Vec<Lang>,
@@ -342,6 +344,7 @@ impl WizardState {
             selected_ai_features: Vec::new(),
             vocab_lang_tab: None,
             mascot_lang_tab: None,
+            anki: None,
             downloads: Vec::new(),
             downloads_started: false,
             downloads_finished: false,
@@ -673,7 +676,12 @@ fn font_matches_langs(spec: &FontDownloadSpec, langs: &[Lang]) -> bool {
 }
 
 /// Render the centered KDE HIG Kirigami Assistant Setup Wizard modal.
-pub fn render_wizard_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+pub fn render_wizard_modal(
+    app: &mut YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let installed_dict_titles: Vec<String> = app
         .dict_engine
         .installed_dict_titles()
@@ -759,7 +767,7 @@ pub fn render_wizard_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Y
         } else {
             th.subtext1
         };
-        let ic = if done { Icon::CheckCircle } else { st.icon() };
+        let ic = if done { Icon::Complete } else { st.icon() };
         let ic_col = if active {
             th.mauve_ink
         } else if done {
@@ -768,11 +776,7 @@ pub fn render_wizard_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Y
             th.muted
         };
         let hover_bg = th.hover_fill;
-        let step_icon_el = if !done && st == WizardStep::AnkiAndSync {
-            anki_icon(14.5, ic_col)
-        } else {
-            icon(ic, 14.5, active || done, ic_col)
-        };
+        let step_icon_el = icon(ic, 14.5, active || done, ic_col);
         let mut row = div()
             .id(("wiz-rail", i))
             .px(px(10.0))
@@ -853,7 +857,7 @@ pub fn render_wizard_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Y
         WizardStep::Fonts => render_step_fonts(app, th, cx),
         WizardStep::AiAndTts => render_step_ai_and_tts(app, th, cx),
         WizardStep::Vocabulary => render_step_vocabulary(app, th, cx),
-        WizardStep::AnkiAndSync => render_step_anki_and_sync(app, th, cx),
+        WizardStep::AnkiAndSync => render_step_anki_and_sync(app, th, window, cx),
         WizardStep::Personalize => render_step_personalize(app, th, cx),
         WizardStep::Finish => render_step_finish(app, &installed_dict_titles, th, cx),
     };
@@ -887,7 +891,7 @@ pub fn render_wizard_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Y
                     button(
                         "wiz-close-x",
                         "",
-                        Some(Icon::X),
+                        Some(Icon::Close),
                         ButtonVariant::Ghost,
                         false,
                         th,
@@ -1126,7 +1130,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                         } else {
                             "Sync through Dropbox…"
                         },
-                        Some(Icon::Globe),
+                        Some(Icon::Cloud),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1140,7 +1144,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                     button(
                         "wiz-welcome-lan",
                         "Sync with a phone on Wi-Fi…",
-                        Some(Icon::ArrowSquareIn),
+                        Some(Icon::LocalLink),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1209,9 +1213,9 @@ fn render_step_languages(
                                 .child(spec.native),
                         )
                         .child(if selected {
-                            icon(Icon::CheckCircle, 16.0, true, th.mauve_ink)
+                            icon(Icon::Complete, 16.0, true, th.mauve_ink)
                         } else {
-                            icon(Icon::Square, 15.0, false, th.muted)
+                            icon(Icon::Pending, 15.0, false, th.muted)
                         }),
                 )
                 .child(
@@ -1277,7 +1281,7 @@ fn consent_cards(
                 }))
                 .child(div().pt(px(2.0)).flex_none().child(icon(
                     if yes_sel {
-                        Icon::CheckCircle
+                        Icon::Complete
                     } else {
                         Icon::Download
                     },
@@ -1322,11 +1326,7 @@ fn consent_cards(
                     on_no(this, cx);
                 }))
                 .child(div().pt(px(2.0)).flex_none().child(icon(
-                    if no_sel {
-                        Icon::CheckCircle
-                    } else {
-                        Icon::Minus
-                    },
+                    if no_sel { Icon::Complete } else { Icon::Remove },
                     17.0,
                     no_sel,
                     if no_sel { th.mauve_ink } else { th.muted },
@@ -1380,7 +1380,7 @@ fn render_step_models(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) 
 
     if !european_langs.is_empty() {
         col = col.child(inline_banner(
-            Icon::CheckCircle,
+            Icon::Complete,
             th.green,
             th.green_ink,
             format!("Built-in analysers ready for {}", european_langs.join(", ")),
@@ -1413,7 +1413,7 @@ fn render_step_models(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) 
 
     if missing_count == 0 {
         return col.child(inline_banner(
-            Icon::CheckCircle,
+            Icon::Complete,
             th.green,
             th.green_ink,
             "All analysis models for your languages are already downloaded",
@@ -1537,9 +1537,9 @@ fn render_step_models(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                         .gap(px(10.0))
                         .child(div().pt(px(2.0)).flex_none().child(icon(
                             if checked {
-                                Icon::CheckCircle
+                                Icon::Complete
                             } else {
-                                Icon::Square
+                                Icon::Pending
                             },
                             16.0,
                             checked,
@@ -1827,9 +1827,9 @@ fn render_dict_choice_row(
                 .gap(px(10.0))
                 .child(icon(
                     if checked {
-                        Icon::CheckCircle
+                        Icon::Complete
                     } else {
-                        Icon::Square
+                        Icon::Pending
                     },
                     15.5,
                     checked,
@@ -2104,9 +2104,9 @@ fn render_font_choice_row(
                 .gap(px(10.0))
                 .child(div().pt(px(2.0)).flex_none().child(icon(
                     if checked {
-                        Icon::CheckCircle
+                        Icon::Complete
                     } else {
-                        Icon::Square
+                        Icon::Pending
                     },
                     15.5,
                     checked,
@@ -2223,7 +2223,7 @@ fn render_step_ai_and_tts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
 
     if missing.is_empty() {
         return col.child(inline_banner(
-            Icon::CheckCircle,
+            Icon::Complete,
             th.green,
             th.green_ink,
             "All local AI & read-aloud models are already downloaded",
@@ -2342,9 +2342,9 @@ fn render_step_ai_and_tts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                         .gap(px(10.0))
                         .child(div().pt(px(2.0)).flex_none().child(icon(
                             if checked {
-                                Icon::CheckCircle
+                                Icon::Complete
                             } else {
-                                Icon::Square
+                                Icon::Pending
                             },
                             16.0,
                             checked,
@@ -2647,9 +2647,12 @@ fn render_step_vocabulary(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
     col
 }
 
-fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let anki_on = app.anki_info.is_some();
-    let anki_connect_on = app.dict_engine.config.anki.enabled;
+fn render_step_anki_and_sync(
+    app: &YeduApp,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
     let db_conn = is_dropbox_connected();
     let lan_peers = app
         .lan_server
@@ -2657,105 +2660,24 @@ fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
         .map(|s| s.paired_peers().len())
         .unwrap_or(0);
     let add_lang_mode = matches!(app.wizard.mode, WizardMode::AddLanguages(_));
-
-    let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(14.0)).child(step_header(
-        if add_lang_mode {
-            "ANKI PROFILE"
-        } else {
-            "ANKI & SYNC"
-        },
-        if add_lang_mode {
-            "Connect Anki for this language?"
-        } else {
-            "Connect Anki and cross-device sync?"
-        },
-        "Optional integrations — import your known Anki vocabulary, mine flashcards straight from the popup dictionary, or sync with 夜读 on Android.",
-        th,
-    ));
-
-    let anki_btn_label = if anki_on || anki_connect_on {
-        "Manage Anki settings…"
+    let col = div().w_full().min_w_0().flex().flex_col().gap(px(14.0));
+    let mut col = if add_lang_mode {
+        col.child(step_header(
+            "ANKI",
+            "Connect Anki for this language?",
+            "Optional. You can change this later in Settings.",
+            th,
+        ))
+        .child(super::review::offer::anki(app, "Connect to Anki", th, cx))
     } else {
-        "Set up Anki…"
+        col.child(step_header(
+            "CARDS & SYNC",
+            "Flashcards",
+            "Repeat words so that they stay. Both are optional, and you can change this later in Settings.",
+            th,
+        ))
+        .child(super::review::offer::wizard(app, th, window, cx))
     };
-    let anki_card = card(th)
-        .w_full()
-        .min_w_0()
-        .p(px(16.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(anki_icon(20.0, th.blue_ink))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(th.sz(14.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(th.text)
-                                        .child("Anki & AnkiConnect"),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .text_size(th.sz(12.0))
-                                        .text_color(th.muted)
-                                        .child("Read your Anki collection for known-word coverage and create cards via AnkiConnect."),
-                                ),
-                        ),
-                )
-                .child(div().flex_none().child(if anki_on || anki_connect_on {
-                    pill_badge("Connected", th.green, th.green_ink, th.dark)
-                } else {
-                    pill_badge("Optional", th.surface2, th.muted, th.dark)
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    button(
-                        "wiz-open-anki",
-                        "",
-                        None,
-                        ButtonVariant::Secondary,
-                        false,
-                        th,
-                    )
-                    .child(anki_icon(14.5, th.text))
-                    .child(anki_btn_label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.modal_return = Some(ActiveModal::SetupWizard);
-                        this.open_settings(SettingsPage::Anki, cx);
-                    })),
-                ),
-        );
-
-    col = col.child(anki_card);
 
     if !add_lang_mode {
         let sync_card = card(th)
@@ -2824,7 +2746,7 @@ fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                             } else {
                                 "Connect Dropbox…"
                             },
-                            Some(Icon::Globe),
+                            Some(Icon::Cloud),
                             ButtonVariant::Secondary,
                             false,
                             th,
@@ -2838,7 +2760,7 @@ fn render_step_anki_and_sync(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                         button(
                             "wiz-sync-lan",
                             "Sync with a phone on Wi-Fi…",
-                            Some(Icon::ArrowSquareIn),
+                            Some(Icon::LocalLink),
                             ButtonVariant::Secondary,
                             false,
                             th,
@@ -3292,7 +3214,7 @@ fn render_step_finish(
                 button(
                     "wiz-retry-failed",
                     "Retry failed downloads",
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -3322,7 +3244,7 @@ fn render_wizard_footer(
         button(
             "wiz-back",
             "Back",
-            Some(Icon::ArrowLeft),
+            Some(Icon::Back),
             ButtonVariant::Secondary,
             false,
             th,
@@ -3363,7 +3285,7 @@ fn render_wizard_footer(
         WizardStep::Welcome => button(
             "wiz-next",
             "Get started",
-            Some(Icon::CaretRight),
+            Some(Icon::Next),
             ButtonVariant::Primary,
             false,
             th,
@@ -3378,7 +3300,7 @@ fn render_wizard_footer(
             button(
                 "wiz-next",
                 "Continue",
-                Some(Icon::CaretRight),
+                Some(Icon::Next),
                 ButtonVariant::Primary,
                 disabled,
                 th,
@@ -3396,7 +3318,7 @@ fn render_wizard_footer(
                 button(
                     "wiz-finish-done",
                     "Start reading",
-                    Some(Icon::Check),
+                    Some(Icon::Confirm),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -3409,7 +3331,7 @@ fn render_wizard_footer(
                 button(
                     "wiz-finish-bg",
                     "Continue in background",
-                    Some(Icon::CaretRight),
+                    Some(Icon::Next),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -3444,7 +3366,7 @@ fn render_wizard_footer(
         _ => button(
             "wiz-next",
             "Continue",
-            Some(Icon::CaretRight),
+            Some(Icon::Next),
             ButtonVariant::Primary,
             false,
             th,

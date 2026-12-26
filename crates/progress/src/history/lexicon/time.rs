@@ -202,10 +202,27 @@ fn reviews(
 ) -> Result<(Vec<(i32, Span)>, usize, i32)> {
     let mut out = vec![];
     let (mut blank, mut scan) = (0, 0);
+    let mut seen_reviews = Set::<(String, i64)>::new();
     for a in reviews::active(c, lang)?.values() {
         scan = scan.max((a.batch.scanned / 86400000) as i32);
+        let guids: Map<i64, &str> = a
+            .batch
+            .cards
+            .iter()
+            .filter_map(|c| {
+                c.guid
+                    .as_deref()
+                    .filter(|g| !g.is_empty())
+                    .map(|g| (c.id, g))
+            })
+            .collect();
         for r in &a.batch.reviews {
             if r.rating == 0 || r.kind >= 4 || !(from..=to).contains(&r.day) {
+                continue;
+            }
+            if let Some(&g) = guids.get(&r.card)
+                && !seen_reviews.insert((g.to_owned(), r.id))
+            {
                 continue;
             }
             if r.duration == 0 {
@@ -678,9 +695,9 @@ fn board(
     out.links(
         "Related reports",
         vec![
-            link("cards", "Show reviews", "Anki Today"),
+            link("review", "Show reviews", "Anki Today"),
             link("book", "Reading activity", "Activity"),
-            link("star", "From lookup to review", "Mining"),
+            link("add-card", "From lookup to review", "Mining"),
         ],
     );
     out.0

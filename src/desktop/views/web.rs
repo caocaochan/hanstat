@@ -104,7 +104,7 @@ pub fn render_page(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> 
             .items_center()
             .justify_center()
             .gap(px(12.0))
-            .child(icon(Icon::WarningCircle, 30.0, false, th.muted))
+            .child(icon(Icon::Error, 30.0, false, th.muted))
             .child(
                 div()
                     .text_size(gpui::rems(18.0 / 16.0))
@@ -126,7 +126,7 @@ pub fn render_page(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> 
                 button(
                     "web-again",
                     "Try again",
-                    Some(Icon::ArrowClockwise),
+                    Some(Icon::Refresh),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -268,11 +268,7 @@ fn render_bar(
                     .id("web-safe")
                     .flex_none()
                     .child(icon(
-                        if safe {
-                            Icon::ShieldCheck
-                        } else {
-                            Icon::Warning
-                        },
+                        if safe { Icon::SafeSite } else { Icon::Warning },
                         15.0,
                         false,
                         if safe { th.subtext1 } else { th.peach_ink },
@@ -299,7 +295,7 @@ fn render_bar(
                         move |s| s.bg(fill)
                     })
                     .child(icon(
-                        Icon::Star,
+                        Icon::Bookmark,
                         15.5,
                         marked,
                         if marked { th.mauve_ink } else { th.subtext1 },
@@ -333,7 +329,7 @@ fn render_bar(
         .items_center()
         .gap(px(6.0))
         .child(
-            icon_button("web-back", Icon::CaretLeft, false, None, th)
+            icon_button("web-back", Icon::Previous, false, None, th)
                 .tooltip(tip(
                     if page.back {
                         "Back (Alt+←)"
@@ -345,7 +341,7 @@ fn render_bar(
                 .on_click(cx.listener(|app, _, window, cx| app.web_back(window, cx))),
         )
         .child(
-            icon_button("web-forward", Icon::CaretRight, false, None, th)
+            icon_button("web-forward", Icon::Next, false, None, th)
                 .when(!forward, |d| d.opacity(0.4))
                 .tooltip(tip("Forward (Alt+→)", th.dark))
                 .on_click(cx.listener(|app, _, _, _| app.web_forward())),
@@ -354,9 +350,9 @@ fn render_bar(
             icon_button(
                 "web-reload",
                 if page.loading {
-                    Icon::X
+                    Icon::Close
                 } else {
-                    Icon::ArrowClockwise
+                    Icon::Refresh
                 },
                 false,
                 None,
@@ -377,13 +373,13 @@ fn render_bar(
             button(
                 "web-lang",
                 if small { "" } else { page.lang.spec().native },
-                Some(Icon::Globe),
+                Some(Icon::Languages),
                 ButtonVariant::Ghost,
                 false,
                 th,
             )
             .px(th.sz(9.0))
-            .child(icon(Icon::CaretDown, 11.0, false, th.subtext1))
+            .child(icon(Icon::Expand, 11.0, false, th.subtext1))
             .tooltip(tip("The language of this site", th.dark))
             .on_click(cx.listener(|app, _, _, cx| app.toggle_web_menu(WebMenu::Language, cx))),
         )
@@ -391,7 +387,11 @@ fn render_bar(
             button(
                 "web-words",
                 if small { "" } else { "Unknown words" },
-                Some(if words { Icon::Eye } else { Icon::EyeSlash }),
+                Some(if words {
+                    Icon::MarkUnknown
+                } else {
+                    Icon::Hidden
+                }),
                 ButtonVariant::Ghost,
                 false,
                 th,
@@ -405,7 +405,7 @@ fn render_bar(
             .on_click(cx.listener(|app, _, _, cx| app.toggle_web_words(cx))),
         )
         .child(
-            icon_button("web-more", Icon::DotsThree, false, None, th)
+            icon_button("web-more", Icon::More, false, None, th)
                 .tooltip(tip("More", th.dark))
                 .on_click(cx.listener(|app, _, _, cx| app.toggle_web_menu(WebMenu::More, cx))),
         )
@@ -430,7 +430,11 @@ fn render_menu(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opti
                     menu_row(
                         ("web-lang", lang as usize),
                         lang.spec().native,
-                        Some(if chosen { Icon::Check } else { Icon::Globe }),
+                        Some(if chosen {
+                            Icon::Confirm
+                        } else {
+                            Icon::Languages
+                        }),
                         None,
                         th,
                     )
@@ -444,14 +448,14 @@ fn render_menu(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opti
             surface
                 .right(px(10.0))
                 .child(
-                    menu_row("web-start", "Start page", Some(Icon::House), None, th)
+                    menu_row("web-start", "Start page", Some(Icon::Home), None, th)
                         .on_click(cx.listener(|app, _, window, cx| app.close_web(window, cx))),
                 )
                 .child(
                     menu_row(
                         "web-full",
                         "Full screen",
-                        Some(Icon::CornersOut),
+                        Some(Icon::FullScreen),
                         Some("F11"),
                         th,
                     )
@@ -465,7 +469,7 @@ fn render_menu(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opti
                     menu_row(
                         "web-settings",
                         "Text recognition settings",
-                        Some(Icon::Gear),
+                        Some(Icon::Settings),
                         None,
                         th,
                     )
@@ -479,7 +483,7 @@ fn render_menu(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opti
                     menu_row(
                         "web-clear-site",
                         format!("Clear data of {site}"),
-                        Some(Icon::Trash),
+                        Some(Icon::Delete),
                         None,
                         th,
                     )
@@ -551,7 +555,11 @@ fn place_row(
         .items_center()
         .gap(th.sz(11.0))
         .child(icon(
-            if bookmark { Icon::Star } else { Icon::Globe },
+            if bookmark {
+                Icon::Bookmark
+            } else {
+                Icon::Website
+            },
             15.0,
             bookmark,
             if bookmark { th.mauve_ink } else { th.muted },
@@ -583,7 +591,7 @@ fn place_row(
                     .rounded(px(6.0))
                     .invisible()
                     .group_hover(group, |s| s.visible())
-                    .child(icon(Icon::X, 12.0, false, th.muted))
+                    .child(icon(Icon::Close, 12.0, false, th.muted))
                     .tooltip(tip("Remove the bookmark", th.dark))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         cx.stop_propagation();
@@ -630,7 +638,7 @@ fn render_start(
         .flex()
         .items_center()
         .gap(th.sz(14.0))
-        .child(icon(Icon::Comic, 26.0, false, th.mauve_ink))
+        .child(icon(Icon::Comics, 26.0, false, th.mauve_ink))
         .child(
             div()
                 .flex_1()
@@ -644,7 +652,7 @@ fn render_start(
                 )
                 .child(small("manga.bilibili.com · Chinese".into(), th.muted)),
         )
-        .child(icon(Icon::CaretRight, 14.0, false, th.muted))
+        .child(icon(Icon::Next, 14.0, false, th.muted))
         .on_click(cx.listener(|app, _, window, cx| {
             app.choose_section(Section::Bilibili, window, cx);
         }));
@@ -676,7 +684,7 @@ fn render_start(
                     button(
                         "web-go-on",
                         format!("Go on reading at {host}"),
-                        Some(Icon::ArrowClockwise),
+                        Some(Icon::Refresh),
                         ButtonVariant::Primary,
                         starting,
                         th,
@@ -707,7 +715,7 @@ fn render_start(
                 "web-clear-all",
                 "Clear web data",
                 "Clear cookies, visits and recognised text",
-                Some(Icon::Trash),
+                Some(Icon::Delete),
                 sure,
                 th,
             )

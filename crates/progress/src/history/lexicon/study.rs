@@ -120,7 +120,24 @@ impl Study {
             return Ok(s);
         }
         let mut events = vec![];
-        for (id, a) in &s.sources {
+        // Deduplicate cards present in both Anki and 夜读 (same `guid`) across
+        // sources so waiting/mature/due counts and totals count each card once.
+        // Sort newest scan first (preferring 夜读 Review on tie) so fresher
+        // schedules never lose to an older source based on hash ordering.
+        let mut ordered: Vec<(&String, &Active)> = s.sources.iter().collect();
+        ordered.sort_by(|(id_a, a), (id_b, b)| {
+            b.batch
+                .scanned
+                .cmp(&a.batch.scanned)
+                .then_with(|| {
+                    (b.batch.source_name.as_deref() == Some("夜读 Review"))
+                        .cmp(&(a.batch.source_name.as_deref() == Some("夜读 Review")))
+                })
+                .then_with(|| id_a.cmp(id_b))
+        });
+        let mut seen_guids = Set::<&str>::new();
+        let mut seen_reviews = Set::<(String, i64)>::new();
+        for (id, a) in ordered {
             if v["source"]
                 .as_str()
                 .is_some_and(|x| !x.is_empty() && x != id)
@@ -136,12 +153,19 @@ impl Study {
                 s.decks.insert(card.deck.clone());
                 if selected(card, v) && (b.suspended || !card.suspended) {
                     cards.insert(card.id, card);
-                    s.waiting += usize::from(card.status == "New" && !card.suspended);
-                    s.mature += usize::from(card.status == "Mature");
-                    if let Some(d) = card.due.filter(|_| !card.suspended) {
-                        *s.due.get_or_insert(0) += usize::from(
-                            card.status != "New" && i64::from(d) <= b.scanned / 86400000,
-                        )
+                    let fresh_card = card
+                        .guid
+                        .as_deref()
+                        .filter(|g| !g.is_empty())
+                        .is_none_or(|g| seen_guids.insert(g));
+                    if fresh_card {
+                        s.waiting += usize::from(card.status == "New" && !card.suspended);
+                        s.mature += usize::from(card.status == "Mature");
+                        if let Some(d) = card.due.filter(|_| !card.suspended) {
+                            *s.due.get_or_insert(0) += usize::from(
+                                card.status != "New" && i64::from(d) <= b.scanned / 86400000,
+                            )
+                        }
                     }
                 }
             }
@@ -149,6 +173,11 @@ impl Study {
                 if r.day <= today
                     && let Some(&card) = cards.get(&r.card)
                 {
+                    if let Some(g) = card.guid.as_deref().filter(|g| !g.is_empty())
+                        && !seen_reviews.insert((g.to_owned(), r.id))
+                    {
+                        continue;
+                    }
                     events.push((r.id, id, card, Some(r)));
                 }
             }

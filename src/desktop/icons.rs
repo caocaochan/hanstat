@@ -1,8 +1,4 @@
-//! Bundled typography and Phosphor 2.1.2 icon registration + typed icon widget.
-//!
-//! Icons are ALWAYS rendered through [`icon`] with explicit Phosphor font
-//! families, completely preventing raw Private-Use-Area glyph leakage into
-//! prose strings.
+//! Bundled typography and the shared Reed icon set.
 
 use gpui::{App, Div, Hsla, ObjectFit, RenderImage, Rgba, SharedString, div, img, prelude::*, px};
 use std::borrow::Cow;
@@ -15,13 +11,9 @@ pub(crate) static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inte
 pub(crate) static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
 pub(crate) static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
 pub(crate) static LXGW_WENKAI: &[u8] = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
-static PHOSPHOR_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Phosphor.ttf");
-static PHOSPHOR_FILL: &[u8] = include_bytes!("../../assets/fonts/Phosphor-Fill.ttf");
 
 pub const FONT_UI: &str = "Inter";
 pub const FONT_LITERARY: &str = "LXGW WenKai";
-pub const FONT_PHOSPHOR: &str = "Phosphor";
-pub const FONT_PHOSPHOR_FILL: &str = "Phosphor-Fill";
 
 /// Proper CJK sans-serif fallback chain for `script` so Windows DirectWrite uses
 /// script-appropriate fonts instead of falling back to thin Japanese Yu Gothic UI.
@@ -201,14 +193,12 @@ pub fn warm_macos_cjk_fonts(cx: &App) {
     }
 }
 
-/// Register lightweight UI & Phosphor icon fonts (~1.8 MB, ~1.5 ms) before opening the window.
+/// Register UI fonts before opening the window.
 pub fn register_ui_fonts(cx: &App) {
     let fonts = vec![
         Cow::Borrowed(INTER_REGULAR),
         Cow::Borrowed(INTER_MEDIUM),
         Cow::Borrowed(INTER_SEMIBOLD),
-        Cow::Borrowed(PHOSPHOR_REGULAR),
-        Cow::Borrowed(PHOSPHOR_FILL),
     ];
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         eprintln!("hanstat-gpui: failed to register UI fonts: {err:#}");
@@ -225,266 +215,98 @@ pub fn register_literary_font(cx: &App) {
     }
 }
 
-/// Register bundled Inter, LXGW WenKai, and Phosphor icon fonts into GPUI.
+/// Register bundled Inter and LXGW WenKai into GPUI.
 #[allow(dead_code)]
 pub fn register_bundled_fonts(cx: &App) {
     register_ui_fonts(cx);
     register_literary_font(cx);
 }
 
-/// Typed Phosphor 2.1.2 icon glyphs matching `src/icons.rs`.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Icon {
-    ArrowClockwise,
-    ArrowCounterClockwise,
-    ArrowLeft,
-    ArrowSquareIn,
-    ArrowUUpLeft,
-    BookBookmark,
-    BookOpen,
-    Books,
-    Calendar,
-    Cards,
-    CaretDown,
-    CaretLeft,
-    CaretRight,
-    CaretUp,
-    Check,
-    CheckCircle,
-    Columns,
-    Comic,
-    Confetti,
-    CornersIn,
-    CornersOut,
-    Copy,
-    DotsSixVertical,
-    DotsThree,
-    Download,
-    Export,
-    EyeSlash,
-    Fire,
-    FloppyDisk,
-    FolderOpen,
-    Gear,
-    Globe,
-    Hourglass,
-    House,
-    Image,
-    Info,
-    Lightbulb,
-    List,
-    ListChecks,
-    MagnifyingGlass,
-    Minus,
-    Moon,
-    /// The corner that resizes.
-    Notches,
-    Palette,
-    Pause,
-    Pencil,
-    Play,
-    SkipBack,
-    SkipForward,
-    SpeakerHigh,
-    Square,
-    Star,
-    Stop,
-    Sun,
-    Trash,
-    User,
-    Warning,
-    X,
-    CalendarCheck,
-    ChartBar,
-    ChartBarHorizontal,
-    Circle,
-    Archive,
-    ClockCounterClockwise,
-    Eye,
-    Medal,
-    Plant,
-    Plus,
-    Repeat,
-    ShareNetwork,
-    ShieldCheck,
-    Sliders,
-    Sparkle,
-    Stack,
-    Target,
-    TextAa,
-    Timeline,
-    Trophy,
-    Bullets,
-    WarningCircle,
-    Lock,
-    GlobeX,
-    SignOut,
-}
+// Both builds derive the typed names from assets/icons/reed/*.svg.
+macro_rules! reed {
+    ($($variant:ident => $name:literal $(| $alias:literal)*,)+) => {
+        #[allow(clippy::enum_variant_names)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Icon { $($variant,)+ }
 
-impl Icon {
-    /// The names the shared core uses.
-    pub fn named(name: &str) -> Self {
-        match name {
-            "chart" => Self::ChartBar,
-            "bars" => Self::ChartBarHorizontal,
-            "target" => Self::Target,
-            "book" => Self::BookOpen,
-            "books" => Self::Books,
-            "bookmark" => Self::BookBookmark,
-            "headphones" => Self::SpeakerHigh,
-            "cards" => Self::Cards,
-            "star" => Self::Star,
-            "calendar" => Self::Calendar,
-            "done" => Self::CalendarCheck,
-            "gear" => Self::Gear,
-            "search" => Self::MagnifyingGlass,
-            "plus" => Self::Plus,
-            "pencil" => Self::Pencil,
-            "trophy" => Self::Trophy,
-            "layers" => Self::Stack,
-            "sliders" | "filters" => Self::Sliders,
-            "hourglass" => Self::Hourglass,
-            "words" | "glyph" => Self::TextAa,
-            "sprout" => Self::Plant,
-            "repeat" => Self::Repeat,
-            "check" => Self::CheckCircle,
-            "list" => Self::Bullets,
-            "columns" => Self::Columns,
-            "download" => Self::Download,
-            "folder" => Self::FolderOpen,
-            "export" => Self::Export,
-            "copy" => Self::Copy,
-            "share" => Self::ShareNetwork,
-            "timeline" => Self::Timeline,
-            "history" => Self::ClockCounterClockwise,
-            "sparkle" => Self::Sparkle,
-            "medal" => Self::Medal,
-            "trash" => Self::Trash,
-            "archive" => Self::Archive,
-            "shield" => Self::ShieldCheck,
-            "sync" => Self::ArrowClockwise,
-            "eye" => Self::Eye,
-            "hidden" => Self::EyeSlash,
-            "pause" => Self::Pause,
-            "play" => Self::Play,
-            "image" => Self::Image,
-            "info" => Self::Info,
-            "warning" => Self::Warning,
-            "alert" => Self::WarningCircle,
-            "audio" => Self::SpeakerHigh,
-            "globe" => Self::Globe,
-            "fire" => Self::Fire,
-            _ => Self::Circle,
+        impl Icon {
+            pub fn named(name: &str) -> Self {
+                match name {
+                    $($name $(| $alias)* => Self::$variant,)+
+                    _ => Self::Pending,
+                }
+            }
+
+            pub fn path(self, active: bool) -> &'static str {
+                match self {
+                    $(Self::$variant => if active {
+                        concat!("reed/active/", $name, ".svg")
+                    } else {
+                        concat!("reed/", $name, ".svg")
+                    },)+
+                }
+            }
         }
-    }
-    pub const fn glyph(self) -> &'static str {
-        match self {
-            Icon::CalendarCheck => "\u{e712}",
-            Icon::ChartBar => "\u{e150}",
-            Icon::ChartBarHorizontal => "\u{e152}",
-            Icon::Circle => "\u{e18a}",
-            Icon::Archive => "\u{e00c}",
-            Icon::ClockCounterClockwise => "\u{e1a0}",
-            Icon::Eye => "\u{e220}",
-            Icon::Medal => "\u{e320}",
-            Icon::Plant => "\u{ebae}",
-            Icon::Plus => "\u{e3d4}",
-            Icon::Repeat => "\u{e3f6}",
-            Icon::ShareNetwork => "\u{e408}",
-            Icon::ShieldCheck => "\u{e40c}",
-            Icon::Sliders => "\u{e434}",
-            Icon::Sparkle => "\u{e6a2}",
-            Icon::Stack => "\u{e466}",
-            Icon::Target => "\u{e47c}",
-            Icon::TextAa => "\u{e6ee}",
-            Icon::Timeline => "\u{e27a}",
-            Icon::Trophy => "\u{e67e}",
-            Icon::Bullets => "\u{e2f2}",
-            Icon::WarningCircle => "\u{e4e2}",
-            Icon::ArrowClockwise => "\u{e036}",
-            Icon::ArrowCounterClockwise => "\u{e038}",
-            Icon::ArrowLeft => "\u{e058}",
-            Icon::ArrowSquareIn => "\u{e5dc}",
-            Icon::ArrowUUpLeft => "\u{e08a}",
-            Icon::BookBookmark => "\u{e0e4}",
-            Icon::BookOpen => "\u{e0e6}",
-            Icon::Notches => "\u{ed3a}",
-            Icon::Books => "\u{e758}",
-            Icon::Calendar => "\u{e10a}",
-            Icon::Cards => "\u{e0f8}",
-            Icon::CaretDown => "\u{e136}",
-            Icon::CaretLeft => "\u{e138}",
-            Icon::CaretRight => "\u{e13a}",
-            Icon::CaretUp => "\u{e13c}",
-            Icon::Check => "\u{e182}",
-            Icon::CheckCircle => "\u{e184}",
-            Icon::Columns => "\u{e546}",
-            // "layout": the panels of a page
-            Icon::Comic => "\u{e6d6}",
-            Icon::Confetti => "\u{e81a}",
-            Icon::Copy => "\u{e1ca}",
-            Icon::CornersIn => "\u{e1ce}",
-            Icon::CornersOut => "\u{e1d0}",
-            Icon::DotsSixVertical => "\u{eae2}",
-            Icon::DotsThree => "\u{e1fe}",
-            Icon::Download => "\u{e20c}",
-            Icon::Export => "\u{eaf0}",
-            Icon::EyeSlash => "\u{e224}",
-            Icon::Fire => "\u{e242}",
-            Icon::FloppyDisk => "\u{e248}",
-            Icon::FolderOpen => "\u{e256}",
-            Icon::Gear => "\u{e270}",
-            Icon::Globe => "\u{e288}",
-            Icon::Hourglass => "\u{e2b2}",
-            Icon::House => "\u{e2c2}",
-            Icon::Image => "\u{e2ca}",
-            Icon::Info => "\u{e2ce}",
-            Icon::Lightbulb => "\u{e2dc}",
-            Icon::List => "\u{e2f0}",
-            Icon::ListChecks => "\u{eadc}",
-            Icon::MagnifyingGlass => "\u{e30c}",
-            Icon::Minus => "\u{e32a}",
-            Icon::Moon => "\u{e330}",
-            Icon::Palette => "\u{e6c8}",
-            Icon::Pause => "\u{e39e}",
-            Icon::Pencil => "\u{e3b4}",
-            Icon::Play => "\u{e3d0}",
-            Icon::SkipBack => "\u{e5a4}",
-            Icon::SkipForward => "\u{e5a6}",
-            Icon::SpeakerHigh => "\u{e44a}",
-            Icon::Square => "\u{e45e}",
-            Icon::Star => "\u{e46a}",
-            Icon::Stop => "\u{e46c}",
-            Icon::Sun => "\u{e472}",
-            Icon::Trash => "\u{e4a6}",
-            Icon::User => "\u{e4c2}",
-            Icon::Warning => "\u{e4e0}",
-            Icon::X => "\u{e4f6}",
-            Icon::Lock => "\u{e308}",
-            Icon::GlobeX => "\u{e286}",
-            Icon::SignOut => "\u{e42a}",
+
+        const ALL: &[Icon] = &[$(Icon::$variant,)+];
+
+        fn artwork(file: &str) -> Option<&'static str> {
+            match file {
+                $(concat!($name, ".svg") => Some(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"), "/assets/icons/reed/", $name, ".svg"
+                ))),)+
+                _ => None,
+            }
         }
     }
 }
 
-/// Render a crisp Phosphor glyph (Regular or Fill) at `size_px`.
-pub fn icon(which: Icon, size_px: f32, filled: bool, color: Hsla) -> Div {
-    let family = if filled {
-        FONT_PHOSPHOR_FILL
-    } else {
-        FONT_PHOSPHOR
-    };
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .font_family(SharedString::from(family))
-        .text_size(gpui::rems(size_px / 16.0))
-        .line_height(gpui::rems(size_px / 16.0))
-        .text_color(color)
-        .child(which.glyph())
+include!(concat!(env!("OUT_DIR"), "/reed.rs"));
+
+pub struct ReedAssets;
+
+impl gpui::AssetSource for ReedAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let Some(file) = path.strip_prefix("reed/") else {
+            return Ok(None);
+        };
+        let active = file.strip_prefix("active/");
+        let Some(svg) = artwork(active.unwrap_or(file)) else {
+            return Ok(None);
+        };
+        // GPUI caches the resulting alpha mask per path and size. Keep counters
+        // open when emphasizing detailed icons, even in monochrome themes.
+        Ok(Some(match active {
+            None => Cow::Borrowed(svg.as_bytes()),
+            Some("bookmark.svg" | "rating.svg") => Cow::Owned(
+                svg.replace(r#"fill="none""#, r#"fill="currentColor""#)
+                    .into_bytes(),
+            ),
+            Some(_) => Cow::Owned(
+                svg.replace(r#"stroke-width="1.95""#, r#"stroke-width="2.55""#)
+                    .into_bytes(),
+            ),
+        }))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(ALL
+            .iter()
+            .map(|i| i.path(false))
+            .filter(|p| p.starts_with(path))
+            .map(SharedString::from)
+            .collect())
+    }
+}
+
+pub fn icon(which: Icon, size_px: f32, active: bool, color: Hsla) -> Div {
+    let side = gpui::rems(size_px / 16.0);
+    div().flex_none().size(side).child(
+        gpui::svg()
+            .path(which.path(active))
+            .size_full()
+            .text_color(color),
+    )
 }
 
 /// Render the monochrome Anki two-star icon (Simple Icons, CC0) tinted to `tint`.
@@ -543,4 +365,46 @@ fn tinted_anki_icon(tint: Hsla) -> Arc<RenderImage> {
     }
     guard.insert(key, handle.clone());
     handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AssetSource;
+    use hanstat_progress::directory::{PLACES, SECTIONS};
+
+    #[test]
+    fn reed_assets_resolve_in_both_states() {
+        for &icon in ALL {
+            let name = icon
+                .path(false)
+                .strip_prefix("reed/")
+                .unwrap()
+                .strip_suffix(".svg")
+                .unwrap();
+            assert_eq!(Icon::named(name), icon);
+            for active in [false, true] {
+                let path = icon.path(active);
+                let bytes = ReedAssets.load(path).unwrap().unwrap();
+                let svg = std::str::from_utf8(&bytes).unwrap();
+                assert!(
+                    svg.contains(r#"viewBox="0 0 24 24""#) && svg.contains("<path "),
+                    "{path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reed_covers_progress_directory() {
+        for key in SECTIONS
+            .iter()
+            .map(|s| s.icon)
+            .chain(PLACES.iter().map(|p| p.icon))
+        {
+            assert_ne!(Icon::named(key), Icon::Pending, "unmapped icon {key}");
+        }
+        assert_eq!(Icon::named("chart"), Icon::Progress);
+        assert_eq!(Icon::named(""), Icon::Pending);
+    }
 }

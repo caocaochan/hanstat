@@ -1505,6 +1505,9 @@ pub struct ClipboardItem {
     entries: Vec<ClipboardEntry>,
 }
 
+/// The metadata of a string that is the paths of copied files, a line each.
+pub const CLIPBOARD_FILES: &str = "gpui:files";
+
 /// Either a ClipboardString or a ClipboardImage
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClipboardEntry {
@@ -1570,6 +1573,16 @@ impl ClipboardItem {
         match self.entries().first() {
             Some(ClipboardEntry::String(clipboard_string)) if self.entries.len() == 1 => {
                 clipboard_string.metadata.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    /// The copied files, if it is files.
+    pub fn files(&self) -> Option<Vec<std::path::PathBuf>> {
+        match self.entries.first() {
+            Some(ClipboardEntry::String(s)) if s.metadata.as_deref() == Some(CLIPBOARD_FILES) => {
+                Some(s.text.lines().map(Into::into).collect())
             }
             _ => None,
         }

@@ -587,18 +587,21 @@ impl YeduApp {
         self.storage_busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (usage, result) = cx
+            let (usage, rev_sum, result) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = clear.then(|| {
                         hanstat::cache::Cache::at(hanstat::cache::Cache::default_dir()).clear()
                     });
-                    (crate::diagnostics::Usage::scan(), result)
+                    let places = hanstat_review::desk::Places::within(&hanstat::models::app_dir());
+                    let rev_sum = hanstat_review::storage::summary(&places);
+                    (crate::diagnostics::Usage::scan(), rev_sum, result)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.storage_busy = false;
                 app.storage_usage = Some(usage);
+                app.review_storage.summary = Some(rev_sum);
                 if let Some(result) = result {
                     app.push_toast(
                         result

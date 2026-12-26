@@ -182,7 +182,7 @@ internal fun SyncPreview(books: List<LibraryBook>) {
                 TextButton(onClick = { step = LanStep.Review }) { Text("Back to review") }
             }
             LanStep.Done -> {
-                Symbol(Glyph.Check, p.teal, 35)
+                Symbol(Glyph.Confirm, p.teal, 35)
                 SectionHeading("Sync complete")
                 SyncResult(selection)
                 if (needsConflictChoice && choice == PositionChoice.Both) {
@@ -237,7 +237,7 @@ internal fun DropboxPreview(books: List<LibraryBook>) {
                 ) { Text("Sync now") }
                 if (book != null) {
                     if (book.id == downloaded) Text("Sample download complete · ${book.title}", color = p.tealText)
-                    else ActionRow("Download sample book", book.title, Glyph.Import) {
+                    else ActionRow("Download sample book", book.title, Glyph.Download) {
                         interrupted = false
                         progress = 0
                         state = DropboxState.Download
@@ -323,7 +323,7 @@ private fun SyncSelectionPanel(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         SectionHeading("Books to sync")
         if (books.size > 8) {
-            ActionRow("Select books", "${selectedBooks.size} selected", Glyph.Books) { picker = SyncBookChoice.Share }
+            ActionRow("Select books", "${selectedBooks.size} selected", Glyph.Library) { picker = SyncBookChoice.Share }
         } else books.forEach { book ->
             SyncCheckbox(book.title, book.id in selection.books) { chooseBook(book, it) }
         }
@@ -339,7 +339,7 @@ private fun SyncSelectionPanel(
             SectionHeading("Upload book files")
             if (selectedBooks.size > 8) {
                 val count = selectedBooks.count { it.id in selection.uploads }
-                ActionRow("Select uploads", "$count selected", Glyph.Books) { picker = SyncBookChoice.Upload }
+                ActionRow("Select uploads", "$count selected", Glyph.Upload) { picker = SyncBookChoice.Upload }
             } else selectedBooks.forEach { book ->
                 SyncCheckbox(book.title, book.id in selection.uploads) { chooseUpload(book, it) }
             }

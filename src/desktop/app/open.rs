@@ -192,7 +192,9 @@ impl YeduApp {
                         app.vn_reveal_start = None;
                         app.vn_card_hidden = false;
                         app.close_reader_overlays();
-                        app.clear_reader_back_stack();
+                        if app.review.return_to.is_none() {
+                            app.clear_reader_back_stack();
+                        }
                         app.reader_note_editor = None;
                         app.reader_delete_confirm = None;
                         app.dismiss_reader_translation();
@@ -293,6 +295,10 @@ impl YeduApp {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         match ext.as_str() {
+            // On the page of the cards a text is a table.
+            "txt" if self.route == Route::Review => {
+                self.bring_cards(crate::review_import::Start::File(path), cx);
+            }
             "epub" | "txt" => {
                 let extra: Vec<std::path::PathBuf> = all
                     .into_iter()
@@ -304,6 +310,13 @@ impl YeduApp {
                     })
                     .collect();
                 self.open_import(path, extra, cx);
+            }
+            "apkg" | "colpkg" | "csv" | "tsv" => {
+                if self.store.settings.review {
+                    self.bring_cards(crate::review_import::Start::File(path), cx);
+                } else {
+                    self.push_toast("Turn on Review in Settings to import cards", cx);
+                }
             }
             "zip" => self.import_yomitan_bg(path, false, cx),
             "json" => self.import_yomitan_bg(path, true, cx),

@@ -123,7 +123,7 @@ internal fun ProgressScreen(x: ProgressPanel, active: Set<String> = emptySet(), 
                 val page = x.page
                 // A page keeps the frame it was reached with until the next one is there.
                 val local = x.tab in LOCAL_TABS && page?.day != true && x.query.str("word").isEmpty()
-                Header(x, page, local, room, active, if (!local || close != null) leave else null)
+                Header(x, page, local, room, active, close, if (!local || close != null) leave else null)
                 Page(x, page, local, room, active)
             }
         }
@@ -137,7 +137,7 @@ private fun windowWidth(): Int = (LocalWindowInfo.current.containerSize.width / 
 private val QUIET = mapOf(0xFFBAC2DE.toInt() to 0xFFA6ADC8, 0xFFB8C0E0.toInt() to 0xFFA5ADCB, 0xFFB5BFE2.toInt() to 0xFFA5ADCE)
 
 @Composable
-private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Room, active: Set<String>, leave: (() -> Unit)?) {
+private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Room, active: Set<String>, close: (() -> Unit)?, leave: (() -> Unit)?) {
     val p = LocalYedu.current
     val side = if (room == Room.Phone) 18.dp else 24.dp
     Column(Modifier.fillMaxWidth().statusBarsPadding()) {
@@ -158,6 +158,7 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
             }
             if (local || (page != null || x.message.isNotEmpty()) && page?.board == null && !x.query.str("word").isNotEmpty()) Languages(x, active, bare = true)
             if (!local) More(x, page)
+            else if (close == null) LocalOpenSettings.current?.let { GlyphButton(Glyph.Settings, "Settings", onClick = it) }
         }
         if (local && room != Room.Wide) {
             // Large text needs more than the width of a phone, and four words more than that of a small one.

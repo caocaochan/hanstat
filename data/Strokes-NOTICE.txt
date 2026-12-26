@@ -1,0 +1,26 @@
+crates/review/data/strokes-zh.zst
+
+Chinese character stroke order centerlines (9,574 characters), compiled from
+Make Me a Hanzi (`graphics.txt`, https://github.com/skishore/makemeahanzi).
+`graphics.txt` is derived from:
+  - Arphic PL KaitiM GB (https://apps.ubuntu.com/cat/applications/precise/fonts-arphic-gkai00mp/)
+  - Arphic PL UKai (https://apps.ubuntu.com/cat/applications/fonts-arphic-ukai/)
+
+Licensed under the Arphic Public License as published by Arphic Technology Co., Ltd.
+(http://ftp.gnu.org/non-gnu/chinese-fonts-truetype/LICENSE).
+Changes: only the stroke median polylines are kept, quantized to 0..255 and
+compressed with zstd. This extract is shared under the same Arphic Public License.
+
+
+crates/review/data/strokes-ja.zst
+
+Japanese kanji and kana stroke order centerlines (6,703 characters), compiled
+from KanjiVG release r20260714 (https://kanjivg.tagaini.net,
+https://github.com/KanjiVG/kanjivg/releases/tag/r20260714).
+Copyright (C) 2009/2010/2011 Ulrich Apel and KanjiVG contributors.
+
+Licensed under Creative Commons Attribution-ShareAlike 3.0 Unported
+(https://creativecommons.org/licenses/by-sa/3.0/).
+Changes: only the stroke path centerlines of canonical character files are
+sampled into polylines, quantized to 0..255, and compressed with zstd.
+This extract is shared under the same licence, CC BY-SA 3.0.

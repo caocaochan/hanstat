@@ -12,7 +12,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -425,6 +429,7 @@ internal fun ReaderScreen(
     todaySeconds: Int = 0,
     todaySummary: TodayReadingSummary = TodayReadingSummary(secondsToday = todaySeconds),
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
+    breakReminders: BreakReminderController? = null,
     bottomBarSettings: ReaderBottomBarSettings = ReaderBottomBarSettings(),
     bookTotalChars: Int = 0,
     onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
@@ -455,6 +460,7 @@ internal fun ReaderScreen(
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
     lookupLatinContext: (suspend (String, Int) -> List<DictionaryLookupGroup>)? = null,
     lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
+    explainKoreanGrammar: (suspend (String, String, List<String>) -> io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation)? = null,
     bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
@@ -479,6 +485,10 @@ internal fun ReaderScreen(
     resumeTrackingNonce: Int = 0,
     /** A saved item to show first, with the way back to [position]. */
     showSaved: ReaderSavedItem? = null,
+    /** Peeked sentence from Review ("Open in the book"), as (chapter, sentence). */
+    reviewSentence: Pair<Int, String>? = null,
+    /** Opens Chapter preparation for the given next chapter spine. */
+    onPrepareNextChapter: ((Int) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -812,9 +822,43 @@ internal fun ReaderScreen(
     val selectedItem = selectionPosition?.let { location ->
         items.firstOrNull { it.matchesSelection(location, selectionEnd, selectedText) }
     }
-    val highlights = remember(items, visible.chapter) {
-        items.filter { it.passage != null && it.position.chapter == visible.chapter && it.endOffset > it.position.offset }
-            .map { it.position.offset until it.endOffset }
+    val reviewHighlight = remember(reviewSentence, visible.chapter, entry) {
+        val (ch, raw) = reviewSentence ?: return@remember null
+        if (ch != visible.chapter) return@remember null
+        val needle = raw.trim()
+        if (needle.isEmpty()) return@remember null
+        val shortNeedle = needle.take(24)
+        val srcStarts = entry.source?.starts
+        var cursor = 0
+        for (i in entry.paragraphs.indices) {
+            val para = entry.paragraphs[i]
+            val start = srcStarts?.getOrNull(i) ?: cursor
+            val fullIdx = para.indexOf(needle)
+            if (fullIdx >= 0) return@remember (start + fullIdx) until (start + fullIdx + needle.length)
+            if (shortNeedle.isNotEmpty()) {
+                val shortIdx = para.indexOf(shortNeedle)
+                if (shortIdx >= 0) return@remember (start + shortIdx) until (start + shortIdx + shortNeedle.length)
+            }
+            cursor = start + para.length + 1
+        }
+        null
+    }
+    var reviewSentenceJumped by remember(reviewSentence) { mutableStateOf(false) }
+    LaunchedEffect(reviewHighlight, isPageReady) {
+        if (!reviewSentenceJumped && isPageReady && reviewHighlight != null) {
+            reviewSentenceJumped = true
+            if (reviewHighlight.first != visible.offset) {
+                if (peek != null) peek = visible.copy(offset = reviewHighlight.first)
+                else onProgress(visible.copy(offset = reviewHighlight.first))
+            }
+        }
+    }
+    val highlights = remember(items, visible.chapter, reviewHighlight) {
+        buildList {
+            items.filter { it.passage != null && it.position.chapter == visible.chapter && it.endOffset > it.position.offset }
+                .forEach { add(it.position.offset until it.endOffset) }
+            if (reviewHighlight != null) add(reviewHighlight)
+        }
     }
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
     val liveAudio by ReadAloudEngine.state.collectAsState()
@@ -1345,6 +1389,26 @@ internal fun ReaderScreen(
             }
         }
     }
+    val cards = LocalCardMaker.current
+    /** A marked passage: in 夜读 its back is still to be written. */
+    val makePassage: (String, String, ReaderPanel, ReaderPosition) -> Unit = { text, note, from, at ->
+        if (cards == null) openAnkiCard(text, note, from, at)
+        else lookupScope.launch {
+            val goes = cards.where(book.language) ?: return@launch
+            if (goes == Goes.Anki) return@launch openAnkiCard(text, note, from, at)
+            val chapter = if (at.chapter == visible.chapter) entry else if (native == null) book.chapters.getOrNull(at.chapter)
+            else withContext(Dispatchers.IO) { runCatching { native.chapter(book.chapters[at.chapter].title, at.chapter) }.getOrNull() }
+            val cloze = chapter?.let { extractSurroundingCloze(it, at.offset, text.length, text, book.language) } ?: AnkiSentenceCloze(body = text)
+            val card = AnkiCardContext(
+                word = text, language = book.language, bookTitle = book.title, cloze = cloze, plainMeaningFallback = note,
+                bookId = book.id, chapterSpine = at.chapter, offset = at.offset,
+            )
+            // The editor would open behind the sheet.
+            panel = null
+            cards.passage(card, goes)
+        }
+    }
+    val cardRow = if (cards != null && cards.goes(book.language) != Goes.Anki) "Make a card" else "Create Anki card"
     val openAnkiGroupCard: (DictionaryLookupGroup, String, String, ReaderPanel) -> Unit = { group, typedR, typedD, from ->
         val pos = selectionPosition
         cardText = group.term
@@ -1434,6 +1498,14 @@ internal fun ReaderScreen(
             hud.readingSeconds = cur
         }
     }
+    val readerBlockedForReminders = panel != null || peek != null || lookupState.visible ||
+        selectedText.isNotEmpty() || mascotCheerVisible || glowStart != null
+    LaunchedEffect(breakReminders, readerBlockedForReminders) {
+        breakReminders?.reportScreenBlocked(readerBlockedForReminders)
+    }
+    DisposableEffect(breakReminders) {
+        onDispose { breakReminders?.reportScreenBlocked(false) }
+    }
     LaunchedEffect(lifecycle, panel, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing) {
         if (panel == null && peek == null && !timerPaused && !(liveAudioActive && liveAudio.playing)) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -1444,6 +1516,7 @@ internal fun ReaderScreen(
                         delay(1_000)
                         // Desktop parity: dictionary lookups keep the reading timer running.
                         val tick = timerEngine.tick(SystemClock.elapsedRealtime(), trackerSettings.idleMinutes)
+                        breakReminders?.reportReaderTick(!tick.idlePaused && !tick.trimmedNow, tick.trimmedMs)
                         if (tick.trimmedNow) {
                             hud.readingSeconds = tick.seconds
                             lastFlushedSec = tick.seconds
@@ -1776,9 +1849,9 @@ internal fun ReaderScreen(
                             }
                         }
                         // Common actions stay one tap away; the rest are under Reading tools.
-                        GlyphButton(Glyph.Search, "Find in book") { panel = ReaderPanel.Find }
+                        GlyphButton(Glyph.Find, "Find in book") { panel = ReaderPanel.Find }
                         if (book.imported != null && !liveAudioActive && spoken == null) {
-                            GlyphButton(Glyph.Play, "Read aloud") {
+                            GlyphButton(Glyph.ReadAloud, "Read aloud") {
                                 val startPos = currentStartOfPage()
                                 startLiveReadAloud(startPos.chapter, startPos.offset)
                             }
@@ -1791,10 +1864,7 @@ internal fun ReaderScreen(
                             )
                         }
                         GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
-                        TextButton(
-                            onClick = { panel = ReaderPanel.Appearance },
-                            modifier = Modifier.semantics { contentDescription = "Reading appearance" },
-                        ) { Text("Aa") }
+                        GlyphButton(Glyph.Type, "Reading appearance") { panel = ReaderPanel.Appearance }
                         GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
                         TrackingToggle(tracking = !timerPaused, onClick = toggleTracking)
                     }
@@ -2096,7 +2166,8 @@ internal fun ReaderScreen(
                         onOpenVnSettings = { panel = ReaderPanel.VnSettings },
                         controller = vnController,
                         autoPaused = panel != null || !isPageReady || previewing || playing ||
-                            (liveAudioActive && !vnSettings.autoVoice),
+                            (liveAudioActive && !vnSettings.autoVoice) ||
+                            breakReminders?.isSpeakingAloud == true,
                         speakAndWait = if (book.imported == null) null else { line ->
                             val done = kotlinx.coroutines.CompletableDeferred<Unit>()
                             startLiveReadAloud(visible.chapter, line.utf16Start, replay = line, onSlideEnd = { done.complete(Unit) })
@@ -2255,6 +2326,39 @@ internal fun ReaderScreen(
                     }
                 )
                 }
+                val atChapterEnd = onPrepareNextChapter != null &&
+                    visible.chapter < book.chapters.lastIndex &&
+                    peek == null &&
+                    !lookupState.visible &&
+                    isPageReady &&
+                    when {
+                        layout.visualNovel -> vnSlides.isNotEmpty() && vnSlideIndex >= vnSlides.lastIndex
+                        isContinuous -> hud.scrollPercent >= 95
+                        else -> hud.page != null && hud.page?.next == null
+                    }
+                if (atChapterEnd) {
+                    val pillShape = RoundedCornerShape(999.dp)
+                    Row(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp)
+                            .clip(pillShape)
+                            .background(if (p.isEInk) p.base else p.surface.copy(alpha = 0.96f))
+                            .border(1.dp, if (p.isEInk) p.text else p.accent.copy(alpha = 0.5f), pillShape)
+                            .clickable(role = Role.Button) { onPrepareNextChapter(visible.chapter + 1) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Symbol(Glyph.Review, if (p.isEInk) p.text else p.accentText, 16)
+                        Text(
+                            "Prepare next chapter",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (p.isEInk) p.text else p.accentText,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
                 }
                 SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
@@ -2391,6 +2495,7 @@ internal fun ReaderScreen(
             cachedLookup = cachedLookup,
             lookupWord = lookupWord,
             lookupInPopup = lookupInPopup,
+            explainKoreanGrammar = explainKoreanGrammar,
             onLookupLoaded = syncViewportLookupOverlay,
             ankiState = ankiState,
             onQuickAddAnkiCard = onQuickAddAnkiCard,
@@ -2661,7 +2766,13 @@ internal fun ReaderScreen(
                 }
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
-                    ActionRow("Find in book", glyph = Glyph.Search) { panel = ReaderPanel.Find }
+                    ActionRow("Find in book", glyph = Glyph.Find) { panel = ReaderPanel.Find }
+                    if (onPrepareNextChapter != null && visible.chapter < book.chapters.lastIndex) {
+                        ActionRow("Prepare next chapter", glyph = Glyph.Review) {
+                            panel = null
+                            onPrepareNextChapter(visible.chapter + 1)
+                        }
+                    }
                     if (book.imported != null && onOpenLastingTales != null) {
                         val compact = BuildConfig.EREADER_BUILD
                         Row(
@@ -2740,7 +2851,7 @@ internal fun ReaderScreen(
                             openSavedLocation(bookmark)
                         }
                     }
-                    ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
+                    ActionRow("Saved passages and bookmarks", glyph = Glyph.SavedItems) { panel = ReaderPanel.SavedItems }
                     // Read aloud works from any page (it moves on to the next text), so it never hides.
                     if (book.imported != null) {
                         if (liveAudioActive) {
@@ -2761,7 +2872,7 @@ internal fun ReaderScreen(
                             ActionRow(
                                 "Read aloud",
                                 if (preferNativeAudio && selectedVoiceProfile == null) chapterNativeAudioLabel else null,
-                                glyph = Glyph.Play,
+                                glyph = Glyph.ReadAloud,
                             ) {
                                 panel = null
                                 val startPos = currentStartOfPage()
@@ -2783,9 +2894,9 @@ internal fun ReaderScreen(
                             }
                         }
                         if (book.imported == null) {
-                            ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
+                            ActionRow("Read aloud", glyph = Glyph.ReadAloud) { openMode(ReaderPanel.Playback, visible) }
                             if (!BuildConfig.EREADER_BUILD) {
-                                ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
+                                ActionRow("Translate this sentence", glyph = Glyph.Translate) { openMode(ReaderPanel.Translation, visible) }
                             }
                         }
                     }
@@ -2795,18 +2906,18 @@ internal fun ReaderScreen(
                         ActionRow(
                             "Full screen refresh",
                             "Clear E-Ink ghosting now",
-                            glyph = Glyph.Restart,
+                            glyph = Glyph.EInkRefresh,
                         ) {
                             panel = null
                             einkRefresh.triggerFullRefresh(einkSettings, hostView)
                         }
                     }
-                    ActionRow("Reading session", glyph = Glyph.Today) { panel = ReaderPanel.Session }
+                    ActionRow("Reading session", glyph = Glyph.Session) { panel = ReaderPanel.Session }
                 }
                 ReaderPanel.Selection -> {
                     SectionHeading("Selected text")
                     Text(selectedText, color = p.muted)
-                    ActionRow("Look up selection", glyph = Glyph.Search) {
+                    ActionRow("Look up selection", glyph = Glyph.Dictionary) {
                         lookupPerformance.cancel()
                         val cached = cachedLookup(selectedText)
 
@@ -2829,7 +2940,7 @@ internal fun ReaderScreen(
                             }
                         }
                     }
-                    ActionRow("Copy selection") {
+                    ActionRow("Copy selection", glyph = Glyph.Copy) {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         clipboard?.setPrimaryClip(ClipData.newPlainText("Yedu", selectedText))
                         panel = null
@@ -2837,19 +2948,19 @@ internal fun ReaderScreen(
                     ReaderSavedItemsStatus(saved)
                     selectionPosition?.let { location ->
                         if (selectedItem == null && saved.canEdit) {
-                            ActionRow("Save passage", glyph = Glyph.Bookmark) {
+                            ActionRow("Save passage", glyph = Glyph.SavePassage) {
                                 val item = ReaderSavedItem(location, selectionEnd, selectedText)
                                 saved.add(item)
                             }
                         } else if (selectedItem != null) {
-                            ActionRow("Passage saved", glyph = Glyph.Bookmark) {
+                            ActionRow("Passage saved", glyph = Glyph.SavePassage) {
                                 activeItemId = selectedItem.id
                                 detailReturn = ReaderPanel.Selection
                                 panel = ReaderPanel.SavedItem
                             }
                         }
                         if (saved.canEdit) {
-                            ActionRow(if (selectedItem?.note.isNullOrBlank()) "Add note" else "Edit note") {
+                            ActionRow(if (selectedItem?.note.isNullOrBlank()) "Add note" else "Edit note", glyph = Glyph.Notes) {
                                 activeItemId = selectedItem?.id
                                 noteDraft = selectedItem?.note.orEmpty()
                                 editReturn = ReaderPanel.Selection
@@ -2859,17 +2970,17 @@ internal fun ReaderScreen(
                         ActionRow("Export quote", glyph = Glyph.Export) {
                             openQuote(selectedText, location, ReaderPanel.Selection)
                         }
-                        ActionRow("Create Anki card") { openAnkiCard(selectedText, "", ReaderPanel.Selection, location) }
+                        ActionRow(cardRow, glyph = Glyph.AddCard) { makePassage(selectedText, "", ReaderPanel.Selection, location) }
                         if (entry.paragraphs.isNotEmpty()) {
                             if (book.imported != null) {
-                                ActionRow("Read aloud from here", glyph = Glyph.Play) {
+                                ActionRow("Read aloud from here", glyph = Glyph.ReadAloud) {
                                     panel = null
                                     startLiveReadAloud(location.chapter, location.offset)
                                 }
                             } else {
-                                ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
+                                ActionRow("Read aloud from here", glyph = Glyph.ReadAloud) { openMode(ReaderPanel.Playback, location) }
                                 if (!BuildConfig.EREADER_BUILD) {
-                                    ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
+                                    ActionRow("Translate sentence", glyph = Glyph.Translate) { openMode(ReaderPanel.Translation, location) }
                                 }
                             }
                         }
@@ -2892,10 +3003,10 @@ internal fun ReaderScreen(
                         item.passage?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                         if (item.note.isNotBlank()) Text(item.note, color = p.muted)
                         if (chapter != null) {
-                            ActionRow("Open in reader", glyph = Glyph.Open) { openSavedLocation(item) }
+                            ActionRow("Open in reader", glyph = Glyph.Reader) { openSavedLocation(item) }
                         }
                         if (saved.canEdit) {
-                            ActionRow(if (item.note.isEmpty()) "Add note" else "Edit note") {
+                            ActionRow(if (item.note.isEmpty()) "Add note" else "Edit note", glyph = Glyph.Notes) {
                                 noteDraft = item.note
                                 editReturn = ReaderPanel.SavedItem
                                 panel = ReaderPanel.Note
@@ -2908,7 +3019,7 @@ internal fun ReaderScreen(
                             ActionRow("Export quote", glyph = Glyph.Export) {
                                 openQuote(text, item.position, ReaderPanel.SavedItem)
                             }
-                            ActionRow("Create Anki card") { openAnkiCard(text, item.note, ReaderPanel.SavedItem, item.position) }
+                            ActionRow(cardRow, glyph = Glyph.AddCard) { makePassage(text, item.note, ReaderPanel.SavedItem, item.position) }
                         }
                     }
                 }
@@ -3417,6 +3528,7 @@ internal fun ReaderLookupOverlay(
     cachedLookup: (String) -> List<DictionaryLookupGroup>?,
     lookupWord: suspend (String) -> List<DictionaryLookupGroup>,
     lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
+    explainKoreanGrammar: (suspend (String, String, List<String>) -> io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation)? = null,
     onLookupLoaded: () -> Unit = {},
     ankiState: AnkiDroidState,
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult,
@@ -3521,7 +3633,7 @@ internal fun ReaderLookupOverlay(
         quickAddAnki = ankiState.resolveCardDestination(book.language)?.profile?.quickAdd == true,
         allowAnkiDuplicates = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).allowDuplicates,
         ankiDuplicateScope = (ankiState.resolveCardDestination(book.language)?.profile ?: ankiState.config.profile(book.language)).duplicateScope,
-        onQuickAddAnki = { grp, typedR, typedD, targetLang ->
+        onQuickAddAnki = { grp, typedR, typedD, targetLang, preview ->
             val matchLen = state.selectionPosition
                 ?.takeIf { targetLang.isLatin && state.highlightRanges.isNotEmpty() && state.selectionEnd > it.offset }
                 ?.let { state.selectionEnd - it.offset }
@@ -3540,10 +3652,12 @@ internal fun ReaderLookupOverlay(
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
+                offset = state.selectionPosition?.offset,
+                preview = preview,
             )
             onQuickAddAnkiCard(ctx, targetLang)
         },
-        onQuickAddPlainAnki = { term, targetLang ->
+        onQuickAddPlainAnki = { term, targetLang, preview ->
             val entry = currentEntry()
             val cloze = state.selectionPosition?.let { extractSurroundingCloze(entry, it.offset, term.length, term, targetLang) }
                 ?: AnkiSentenceCloze(body = term)
@@ -3555,6 +3669,8 @@ internal fun ReaderLookupOverlay(
                 frequencyDictTitles = freqDictTitles,
                 bookId = book.id,
                 chapterSpine = currentChapterIndex(),
+                offset = state.selectionPosition?.offset,
+                preview = preview,
             )
             onQuickAddAnkiCard(ctx, targetLang)
         },
@@ -3572,6 +3688,7 @@ internal fun ReaderLookupOverlay(
         onNestedLookup = lookupInPopup ?: { req, lang ->
             PopupLookupResult(lookupWord(req.displayQuery), lang)
         },
+        onExplainKoreanGrammar = explainKoreanGrammar,
         onDismiss = onDismiss,
     )
 }

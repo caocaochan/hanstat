@@ -351,6 +351,17 @@ fn persistent_tracker_and_custom_columns_validate() {
             goal_listening: true,
             speed_audio: true,
             session_summary_popup: false,
+            reminders: Some(ReminderSync {
+                on: true,
+                aloud: false,
+                cat: Some("tuxedo".into()),
+                eyes_on: true,
+                eyes_mins: 25,
+                posture_on: false,
+                posture_mins: 35,
+                water_on: true,
+                water_mins: 55,
+            }),
         }),
         custom_columns: Some(CustomColumnsSync {
             columns: vec![CustomColumnDefSync {

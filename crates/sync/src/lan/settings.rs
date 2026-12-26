@@ -480,6 +480,11 @@ pub struct PeerSyncPrefs {
     // --- New Opt-IN category (v4, default false) ---
     #[serde(default)]
     pub app_appearance: bool,
+    // --- Review (M10): cards on once Review is on; media on for LAN, off for Dropbox ---
+    #[serde(default = "default_true")]
+    pub review_cards: bool,
+    #[serde(default)]
+    pub review_media: bool,
 }
 
 impl Default for PeerSyncPrefs {
@@ -526,11 +531,25 @@ impl Default for PeerSyncPrefs {
             book_style_ratings: true,
             user_dict_overrides: true,
             app_appearance: false,
+            review_cards: true,
+            review_media: false,
         }
     }
 }
 
 impl PeerSyncPrefs {
+    /// Bitmask for Review LAN sync: bit 1 = cards/decks/reviews, bit 2 = media.
+    /// Returns 0 when Review is off on this device or `review_cards` is off.
+    pub fn review_mask(self, review_enabled: bool) -> u8 {
+        if !review_enabled || !self.review_cards {
+            0
+        } else if self.review_media {
+            3
+        } else {
+            1
+        }
+    }
+
     /// Never route a disabled parent category via Progress.
     pub fn progress_mask(self) -> u8 {
         self.progress
@@ -580,10 +599,11 @@ impl PeerSyncPrefs {
 
     /// Upgrade a pre-v3 `PeerSyncPrefs` to v3: strictly preserves all existing
     /// toggles untouched and enables only the newly added Default-ON categories.
-    /// For a phone paired from now on: dictionaries too.
+    /// For a phone paired from now on: dictionaries and card media too.
     pub fn for_new_pair() -> Self {
         Self {
             dict_bundles: true,
+            review_media: true,
             ..Self::default()
         }
     }
@@ -750,13 +770,23 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             return Err("The peer sent invalid vocabulary data.");
         }
     }
-    if let Some(tracker) = &settings.tracker
-        && (tracker.daily_goal_minutes > 600
+    if let Some(tracker) = &settings.tracker {
+        let bad_reminders = tracker.reminders.as_ref().is_some_and(|r| {
+            r.eyes_mins > 120
+                || r.posture_mins > 120
+                || r.water_mins > 120
+                || r.cat
+                    .as_ref()
+                    .is_some_and(|c| c.len() > 32 || c.chars().any(char::is_control))
+        });
+        if tracker.daily_goal_minutes > 600
             || tracker.daily_goal_chars > 200_000
             || tracker.idle_minutes > 60
-            || tracker.day_start_hour > 23)
-    {
-        return Err("The peer sent invalid reading tracker settings.");
+            || tracker.day_start_hour > 23
+            || bad_reminders
+        {
+            return Err("The peer sent invalid reading tracker settings.");
+        }
     }
     if let Some(cols) = &settings.custom_columns {
         if cols.columns.len() > MAX_CUSTOM_COLUMNS
@@ -989,6 +1019,17 @@ pub fn sanitize_settings(settings: &mut PortableSettings) {
         tracker.daily_goal_chars = tracker.daily_goal_chars.min(200_000);
         tracker.idle_minutes = tracker.idle_minutes.min(60);
         tracker.day_start_hour = tracker.day_start_hour.min(23);
+        if let Some(r) = &mut tracker.reminders {
+            r.eyes_mins = r.eyes_mins.clamp(5, 120);
+            r.posture_mins = r.posture_mins.clamp(5, 120);
+            r.water_mins = r.water_mins.clamp(5, 120);
+            if let Some(c) = &mut r.cat {
+                *c = truncate_utf8_bytes(&strip_ctrl(c.trim(), false), 32).to_owned();
+                if c.is_empty() {
+                    r.cat = None;
+                }
+            }
+        }
     }
     if let Some(cols) = &mut settings.custom_columns {
         cols.columns.truncate(MAX_CUSTOM_COLUMNS);

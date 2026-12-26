@@ -343,7 +343,7 @@ internal fun ReadingSessionSummaryDialog(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Symbol(Glyph.Today, p.muted, size = 14)
+                        Symbol(Glyph.Calendar, p.muted, size = 14)
                         Text(dateRange, style = MaterialTheme.typography.bodySmall, color = p.muted)
                     }
                 }
@@ -406,7 +406,7 @@ internal fun ReadingSessionSummaryDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Symbol(Glyph.Open, p.tealText, size = 14)
+                                Symbol(Glyph.Reader, p.tealText, size = 14)
                                 Text("BOOK PROGRESS", style = MaterialTheme.typography.labelSmall, color = p.muted)
                             }
                             Row(
@@ -465,7 +465,7 @@ internal fun ReadingSessionSummaryDialog(
                             }
                             Text(title, style = MaterialTheme.typography.titleSmall, color = p.text)
                             if (model.goalMet) {
-                                Symbol(Glyph.CheckCircle, p.green, size = 15, filled = true)
+                                Symbol(Glyph.Complete, p.green, size = 15, filled = true)
                             }
                         }
                         val detail = if (model.hasGoal) {
@@ -499,7 +499,7 @@ internal fun ReadingSessionSummaryDialog(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Symbol(Glyph.Fire, if (eink) p.text else p.peach, size = 14, filled = true)
+                                Symbol(Glyph.Streak, if (eink) p.text else p.peach, size = 14, filled = true)
                                 Text(
                                     "${model.streakCurrent}d streak",
                                     style = MaterialTheme.typography.labelMedium,
@@ -775,7 +775,7 @@ private fun BookSessionListRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Symbol(Glyph.Hourglass, p.accentText, size = 16)
+        Symbol(Glyph.Duration, p.accentText, size = 16)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 dateLabel,

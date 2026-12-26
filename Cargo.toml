@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1225.0"
+version = "2026.1226.0"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
 
 [workspace]
-members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/media", "crates/ocr", "crates/progress", "crates/reader-bindgen", "crates/reading-core", "crates/stats", "crates/sync"]
+members = ["crates/analysis", "crates/android-reader", "crates/comics", "crates/dict", "crates/hanconv", "crates/media", "crates/ocr", "crates/progress", "crates/reader-bindgen", "crates/reading-core", "crates/review", "crates/stats", "crates/sync"]
 # Vendored crates are dependencies, not members (their own tests are not run).
 exclude = ["third_party"]
 default-members = ["."]
@@ -48,6 +48,7 @@ hanstat-ocr = { path = "crates/ocr" }
 hanstat-media = { path = "crates/media" }
 hanstat-progress = { path = "crates/progress" }
 hanstat-reading-core = { path = "crates/reading-core" }
+hanstat-review = { path = "crates/review" }
 hanstat-stats = { path = "crates/stats" }
 hanstat-sync = { path = "crates/sync" }
 if-addrs = { version = "0.15.0", features = ["link-local"] }
@@ -76,8 +77,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2 = "0.11.1"
 subtle = "2.6.1"
-# Reader read-aloud: Azure's MP3 audio.
-symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
+# Reader read-aloud: Azure's MP3 audio. The other formats: sounds on flashcards.
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "isomp4", "aac", "flac"] }
 # Reader read-aloud, local voice (src/reader/tts/local.rs): its clips are
 # saved as Ogg Opus (libopus, built from source with CMake).
 ogg = "0.9.2"
@@ -147,6 +148,8 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std"
 # fallback glyph matcher. md-5: the book's UUID, as Android makes it.
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 ab_glyph = "0.2.32"
+# src/desktop/review_controller.rs: game controllers while studying flashcards.
+gilrs = "0.11.2"
 md-5 = "0.11"
 # src/desktop/media_controls.rs: OS media controls (Windows SMTC, macOS Now Playing, Linux MPRIS).
 souvlaki = "0.8"

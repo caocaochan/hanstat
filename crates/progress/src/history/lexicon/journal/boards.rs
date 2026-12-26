@@ -466,13 +466,14 @@ pub(super) fn day(
     }
     if let Some(&n) = f.reviews.get(&day) {
         let (mut spent, mut decks) = (0i64, Set::new());
+        let mut seen_reviews = Set::<(String, i64)>::new();
         let all = reviews::active(x.c, x.lang)?;
         for a in all.values() {
             let of = a
                 .batch
                 .cards
                 .iter()
-                .map(|c| (c.id, c.deck.as_str()))
+                .map(|c| (c.id, (c.deck.as_str(), c.guid.as_deref())))
                 .collect::<std::collections::HashMap<_, _>>();
             for r in a
                 .batch
@@ -480,8 +481,17 @@ pub(super) fn day(
                 .iter()
                 .filter(|r| r.rating > 0 && r.kind < 4 && r.day == day)
             {
-                spent += i64::from(r.duration);
-                decks.extend(of.get(&r.card).copied())
+                if let Some(&(deck, guid)) = of.get(&r.card) {
+                    if let Some(g) = guid.filter(|g| !g.is_empty())
+                        && !seen_reviews.insert((g.to_owned(), r.id))
+                    {
+                        continue;
+                    }
+                    spent += i64::from(r.duration);
+                    decks.insert(deck);
+                } else {
+                    spent += i64::from(r.duration);
+                }
             }
         }
         let place = match decks.iter().collect::<Vec<_>>().as_slice() {
@@ -489,7 +499,7 @@ pub(super) fn day(
             v => plural(v.len(), "deck"),
         };
         also.push(row(
-            "star",
+            "review",
             "lavender",
             "Reviews",
             if spent > 0 {
@@ -502,8 +512,8 @@ pub(super) fn day(
         ))
     }
     for (kind, icon, title, tab) in [
-        ("save", "bookmark", "Words saved", "Vocabulary"),
-        ("card", "cards", "Cards made", "Mining"),
+        ("save", "save-word", "Words saved", "Vocabulary"),
+        ("card", "add-card", "Cards made", "Mining"),
     ] {
         let v = words(kind)?;
         if !v.is_empty() {
@@ -860,7 +870,7 @@ pub(super) fn timeline(
                     ("book", "lavender", format!("{} {}", if r.ms == 0 { "Listened for" } else { "Read for" }, spoken(r.ms + r.heard_ms)), t)
                 }
                 What::Daily(g) => ("check", "green", "Reached your daily goal".into(), if g.minutes > 0 { format!("{} minutes of reading", g.minutes) } else { format!("{} {}", count(g.chars), f.unit.plural()) }),
-                What::Known(w) => ("cards", "blue", format!("{} became known", plural(w.len(), "word")), named_words(w)),
+                What::Known(w) => ("known-word", "blue", format!("{} became known", plural(w.len(), "word")), named_words(w)),
                 What::Mature(w) => ("sprout", "blue", format!("{} became mature", plural(w.len(), "word")), named_words(w)),
                 What::Finished(i) => ("books", "lavender", format!("Finished {}", s.books[*i].info.title), nth_book(f, e.day)),
                 What::Goal(g) => ("trophy", "yellow", g.name.clone(), "Goal reached".into()),
@@ -948,7 +958,7 @@ fn event(x: &Ctx, s: &Shelf, f: &Facts, e: &Event, b: &mut Board) {
                 .take(3)
                 .map(|w| json!({"label":w,"value":if mature {"Mature"} else {"Known"},"word":w}))
                 .collect();
-            b.side(title("cards"), plural(w.len(), "word"), when, facts, view_day("View day", e.day),
+            b.side(title(if mature { "learned" } else { "known-word" }), plural(w.len(), "word"), when, facts, view_day("View day", e.day),
                 show("See all words", json!({"tab":"Vocabulary","list":"First gains","end":e.day,"days":1,"more":true,"page":0})));
         }
         What::Finished(i) => {
@@ -1104,7 +1114,7 @@ pub(super) fn records(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, kinds: &[bests
                 "Rolling periods",
                 button("", turn("Rolling periods"), false),
             ),
-            link("star", "View achievements", "Achievements"),
+            link("medal", "View achievements", "Achievements"),
         ],
     );
     let has = kinds

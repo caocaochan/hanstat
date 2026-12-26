@@ -19,6 +19,7 @@ hanstat-ocr = { path = "../ocr" }
 hanstat-media = { path = "../media" }
 hanstat-progress = { path = "../progress" }
 hanstat-reading-core = { path = "../reading-core" }
+hanstat-review = { path = "../review" }
 hanstat-stats = { path = "../stats" }
 hanstat-sync = { path = "../sync" }
 jieba-rs = "0.11.0"
@@ -44,3 +45,4 @@ zstd = "0.14.4"
 # Font preview PNGs for the app (ignored test `fonts::preview`).
 ab_glyph = "0.2.32"
 png = "0.18"
+tempfile = "3"

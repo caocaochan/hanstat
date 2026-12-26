@@ -10,6 +10,7 @@ pub mod modals;
 pub mod notes;
 pub mod progress;
 pub mod reader;
+pub mod review;
 pub mod session_summary;
 pub mod sync;
 pub mod vocab_modal;

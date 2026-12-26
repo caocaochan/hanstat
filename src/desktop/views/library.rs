@@ -218,7 +218,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                             button(
                                 "lib-reanalyse-btn",
                                 "Reanalyse all",
-                                Some(Icon::ArrowClockwise),
+                                Some(Icon::Refresh),
                                 ButtonVariant::Secondary,
                                 false,
                                 &th,
@@ -240,7 +240,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                     button(
                         "lib-add-btn",
                         "Add books…",
-                        Some(Icon::FolderOpen),
+                        Some(Icon::AddBooks),
                         ButtonVariant::Secondary,
                         false,
                         &th,
