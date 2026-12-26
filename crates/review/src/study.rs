@@ -707,7 +707,13 @@ impl Study {
             today = self.desk.today_at(now, &decks.rules);
             round.today = Some(today);
         }
-        if !self.practice() && (new_day || now > round.since) {
+        let late = (now - round.since).max(0);
+        let due_at_crosses_day = choices.is_some_and(|ch| {
+            ch.iter()
+                .filter_map(|c| c.due_at)
+                .any(|at| at.saturating_add(late) >= today.end)
+        });
+        if !self.practice() && (new_day || due_at_crosses_day || late >= 60_000) {
             choices = self.choices(round, &ready, now).unwrap_or(choices);
         }
         let took = (now - round.since - round.writing).clamp(0, LONGEST_LOOK);
