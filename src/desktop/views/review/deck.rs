@@ -395,7 +395,7 @@ fn export(w: &mut DeckWindow, th: &YeduTheme, window: &Window, cx: &mut Cx) -> D
                     button(
                         "export-back",
                         "Back",
-                        None,
+                        Some(Icon::Back),
                         ButtonVariant::Secondary,
                         false,
                         th,

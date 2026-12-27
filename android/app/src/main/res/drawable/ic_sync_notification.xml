@@ -1,0 +1,5 @@
+<!-- The Reed icon "sync". -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.95" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M3.2 9.5C5 2 16 1 20.8 9M20.8 3.5V9.5H15M20.8 14.5C19 22 8 23 3.2 15M3.2 20.5V14.5H9" />
+</vector>

@@ -901,9 +901,17 @@ private fun WizardWelcomeBody(
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onOpenDropbox, modifier = Modifier.weight(1f)) {
-                Text(if (dropboxConnected) "Dropbox ✓" else "Dropbox", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Symbol(Glyph.Cloud, p.accentText, 16)
+                Spacer(Modifier.width(6.dp))
+                Text("Dropbox", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (dropboxConnected) {
+                    Spacer(Modifier.width(4.dp))
+                    Symbol(Glyph.Confirm, p.green, 14)
+                }
             }
             OutlinedButton(onClick = onOpenLanSync, modifier = Modifier.weight(1f)) {
+                Symbol(Glyph.LocalLink, p.accentText, 16)
+                Spacer(Modifier.width(6.dp))
                 Text("A computer", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -1416,7 +1424,34 @@ private fun WizardAnkiSyncBody(
         YeduCard(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Sync", style = MaterialTheme.typography.titleMedium, color = p.text)
-                if (dropboxConnected) StatusBadge(text = "Dropbox ✓", accent = p.green)
+                if (dropboxConnected) {
+                    val surface = LocalYeduSurface.current
+                    val badgeShape = RoundedCornerShape(999.dp)
+                    val badgeInk = if (surface.eink) p.text else p.green
+                    Row(
+                        modifier = Modifier
+                            .clip(badgeShape)
+                            .background(if (surface.eink) p.base else p.green.copy(alpha = if (p.dark) 0.18f else 0.13f))
+                            .border(
+                                1.dp,
+                                if (surface.eink) p.border else p.green.copy(alpha = if (p.dark) 0.30f else 0.25f),
+                                badgeShape,
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Symbol(Glyph.Confirm, badgeInk, 13)
+                        Text(
+                            text = "Dropbox",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = badgeInk,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -1427,9 +1462,13 @@ private fun WizardAnkiSyncBody(
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onOpenDropbox, modifier = Modifier.weight(1f)) {
+                    Symbol(Glyph.Cloud, p.accentText, 16)
+                    Spacer(Modifier.width(6.dp))
                     Text(if (dropboxConnected) "Manage Dropbox" else "Dropbox", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(onClick = onOpenLanSync, modifier = Modifier.weight(1f)) {
+                    Symbol(Glyph.LocalLink, p.accentText, 16)
+                    Spacer(Modifier.width(6.dp))
                     Text("A computer", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

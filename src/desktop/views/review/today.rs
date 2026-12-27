@@ -4,8 +4,8 @@ use crate::app::YeduApp;
 use crate::charts::progress_ring;
 use crate::components::{
     ButtonVariant, button, card, compact_button, divider_h, icon_button, inline_banner, menu_row,
-    pill_badge, placeholder_message, popover_surface, progress_bar, rich_tip, segmented_item,
-    segmented_track, tip, two_step_danger_button,
+    menu_row_trailing, pill_badge, placeholder_message, popover_surface, progress_bar, rich_tip,
+    segmented_item, segmented_track, tip, two_step_danger_button,
 };
 use crate::icons::{Icon, icon};
 use crate::mascot;
@@ -942,11 +942,11 @@ fn deck_menu(app: &YeduApp, r: &Row, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                 let on = rules.plus_deck(lang) == Some(id);
                 let dname = deck_name.clone();
                 m = m.child(
-                    menu_row(
+                    menu_row_trailing(
                         ("deck-plus-lang", i),
                         lang.spec().name,
                         None,
-                        on.then_some("✓"),
+                        on.then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -1025,11 +1025,11 @@ fn deck_menu(app: &YeduApp, r: &Row, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                         .as_ref()
                         .is_some_and(|s| s.rules.plus_deck(lang) == Some(id));
                     let dname = r.name.clone();
-                    menu_row(
+                    menu_row_trailing(
                         "deck-plus",
                         format!("Use for new {} cards (+)", lang.spec().name),
                         Some(Icon::Add),
-                        is_target.then_some("✓"),
+                        is_target.then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -1044,11 +1044,11 @@ fn deck_menu(app: &YeduApp, r: &Row, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                         );
                     }))
                 }
-                None => menu_row(
+                None => menu_row_trailing(
                     "deck-plus-pick",
                     "Use for new cards (+)…",
                     Some(Icon::Add),
-                    Some("›"),
+                    Some(Icon::Next),
                     th,
                 )
                 .on_click(cx.listener(to(Menu::PlusLang(id)))),
@@ -1060,7 +1060,7 @@ fn deck_menu(app: &YeduApp, r: &Row, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                     ),
                 )
                 .child(
-                    menu_row("deck-move", "Move…", Some(Icon::Move), None, th)
+                    menu_row_trailing("deck-move", "Move…", Some(Icon::Move), Some(Icon::Next), th)
                         .on_click(cx.listener(to(Menu::Move(id)))),
                 )
                 .child(

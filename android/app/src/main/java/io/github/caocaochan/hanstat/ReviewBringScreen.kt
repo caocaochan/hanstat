@@ -132,7 +132,7 @@ private fun Choose(b: CardBringer) {
     val none = t == null || t.cards == 0
     ReviewPageFrame("Import from Anki", v.from, b::back, bottom = {
         Text(if (none) "Choose a deck." else "A backup of your 夜读 cards is made first.", color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-        BottomButton("Import ${many(t?.cards ?: 0, "card")}", enabled = !none && !b.busy, act = b::begin)
+        BottomButton("Import ${many(t?.cards ?: 0, "card")}", Glyph.Import, enabled = !none && !b.busy, act = b::begin)
     }) {
         Said(b.said)
         PartTitle("Decks")
@@ -252,7 +252,7 @@ private fun Table(tab: ReviewTab, b: CardBringer) {
     var preview by remember { mutableStateOf(false) }
     ReviewPageFrame(v.name, v.about, b::back, bottom = {
         Text(v.leftOut.ifEmpty { "A backup of your 夜读 cards is made first." }, color = p.muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-        BottomButton("Import ${many(v.good, "card")}", enabled = v.good > 0 && !b.busy, act = b::begin)
+        BottomButton("Import ${many(v.good, "card")}", Glyph.Import, enabled = v.good > 0 && !b.busy, act = b::begin)
     }) {
         Said(b.said)
         Halves(preview) { preview = it }
@@ -294,11 +294,19 @@ private fun Run(b: CardBringer) {
             }
             for (s in r.steps) Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 val done = s.state == "done"
-                Symbol(if (done) Glyph.Complete else Glyph.Pending, if (p.isEInk) p.text else if (done) p.green else if (s.state == "now") p.accentText else p.muted, 20)
+                Symbol(
+                    when {
+                        done -> Glyph.Complete
+                        s.state == "now" -> Glyph.InProgress
+                        else -> Glyph.Pending
+                    },
+                    if (p.isEInk) p.text else if (done) p.green else if (s.state == "now") p.accentText else p.muted,
+                    20,
+                )
                 Text(s.text, color = if (s.state == "later") p.muted else p.text)
             }
             InfoBox(Glyph.Info, "You can keep reading. The ${if (r.export) "export" else "import"} goes on in the background.")
-            ReviewButton(r.stop, Modifier.fillMaxWidth(), onClick = b::stop)
+            ReviewButton(r.stop, Modifier.fillMaxWidth(), Glyph.Stop, onClick = b::stop)
         }
         r.state == "failed" -> ReviewPageFrame(title, null, b::close, bottom = { BottomButton("Close", main = false, act = b::close) }) {
             Text(if (r.export) "The export failed" else "The import failed", color = p.text, style = MaterialTheme.typography.headlineSmall)

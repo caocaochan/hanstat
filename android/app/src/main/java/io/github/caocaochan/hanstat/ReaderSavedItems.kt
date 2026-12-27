@@ -360,6 +360,7 @@ internal fun ReaderSavedItemsList(
     OutlinedTextField(
         query, onQuery, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text("Search saved items") },
+        leadingIcon = { Symbol(Glyph.Find, p.muted, 18) },
         trailingIcon = if (query.isNotEmpty()) {
             { GlyphButton(Glyph.Close, "Clear search") { onQuery("") } }
         } else null,

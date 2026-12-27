@@ -423,7 +423,12 @@ private fun LazyGridScope.home(bili: BiliTab, shows: BiliShows.Home, columns: In
                     Picked(group.name) { choosing = true }
                     DropdownMenu(choosing, { choosing = false }, containerColor = p.mantle) {
                         shows.popular.forEachIndexed { n, one ->
-                            DropdownMenuItem({ Text(one.name, color = p.text) }, { choosing = false; bili.popular = n })
+                            val selected = n == bili.popular
+                            DropdownMenuItem(
+                                text = { Text(one.name, color = p.text) },
+                                trailingIcon = if (selected) ({ Symbol(Glyph.Confirm, p.accentText, 16) }) else null,
+                                onClick = { choosing = false; bili.popular = n },
+                            )
                         }
                     }
                 }
@@ -442,14 +447,14 @@ private fun LazyGridScope.home(bili: BiliTab, shows: BiliShows.Home, columns: In
 }
 
 @Composable
-private fun Picked(label: String, onClick: () -> Unit) {
+private fun Picked(label: String, glyph: Glyph = Glyph.Expand, onClick: () -> Unit) {
     val p = LocalYedu.current
     Row(
         Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp),
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
     ) {
         Text(label, color = p.muted, style = MaterialTheme.typography.labelLarge)
-        Symbol(Glyph.Expand, p.muted, 14)
+        Symbol(glyph, p.muted, 14)
     }
 }
 
@@ -681,7 +686,7 @@ private fun BiliChapterGrid(
                         asked = finding == null
                         onFind(if (finding != null) null else "")
                     }
-                    Picked(if (bili.newestFirst) "Newest first" else "Oldest first") { bili.newestFirst = !bili.newestFirst }
+                    Picked(if (bili.newestFirst) "Newest first" else "Oldest first", Glyph.Sort) { bili.newestFirst = !bili.newestFirst }
                 }
                 if (finding != null) {
                     LaunchedEffect(Unit) {
@@ -689,7 +694,8 @@ private fun BiliChapterGrid(
                         asked = false
                     }
                     OutlinedTextField(
-                        finding, onFind, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text("Number or name") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                        finding, onFind, Modifier.fillMaxWidth().focusRequester(focus), placeholder = { Text("Number or name") },
+                        leadingIcon = { Symbol(Glyph.Find, p.muted, 18) }, singleLine = true, shape = RoundedCornerShape(12.dp),
                     )
                 }
             }
@@ -872,10 +878,13 @@ private fun BiliSignIn(model: OfflineLibraryModel, onDone: (Boolean) -> Unit) {
             Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text("Sign in to Bilibili", color = p.text, style = MaterialTheme.typography.titleMedium)
                 val safe = web.url.startsWith("https://")
-                Text(
-                    if (safe) web.onSite else "Not encrypted · ${web.onSite}", color = if (safe) p.muted else p.red, style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Symbol(if (safe) Glyph.SafeSite else Glyph.Warning, if (safe) p.muted else p.red, 16)
+                    Text(
+                        if (safe) web.onSite else "Not encrypted · ${web.onSite}", color = if (safe) p.muted else p.red, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Box(Modifier.fillMaxWidth().height(2.dp)) {

@@ -693,6 +693,54 @@ pub fn menu_row(
     row
 }
 
+/// Single row inside a [`popover_surface`] dropdown menu with a trailing Reed icon
+/// (e.g. `Icon::Confirm` for the active choice or `Icon::Next` for a submenu).
+pub fn menu_row_trailing(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    leading: Option<Icon>,
+    trailing: Option<Icon>,
+    th: &YeduTheme,
+) -> Stateful<Div> {
+    let hover_bg = th.hover_fill;
+    let text_c = th.text;
+    let mut row = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(th.sz(16.0))
+        .min_h(th.sz(30.0))
+        .py(th.sz(4.0))
+        .px(th.sz(10.0))
+        .rounded(px(7.0))
+        .cursor(CursorStyle::PointingHand)
+        .text_size(gpui::rems(13.0 / 16.0))
+        .text_color(text_c)
+        .hover(move |s| s.bg(hover_bg));
+
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(th.sz(9.0))
+        .whitespace_nowrap();
+    if let Some(ic) = leading {
+        left = left.child(icon(ic, 14.5, false, th.subtext1));
+    }
+    left = left.child(label.into());
+    row = row.child(left);
+
+    if let Some(ic) = trailing {
+        let color = if ic == Icon::Confirm {
+            th.mauve_ink
+        } else {
+            th.muted
+        };
+        row = row.child(icon(ic, 13.0, ic == Icon::Confirm, color));
+    }
+    row
+}
+
 /// Thin horizontal divider.
 pub fn divider_h(th: &YeduTheme) -> Div {
     div().w_full().h(px(1.0)).my(px(4.0)).bg(th.hairline)

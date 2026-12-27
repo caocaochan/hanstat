@@ -134,7 +134,7 @@ pub(super) fn render_settings_shortcuts(
                     button(
                         "sc-reset-all",
                         "Reset all to defaults",
-                        None,
+                        Some(Icon::Undo),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -470,7 +470,7 @@ pub(super) fn render_settings_storage(
                                         button(
                                             ("mdl-del", i),
                                             "Delete",
-                                            None,
+                                            Some(Icon::Delete),
                                             ButtonVariant::Ghost,
                                             false,
                                             th,
@@ -675,7 +675,7 @@ pub(super) fn render_settings_storage(
                         button(
                             "sys-reset-data-dir",
                             "Reset to default",
-                            None,
+                            Some(Icon::Undo),
                             ButtonVariant::Ghost,
                             is_moving_dir,
                             th,
@@ -747,7 +747,7 @@ pub(super) fn render_settings_storage(
                         button(
                             "st-clear-audio",
                             "Clear audio cache",
-                            None,
+                            Some(Icon::Delete),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -809,7 +809,7 @@ pub(super) fn render_settings_storage(
                                 } else {
                                     "Refresh"
                                 },
-                                None,
+                                Some(Icon::Refresh),
                                 ButtonVariant::Secondary,
                                 app.storage_busy || is_moving_dir,
                                 th,
@@ -820,7 +820,7 @@ pub(super) fn render_settings_storage(
                             button(
                                 "clear-analysis-cache",
                                 "Clear analysis cache",
-                                None,
+                                Some(Icon::Delete),
                                 ButtonVariant::Secondary,
                                 app.storage_busy
                                     || is_moving_dir
@@ -921,7 +921,7 @@ fn render_review_storage_card(
             } else {
                 "Find unused media"
             },
-            None,
+            Some(Icon::Find),
             ButtonVariant::Secondary,
             busy,
             th,
@@ -933,7 +933,7 @@ fn render_review_storage_card(
             button(
                 "review-remove-unused",
                 format!("Remove {unused_n} unused"),
-                None,
+                Some(Icon::Delete),
                 ButtonVariant::Secondary,
                 busy,
                 th,
@@ -951,7 +951,7 @@ fn render_review_storage_card(
                 } else {
                     "Restore backup…"
                 },
-                None,
+                Some(Icon::Restore),
                 ButtonVariant::Secondary,
                 busy,
                 th,
@@ -968,7 +968,7 @@ fn render_review_storage_card(
                 } else {
                     "Delete all review data…"
                 },
-                None,
+                Some(Icon::Delete),
                 ButtonVariant::Danger,
                 busy,
                 th,
@@ -1037,7 +1037,7 @@ fn render_review_storage_card(
                             button(
                                 ("review-restore-copy", i),
                                 if armed { "Confirm restore" } else { "Restore" },
-                                None,
+                                Some(Icon::Restore),
                                 if armed {
                                     ButtonVariant::Primary
                                 } else {
@@ -1102,7 +1102,7 @@ fn render_review_storage_card(
                         button(
                             "review-delete-confirm",
                             "Delete everything",
-                            None,
+                            Some(Icon::Delete),
                             ButtonVariant::Danger,
                             !ready || busy,
                             th,
@@ -1200,7 +1200,7 @@ pub(super) fn render_settings_system(
                     button(
                         "sys-run-wizard",
                         "Run setup wizard…",
-                        Some(Icon::Website),
+                        Some(Icon::Setup),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1227,7 +1227,7 @@ pub(super) fn render_settings_system(
                     button(
                         "sys-open-lan",
                         "Sync with a phone…",
-                        None,
+                        Some(Icon::LocalLink),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1253,7 +1253,7 @@ pub(super) fn render_settings_system(
                         } else {
                             "Connect Dropbox…"
                         },
-                        None,
+                        Some(Icon::Cloud),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -1284,7 +1284,7 @@ pub(super) fn render_settings_system(
                 button(
                     "sys-copy-diag",
                     "Copy system info",
-                    None,
+                    Some(Icon::Copy),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -1312,16 +1312,16 @@ pub(super) fn render_settings_system(
             .when(app.crash_report.is_none(), |d| d.child(div().text_color(th.muted).child("No crash report saved.")))
             .when_some(app.crash_report.as_ref(), |d, report| {
                 d.child(div().flex().gap(px(8.))
-                    .child(button("view-crash", if app.show_crash {"Hide report"} else {"View report"}, None,ButtonVariant::Secondary,false,th)
+                    .child(button("view-crash", if app.show_crash {"Hide report"} else {"View report"}, Some(if app.show_crash { Icon::Conceal } else { Icon::Reveal }), ButtonVariant::Secondary, false, th)
                         .on_click(cx.listener(|app,_,_,cx| {app.show_crash = !app.show_crash; cx.notify();})))
-                    .child(button("copy-crash","Copy report",None,ButtonVariant::Secondary,false,th)
+                    .child(button("copy-crash","Copy report",Some(Icon::Copy),ButtonVariant::Secondary,false,th)
                         .on_click(cx.listener(|app,_,_,cx| {
                             if let Some(text) = app.crash_report.clone() {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                                 app.push_toast("Crash report copied",cx);
                             }
                         })))
-                    .child(button("clear-crash","Clear",None,ButtonVariant::Ghost,false,th)
+                    .child(button("clear-crash","Clear",Some(Icon::Delete),ButtonVariant::Ghost,false,th)
                         .on_click(cx.listener(|app,_,_,cx| {
                             match crate::diagnostics::clear_crash() {
                                 Ok(()) => { app.crash_report = None; app.show_crash = false; cx.notify(); },
@@ -1536,7 +1536,7 @@ pub(super) fn render_settings_about(
                                         button(
                                             "about-install-upd",
                                             "Install without restarting",
-                                            None,
+                                            Some(Icon::Download),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,
@@ -1553,7 +1553,7 @@ pub(super) fn render_settings_about(
                                     button(
                                         "about-open-rel",
                                         "Open Releases page",
-                                        None,
+                                        Some(Icon::GoToSource),
                                         ButtonVariant::Primary,
                                         false,
                                         th,
@@ -1646,6 +1646,7 @@ pub(super) fn render_settings_about(
                 let kind = if path.contains('.') || path.contains("LICENSE") {"blob"} else {"tree"};
                 let url = format!("https://github.com/caocaochan/hanstat/{kind}/HEAD/{path}");
                 button(("licence",i),label,None,ButtonVariant::Secondary,false,th)
+                    .child(icon(Icon::GoToSource, 11.5, false, th.text))
                     .on_click(cx.listener(move |_,_,_,cx|cx.open_url(&url)))
             }))))
 }

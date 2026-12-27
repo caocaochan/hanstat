@@ -677,9 +677,9 @@ internal fun BookReadingSessionsCard(
     }
 
     if (allOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { allOpen = false },
-            containerColor = p.base,
+        YeduSheet(
+            close = { allOpen = false },
+            color = p.base,
         ) {
             Column(
                 Modifier

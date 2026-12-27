@@ -199,18 +199,24 @@ fn table(
     for (k, c) in columns.iter().enumerate() {
         let action = c.clone();
         let label = c["label"].as_str().unwrap_or_default().to_owned();
-        let mark = match c["on"].as_bool() {
-            Some(true) => " ↓",
-            Some(false) => " ↑",
-            None => "",
+        let sort_icon = match c["on"].as_bool() {
+            Some(true) => Some(crate::icons::Icon::ArrowDown),
+            Some(false) => Some(crate::icons::Icon::ArrowUp),
+            None => None,
         };
+        let fg = if sort_icon.is_none() { th.muted } else { th.text };
         head = head.child(
             place(div(), k)
                 .id(SharedString::from(format!("v-th-{i}-{k}")))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .when(!even && k > 0, |d| d.justify_end())
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if mark.is_empty() { th.muted } else { th.text })
+                .text_color(fg)
                 .when(chosen == Some(k), |d| d.border_1().border_color(th.text))
-                .child(format!("{label}{mark}"))
+                .child(label)
+                .when_some(sort_icon, |d, ic| d.child(crate::icons::icon(ic, 12., false, fg)))
                 .when_some(c["tip"].as_str(), |d, s| {
                     d.tooltip(tip(s.to_owned(), th.dark))
                 })

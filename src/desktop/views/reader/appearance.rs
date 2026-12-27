@@ -92,6 +92,44 @@ pub(super) fn render_aa_popover(
             .text_color(rth.text())
             .child(label)
     };
+    let r_step_icon = |id: &'static str, ic: Icon| {
+        div()
+            .id(id)
+            .h(app_th.sz(26.0))
+            .px(app_th.sz(10.0))
+            .rounded(px(7.0))
+            .bg(rth.page())
+            .border_1()
+            .border_color(rth.border())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.border_color(rth.accent()))
+            .child(icon(ic, 12.0, false, rth.text()))
+    };
+    let r_step_with_icon = |id: &'static str, ic: Icon, label: &'static str| {
+        div()
+            .id(id)
+            .h(app_th.sz(26.0))
+            .px(app_th.sz(10.0))
+            .rounded(px(7.0))
+            .bg(rth.page())
+            .border_1()
+            .border_color(rth.border())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.border_color(rth.accent()))
+            .text_size(gpui::rems(12.0 / 16.0))
+            .whitespace_nowrap()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rth.text())
+            .child(icon(ic, 12.0, false, rth.text()))
+            .child(label)
+    };
 
     let mut swatches = div()
         .id("aa-theme-swatches")
@@ -163,10 +201,14 @@ pub(super) fn render_aa_popover(
                 .gap(px(4.0))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
                         .text_size(gpui::rems(12.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.ink())
-                        .child("夜读 ★"),
+                        .child("夜读")
+                        .child(icon(Icon::Rating, 11.0, true, t.ink())),
                 )
                 .child(
                     div()
@@ -401,7 +443,7 @@ pub(super) fn render_aa_popover(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(r_step("rline-dec", "−").on_click(cx.listener(
+                                .child(r_step_icon("rline-dec", Icon::Remove).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.reader_line_height =
                                             ((this.reader_line_height - 0.1).max(1.2) * 10.0)
@@ -414,7 +456,7 @@ pub(super) fn render_aa_popover(
                                     },
                                 )))
                                 .child(div().w(app_th.sz(52.0)).child(aa_lh_el))
-                                .child(r_step("rline-inc", "+").on_click(cx.listener(
+                                .child(r_step_icon("rline-inc", Icon::Add).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.reader_line_height =
                                             ((this.reader_line_height + 0.1).min(2.6) * 10.0)
@@ -469,7 +511,7 @@ pub(super) fn render_aa_popover(
                                             })),
                                     )
                                 })
-                                .child(r_step("rpara-dec", "−").on_click(cx.listener(
+                                .child(r_step_icon("rpara-dec", Icon::Remove).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         let cur = this.reader_prefs.paragraph_spacing.unwrap_or_else(
                                             || {
@@ -489,7 +531,7 @@ pub(super) fn render_aa_popover(
                                     },
                                 )))
                                 .child(div().w(app_th.sz(52.0)).child(aa_para_el))
-                                .child(r_step("rpara-inc", "+").on_click(cx.listener(
+                                .child(r_step_icon("rpara-inc", Icon::Add).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         let cur = this.reader_prefs.paragraph_spacing.unwrap_or_else(
                                             || {
@@ -552,7 +594,7 @@ pub(super) fn render_aa_popover(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(r_step("rmarg-dec", "−").on_click(cx.listener(
+                                .child(r_step_icon("rmarg-dec", Icon::Remove).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.reader_prefs.margins =
                                             ((this.reader_prefs.margins - 0.1).max(0.6) * 10.0)
@@ -567,7 +609,7 @@ pub(super) fn render_aa_popover(
                                     },
                                 )))
                                 .child(div().w(app_th.sz(52.0)).child(aa_m_el))
-                                .child(r_step("rmarg-inc", "+").on_click(cx.listener(
+                                .child(r_step_icon("rmarg-inc", Icon::Add).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.reader_prefs.margins =
                                             ((this.reader_prefs.margins + 0.1).min(1.6) * 10.0)
@@ -601,8 +643,8 @@ pub(super) fn render_aa_popover(
                                         .text_color(rth.subtle())
                                         .child(format!("H {mh:.1}×")),
                                 )
-                                .child(r_step("rmh-dec", "−").px(px(6.0)).on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .child(r_step_icon("rmh-dec", Icon::Remove).px(px(6.0)).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         let cur = this
                                             .reader_prefs
                                             .margins_h
@@ -612,10 +654,10 @@ pub(super) fn render_aa_popover(
                                         this.reader_pages_cache_key = None;
                                         this.save_reader_prefs();
                                         cx.notify();
-                                    },
-                                )))
-                                .child(r_step("rmh-inc", "+").px(px(6.0)).on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                    }),
+                                ))
+                                .child(r_step_icon("rmh-inc", Icon::Add).px(px(6.0)).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         let cur = this
                                             .reader_prefs
                                             .margins_h
@@ -625,8 +667,8 @@ pub(super) fn render_aa_popover(
                                         this.reader_pages_cache_key = None;
                                         this.save_reader_prefs();
                                         cx.notify();
-                                    },
-                                ))),
+                                    }),
+                                )),
                         )
                         .child(
                             div()
@@ -639,8 +681,8 @@ pub(super) fn render_aa_popover(
                                         .text_color(rth.subtle())
                                         .child(format!("V {mv:.1}×")),
                                 )
-                                .child(r_step("rmv-dec", "−").px(px(6.0)).on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .child(r_step_icon("rmv-dec", Icon::Remove).px(px(6.0)).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         let cur = this
                                             .reader_prefs
                                             .margins_v
@@ -650,10 +692,10 @@ pub(super) fn render_aa_popover(
                                         this.reader_pages_cache_key = None;
                                         this.save_reader_prefs();
                                         cx.notify();
-                                    },
-                                )))
-                                .child(r_step("rmv-inc", "+").px(px(6.0)).on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                    }),
+                                ))
+                                .child(r_step_icon("rmv-inc", Icon::Add).px(px(6.0)).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         let cur = this
                                             .reader_prefs
                                             .margins_v
@@ -663,8 +705,8 @@ pub(super) fn render_aa_popover(
                                         this.reader_pages_cache_key = None;
                                         this.save_reader_prefs();
                                         cx.notify();
-                                    },
-                                ))),
+                                    }),
+                                )),
                         )
                 })
                 .child({
@@ -684,7 +726,7 @@ pub(super) fn render_aa_popover(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(r_step("rpw-dec", "−").on_click(cx.listener(
+                                .child(r_step_icon("rpw-dec", Icon::Remove).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         let w = this.reader_prefs.page_width.unwrap_or(780.0);
                                         this.reader_prefs.page_width =
@@ -694,7 +736,7 @@ pub(super) fn render_aa_popover(
                                         cx.notify();
                                     },
                                 )))
-                                .child(r_step("rpw-inc", "+").on_click(cx.listener(
+                                .child(r_step_icon("rpw-inc", Icon::Add).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         let w = this.reader_prefs.page_width.unwrap_or(780.0);
                                         this.reader_prefs.page_width =
@@ -1050,9 +1092,12 @@ pub(super) fn render_aa_popover(
                             .text_size(px(12.0))
                             .text_color(rth.subtle())
                             .child("Background for this book")
-                            .child(r_step("vn-import", "Import image…").on_click(
-                                cx.listener(|this, _, _, cx| this.import_vn_background(cx)),
-                            )),
+                            .child(
+                                r_step_with_icon("vn-import", Icon::Picture, "Import image…")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.import_vn_background(cx)
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -1373,25 +1418,27 @@ pub(super) fn render_aa_popover(
                                     .items_center()
                                     .gap(px(5.0))
                                     .when(vn.typewriter, |r| {
-                                        r.child(r_step("vn-cps-dec", "−").on_click(cx.listener(
-                                            |this, _, _, cx| {
-                                                this.reader_prefs.vn.reveal_cps =
-                                                    (this.reader_prefs.vn.reveal_cps - 5.0)
-                                                        .max(15.0);
-                                                this.save_reader_prefs();
-                                                cx.notify();
-                                            },
-                                        )))
+                                        r.child(
+                                            r_step_icon("vn-cps-dec", Icon::Remove).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.reader_prefs.vn.reveal_cps =
+                                                        (this.reader_prefs.vn.reveal_cps - 5.0)
+                                                            .max(15.0);
+                                                    this.save_reader_prefs();
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
                                         .child(
-                                            r_step("vn-cps-inc", "+").on_click(cx.listener(
-                                                |this, _, _, cx| {
+                                            r_step_icon("vn-cps-inc", Icon::Add).on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.reader_prefs.vn.reveal_cps =
                                                         (this.reader_prefs.vn.reveal_cps + 5.0)
                                                             .min(120.0);
                                                     this.save_reader_prefs();
                                                     cx.notify();
-                                                },
-                                            )),
+                                                }),
+                                            ),
                                         )
                                     })
                                     .child(vn_toggle("vn-tw-tog", vn.typewriter).on_click(
@@ -1526,21 +1573,24 @@ pub(super) fn render_aa_popover(
                             ))
                             .child(
                                 div().flex().gap(px(5.0)).children(
-                                    [("vn-slower", "−", -1i16), ("vn-faster", "+", 1)]
-                                        .into_iter()
-                                        .map(|(id, label, delta)| {
-                                            r_step(id, label).on_click(cx.listener(
-                                                move |this, _, _, cx| {
-                                                    this.reader_prefs.vn.auto_seconds = (i16::from(
-                                                        this.reader_prefs.vn.auto_seconds,
-                                                    ) + delta)
-                                                        .clamp(1, 30)
-                                                        as u8;
-                                                    this.save_reader_prefs();
-                                                    cx.notify();
-                                                },
-                                            ))
-                                        }),
+                                    [
+                                        ("vn-slower", Icon::Remove, -1i16),
+                                        ("vn-faster", Icon::Add, 1),
+                                    ]
+                                    .into_iter()
+                                    .map(|(id, ic, delta)| {
+                                        r_step_icon(id, ic).on_click(cx.listener(
+                                            move |this, _, _, cx| {
+                                                this.reader_prefs.vn.auto_seconds = (i16::from(
+                                                    this.reader_prefs.vn.auto_seconds,
+                                                ) + delta)
+                                                    .clamp(1, 30)
+                                                    as u8;
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            },
+                                        ))
+                                    }),
                                 ),
                             ),
                     )
@@ -1600,24 +1650,24 @@ pub(super) fn render_aa_popover(
                                 div()
                                     .flex()
                                     .gap(px(6.0))
-                                    .child(r_step("vn-cw-dec", "−").on_click(cx.listener(
-                                        |this, _, _, cx| {
+                                    .child(r_step_icon("vn-cw-dec", Icon::Remove).on_click(
+                                        cx.listener(|this, _, _, cx| {
                                             let w = this.reader_prefs.page_width.unwrap_or(780.0);
                                             this.reader_prefs.page_width =
                                                 Some((w - 40.0).max(480.0));
                                             this.save_reader_prefs();
                                             cx.notify();
-                                        },
-                                    )))
-                                    .child(r_step("vn-cw-inc", "+").on_click(cx.listener(
-                                        |this, _, _, cx| {
+                                        }),
+                                    ))
+                                    .child(r_step_icon("vn-cw-inc", Icon::Add).on_click(
+                                        cx.listener(|this, _, _, cx| {
                                             let w = this.reader_prefs.page_width.unwrap_or(780.0);
                                             this.reader_prefs.page_width =
                                                 Some((w + 40.0).min(1100.0));
                                             this.save_reader_prefs();
                                             cx.notify();
-                                        },
-                                    ))),
+                                        }),
+                                    )),
                             ),
                     ),
             );
@@ -1640,18 +1690,18 @@ pub(super) fn render_aa_popover(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(r_step("rfont-dec", "−").on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .child(r_step_icon("rfont-dec", Icon::Remove).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         this.reader_font_size =
                                             (this.reader_font_size - 2.0).max(12.0);
                                         this.save_reader_prefs();
                                         this.close_all_popups();
                                         this.sync_numeric_inputs(cx);
                                         cx.notify();
-                                    },
-                                )))
+                                    }),
+                                ))
                                 .child(div().w(app_th.sz(52.0)).child(aa_fs_el))
-                                .child(r_step("rfont-inc", "+").on_click(cx.listener(
+                                .child(r_step_icon("rfont-inc", Icon::Add).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.reader_font_size =
                                             (this.reader_font_size + 2.0).min(40.0);
@@ -1899,7 +1949,7 @@ pub(super) fn render_aa_popover(
                                         .items_center()
                                         .gap(px(5.0))
                                         .child(
-                                            r_step("rfont-add-file", "+ Add…")
+                                            r_step_with_icon("rfont-add-file", Icon::Add, "Add…")
                                                 .h(app_th.sz(22.0))
                                                 .px(app_th.sz(7.0))
                                                 .text_size(gpui::rems(10.5 / 16.0))
@@ -2329,12 +2379,23 @@ pub(super) fn render_aa_popover(
                                             )
                                             .child(
                                                 div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(3.0))
                                                     .text_size(gpui::rems(10.0 / 16.0))
                                                     .text_color(rth.accent())
+                                                    .when(!is_dl, |d| {
+                                                        d.child(icon(
+                                                            Icon::Download,
+                                                            11.0,
+                                                            false,
+                                                            rth.accent(),
+                                                        ))
+                                                    })
                                                     .child(if is_dl {
                                                         "Downloading…".to_owned()
                                                     } else {
-                                                        format!("↓ {mb:.1} MB")
+                                                        format!("{mb:.1} MB")
                                                     }),
                                             ),
                                     );
@@ -2666,7 +2727,7 @@ pub(super) fn render_aa_popover(
                                 .when(is_custom_active, |d| {
                                     let id_ed = active_custom_id.clone();
                                     d.child(
-                                        r_step("rtheme-edit-custom", "Edit")
+                                        r_step_with_icon("rtheme-edit-custom", Icon::Edit, "Edit")
                                             .h(app_th.sz(22.0))
                                             .px(app_th.sz(7.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2678,7 +2739,7 @@ pub(super) fn render_aa_popover(
                                     )
                                 })
                                 .child(
-                                    r_step("rtheme-new-custom", "+ Custom")
+                                    r_step_with_icon("rtheme-new-custom", Icon::Add, "Custom")
                                         .h(app_th.sz(22.0))
                                         .px(app_th.sz(7.0))
                                         .on_click(cx.listener(|this, _, _, cx| {

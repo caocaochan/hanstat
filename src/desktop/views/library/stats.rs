@@ -570,10 +570,19 @@ pub(super) fn render_collection_stats(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_size(th.sz(13.0))
-                                        .text_color(th.text)
-                                        .child(format!("✓ {}", b.title)),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(icon(Icon::Confirm, 12.5, false, th.green_ink))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(th.sz(13.0))
+                                                .text_color(th.text)
+                                                .child(b.title.clone()),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -887,8 +896,8 @@ pub(super) fn render_vocabulary_stats(
                                     .child(
                                         button(
                                             ("widespread-mark", i),
-                                            "+ Known",
-                                            None,
+                                            "Known",
+                                            Some(Icon::KnownWord),
                                             ButtonVariant::Secondary,
                                             false,
                                             &th_c,

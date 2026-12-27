@@ -70,27 +70,13 @@ pub(crate) struct GlossText {
 pub(crate) fn gloss_text(
     line: &hanstat_dict::gloss::GlossLine,
     is_summary: bool,
-    open: bool,
+    _open: bool,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
 ) -> GlossText {
     let mut buf = String::new();
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut arrow_len = 0;
-
-    if is_summary {
-        let start = buf.len();
-        buf.push_str(if open { "▾ " } else { "▸ " });
-        arrow_len = buf.len();
-        highlights.push((
-            start..buf.len(),
-            HighlightStyle {
-                color: Some(rth.accent()),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..HighlightStyle::default()
-            },
-        ));
-    }
+    let arrow_len = 0;
 
     let mut spaced = true;
     let mut si = 0usize;
@@ -1380,7 +1366,6 @@ pub(super) fn render_popup_row(
             let ei = *ei;
             let is_collapsed = *is_collapsed;
             let dt_tog = entry.dict_title.clone();
-            let arrow = if is_collapsed { "▸" } else { "▾" };
             let show_name = app.dict_engine.config.show_dict_names;
             let app_c = pctx.app_ent.clone();
             let bar_el = if show_name {
@@ -1401,9 +1386,16 @@ pub(super) fn render_popup_row(
                     .items_center()
                     .gap(px(6.0))
                     .cursor(CursorStyle::PointingHand)
-                    .text_size(px(12.0))
-                    .text_color(rth.subtle())
-                    .child(arrow)
+                    .child(icon(
+                        if is_collapsed {
+                            Icon::Next
+                        } else {
+                            Icon::Expand
+                        },
+                        11.5,
+                        false,
+                        rth.subtle(),
+                    ))
                     .child(div().flex_1().h(px(1.0)).bg(rth.border()))
             };
             div()
@@ -1615,6 +1607,26 @@ pub(super) fn render_popup_row(
             } else {
                 div().flex_1().min_w_0().child(text_el)
             };
+
+            if is_summary {
+                row_div = row_div.child(
+                    div()
+                        .h(px(row_lh))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(icon(
+                            if open_now {
+                                Icon::Expand
+                            } else {
+                                Icon::Next
+                            },
+                            11.5,
+                            false,
+                            rth.accent(),
+                        )),
+                );
+            }
 
             row_div = row_div.child(content_el);
 

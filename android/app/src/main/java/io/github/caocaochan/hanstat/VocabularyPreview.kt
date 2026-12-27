@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.LazyColumn
@@ -659,7 +661,11 @@ internal fun VocabularyScreen(
                                     }
                                 }
                                 TextButton(onClick = { offlineLibrary.setWordKnown(row.word, selectedLang, !known) }) {
-                                    Text(if (known) "✓ Known" else "Mark known")
+                                    if (known) {
+                                        Symbol(Glyph.KnownWord, p.accentText, 15)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Text(if (known) "Known" else "Mark known")
                                 }
                                 TextButton(onClick = { offlineLibrary.forgetLookup(row.key) }) { Text("Forget") }
                             }
@@ -789,6 +795,8 @@ internal fun VocabularyScreen(
                                     pickerError = "No Android file picker is available."
                                 }
                             }) {
+                                Symbol(Glyph.Import, p.onAccent, 16)
+                                Spacer(Modifier.width(6.dp))
                                 Text("Import word lists (.txt / .tsv)")
                             }
                         }
@@ -849,7 +857,11 @@ internal fun VocabularyScreen(
                                         } catch (_: ActivityNotFoundException) {
                                             namesStatus = "No Android file picker is available."
                                         }
-                                    }) { Text("Export (.txt)") }
+                                    }) {
+                                        Symbol(Glyph.Export, p.accentText, 16)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Export (.txt)")
+                                    }
                                     OutlinedButton(onClick = { confirmClearNames = true }) {
                                         Text("Remove all", color = p.red)
                                     }

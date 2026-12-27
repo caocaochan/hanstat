@@ -237,7 +237,7 @@ fn deck_menu(
     window: &Window,
     cx: &mut Context<CardEditor>,
 ) -> Stateful<Div> {
-    let row = |id: SharedString, depth: u32, name: String, on: bool| {
+    let row = |id: SharedString, depth: u32, leading: Option<Icon>, name: String, on: bool| {
         div()
             .id(id)
             .w_full()
@@ -252,6 +252,7 @@ fn deck_menu(
             .cursor(CursorStyle::PointingHand)
             .hover(|s| s.bg(th.hover_fill))
             .text_size(rems(13.0 / 16.0))
+            .when_some(leading, |d, ic| d.child(icon(ic, 14.0, false, th.subtext1)))
             .child(div().flex_1().min_w_0().truncate().child(name))
             .when(on, |d| {
                 d.child(icon(Icon::Confirm, 13.0, false, th.mauve_ink))
@@ -267,7 +268,7 @@ fn deck_menu(
         let (id, on) = (d.id, e.draft.deck == Some(d.id));
         let key = format!("edit-deck-{id}").into();
         list = list.child(
-            row(key, d.depth, d.name.clone(), on)
+            row(key, d.depth, None, d.name.clone(), on)
                 .on_click(cx.listener(move |e, _, _, cx| e.choose_deck(Some(id), cx))),
         );
     }
@@ -278,7 +279,7 @@ fn deck_menu(
                 i.render_with_theme(th, window, cx).into_any_element()
             }))
             .into_any_element(),
-        None => row("edit-deck-new".into(), 0, "New deck…".into(), false)
+        None => row("edit-deck-new".into(), 0, Some(Icon::Add), "New deck…".into(), false)
             .on_click(cx.listener(|e, _, window, cx| e.name_deck(window, cx)))
             .into_any_element(),
     };

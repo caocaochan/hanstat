@@ -360,7 +360,7 @@ pub fn render_book(
                 button(
                     "book-edit-series",
                     cur_ser,
-                    Some(Icon::Library),
+                    Some(Icon::Series),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -386,8 +386,8 @@ pub fn render_book(
             menu = menu.child(
                 button(
                     "book-lastingtales-btn",
-                    lt_label,
-                    Some(Icon::Bookmark),
+                    "",
+                    None,
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -395,6 +395,8 @@ pub fn render_book(
                 .w_full()
                 .justify_start()
                 .h(th.sz(30.0))
+                .child(crate::lastingtales::lt_icon(14.5, th.subtext1))
+                .child(lt_label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.book_more_open = false;
                     this.lt_open_book(&lt_id, &lt_path, None, cx);
@@ -632,7 +634,7 @@ pub fn render_book(
                         .child(
                             button(
                                 "book-export-menu",
-                                "Export ▾",
+                                "Export",
                                 Some(Icon::Export),
                                 if app.book_export_open {
                                     ButtonVariant::Primary
@@ -642,6 +644,20 @@ pub fn render_book(
                                 false,
                                 &th,
                             )
+                            .child(icon(
+                                if app.book_export_open {
+                                    Icon::Collapse
+                                } else {
+                                    Icon::Expand
+                                },
+                                11.5,
+                                false,
+                                if app.book_export_open {
+                                    th.on_accent
+                                } else {
+                                    th.text
+                                },
+                            ))
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation()
                             })
@@ -1301,16 +1317,25 @@ fn render_full_overview(
                         .child(format!("{} words", fmt_int(words_needed))),
                 )
                 .when_some(rem_unknown, |d, u| {
-                    d.child(
-                        div()
-                            .text_size(gpui::rems(11.0 / 16.0))
-                            .text_color(if u == 0 { th.green_ink } else { th.subtext1 })
-                            .child(if u == 0 {
-                                "✓ Reached".to_owned()
-                            } else {
-                                format!("+{} unknown", fmt_int(u))
-                            }),
-                    )
+                    if u == 0 {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .text_color(th.green_ink)
+                                .child(icon(Icon::Complete, 12.5, true, th.green_ink))
+                                .child("Reached"),
+                        )
+                    } else {
+                        d.child(
+                            div()
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .text_color(th.subtext1)
+                                .child(format!("+{} unknown", fmt_int(u))),
+                        )
+                    }
                 }),
         );
     }
@@ -1460,8 +1485,8 @@ fn render_full_overview(
                         let yes = matches!(val, Some(hanstat::library_columns::Value::Yes(true)));
                         button(
                             ("ov-cf-yn", fi),
-                            if yes { "Yes ✓" } else { "No" },
-                            None,
+                            if yes { "Yes" } else { "No" },
+                            if yes { Some(Icon::Confirm) } else { None },
                             if yes {
                                 ButtonVariant::Primary
                             } else {
@@ -1597,7 +1622,7 @@ fn render_full_overview(
                                 button(
                                     "ov-edit-series",
                                     "Edit series…",
-                                    None,
+                                    Some(Icon::Series),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -1641,12 +1666,13 @@ fn render_full_overview(
                 .child(
                     button(
                         "ov-review-names",
-                        format!("Review {n_sug} suggestions ›"),
+                        format!("Review {n_sug} suggestions"),
                         Some(Icon::ProperName),
                         ButtonVariant::Secondary,
                         false,
                         th,
                     )
+                    .child(icon(Icon::Next, 11.5, false, th.text))
                     .h(th.sz(28.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.book_tab = BookTab::Suggestions;
@@ -1673,12 +1699,13 @@ fn render_full_overview(
                         .child(
                             button(
                                 "ov-view-grammar",
-                                format!("View all {total_g} ›"),
+                                format!("View all {total_g}"),
                                 None,
                                 ButtonVariant::Ghost,
                                 false,
                                 th,
                             )
+                            .child(icon(Icon::Next, 11.5, false, th.subtext1))
                             .h(th.sz(24.0))
                             .px(px(8.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1824,7 +1851,8 @@ fn render_full_overview(
                             .child("두루책방 (Duru Library) — free leveled Korean picture books published by Enuma & Duru."),
                     )
                     .child(
-                        button("ov-duru-link", "duru.or.kr ↗", None, ButtonVariant::Ghost, false, th)
+                        button("ov-duru-link", "duru.or.kr", None, ButtonVariant::Ghost, false, th)
+                            .child(icon(Icon::GoToSource, 11.5, false, th.subtext1))
                             .h(th.sz(26.0))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.open_url("https://duru.or.kr");
@@ -2212,8 +2240,8 @@ fn render_full_words(
                             row.child(
                                 button(
                                     ("bw-name", i),
-                                    "+ Name",
-                                    None,
+                                    "Name",
+                                    Some(Icon::ProperName),
                                     ButtonVariant::Ghost,
                                     false,
                                     th,
@@ -2235,8 +2263,8 @@ fn render_full_words(
                         .child(if !st.is_known() {
                             button(
                                 ("bw-mark", i),
-                                "+ Known",
-                                None,
+                                "Known",
+                                Some(Icon::KnownWord),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -2252,8 +2280,8 @@ fn render_full_words(
                         } else {
                             button(
                                 ("bw-unmark", i),
-                                "− Unknown",
-                                None,
+                                "Unknown",
+                                Some(Icon::MarkUnknown),
                                 ButtonVariant::Ghost,
                                 false,
                                 th,
@@ -2323,7 +2351,7 @@ fn render_full_words(
                     button(
                         "bw-lu-close",
                         "Close",
-                        None,
+                        Some(Icon::Close),
                         ButtonVariant::Ghost,
                         false,
                         th,
@@ -2760,7 +2788,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                             button(
                                 ("sec-read", i),
                                 "Read",
-                                None,
+                                Some(Icon::Reader),
                                 ButtonVariant::Ghost,
                                 false,
                                 th,
@@ -2993,8 +3021,8 @@ fn render_from_reading(
                 } else {
                     button(
                         ("fr-mk", i),
-                        "+ Known",
-                        None,
+                        "Known",
+                        Some(Icon::KnownWord),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -3328,7 +3356,7 @@ fn render_name_suggestions(
                         .child(
                             button(
                                 ("add-name", i),
-                                "+ Add name",
+                                "Add name",
                                 Some(Icon::ProperName),
                                 ButtonVariant::Secondary,
                                 false,

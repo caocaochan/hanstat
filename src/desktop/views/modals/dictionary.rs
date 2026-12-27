@@ -492,8 +492,8 @@ pub(super) fn render_settings_dictionary(
                         .child(
                             button(
                                 ("d-rank-ok", uid),
-                                "✓",
-                                None,
+                                "",
+                                Some(Icon::Confirm),
                                 ButtonVariant::Primary,
                                 false,
                                 th,
@@ -724,11 +724,7 @@ pub(super) fn render_settings_dictionary(
                                         .child(
                                             button(
                                                 ("d-lang", uid),
-                                                format!(
-                                                    "{} {}",
-                                                    lang.name(),
-                                                    if lang_open { "▴" } else { "▾" }
-                                                ),
+                                                lang.name(),
                                                 None,
                                                 if lang_override.is_some() {
                                                     ButtonVariant::Secondary
@@ -738,6 +734,20 @@ pub(super) fn render_settings_dictionary(
                                                 false,
                                                 th,
                                             )
+                                            .child(icon(
+                                                if lang_open {
+                                                    Icon::Collapse
+                                                } else {
+                                                    Icon::Expand
+                                                },
+                                                11.0,
+                                                false,
+                                                if lang_override.is_some() {
+                                                    th.text
+                                                } else {
+                                                    th.subtext1
+                                                },
+                                            ))
                                             .h(th.sz(24.0))
                                             .px(px(7.0))
                                             .text_size(th.sz(11.0))
@@ -760,8 +770,8 @@ pub(super) fn render_settings_dictionary(
                                         .child(
                                             button(
                                                 ("d-up", uid),
-                                                "▲",
-                                                None,
+                                                "",
+                                                Some(Icon::ArrowUp),
                                                 ButtonVariant::Ghost,
                                                 prev_id.is_none(),
                                                 th,
@@ -780,8 +790,8 @@ pub(super) fn render_settings_dictionary(
                                         .child(
                                             button(
                                                 ("d-dn", uid),
-                                                "▼",
-                                                None,
+                                                "",
+                                                Some(Icon::ArrowDown),
                                                 ButtonVariant::Ghost,
                                                 next_id.is_none(),
                                                 th,
@@ -835,12 +845,22 @@ pub(super) fn render_settings_dictionary(
                                         .child(
                                             button(
                                                 ("d-det", uid),
-                                                if details_open { "Details ▴" } else { "Details ▾" },
+                                                "Details",
                                                 None,
                                                 ButtonVariant::Ghost,
                                                 false,
                                                 th,
                                             )
+                                            .child(icon(
+                                                if details_open {
+                                                    Icon::Collapse
+                                                } else {
+                                                    Icon::Expand
+                                                },
+                                                11.0,
+                                                false,
+                                                th.subtext1,
+                                            ))
                                             .h(th.sz(24.0))
                                             .px(px(6.0))
                                             .text_size(th.sz(11.0))
@@ -862,8 +882,8 @@ pub(super) fn render_settings_dictionary(
                                         .child(
                                             button(
                                                 ("d-del", uid),
-                                                "×",
-                                                None,
+                                                "",
+                                                Some(Icon::Delete),
                                                 ButtonVariant::Ghost,
                                                 is_updating,
                                                 th,
@@ -1033,7 +1053,14 @@ pub(super) fn render_settings_dictionary(
                             .items_center()
                             .gap(px(5.0))
                             .child(
-                                button("dict-scan-dec", "−", None, ButtonVariant::Secondary, false, th)
+                                button(
+                                    "dict-scan-dec",
+                                    "",
+                                    Some(Icon::Remove),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1046,7 +1073,14 @@ pub(super) fn render_settings_dictionary(
                             )
                             .child(div().w(th.sz(62.0)).child(scan_delay_el))
                             .child(
-                                button("dict-scan-inc", "+", None, ButtonVariant::Secondary, false, th)
+                                button(
+                                    "dict-scan-inc",
+                                    "",
+                                    Some(Icon::Add),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1093,8 +1127,8 @@ pub(super) fn render_settings_dictionary(
                                 .child(
                                     button(
                                         "dict-hide-dec",
-                                        "−",
-                                        None,
+                                        "",
+                                        Some(Icon::Remove),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,
@@ -1116,8 +1150,8 @@ pub(super) fn render_settings_dictionary(
                                 .child(
                                     button(
                                         "dict-hide-inc",
-                                        "+",
-                                        None,
+                                        "",
+                                        Some(Icon::Add),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,
@@ -1683,15 +1717,22 @@ pub(super) fn render_settings_dictionary(
                             .child(
                                 button(
                                     "dict-ptheme-toggle",
-                                    format!(
-                                        "{active_label} {}",
-                                        if app.settings_dict_theme_open { "▴" } else { "▾" }
-                                    ),
+                                    active_label,
                                     None,
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
                                 )
+                                .child(icon(
+                                    if app.settings_dict_theme_open {
+                                        Icon::Collapse
+                                    } else {
+                                        Icon::Expand
+                                    },
+                                    11.5,
+                                    false,
+                                    th.text,
+                                ))
                                 .h(th.sz(28.0))
                                 .px(px(12.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1714,15 +1755,23 @@ pub(super) fn render_settings_dictionary(
                             .items_center()
                             .gap(px(6.0))
                             .child(
-                                button("dict-fs-dn", "A−", None, ButtonVariant::Secondary, false, th)
-                                    .h(th.sz(26.0))
-                                    .px(px(9.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
-                                        this.dict_engine.config.font_size = Some((cur - 1.0).max(10.0));
-                                        this.dict_engine.save_config();
-                                        cx.notify();
-                                    })),
+                                button(
+                                    "dict-fs-dn",
+                                    "",
+                                    Some(Icon::FontSmaller),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .tooltip(tip("Smaller text", th.dark))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
+                                    this.dict_engine.config.font_size = Some((cur - 1.0).max(10.0));
+                                    this.dict_engine.save_config();
+                                    cx.notify();
+                                })),
                             )
                             .child(
                                 div()
@@ -1732,9 +1781,17 @@ pub(super) fn render_settings_dictionary(
                                     .child(format!("{:.0} px", cur_pfs)),
                             )
                             .child(
-                                button("dict-fs-up", "A+", None, ButtonVariant::Secondary, false, th)
-                                    .h(th.sz(26.0))
-                                    .px(px(9.0))
+                                button(
+                                    "dict-fs-up",
+                                    "",
+                                    Some(Icon::FontLarger),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .tooltip(tip("Larger text", th.dark))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
                                         this.dict_engine.config.font_size = Some((cur + 1.0).min(26.0));
@@ -1934,8 +1991,8 @@ pub(super) fn render_settings_dictionary(
                                     .child(
                                         button(
                                             ("tone-dec", ci),
-                                            "−",
-                                            None,
+                                            "",
+                                            Some(Icon::Remove),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,
@@ -1968,8 +2025,8 @@ pub(super) fn render_settings_dictionary(
                                     .child(
                                         button(
                                             ("tone-inc", ci),
-                                            "+",
-                                            None,
+                                            "",
+                                            Some(Icon::Add),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,
@@ -2211,8 +2268,8 @@ pub(super) fn render_settings_dictionary(
                                     .child(
                                         button(
                                             ("tone-dec", ci),
-                                            "−",
-                                            None,
+                                            "",
+                                            Some(Icon::Remove),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,
@@ -2245,8 +2302,8 @@ pub(super) fn render_settings_dictionary(
                                     .child(
                                         button(
                                             ("tone-inc", ci),
-                                            "+",
-                                            None,
+                                            "",
+                                            Some(Icon::Add),
                                             ButtonVariant::Secondary,
                                             false,
                                             th,

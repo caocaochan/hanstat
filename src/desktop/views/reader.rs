@@ -684,7 +684,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                             .gap(px(8.0))
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(app_th.red_ink)
-                            .child(icon(Icon::Info, 14.0, false, app_th.red_ink))
+                            .child(icon(Icon::Error, 14.0, false, app_th.red_ink))
                             .child(err),
                     )
                     .child(
@@ -953,7 +953,12 @@ fn render_end_of_book_banner(
                         }),
                 ),
         )
-        .child(
+        .child({
+            let btn_fg = if rth.dark {
+                hex(0x11111b)
+            } else {
+                hex(0xffffff)
+            };
             div()
                 .id(btn_id)
                 .px(px(12.0))
@@ -961,20 +966,29 @@ fn render_end_of_book_banner(
                 .rounded(px(7.0))
                 .bg(rth.accent())
                 .cursor(CursorStyle::PointingHand)
+                .flex()
+                .items_center()
+                .gap(px(5.0))
                 .text_size(gpui::rems(12.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if rth.dark {
-                    hex(0x11111b)
-                } else {
-                    hex(0xffffff)
-                })
+                .text_color(btn_fg)
                 .on_click(on_finish)
+                .child(icon(
+                    if book_already_read {
+                        Icon::Complete
+                    } else {
+                        Icon::Confirm
+                    },
+                    13.0,
+                    book_already_read,
+                    btn_fg,
+                ))
                 .child(if book_already_read {
-                    "Finished ✓"
+                    "Finished"
                 } else {
-                    "Mark Finished ✓"
-                }),
-        )
+                    "Mark Finished"
+                })
+        })
 }
 
 #[cfg(test)]

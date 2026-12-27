@@ -77,7 +77,7 @@ impl WizardStep {
             Self::Models => Icon::Models,
             Self::Dictionaries => Icon::Dictionary,
             Self::Fonts => Icon::Type,
-            Self::AiAndTts => Icon::Models,
+            Self::AiAndTts => Icon::ReadAloud,
             Self::Vocabulary => Icon::Vocabulary,
             Self::AnkiAndSync => Icon::Review,
             Self::Personalize => Icon::Theme,
@@ -1126,7 +1126,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                     button(
                         "wiz-welcome-dropbox",
                         if db_conn {
-                            "Dropbox connected ✓"
+                            "Dropbox connected"
                         } else {
                             "Sync through Dropbox…"
                         },
@@ -1135,6 +1135,7 @@ fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>)
                         false,
                         th,
                     )
+                    .when(db_conn, |b| b.child(icon(Icon::Confirm, 12.0, false, th.green_ink)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.modal_return = Some(ActiveModal::SetupWizard);
                         this.open_sync_modal(SyncTab::Dropbox, cx);
@@ -1764,15 +1765,25 @@ fn render_step_dictionaries(
                 button(
                     "wiz-dict-toggle-other",
                     if show_all {
-                        "Hide other languages ▴"
+                        "Hide other languages"
                     } else {
-                        "Show dictionaries for other languages ▾"
+                        "Show dictionaries for other languages"
                     },
                     None,
                     ButtonVariant::Ghost,
                     false,
                     th,
                 )
+                .child(icon(
+                    if show_all {
+                        Icon::Collapse
+                    } else {
+                        Icon::Expand
+                    },
+                    11.5,
+                    false,
+                    th.subtext1,
+                ))
                 .h(th.sz(28.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.wizard.show_all_dicts = !this.wizard.show_all_dicts;
@@ -2027,15 +2038,25 @@ fn render_step_fonts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                 button(
                     "wiz-font-toggle-other",
                     if show_all {
-                        "Hide other scripts ▴"
+                        "Hide other scripts"
                     } else {
-                        "Show fonts for other scripts ▾"
+                        "Show fonts for other scripts"
                     },
                     None,
                     ButtonVariant::Ghost,
                     false,
                     th,
                 )
+                .child(icon(
+                    if show_all {
+                        Icon::Collapse
+                    } else {
+                        Icon::Expand
+                    },
+                    11.5,
+                    false,
+                    th.subtext1,
+                ))
                 .h(th.sz(28.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.wizard.show_all_fonts = !this.wizard.show_all_fonts;

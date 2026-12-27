@@ -202,6 +202,76 @@ fn progress_chars_follow_independent_words() -> Result<()> {
     Ok(())
 }
 #[test]
+fn progress_one_character_board_has_bundled_info_and_proper_name_note() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    let mut s = Shelf::default();
+    let words_list = vec![
+        ("蒋丞".to_owned(), 500u32),
+        ("丞哥".to_owned(), 30u32),
+        ("丞".to_owned(), 10u32),
+        ("丞相".to_owned(), 5u32),
+    ];
+    s.add(
+        crate::history::shelf::Edition {
+            id: "b0".into(),
+            title: "Book".into(),
+            ..Default::default()
+        },
+        Lang::Zh,
+        true,
+        false,
+        &words_list,
+        None,
+        |w| (false, w == "蒋丞"),
+    );
+
+    let v = ask(&mut db, &s, "zh", "Characters", json!({"open": "char:丞"}))?;
+    let board = &v["board"];
+    assert!(board["rows"].is_null(), "One character should be a full board without legacy rows dump");
+    assert_eq!(board["side_first"], json!(true));
+    let top = &board["main"][0];
+    assert_eq!(top["value"], json!("丞"));
+    assert_eq!(top["tap"]["action"], json!("copy"));
+    assert_eq!(top["tap"]["text"], json!("丞"));
+    assert!(top["gloss"].is_null(), "character info must come from bundled tables, not user dicts");
+    assert_eq!(top["note"], json!("chéng"));
+    assert!(top["sub"].as_str().unwrap_or_default().contains("deputy"));
+    let facts = board["main"][1]["facts"].as_array().unwrap();
+    assert!(facts.iter().any(|f| f["label"] == "Radical" && f["value"].as_str().unwrap_or_default().contains("一")));
+    assert!(facts.iter().any(|f| f["label"] == "Strokes" && f["value"] == "6"));
+    assert!(facts.iter().any(|f| f["label"] == "Components"));
+    assert!(facts.iter().any(|f| f["label"] == "Origin"));
+
+    // Status card has clear wording and Mark known action.
+    assert_eq!(board["side"]["value"], json!("Not met yet"));
+    assert_eq!(board["side"]["primary"]["label"], json!("Mark known"));
+
+    // Proper names are excluded from the list, and their occurrence count is explained in list.sub.
+    let list = &board["list"];
+    assert_eq!(list["title"], json!("Words with 丞"));
+    assert!(
+        list["sub"].as_str().unwrap_or_default().contains("500 more in proper names"),
+        "expected proper-name count note in list.sub, got {:?}",
+        list["sub"]
+    );
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|it| it["title"] != "蒋丞" && it["gloss"].is_null()));
+    assert!(items.iter().any(|it| it["title"] == "丞" && it["sub"].as_str().unwrap_or_default().contains("Standalone")));
+
+    // Japanese KANJIDIC2 bundled info.
+    let s_ja = shelf(Lang::Ja, &[("ja0", &[("学生", 4), ("大学", 2)])]);
+    let v_ja = ask(&mut db, &s_ja, "ja", "Characters", json!({"open": "char:学"}))?;
+    let top_ja = &v_ja["board"]["main"][0];
+    assert_eq!(top_ja["value"], json!("学"));
+    assert!(top_ja["sub"].as_str().unwrap_or_default().contains("study"));
+    let ja_facts = v_ja["board"]["main"][1]["facts"].as_array().unwrap();
+    assert!(ja_facts.iter().any(|f| f["label"] == "On'yomi" && f["value"].as_str().unwrap_or_default().contains("ガク")));
+    assert!(ja_facts.iter().any(|f| f["label"] == "Kun'yomi"));
+    assert!(ja_facts.iter().any(|f| f["label"] == "Level" && f["value"].as_str().unwrap_or_default().contains("Grade 1")));
+    Ok(())
+}
+#[test]
 fn progress_chars_books_count_as_one_support() -> Result<()> {
     let mut db = Store::open(Path::new(":memory:"))?;
     scan(

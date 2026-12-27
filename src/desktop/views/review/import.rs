@@ -73,7 +73,7 @@ fn back(th: &YeduTheme, cx: &mut Cx) -> Stateful<Div> {
     plain(
         "import-back",
         "Back",
-        None,
+        Some(Icon::Back),
         ButtonVariant::Secondary,
         false,
         th,
@@ -185,7 +185,7 @@ fn reading(what: String, th: &YeduTheme, window: &Window, cx: &mut Cx) -> Div {
                 .justify_center()
                 .gap(th.sz(10.0))
                 .text_color(th.subtext1)
-                .child(icon(Icon::Pending, 18.0, false, th.mauve_ink))
+                .child(icon(Icon::InProgress, 18.0, false, th.mauve_ink))
                 .child(what),
         )
         .child(foot("", th).child(back(th, cx)))
@@ -666,7 +666,7 @@ fn running(p: &Progress, th: &YeduTheme, window: &Window, cx: &mut Cx) -> Div {
     for (step, text) in &p.steps {
         let (glyph, color) = match step {
             Step::Done => (Icon::Complete, th.green_ink),
-            Step::Now => (Icon::Pending, th.mauve_ink),
+            Step::Now => (Icon::InProgress, th.mauve_ink),
             Step::Later => (Icon::Pending, th.overlay0),
         };
         steps = steps.child(

@@ -184,7 +184,7 @@ pub fn render(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>)
                 button(
                     "bili-behind-again",
                     "Try again",
-                    None,
+                    Some(Icon::Refresh),
                     ButtonVariant::Secondary,
                     false,
                     &th,
@@ -631,7 +631,7 @@ fn render_waiting(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
             button(
                 "bili-problem-sign-in",
                 "Sign in",
-                None,
+                Some(Icon::Account),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -644,7 +644,7 @@ fn render_waiting(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
                 button(
                     "bili-problem-again",
                     "Try again",
-                    None,
+                    Some(Icon::Refresh),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -656,7 +656,7 @@ fn render_waiting(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
             button(
                 "bili-problem-original",
                 "Open the original page",
-                None,
+                Some(Icon::GoToSource),
                 ButtonVariant::Secondary,
                 false,
                 th,
@@ -1053,7 +1053,7 @@ fn render_featured(
                             button(
                                 "bili-details",
                                 "Details",
-                                None,
+                                Some(Icon::Info),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -1769,7 +1769,7 @@ fn render_gate(
         button(
             "bili-gate-back",
             "Back to chapters",
-            None,
+            Some(Icon::Back),
             variant,
             false,
             th,
@@ -1788,7 +1788,7 @@ fn render_gate(
                 button(
                     "bili-gate-sign-in",
                     "Sign in",
-                    None,
+                    Some(Icon::Account),
                     ButtonVariant::Primary,
                     false,
                     th,
@@ -1804,7 +1804,7 @@ fn render_gate(
                     button(
                         "bili-gate-again",
                         "Try again",
-                        None,
+                        Some(Icon::Refresh),
                         ButtonVariant::Primary,
                         false,
                         th,
@@ -1821,7 +1821,7 @@ fn render_gate(
                 button(
                     "bili-gate-original",
                     "Open the original page",
-                    None,
+                    Some(Icon::GoToSource),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -1903,7 +1903,7 @@ fn render_end(
                     button(
                         "bili-end-back",
                         "All chapters",
-                        None,
+                        Some(Icon::Contents),
                         ButtonVariant::Secondary,
                         false,
                         th,

@@ -898,7 +898,7 @@ pub(super) fn render_books_tab(
                             let _ = this.store.columns.save();
                             cx.notify();
                         }))
-                        .child(div().text_color(th.muted).child("+"))
+                        .child(icon(Icon::Add, 11.0, false, th.muted))
                         .child(columns.name(col)),
                 );
             }
@@ -1087,16 +1087,24 @@ pub(super) fn render_books_tab(
                 FieldType::Text => "Text",
                 FieldType::Number => "Number",
                 FieldType::YesNo => "Yes/No",
-                FieldType::Rating => "Rating ★",
+                FieldType::Rating => "Rating",
                 FieldType::Date => "Date",
             };
+            let selected = app.lib_new_col_type == ft;
             type_seg = type_seg.child(
-                segmented_item(("col-ft", ti), lbl, app.lib_new_col_type == ft, th).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                segmented_item(("col-ft", ti), lbl, selected, th)
+                    .when(ft == FieldType::Rating, |d| {
+                        d.gap(px(4.0)).child(icon(
+                            Icon::Rating,
+                            11.5,
+                            true,
+                            if selected { th.text } else { th.muted },
+                        ))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.lib_new_col_type = ft;
                         cx.notify();
-                    }),
-                ),
+                    })),
             );
         }
 
@@ -1220,9 +1228,13 @@ pub(super) fn render_books_tab(
                                         if app.lib_renaming_col.is_some() {
                                             "Save rename"
                                         } else {
-                                            "+ Add column"
+                                            "Add column"
                                         },
-                                        None,
+                                        Some(if app.lib_renaming_col.is_some() {
+                                            Icon::Confirm
+                                        } else {
+                                            Icon::Add
+                                        }),
                                         ButtonVariant::Primary,
                                         false,
                                         th,
@@ -1339,7 +1351,7 @@ pub(super) fn render_books_tab(
                             button(
                                 "bulk-unmark",
                                 "Unmark read",
-                                None,
+                                Some(Icon::Undo),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -1444,7 +1456,14 @@ pub(super) fn render_books_tab(
                             })),
                         )
                         .child(
-                            button("bulk-clear", "Clear", None, ButtonVariant::Ghost, false, th)
+                            button(
+                                "bulk-clear",
+                                "Clear",
+                                Some(Icon::Close),
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
                                 .h(th.sz(26.0))
                                 .px(th.sz(8.0))
                                 .text_size(gpui::rems(11.5 / 16.0))
@@ -1673,17 +1692,13 @@ pub(super) fn render_books_tab(
                            tip_text: Option<String>,
                            cx: &mut Context<YeduApp>| {
         let active = app.library_sort == target;
-        let text = if active {
-            format!("{label} {}", if app.library_sort_asc { "▲" } else { "▼" })
-        } else {
-            label
-        };
         let fg = if active { th.mauve_ink } else { th.muted };
         let hover_fg = th.text;
         let mut h = div()
             .id(id)
             .flex()
             .items_center()
+            .gap(px(3.0))
             .py(th.sz(10.0))
             .overflow_hidden()
             .cursor(CursorStyle::PointingHand)
@@ -1698,7 +1713,19 @@ pub(super) fn render_books_tab(
                 this.set_library_sort(target, asc);
                 cx.notify();
             }))
-            .child(div().min_w_0().truncate().child(text));
+            .child(div().min_w_0().truncate().child(label))
+            .when(active, |d| {
+                d.child(icon(
+                    if app.library_sort_asc {
+                        Icon::ArrowUp
+                    } else {
+                        Icon::ArrowDown
+                    },
+                    12.0,
+                    false,
+                    fg,
+                ))
+            });
         if let Some(t) = tip_text.filter(|t| !t.is_empty()) {
             h = h.tooltip(tip(t, th.dark));
         }
@@ -2241,25 +2268,17 @@ pub(super) fn render_books_tab(
                                 Some(ColValue::Stars(s)) => s.min(5),
                                 _ => 0,
                             };
-                            let txt = if stars == 0 {
-                                "☆☆☆☆☆".to_owned()
-                            } else {
-                                format!(
-                                    "{}{}",
-                                    "★".repeat(stars as usize),
-                                    "☆".repeat((5 - stars) as usize)
-                                )
-                            };
-                            div()
+                            let mut row = div()
                                 .id(("lib-cf-rat", cell_id))
                                 .w(col_w)
                                 .flex_shrink_0()
                                 .overflow_hidden()
                                 .pl(th.sz(14.0))
                                 .pr(th.sz(6.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
                                 .cursor(CursorStyle::PointingHand)
-                                .text_size(gpui::rems(12.0 / 16.0))
-                                .text_color(if stars > 0 { th.yellow_ink } else { th.muted })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let next = if stars >= 5 {
@@ -2271,9 +2290,16 @@ pub(super) fn render_books_tab(
                                     this.store.columns_rev = this.store.columns_rev.wrapping_add(1);
                                     let _ = this.store.columns.save();
                                     cx.notify();
-                                }))
-                                .child(txt)
-                                .into_any_element()
+                                }));
+                            for st in 1..=5u8 {
+                                row = row.child(icon(
+                                    Icon::Rating,
+                                    12.0,
+                                    st <= stars,
+                                    if st <= stars { th.yellow_ink } else { th.muted },
+                                ));
+                            }
+                            row.into_any_element()
                         }
                         FieldType::Text | FieldType::Number | FieldType::Date => {
                             let display = match &val {

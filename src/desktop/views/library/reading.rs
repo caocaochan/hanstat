@@ -843,15 +843,39 @@ pub(super) fn render_reading_activity_stats(
                 th,
             )),
             Some((s, _, _)) if unit == ReadingUnit::Day => match rs::goal_in(&summary.goals, *s) {
+                Some(g) if met(*s) => kpi_row.child(
+                    card(th)
+                        .flex_1()
+                        .min_w(th.sz(165.0))
+                        .p(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(kicker("DAILY GOAL", th.muted))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(gpui::rems(21.0 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.green_ink)
+                                .child(icon(Icon::Complete, 18.0, true, th.green_ink))
+                                .child("Met"),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .text_color(th.muted)
+                                .truncate()
+                                .child(goal_words(&g)),
+                        ),
+                ),
                 Some(g) => kpi_row.child(kpi_tile(
                     "DAILY GOAL",
-                    if met(*s) {
-                        "Met ✓".to_owned()
-                    } else {
-                        "Not met".to_owned()
-                    },
+                    "Not met".to_owned(),
                     goal_words(&g),
-                    if met(*s) { th.green_ink } else { th.muted },
+                    th.muted,
                     th,
                 )),
                 None => kpi_row.child(kpi_tile(

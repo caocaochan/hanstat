@@ -490,8 +490,8 @@ private fun OpenedChapter(
     val open = sheet ?: return
     val states = if (open == BiliSheet.Chapters) setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded)
     else setOf(SheetValue.Hidden, SheetValue.Expanded)
-    ModalBottomSheet(
-        onDismissRequest = { sheet = null }, sheetState = rememberBottomSheetState(SheetValue.Hidden, states), containerColor = p.mantle,
+    YeduSheetWithState(
+        close = { sheet = null }, sheetState = rememberBottomSheetState(SheetValue.Hidden, states), color = p.mantle,
         scrimColor = if (open == BiliSheet.Settings) Color.Transparent else Color.Black.copy(alpha = 0.32f),
     ) {
         if (open == BiliSheet.Chapters) ChapterList(chapter) {

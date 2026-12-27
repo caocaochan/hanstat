@@ -86,6 +86,7 @@ import io.github.caocaochan.hanstat.ImportedBook
 import io.github.caocaochan.hanstat.LocalYedu
 import io.github.caocaochan.hanstat.OfflineLibraryModel
 import io.github.caocaochan.hanstat.OperationStatus
+import io.github.caocaochan.hanstat.Symbol
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1061,7 +1062,13 @@ private fun ChapterScreen(
                     }
                     when {
                         owned -> Text("In book", style = MaterialTheme.typography.labelMedium, color = p.tealText)
-                        !chapter.available -> Text("Locked", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        !chapter.available -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Symbol(Glyph.Locked, p.muted, 14)
+                            Text("Locked", style = MaterialTheme.typography.labelMedium, color = p.muted)
+                        }
                         chapter.vip -> Text(
                             "VIP",
                             style = MaterialTheme.typography.labelSmall,

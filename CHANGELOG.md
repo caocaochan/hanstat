@@ -1,5 +1,27 @@
 # Changelog
 
+## [2026.12.27.01] - 2026-12-27
+
+### Added
+
+- **E-Ink: customizable top and bottom full-screen status bars.** Enable either or both bars under *Settings → E-Ink display & controls → Customize status bars & items*, with a pinned live page preview, quick layout presets (*Kindle (Bottom)*, *Split (Top & Bottom)*, *Minimal*), optional top/bottom progress line, and per-item placement across left, center, and right for page/location, book progress %, chapter title, time left in chapter, % left in chapter, time left in book, battery, and current time (all using Reed icons).
+- **E-Ink: always open reader in full screen** option (off by default). On E-Ink builds, tapping a status bar enters or exits full screen so accidental page taps never toggle toolbars.
+- **E-Ink: 0–30 Bold enhancement** for smooth glyph stroke thickening on both horizontal and vertical text and pronunciation guides, available in *E-Ink display & controls* and live inside the in-reader *Reading appearance* (`T`) sheet.
+- **E-Ink: separate *Tap to turn pages* and *Swipe to turn pages* toggles**, plus in-reader *E-Ink settings* access from Reading tools and Reading appearance, and a *Keep screen awake while reading* toggle.
+- **Onyx Boox hardware integration** on the E-Ink edition: native EPD refresh modes (*System default*, *Normal*, *Regal*, *Balanced*, *A2*, *X-Mode*), automatic fast refresh for menus, sheets, and the popup dictionary with clean *Regal* repaint when returning to reading, *Deep full refresh (`DEEP_GC`)*, hardware dithering, global display contrast & high-contrast toggle, dual Cold/Warm (or single) frontlight sliders, and Boox App Optimization (E-Ink Center) overrides.
+- **Progress: richer *One character* view with bundled character reference data** on desktop and Android. Shows readings, concise learner meanings, radical (with meaning), stroke count, component decomposition, origin/etymology hints, Traditional/Simplified counterparts, and Japanese grade / old JLPT / newspaper frequency from compact bundled KANJIDIC2, CC-CEDICT, and Make Me a Hanzi tables (no external dictionary required), with tap/click on the character to copy it to the clipboard.
+
+### Changed
+
+- **Progress: redesigned *One character* layout** on desktop and Android. Replaced the confusing raw rows below the card with a structured board featuring a clear *Your status* card (separating recorded reading/study from Library book occurrences, with *Mark known* / *Mark unknown* / *Undo* actions) and a clean *Words with …* list that explains hidden proper-name occurrences in the subtitle.
+- **E-Ink: larger typography scale and high-contrast controls**, with interface scaling extended up to **200%**, larger touch targets, and solid black-on-white selected chips.
+- **Reed icons:** replaced remaining Unicode/emoji icons across desktop and Android with unified Reed icons, including battery status, `bold-text`, `brightness`, `warmth`, sorting arrows, `pin`, `series`, `sleep-timer`, `ui-scale`, `visual-novel`, and E-Ink reader chrome.
+
+### Fixed
+
+- **E-Ink: tapping words near page edges turned the page instead of looking up the word.** *Only turn pages on empty space* now checks word hit-testing across the entire page before triggering tap-zone turns.
+- **Android: bottom sheets and dropdown menus ignored the custom *Interface scale*** (for example at 130%+ scaling) because separate Android overlay windows reset density. Sheets, drag handles, and dropdown menus now preserve the chosen interface scale consistently.
+
 ## [2026.12.27.00] - 2026-12-27
 
 ### Added

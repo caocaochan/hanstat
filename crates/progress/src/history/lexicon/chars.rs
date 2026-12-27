@@ -464,6 +464,10 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     words::characters(x, s, &k, rule, kind.1, good, &list, chosen, behind, goal)
 }
 fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<Value> {
+    use super::board::{Board, between};
+    use super::reading::boards::below;
+    use crate::char_info::{kangxi_radical, lookup_ja, lookup_zh, radical_meaning};
+
     let u = s.used();
     let every = all(x, s, k)?;
     let rank = every.iter().position(|r| r.c == c);
@@ -496,7 +500,7 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
     }));
     let independent = support.independent(usize::MAX, x.l.is_zh());
     let itself = usize::from(support.itself().is_some());
-    rows.push(line(match state {
+    let status_sub = match state {
         State::Alone => format!(
             "Studied alone · {}. {} it.",
             k.label(&c.to_string()),
@@ -510,30 +514,17 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
             "Inferred from {}. You never studied it alone.",
             plural(independent.len() + itself, "independent word")
         ),
+        State::Weak if support.words.is_empty() && itself == 1 => format!(
+            "Weak support · {} as a single-character entry, with no other known words using it yet.",
+            k.label(&c.to_string())
+        ),
         State::Weak => "Weak support · only one known word uses it. You may know the word without knowing the character.".into(),
         State::Met => "Met, but in no word you know.".into(),
-        State::New => "Not met yet in anything recorded.".into(),
-    }));
-    let board = words::part(
-        "One character",
-        show.to_string(),
-        if other.is_empty() {
-            STATES[state as usize].1.to_owned()
-        } else {
-            format!("Also written {}", other.join(" "))
-        },
-        Some(STATES[state as usize].0.to_owned()),
-        vec![
-            fact("Known words with it", count(support.words.len() as u64)),
-            fact(
-                "Times in your books",
-                count(u.chars.get(&c).map_or(0, |e| e.count)),
-            ),
-        ],
-        true,
-    );
+        State::New => "Not met yet in your recorded reading or study.".into(),
+    };
+    rows.push(line(status_sub.clone()));
     if let Some(e) = u.chars.get(&c) {
-        let forms = e
+        let forms_s = e
             .forms
             .iter()
             .map(|(f, n)| format!("{f} {}", count(*n)))
@@ -544,22 +535,25 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
             count(rank.unwrap_or_default() as u64 + 1),
             plural(e.count as usize, "time"),
             if e.forms.len() > 1 {
-                format!(" · {forms}")
+                format!(" · {forms_s}")
             } else {
                 String::new()
             }
         )))
     }
     let own = c.to_string();
+    let show_s = show.to_string();
     let full_k = Known::load(x.c, x.lang, x.today)?;
     rows.push(if state == State::Alone || full_k.now(&own).is_none() {
-        reading::status(x, &full_k, &own, &show.to_string())?
+        reading::status(x, &full_k, &own, &show_s)?
     } else {
         // Credited by a book or a list. Your own mark says more.
         buttons(vec![
-            json!({"label":"Mark known","action":"mark","word":show.to_string(),"to":"known","patch":{"undo":"clear"}}),
+            json!({"label":"Mark known","action":"mark","word":show_s,"to":"known","patch":{"undo":"clear"}}),
         ])
     });
+
+    // Build words and proper-name count.
     let used = |w: &str| u.words.get(w).map_or(0, |e| e.count);
     let mut words = independent.iter().map(|w| (*w, true)).collect::<Vec<_>>();
     words.extend(
@@ -570,69 +564,415 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
             .map(|p| (p.1, false)),
     );
     words.sort_by_key(|(w, i)| (!i, std::cmp::Reverse(used(w))));
+    // Include standalone known entries (e.g. from a word list or manual mark) when present.
+    let standalone_known: Vec<(&str, bool)> = support
+        .itself_map
+        .keys()
+        .copied()
+        .map(|w| (w, true))
+        .collect();
     let mut unknown = u
         .words
         .iter()
         .filter(|(w, e)| !e.name && k.now(w).is_none() && letters(x.l, w).contains(&c))
         .collect::<Vec<_>>();
     unknown.sort_by_key(|(w, e)| (std::cmp::Reverse(e.count), &***w));
+    let name_uses: u64 = u
+        .words
+        .iter()
+        .filter(|(_, e)| e.name)
+        .map(|(_, e)| {
+            let hits = e
+                .shown
+                .chars()
+                .filter(|&ch| fold_char(ch, x.l.is_zh()) == c)
+                .count() as u64;
+            e.count * hits
+        })
+        .sum();
+
+    // Recent recorded encounters for this character.
+    let mut recent: Option<i32> = None;
+    let mut stmt =
+        x.c.prepare("SELECT max(day) FROM encounters WHERE lang=? AND word=? AND day<=?")?;
+    for w in words
+        .iter()
+        .map(|w| w.0)
+        .chain(unknown.iter().map(|w| w.0.as_ref()))
+        .take(40)
+        .chain([own.as_str()])
+    {
+        let form = u.words.get(w).map_or(w, |e| &*e.shown);
+        for f in Set::from([w, form]) {
+            recent = recent.max(stmt.query_row(params![x.lang, f, x.today], |r| r.get(0))?)
+        }
+    }
+
     // A character is easiest to judge where it stood.
-    let mut places = 0;
+    let mut passage_rows = Vec::new();
     for w in words
         .iter()
         .map(|w| w.0)
         .chain(unknown.iter().map(|w| w.0.as_ref()))
         .take(40)
     {
-        if places >= 3 {
+        if passage_rows.len() >= 3 {
             break;
         }
         if let Some((book, place)) = passage(x, u, k, w)? {
-            places += 1;
             let title = s
                 .find(&book)
                 .map_or("Removed book", |i| s.books[i].info.title.as_str());
             let mut row = reading::excerpt(line(format!("{w} · {title}")), &book, place);
             row["buttons"] = json!([reading::passage(&book, place)]);
-            rows.push(row)
+            rows.push(row);
+            passage_rows.push(json!({
+                "cover": book,
+                "plain": true,
+                "title": u.words.get(w).map_or(w, |e| &*e.shown),
+                "sub": format!("{title} · chapter {}", place.0 + 1),
+                "button": reading::passage(&book, place),
+            }));
         }
     }
-    if words.is_empty() && unknown.is_empty() {
-        rows.push(line(format!("No other words with {show} in your Library.")));
-        return Ok(board);
-    }
-    rows.push(line(format!(
-        "Words with {show} · {} known · {} more in your Library",
-        support.words.len(),
-        unknown.len()
-    )));
-    let mut items = words
-        .into_iter()
-        .map(|(w, i)| {
-            item(
-                format!(
-                    "{} · {}{}",
-                    u.words.get(w).map_or(w, |e| &*e.shown),
-                    k.label(w),
-                    if i {
-                        ""
-                    } else {
-                        " · contains another word listed here"
+
+    // Build structured Board for "One character".
+    let mut b = Board::new("One character");
+    b.set(
+        "back",
+        button(
+            "Back",
+            json!({"open":"","page":0,"undo":null,"confirm":null}),
+            false,
+        ),
+    );
+    b.set("side_first", json!(true));
+
+    // Character reference header & compact learner facts from bundled tables.
+    let mut char_facts: Vec<Value> = Vec::new();
+    let mut top = json!({
+        "value": show_s,
+        "hanzi": true,
+        "tap": {"action": "copy", "text": show_s, "label": format!("Copy {show_s}")},
+    });
+    if x.l == Lang::Ja {
+        if let Some(info) = lookup_ja(show).or_else(|| lookup_ja(c)) {
+            if !info.meanings.is_empty() {
+                top["sub"] = json!(info.meanings.iter().take(6).cloned().collect::<Vec<_>>().join("; "));
+            }
+            if !info.onyomi.is_empty() {
+                char_facts.push(fact("On'yomi", info.onyomi.join("・")));
+            }
+            if !info.kunyomi.is_empty() {
+                let mut kuns = info
+                    .kunyomi
+                    .iter()
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("、");
+                if info.kunyomi.len() > 8 {
+                    kuns.push('…');
+                }
+                char_facts.push(fact("Kun'yomi", kuns));
+            }
+            if let Some((glyph, gloss)) = kangxi_radical(info.radical) {
+                char_facts.push(fact("Radical", format!("{glyph} ({gloss})")));
+            }
+            if info.strokes > 0 {
+                char_facts.push(fact("Strokes", info.strokes));
+            }
+            let mut level = Vec::new();
+            match info.grade {
+                1..=6 => level.push(format!("Grade {}", info.grade)),
+                8 => level.push("Jōyō".into()),
+                9 | 10 => level.push("Jinmeiyō".into()),
+                _ => {}
+            }
+            if (1..=4).contains(&info.jlpt) {
+                level.push(format!("Old JLPT {}", info.jlpt));
+            }
+            if info.freq > 0 {
+                level.push(format!("#{} in newspapers", count(info.freq as u64)));
+            }
+            if !level.is_empty() {
+                char_facts.push(fact("Level", level.join(" · ")));
+            }
+        }
+        if !other.is_empty() {
+            char_facts.push(fact("Also written", other.join(" ")));
+        }
+    } else {
+        let mut alt_forms: Vec<String> = other.clone();
+        if let Some(info) = lookup_zh(show).or_else(|| lookup_zh(c)) {
+            if !info.readings.is_empty() {
+                top["note"] = json!(
+                    info.readings
+                        .iter()
+                        .map(|r| r.pinyin.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                );
+                if info.readings.len() == 1 {
+                    top["sub"] = json!(info.readings[0].gloss);
+                } else {
+                    for r in &info.readings {
+                        char_facts.push(fact(&r.pinyin, &r.gloss));
                     }
-                ),
-                w,
-            )
-        })
-        .collect::<Vec<_>>();
-    items.extend(unknown.into_iter().map(|(w, e)| {
-        let n = plural(e.count as usize, "time");
-        item(
-            format!("{} · {} · {n} in your Library", e.shown, k.label(w)),
-            w,
+                }
+            }
+            if !info.radical.is_empty() {
+                let rad = match radical_meaning(&info.radical) {
+                    Some(m) => format!("{} ({m})", info.radical),
+                    None => info.radical.clone(),
+                };
+                char_facts.push(fact("Radical", rad));
+            }
+            if info.strokes > 0 {
+                char_facts.push(fact("Strokes", info.strokes));
+            }
+            if !info.components.is_empty() {
+                char_facts.push(fact("Components", &info.components));
+            }
+            if !info.etymology.is_empty() {
+                char_facts.push(fact("Origin", &info.etymology));
+            }
+            if !info.counterparts.is_empty() {
+                for cp in info.counterparts.split('・') {
+                    let cp = cp.trim();
+                    if !cp.is_empty() && cp != show_s && !alt_forms.iter().any(|a| a == cp) {
+                        alt_forms.push(cp.to_owned());
+                    }
+                }
+            }
+        }
+        if !alt_forms.is_empty() {
+            char_facts.push(fact("Also written", alt_forms.join(" ")));
+        }
+    }
+    b.put("top", top);
+    if !char_facts.is_empty() {
+        b.put("facts", json!({"facts": char_facts}));
+    }
+    if !passage_rows.is_empty() {
+        b.put("head", json!({"title": "Where you met it", "small": true}));
+        b.put("rows", json!({"rows": passage_rows}));
+    }
+
+    // Status & action side card (mirrors reading::status without raw fallback clutter).
+    let mark = |label: &str, to: &str, patch: Value| {
+        json!({"label": label, "action": "mark", "word": show_s, "to": to, "patch": patch})
+    };
+    let undo = x.text("undo", "");
+    let by_hand: Option<String> =
+        x.c.query_row(
+            "SELECT status FROM membership WHERE lang=? AND source='manual' AND word=?",
+            params![x.lang, own],
+            |r| r.get(0),
         )
-    }));
-    paginate(rows, x.v, items);
-    Ok(board)
+        .optional()?;
+    let before = match by_hand.as_deref() {
+        Some("Unknown") => "unknown",
+        Some("Listed") => "known",
+        _ => "clear",
+    };
+    let sure = x.text("confirm", "") == own;
+    let (side_sub, primary, secondary) = if !undo.is_empty() {
+        (
+            format!("Now {}.", full_k.label(&own)),
+            mark("Undo", undo, json!({"undo": null})),
+            Value::Null,
+        )
+    } else if state != State::Alone && full_k.now(&own).is_some() {
+        (
+            status_sub.clone(),
+            mark("Mark known", "known", json!({"undo": "clear"})),
+            Value::Null,
+        )
+    } else {
+        match full_k.now(&own) {
+            Some(0 | 1) => (status_sub.clone(), Value::Null, Value::Null),
+            Some(_) if sure => {
+                let mut btn_unknown =
+                    mark("Mark unknown", "unknown", json!({"undo": before, "confirm": null}));
+                btn_unknown["danger"] = json!(true);
+                (
+                    format!(
+                        "{show} is {}. Mark it unknown? Coverage and goals that count it will change.",
+                        full_k.label(&own)
+                    ),
+                    btn_unknown,
+                    button("Cancel", json!({"confirm": null}), false),
+                )
+            }
+            Some(_) => (
+                status_sub.clone(),
+                button("Mark unknown…", json!({"confirm": own}), false),
+                Value::Null,
+            ),
+            None => (
+                status_sub.clone(),
+                mark("Mark known", "known", json!({"undo": before})),
+                Value::Null,
+            ),
+        }
+    };
+
+    let known_count = support.words.len() + itself;
+    let mut side_facts = vec![fact("Known words", count(known_count as u64))];
+    if let Some(e) = u.chars.get(&c) {
+        side_facts.push(fact("In your Library", plural(e.count as usize, "time")));
+        if let Some(r) = rank {
+            side_facts.push(fact("Library rank", format!("#{}", count(r as u64 + 1))));
+        }
+        if e.forms.len() > 1 {
+            let forms_s = e
+                .forms
+                .iter()
+                .map(|(f, n)| format!("{f} {}", count(*n)))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            side_facts.push(fact("Forms in books", forms_s));
+        }
+    } else {
+        side_facts.push(fact("In your Library", "Not in your books"));
+    }
+    if let Some(d) = recent {
+        side_facts.push(fact("Most recent", between(d, d, x.today)));
+    }
+    let state_label = match state {
+        State::Alone => "Studied alone",
+        State::Inferred => "Inferred",
+        State::Weak => "One word only",
+        State::Met => "Met in reading",
+        State::New => "Not met yet",
+    };
+    b.side(
+        ("book", "Your status"),
+        state_label,
+        side_sub,
+        side_facts,
+        primary,
+        secondary,
+    );
+
+    // Words containing this character (structured list + proper-name explanation).
+    let all_known: Vec<(&str, bool)> = words.into_iter().chain(standalone_known).collect();
+    if all_known.is_empty() && unknown.is_empty() {
+        let msg = if name_uses > 0 {
+            format!(
+                "No regular words with {show} in your Library · {} appear in proper names.",
+                plural(name_uses as usize, "occurrence")
+            )
+        } else {
+            format!("No words with {show} in your Library or known vocabulary.")
+        };
+        b.0["list"] = json!({"title": format!("Words with {show}"), "sub": msg, "items": []});
+        b.set("own", json!(true));
+        rows.push(line(msg));
+        return Ok(b.0);
+    }
+
+    let mut list_sub_parts = Vec::new();
+    if known_count > 0 || !unknown.is_empty() {
+        list_sub_parts.push(format!("{} known", count(known_count as u64)));
+    }
+    if !unknown.is_empty() {
+        let label = if known_count == 0 {
+            format!("{} in your Library", count(unknown.len() as u64))
+        } else {
+            format!("{} more in your Library", count(unknown.len() as u64))
+        };
+        list_sub_parts.push(label);
+    }
+    if name_uses > 0 {
+        list_sub_parts.push(format!("{} more in proper names", count(name_uses)));
+    }
+    let list_sub = list_sub_parts.join(" · ");
+
+    let total_words = all_known.len() + unknown.len();
+    let mut board_items = Vec::new();
+    let mut legacy_items = Vec::new();
+    for (w, indep) in all_known {
+        let shown_w = u.words.get(w).map_or(w, |e| &*e.shown);
+        let n = used(w);
+        let mut sub_parts = Vec::new();
+        if shown_w.chars().count() == 1 {
+            sub_parts.push("Standalone".to_owned());
+        }
+        if n > 0 {
+            sub_parts.push(plural(n as usize, "time"));
+        } else {
+            sub_parts.push(k.label(w).to_owned());
+        }
+        if !indep {
+            sub_parts.push("contains another word listed here".to_owned());
+        }
+        if board_items.len() < 12 {
+            board_items.push(json!({
+                "hanzi": true,
+                "title": shown_w,
+                "sub": sub_parts.join(" · "),
+                "value": "Known",
+                "tone": "lavender",
+                "button": item("Word history".into(), w),
+            }));
+        }
+        legacy_items.push(item(
+            format!(
+                "{shown_w} · {}{}",
+                k.label(w),
+                if indep {
+                    ""
+                } else {
+                    " · contains another word listed here"
+                }
+            ),
+            w,
+        ));
+    }
+    for (w, e) in unknown {
+        let n_text = plural(e.count as usize, "time");
+        let sub = if e.shown.chars().count() == 1 {
+            format!("Standalone · {n_text}")
+        } else {
+            n_text.clone()
+        };
+        let (val, tone) = if k.learning(w) {
+            ("Learning", "yellow")
+        } else {
+            ("Not known", "muted")
+        };
+        if board_items.len() < 12 {
+            board_items.push(json!({
+                "hanzi": true,
+                "title": &*e.shown,
+                "sub": sub,
+                "value": val,
+                "tone": tone,
+                "button": item("Word history".into(), w),
+            }));
+        }
+        legacy_items.push(item(
+            format!("{} · {} · {n_text} in your Library", e.shown, k.label(w)),
+            w,
+        ));
+    }
+
+    let see_all = if total_words > board_items.len() {
+        below(&format!("See all {}", count(total_words as u64)), json!({}))
+    } else {
+        b.set("own", json!(true));
+        Value::Null
+    };
+    b.list(&format!("Words with {show}"), see_all, board_items);
+    if !list_sub.is_empty() {
+        b.0["list"]["sub"] = json!(list_sub);
+    }
+
+    rows.push(line(format!("Words with {show} · {list_sub}")));
+    paginate(rows, x.v, legacy_items);
+    Ok(b.0)
 }
 /// Where you last met a word, if pages were recorded.
 pub(super) fn passage(

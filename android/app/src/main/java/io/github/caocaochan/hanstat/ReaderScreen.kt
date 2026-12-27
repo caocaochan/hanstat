@@ -3,11 +3,17 @@ package io.github.caocaochan.hanstat
 import io.github.caocaochan.hanstat.readerbridge.ScriptTarget
 import io.github.caocaochan.hanstat.readerbridge.statsShouldShowSessionSummary
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.SystemClock
+import android.text.format.DateFormat
 import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -29,6 +35,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -372,6 +379,7 @@ private data class ReaderBottomBarConfig(
     val vnEndOffset: Int,
     val chapterIndex: Int,
     val chapterCount: Int,
+    val chapterTitle: String,
     val chapterIndicator: String?,
     val charPrefixIndex: ChapterCharPrefixIndex,
     val bookTotalChars: Int,
@@ -387,7 +395,7 @@ private data class ReaderBottomBarConfig(
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
-    VnSettings, VnBacklog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki,
+    VnSettings, VnBacklog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki, EInk,
 }
 private val PositionSaver = listSaver<ReaderPosition?, Int>(
     save = { it?.let { listOf(it.chapter, it.offset) } ?: emptyList() },
@@ -434,6 +442,7 @@ internal fun ReaderScreen(
     bookTotalChars: Int = 0,
     onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
     onUpdateBottomBarSettings: ((ReaderBottomBarSettings) -> ReaderBottomBarSettings) -> Unit = {},
+    onUpdateEInkSettings: (((EInkSettings) -> EInkSettings) -> Unit)? = null,
     onDiscardSession: (String) -> Unit = {},
     loadLanguageTotals: suspend (BookLanguage) -> LanguageReadingTotals = { LanguageReadingTotals() },
     wordInfo: (String, BookLanguage) -> String? = { _, _ -> null },
@@ -576,6 +585,7 @@ internal fun ReaderScreen(
     var detailReturn by rememberSaveable { mutableStateOf(ReaderPanel.SavedItems) }
     var editReturn by rememberSaveable { mutableStateOf(ReaderPanel.SavedItem) }
     var quoteReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
+    var einkReturn by rememberSaveable { mutableStateOf(ReaderPanel.Appearance) }
     var quoteText by rememberSaveable { mutableStateOf("") }
     var quoteChapter by rememberSaveable { mutableStateOf("") }
     val quoteStore = remember(context) { QuoteOptionsStore(context) }
@@ -1206,6 +1216,51 @@ internal fun ReaderScreen(
     val einkSettings = LocalEInkSettings.current
     val hostView = LocalView.current
     val einkRefresh = remember { EInkRefreshState() }
+    val readerOverlayOpen = panel != null || lookupState.visible || guideOpen || mascotCheerVisible || selectedText.isNotEmpty()
+    val desiredBooxMode = when {
+        !einkSettings.useOnyxEpd -> BooxRefreshMode.SystemDefault
+        readerOverlayOpen && einkSettings.booxUiRefreshMode != BooxRefreshMode.SystemDefault -> einkSettings.booxUiRefreshMode
+        else -> einkSettings.booxRefreshMode
+    }
+    var prevReaderOverlayOpen by remember { mutableStateOf(false) }
+    val desiredBooxModeState = rememberUpdatedState(desiredBooxMode)
+    val useOnyxState = rememberUpdatedState(einkSettings.useOnyxEpd)
+    LaunchedEffect(desiredBooxMode, einkSettings.useOnyxEpd, readerOverlayOpen) {
+        if (!EInkEpdBridge.isOnyxAvailable) return@LaunchedEffect
+        val targetView = viewportController.view ?: hostView
+        if (einkSettings.useOnyxEpd) {
+            EInkEpdBridge.applyRefreshMode(targetView, desiredBooxMode)
+            if (prevReaderOverlayOpen && !readerOverlayOpen && einkSettings.booxUiRefreshMode != BooxRefreshMode.SystemDefault) {
+                // Cleanly repaint the page with Regal/GU right after a popup or menu closes to erase ghosting.
+                EInkEpdBridge.requestRegalRepaint(targetView)
+            }
+        } else {
+            EInkEpdBridge.clearRefreshMode(targetView)
+        }
+        prevReaderOverlayOpen = readerOverlayOpen
+    }
+    DisposableEffect(lifecycle, hostView) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (!EInkEpdBridge.isOnyxAvailable) return@LifecycleEventObserver
+            val targetView = viewportController.view ?: hostView
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (useOnyxState.value) {
+                        EInkEpdBridge.applyRefreshMode(targetView, desiredBooxModeState.value)
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> EInkEpdBridge.clearRefreshMode(targetView)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            if (EInkEpdBridge.isOnyxAvailable) {
+                EInkEpdBridge.clearRefreshMode(viewportController.view ?: hostView)
+            }
+        }
+    }
     val turnPage: (ReaderPosition) -> Unit = { target ->
         val leftIllustration = viewportController.currentPageHasIllustration()
         val chapterChanged = target.chapter != visible.chapter
@@ -1808,6 +1863,7 @@ internal fun ReaderScreen(
         vnEndOffset = vnSlides.getOrNull(vnSlideIndex)?.utf16End ?: 0,
         chapterIndex = visible.chapter,
         chapterCount = book.chapters.size,
+        chapterTitle = entry.title,
         chapterIndicator = chapterIndicator,
         charPrefixIndex = charPrefixIndex,
         bookTotalChars = bookTotalChars,
@@ -1906,7 +1962,12 @@ internal fun ReaderScreen(
                                         searchHit = hit.position
                                         matchLength = hit.length
                                     },
-                                ) { Text("‹ Prev") }
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Symbol(Glyph.Previous, p.accentText, 16)
+                                        Text("Prev")
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         val next = (searchHitIndex + 1) % searchHits.size
@@ -1916,7 +1977,12 @@ internal fun ReaderScreen(
                                         searchHit = hit.position
                                         matchLength = hit.length
                                     },
-                                ) { Text("Next ›") }
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Next")
+                                        Symbol(Glyph.Next, p.accentText, 16)
+                                    }
+                                }
                             }
                             TextButton(onClick = clearPeek) { Text("Back to place") }
                             TextButton(
@@ -2168,7 +2234,7 @@ internal fun ReaderScreen(
                         onWordTap = handleWordTap,
                         onSelection = handleSelection,
                         onLinkTap = followLink,
-                        onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
+                        onBlankTap = if (BuildConfig.EREADER_BUILD) null else toggleControls.takeIf { tapToToggle || fullscreen },
                         onOpenBacklog = { panel = ReaderPanel.VnBacklog },
                         onOpenVnSettings = { panel = ReaderPanel.VnSettings },
                         controller = vnController,
@@ -2306,11 +2372,11 @@ internal fun ReaderScreen(
                     lookupPerformance = lookupPerformance,
                     onWordTap = handleWordTap,
                     onSelection = handleSelection,
-                    onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
-                    onToggleControlsTap = toggleControls,
+                    onBlankTap = if (BuildConfig.EREADER_BUILD) null else toggleControls.takeIf { tapToToggle || fullscreen },
+                    onToggleControlsTap = if (BuildConfig.EREADER_BUILD) null else toggleControls,
                     onPageSwipe = { forward -> (if (forward) computeNext() else computePrevious())?.let(turnPage) },
                     modifier = Modifier.semantics {
-                        if (tapToToggle || fullscreen) {
+                        if (!BuildConfig.EREADER_BUILD && (tapToToggle || fullscreen)) {
                             customActions = listOf(CustomAccessibilityAction(
                                 if (fullscreen) "Show reading controls" else "Hide reading controls",
                             ) {
@@ -2398,7 +2464,7 @@ internal fun ReaderScreen(
                         hud = hud,
                         config = bottomBarConfig,
                         onStep = stepViewport,
-                        onOpenSession = { panel = ReaderPanel.Session },
+                        onOpenSession = if (BuildConfig.EREADER_BUILD) toggleControls else ({ panel = ReaderPanel.Session }),
                     )
                     if (bottomBarSettings.goalBar && (trackerSettings.dailyGoalMinutes > 0 || trackerSettings.dailyGoalChars > 0)) {
                         Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
@@ -2406,24 +2472,60 @@ internal fun ReaderScreen(
                         }
                     }
                 }
+                val showFsTop = fullscreen && einkSettings.hasContentOn(StatusBarPosition.Top)
+                val showFsBottom = fullscreen && einkSettings.hasContentOn(StatusBarPosition.Bottom)
+                val needClock = (showFsTop && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Clock]?.bar == StatusBarPosition.Top) ||
+                    (showFsBottom && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Clock]?.bar == StatusBarPosition.Bottom)
+                val needBattery = (showFsTop && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Battery]?.bar == StatusBarPosition.Top) ||
+                    (showFsBottom && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Battery]?.bar == StatusBarPosition.Bottom)
+                val deviceStatus = rememberFullscreenDeviceStatus(needClock = needClock, needBattery = needBattery)
+                Box(Modifier.fillMaxWidth()) {
+                    if (showFsTop) {
+                        ReaderFullscreenStatusBar(
+                            position = StatusBarPosition.Top,
+                            hud = hud,
+                            config = bottomBarConfig,
+                            eink = einkSettings,
+                            device = deviceStatus,
+                            onToggleControls = toggleControls,
+                            inlineTracking = if (!einkSettings.fullscreenHideTrackingButton) (!timerPaused to toggleTracking) else null,
+                        )
+                    }
+                }
+                Box(Modifier.fillMaxWidth()) {
+                    if (showFsBottom) {
+                        ReaderFullscreenStatusBar(
+                            position = StatusBarPosition.Bottom,
+                            hud = hud,
+                            config = bottomBarConfig,
+                            eink = einkSettings,
+                            device = deviceStatus,
+                            onToggleControls = toggleControls,
+                        )
+                    }
+                }
             },
         ) { children, constraints ->
-            val (toolbar, viewport, progressBar) = children
+            val (toolbar, viewport, progressBar, fullscreenTopBar, fullscreenBottomBar) = children
             val barConstraints = constraints.copy(minHeight = 0)
             val top = toolbar.measure(barConstraints)
             val bottom = progressBar.measure(barConstraints)
-            val pageTop = if (overlayControls) 0 else top.height
-            val pageBottom = if (overlayControls) 0 else bottom.height
+            val fsTop = fullscreenTopBar.measure(barConstraints)
+            val fsBottom = fullscreenBottomBar.measure(barConstraints)
+            val pageTop = if (overlayControls) fsTop.height else top.height
+            val pageBottom = if (overlayControls) fsBottom.height else bottom.height
             val pageHeight = (constraints.maxHeight - pageTop - pageBottom).coerceAtLeast(0)
             val pageView = viewport.measure(Constraints.fixed(constraints.maxWidth, pageHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 pageView.placeRelative(0, pageTop)
+                fsTop.placeRelative(0, 0, zIndex = 0.5f)
+                fsBottom.placeRelative(0, constraints.maxHeight - fsBottom.height, zIndex = 0.5f)
                 top.placeRelative(0, 0, zIndex = 1f)
                 bottom.placeRelative(0, constraints.maxHeight - bottom.height, zIndex = 1f)
             }
         }
 
-        if (fullscreen) {
+        if (fullscreen && !einkSettings.fullscreenHideTrackingButton && !einkSettings.hasContentOn(StatusBarPosition.Top)) {
             // The tracking switch stays reachable while the reading controls are hidden, tucked up
             // into the empty top-right band above the viewport so it never overlaps the book text.
             val density = LocalDensity.current
@@ -2577,10 +2679,10 @@ internal fun ReaderScreen(
 
     val activePanel = panel ?: return@ReaderChrome
     if (activePanel == ReaderPanel.Lookup) return@ReaderChrome
-    ModalBottomSheet(
-        onDismissRequest = dismissPanel,
-        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-        containerColor = if (BuildConfig.EREADER_BUILD) p.base else BottomSheetDefaults.ContainerColor,
+    YeduSheet(
+        close = dismissPanel,
+        color = if (BuildConfig.EREADER_BUILD) p.base else BottomSheetDefaults.ContainerColor,
+        whole = true,
         scrimColor = if (BuildConfig.EREADER_BUILD) Color.Transparent else BottomSheetDefaults.ScrimColor,
         dragHandle = {
             if (BuildConfig.EREADER_BUILD) {
@@ -2604,7 +2706,7 @@ internal fun ReaderScreen(
                         pendingContents = chapter to fragment
                     }
                 }
-                return@ModalBottomSheet
+                return@YeduSheet
             }
             ReaderPanel.Find -> {
                 ReaderFind(
@@ -2625,7 +2727,7 @@ internal fun ReaderScreen(
                     matchLength = hit.length
                     if (!stayOpen) panel = null
                 }
-                return@ModalBottomSheet
+                return@YeduSheet
             }
             ReaderPanel.VnBacklog -> {
                 val slides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue) { buildVnSlides(entry, vnSettings) }
@@ -2645,7 +2747,7 @@ internal fun ReaderScreen(
                     } else null,
                     onClose = { panel = null },
                 )
-                return@ModalBottomSheet
+                return@YeduSheet
             }
             else -> Unit
         }
@@ -2661,11 +2763,11 @@ internal fun ReaderScreen(
                     flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
                 )
                 .padding(
-                    start = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
-                    end = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
-                    bottom = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                    start = if (BuildConfig.EREADER_BUILD) 16.dp else 22.dp,
+                    end = if (BuildConfig.EREADER_BUILD) 16.dp else 22.dp,
+                    bottom = if (BuildConfig.EREADER_BUILD) 18.dp else 22.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 4.dp else 9.dp),
+            verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 8.dp else 9.dp),
         ) {
             if (activePanel == ReaderPanel.Translation ||
                 (activePanel == ReaderPanel.Playback && !liveAudioActive)
@@ -2704,8 +2806,34 @@ internal fun ReaderScreen(
                                 )
                             }
                         },
+                        einkBoldEnhancement = einkSettings.boldEnhancement,
+                        onEinkBoldEnhancement = onUpdateEInkSettings?.let { upd ->
+                            { lvl -> upd { it.copy(boldEnhancement = lvl) } }
+                        },
                     )
-                    ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
+                    ActionRow("Vocabulary highlighting", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }
+                    if (onUpdateEInkSettings != null && (BuildConfig.EREADER_BUILD || einkSettings.tapZonesEnabled || einkSettings.fullscreenStatusBar || einkSettings.useOnyxEpd)) {
+                        ActionRow("E-Ink settings", "Tap & swipe, full-screen bar, refresh, Boox", Glyph.EInkRefresh) {
+                            einkReturn = ReaderPanel.Appearance
+                            panel = ReaderPanel.EInk
+                        }
+                    }
+                }
+                ReaderPanel.EInk -> {
+                    val updater = onUpdateEInkSettings
+                    if (updater != null) {
+                        EInkSettingsScreen(
+                            settings = einkSettings,
+                            onUpdate = updater,
+                            onTestFullRefresh = {
+                                panel = null
+                                einkRefresh.triggerFullRefresh(einkSettings, hostView)
+                            },
+                            onBack = { panel = einkReturn },
+                        )
+                    } else {
+                        panel = einkReturn
+                    }
                 }
                 ReaderPanel.VnSettings -> VnSettingsPanel(
                     settings = vnSettings,
@@ -2773,6 +2901,20 @@ internal fun ReaderScreen(
                 }
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
+                    ActionRow(
+                        if (fullscreen) "Exit full screen" else "Full screen",
+                        if (BuildConfig.EREADER_BUILD) {
+                            "Tap the bottom status bar to enter or exit full screen"
+                        } else if (fullscreen) {
+                            "Show top and bottom toolbars"
+                        } else {
+                            "Hide toolbars (tap center or status bar to restore)"
+                        },
+                        glyph = if (fullscreen) Glyph.ExitFullScreen else Glyph.FullScreen,
+                    ) {
+                        panel = null
+                        onFullscreen(!fullscreen)
+                    }
                     ActionRow("Icons & buttons", glyph = Glyph.Help) { openGuide("reader") }
                     ActionRow("Find in book", glyph = Glyph.Find) { panel = ReaderPanel.Find }
                     if (onPrepareNextChapter != null && visible.chapter < book.chapters.lastIndex) {
@@ -2855,7 +2997,7 @@ internal fun ReaderScreen(
                         }
                     }
                     bookmarks.lastOrNull()?.let { bookmark ->
-                        ActionRow("Go to bookmark", book.chapters[bookmark.position.chapter].title) {
+                        ActionRow("Go to bookmark", book.chapters[bookmark.position.chapter].title, glyph = Glyph.Bookmark) {
                             openSavedLocation(bookmark)
                         }
                     }
@@ -2892,6 +3034,7 @@ internal fun ReaderScreen(
                         ActionRow(
                             if (layout.visualNovel) "Visual Novel options" else "Visual Novel mode",
                             if (layout.visualNovel) "Active" else "Full-screen dialogue cards",
+                            glyph = Glyph.VisualNovel,
                         ) {
                             if (layout.visualNovel) {
                                 panel = ReaderPanel.VnSettings
@@ -2918,6 +3061,16 @@ internal fun ReaderScreen(
                         ) {
                             panel = null
                             einkRefresh.triggerFullRefresh(einkSettings, hostView)
+                        }
+                    }
+                    if (onUpdateEInkSettings != null && (BuildConfig.EREADER_BUILD || einkSettings.tapZonesEnabled || einkSettings.fullscreenStatusBar || einkSettings.useOnyxEpd)) {
+                        ActionRow(
+                            "E-Ink settings",
+                            "Tap & swipe, full-screen bar, refresh, Boox",
+                            glyph = Glyph.Settings,
+                        ) {
+                            einkReturn = ReaderPanel.Actions
+                            panel = ReaderPanel.EInk
                         }
                     }
                     ActionRow("Reading session", glyph = Glyph.Session) { panel = ReaderPanel.Session }
@@ -3021,7 +3174,10 @@ internal fun ReaderScreen(
                                 panel = ReaderPanel.Note
                             }
                             TextButton(onClick = { panel = ReaderPanel.RemoveSavedItem }) {
-                                Text("Remove saved item", color = p.red)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Symbol(Glyph.Delete, p.red, 17)
+                                    Text("Remove saved item", color = p.red)
+                                }
                             }
                         }
                         item.passage?.let { text ->
@@ -3767,10 +3923,11 @@ private fun ReaderBottomProgressRow(
     }
     val bookPct = (((chapterIndex + chapterPct / 100f) / chapterCount.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
     val nf = remember { java.text.NumberFormat.getIntegerInstance() }
+    val showPausedSessionIcon = bottomBarSettings.sessionTime && timerPaused
     val extraMetrics = buildList {
         if (bottomBarSettings.sessionTime) {
             val t = if (trackerSettings.goalListening) readingSeconds + listenSeconds else readingSeconds
-            add(if (timerPaused) "⏸ ${formatReadingDuration(t)}" else formatReadingDuration(t))
+            add(formatReadingDuration(t))
         }
         if (bottomBarSettings.sessionChars) {
             val c = if (trackerSettings.goalListening) charsRead + listenChars else charsRead
@@ -3849,13 +4006,21 @@ private fun ReaderBottomProgressRow(
                 }
             }
             if (extraMetrics.isNotEmpty()) {
-                Text(
-                    extraMetrics.joinToString(" · "),
-                    color = p.muted,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (showPausedSessionIcon) {
+                        Symbol(Glyph.Pause, p.muted, 11)
+                    }
+                    Text(
+                        extraMetrics.joinToString(" · "),
+                        color = p.muted,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
         }
@@ -3868,5 +4033,258 @@ private fun ReaderBottomProgressRow(
             },
             enabled = hasNext,
         ) { onStep(true) }
+    }
+}
+
+internal fun hasAnyFullscreenStatusItem(eink: EInkSettings): Boolean =
+    eink.hasContentOn(StatusBarPosition.Top) || eink.hasContentOn(StatusBarPosition.Bottom)
+
+internal fun batteryGlyphFor(percent: Int?, charging: Boolean): Glyph = when {
+    charging -> Glyph.BatteryCharging
+    percent == null -> Glyph.Battery
+    percent <= 20 -> Glyph.BatteryLow
+    percent < 80 -> Glyph.BatteryHalf
+    else -> Glyph.BatteryFull
+}
+
+internal data class FullscreenStatusSlots(
+    val left: List<FullscreenStatusItem>,
+    val center: List<FullscreenStatusItem>,
+    val right: List<FullscreenStatusItem>,
+) {
+    val isEmpty: Boolean get() = left.isEmpty() && center.isEmpty() && right.isEmpty()
+}
+
+internal fun formatFullscreenBarSlots(
+    eink: EInkSettings,
+    bar: StatusBarPosition,
+    locationLabel: String?,
+    chapterTitle: String,
+    chapterTimeLeftSec: Int?,
+    chapterPct: Int,
+    bookPct: Int,
+    bookTimeLeftSec: Int?,
+    batteryPercent: Int?,
+    batteryCharging: Boolean,
+    clockText: String?,
+): FullscreenStatusSlots {
+    fun buildItem(kind: FullscreenStatusItemKind): FullscreenStatusItem? = when (kind) {
+        FullscreenStatusItemKind.Location -> locationLabel?.takeIf { it.isNotBlank() }?.let {
+            FullscreenStatusItem(Glyph.TextFile, it)
+        }
+        FullscreenStatusItemKind.BookPercent -> FullscreenStatusItem(Glyph.Reader, "$bookPct%")
+        FullscreenStatusItemKind.ChapterTitle -> chapterTitle.trim().takeIf { it.isNotEmpty() }?.let {
+            FullscreenStatusItem(null, it, ellipsize = true)
+        }
+        FullscreenStatusItemKind.ChapterTimeLeft -> chapterTimeLeftSec?.let {
+            FullscreenStatusItem(Glyph.Duration, formatMinutesShort(it))
+        }
+        FullscreenStatusItemKind.ChapterRemainingPct -> {
+            val remPct = (100 - chapterPct).coerceIn(0, 100)
+            FullscreenStatusItem(Glyph.Progress, "-$remPct%")
+        }
+        FullscreenStatusItemKind.BookTimeLeft -> bookTimeLeftSec?.let {
+            FullscreenStatusItem(Glyph.BookTime, formatMinutesShort(it))
+        }
+        FullscreenStatusItemKind.Battery -> batteryPercent?.let {
+            FullscreenStatusItem(batteryGlyphFor(it, batteryCharging), "$it%")
+        }
+        FullscreenStatusItemKind.Clock -> clockText?.takeIf { it.isNotBlank() }?.let {
+            FullscreenStatusItem(Glyph.Time, it)
+        }
+    }
+
+    return FullscreenStatusSlots(
+        left = eink.itemsIn(bar, StatusBarAlign.Left).mapNotNull(::buildItem),
+        center = eink.itemsIn(bar, StatusBarAlign.Center).mapNotNull(::buildItem),
+        right = eink.itemsIn(bar, StatusBarAlign.Right).mapNotNull(::buildItem),
+    )
+}
+
+private data class FullscreenDeviceStatus(
+    val clockText: String?,
+    val batteryPercent: Int?,
+    val batteryCharging: Boolean,
+)
+
+@Composable
+private fun rememberFullscreenDeviceStatus(
+    needClock: Boolean,
+    needBattery: Boolean,
+): FullscreenDeviceStatus {
+    val context = LocalContext.current
+    var clockText by remember(needClock) {
+        mutableStateOf(
+            if (needClock) DateFormat.getTimeFormat(context).format(java.util.Date()) else null,
+        )
+    }
+    if (needClock) {
+        DisposableEffect(context) {
+            val fmt = DateFormat.getTimeFormat(context)
+            clockText = fmt.format(java.util.Date())
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    val next = DateFormat.getTimeFormat(context).format(java.util.Date())
+                    if (next != clockText) clockText = next
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_TIME_TICK)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        }
+    }
+
+    var batteryPercent by remember(needBattery) { mutableStateOf<Int?>(null) }
+    var batteryCharging by remember(needBattery) { mutableStateOf(false) }
+    if (needBattery) {
+        DisposableEffect(context) {
+            fun readBattery(intent: Intent?): Pair<Int, Boolean>? {
+                if (intent == null) return null
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (level < 0 || scale <= 0) return null
+                val pct = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                return pct to charging
+            }
+            val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    val next = readBattery(intent) ?: return
+                    if (next.first != batteryPercent) batteryPercent = next.first
+                    if (next.second != batteryCharging) batteryCharging = next.second
+                }
+            }
+            val sticky = ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            readBattery(sticky)?.let { (pct, chg) ->
+                batteryPercent = pct
+                batteryCharging = chg
+            }
+            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        }
+    }
+    return FullscreenDeviceStatus(clockText, batteryPercent, batteryCharging)
+}
+
+@Composable
+private fun ReaderFullscreenStatusBar(
+    position: StatusBarPosition,
+    hud: ReaderHudState,
+    config: ReaderBottomBarConfig,
+    eink: EInkSettings,
+    device: FullscreenDeviceStatus,
+    onToggleControls: () -> Unit,
+    inlineTracking: Pair<Boolean, () -> Unit>? = null,
+) {
+    val p = LocalYedu.current
+    val page = hud.page
+    val scrollPercent = hud.scrollPercent
+    val chapterCount = config.chapterCount.coerceAtLeast(1)
+    val chapterPct = when {
+        config.isVisualNovel -> if (config.vnSlideCount > 0) (((config.vnSlideIndex + 1f) / config.vnSlideCount) * 100f).roundToInt() else 0
+        config.isContinuous -> scrollPercent
+        else -> page?.let { (((it.lastIndex + 1f) / it.count.coerceAtLeast(1)) * 100f).roundToInt() } ?: 0
+    }.coerceIn(0, 100)
+    val bookProgress = ((config.chapterIndex + chapterPct / 100f) / chapterCount).coerceIn(0f, 1f)
+    val bookPct = (bookProgress * 100f).roundToInt().coerceIn(0, 100)
+    val chapterCharsTotal = config.charPrefixIndex.total
+    val chapterCharsReadNow = when {
+        config.isVisualNovel -> config.charPrefixIndex.countBefore(config.vnEndOffset)
+        config.isContinuous -> (chapterCharsTotal * scrollPercent) / 100
+        else -> page?.let { config.charPrefixIndex.countBefore(it.next ?: Int.MAX_VALUE) } ?: 0
+    }
+    val chapterTimeLeftSec = if (chapterCharsTotal > 0 && config.effCpm > 0) {
+        (((chapterCharsTotal - chapterCharsReadNow).coerceAtLeast(0).toDouble() / config.effCpm) * 60.0).toInt()
+    } else null
+    val bookTimeLeftSec = if (config.bookTotalChars > 0 && config.effCpm > 0) {
+        val remBookChars = (config.bookTotalChars * (1.0 - bookPct / 100.0)).toInt().coerceAtLeast(0)
+        ((remBookChars.toDouble() / config.effCpm) * 60.0).toInt()
+    } else null
+
+    val locationLabel = when {
+        config.isVisualNovel -> if (config.vnSlideCount > 0) "${config.vnSlideIndex + 1}/${config.vnSlideCount}" else null
+        config.isContinuous -> "${config.chapterIndex + 1}/$chapterCount · $scrollPercent%"
+        else -> page?.let {
+            if (it.firstIndex == it.lastIndex) {
+                "${it.firstIndex + 1}/${it.count}"
+            } else {
+                "${it.firstIndex + 1}–${it.lastIndex + 1}/${it.count}"
+            }
+        }
+    }
+    val slots = formatFullscreenBarSlots(
+        eink = eink,
+        bar = position,
+        locationLabel = locationLabel,
+        chapterTitle = config.chapterTitle,
+        chapterTimeLeftSec = chapterTimeLeftSec,
+        chapterPct = chapterPct,
+        bookPct = bookPct,
+        bookTimeLeftSec = bookTimeLeftSec,
+        batteryPercent = device.batteryPercent,
+        batteryCharging = device.batteryCharging,
+        clockText = device.clockText,
+    )
+    val showProgress = (position == StatusBarPosition.Top && eink.fullscreenProgressBar == StatusBarProgressPosition.Top) ||
+        (position == StatusBarPosition.Bottom && eink.fullscreenProgressBar == StatusBarProgressPosition.Bottom)
+    val hasTextRow = !slots.isEmpty || inlineTracking != null
+    val verticalInset = if (position == StatusBarPosition.Top) WindowInsetsSides.Top else WindowInsetsSides.Bottom
+    val dividerColor = p.border.copy(alpha = if (BuildConfig.EREADER_BUILD) 0.45f else 0.30f)
+    val dividerThickness = if (BuildConfig.EREADER_BUILD) 0.75.dp else 0.5.dp
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(p.base)
+            .windowInsetsPadding(WindowInsets.displayCutout.only(verticalInset + WindowInsetsSides.Horizontal))
+            .clickable(role = Role.Button, onClick = onToggleControls)
+            .semantics { contentDescription = "Reading status bar. Tap to show controls." },
+    ) {
+        if (position == StatusBarPosition.Top && showProgress) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+                Box(Modifier.fillMaxWidth(bookProgress).height(2.dp).background(p.accent))
+            }
+        }
+        if (position == StatusBarPosition.Bottom && hasTextRow) {
+            HorizontalDivider(thickness = dividerThickness, color = dividerColor)
+        }
+        if (hasTextRow) {
+            ThreeSlotStatusBarRow(
+                left = slots.left,
+                center = slots.center,
+                right = slots.right,
+                modifier = Modifier
+                    .heightIn(min = 26.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                trailing = inlineTracking?.let { (tracking, onClick) ->
+                    {
+                        Box(
+                            modifier = Modifier
+                                .clickable(role = Role.Button, onClick = onClick)
+                                .semantics {
+                                    contentDescription = if (tracking) "Pause reading tracking" else "Start reading tracking"
+                                }
+                                .padding(start = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Symbol(if (tracking) Glyph.Pause else Glyph.Play, p.text, size = 15)
+                        }
+                    }
+                },
+            )
+        }
+        if (position == StatusBarPosition.Top && hasTextRow) {
+            HorizontalDivider(thickness = dividerThickness, color = dividerColor)
+        }
+        if (position == StatusBarPosition.Bottom && showProgress) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+                Box(Modifier.fillMaxWidth(bookProgress).height(2.dp).background(p.accent))
+            }
+        }
     }
 }

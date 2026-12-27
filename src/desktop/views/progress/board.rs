@@ -879,7 +879,7 @@ impl<'a> Page<'a> {
         let mut literary = r["hanzi"] == true;
         // A report's list is plainer than the Overview's shelf.
         let plain = r["plain"] == true;
-        let lead = if let Some(id) = r["cover"].as_str() {
+        let lead: Option<Div> = if let Some(id) = r["cover"].as_str() {
             literary = !plain;
             let row = self.title_of(id);
             if title.is_empty() {
@@ -897,7 +897,7 @@ impl<'a> Page<'a> {
                 }
             }
             let c = self.app.store.covers.get(id);
-            crate::components::book_cover(
+            Some(crate::components::book_cover(
                 row.map_or(&title, |b| &b.title),
                 c.map(|c| c.image.clone()),
                 c.map_or(th.mauve, |c| c.aura),
@@ -905,26 +905,28 @@ impl<'a> Page<'a> {
                 if plain { 60. } else { 72. },
                 false,
                 th,
-            )
+            ))
         } else if let Some(e) = self.emblem(r, 54.) {
-            e.mx(px(-8.)).my(px(-6.))
+            Some(e.mx(px(-8.)).my(px(-6.)))
         } else if let Some(name) = r["glyph"].as_str() {
-            self.tile(name)
+            Some(self.tile(name))
         } else if r["icon"].is_string() {
             let color = if r["tone"].is_string() {
                 ink(text(r, "tone"), th)
             } else {
                 th.subtext1
             };
-            div()
-                .size(px(38.))
-                .flex_none()
-                .rounded_full()
-                .bg(th.surface0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(Icon::named(text(r, "icon")), 18., false, color))
+            Some(
+                div()
+                    .size(px(38.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(th.surface0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(Icon::named(text(r, "icon")), 18., false, color)),
+            )
         } else if r["mark"].is_string() {
             // Three or four characters stand in two lines.
             let many = text(r, "mark").chars().count();
@@ -937,23 +939,25 @@ impl<'a> Page<'a> {
             } else {
                 face = face.child(text(r, "mark").to_owned())
             }
-            div()
-                .size(px(42.))
-                .flex_none()
-                .rounded(px(8.))
-                .bg(th.surface0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(FONT_LITERARY)
-                .text_size(px(match many {
-                    1 => 22.,
-                    2 => 17.,
-                    _ => 15.,
-                }))
-                .child(face)
+            Some(
+                div()
+                    .size(px(42.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(th.surface0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(FONT_LITERARY)
+                    .text_size(px(match many {
+                        1 => 22.,
+                        2 => 17.,
+                        _ => 15.,
+                    }))
+                    .child(face),
+            )
         } else {
-            div()
+            None
         };
         let color = ink(text(r, "tone"), th);
         let mut right = div().flex().flex_col().items_end().gap(px(8.)).flex_none();
@@ -992,7 +996,7 @@ impl<'a> Page<'a> {
                     .bg(mix(th.mauve, th.mantle, 0.1))
             })
             .when(acts(b), |d| d.hover(|s| s.bg(th.hover_fill)))
-            .child(lead)
+            .when_some(lead, |d, l| d.child(l))
             .child(
                 div()
                     .flex_1()
@@ -1157,8 +1161,8 @@ impl<'a> Page<'a> {
                             .items_center()
                             .when(!beside, |d| d.justify_between())
                             .gap(px(if beside { 12. } else { 16. }))
-                            .child(
-                                div()
+                            .child({
+                                let val = div()
                                     .text_size(th.sz(big))
                                     .line_height(th.sz(big * 1.25))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -1174,8 +1178,23 @@ impl<'a> Page<'a> {
                                             cx,
                                         ),
                                         None => d.child(text(v, "value").to_owned()),
-                                    }),
-                            )
+                                    });
+                                if acts(&v["tap"]) {
+                                    let label = text(&v["tap"], "label");
+                                    let val = val
+                                        .id(self.id("top-val"))
+                                        .px(px(6.))
+                                        .mx(px(-6.))
+                                        .rounded(px(8.))
+                                        .hover(|s| s.bg(th.hover_fill))
+                                        .when(!label.is_empty(), |d| {
+                                            d.tooltip(tip(label.to_owned(), th.dark))
+                                        });
+                                    self.press(val, &v["tap"], cx).into_any_element()
+                                } else {
+                                    val.into_any_element()
+                                }
+                            })
                             .when(v["choice"].is_array() && !v["title"].is_string(), |d| {
                                 d.child(self.segments(items(v, "choice"), cx))
                             })
@@ -3269,11 +3288,12 @@ impl<'a> Page<'a> {
         for f in v {
             let el = div()
                 .id(self.id("fact"))
-                .h(th.sz(44.))
+                .min_h(th.sz(44.))
+                .py(px(8.))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(16.))
                 .border_t_1()
                 .border_color(th.surface0)
                 .text_size(th.sz(14.5))
@@ -3295,14 +3315,15 @@ impl<'a> Page<'a> {
                         ))
                         .child(text(f, "label").to_owned()),
                     None => div()
-                        .min_w_0()
-                        .truncate()
+                        .flex_none()
                         .text_color(th.muted)
                         .child(text(f, "label").to_owned()),
                 })
                 .child(
                     div()
-                        .flex_none()
+                        .flex_1()
+                        .min_w_0()
+                        .text_right()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ink(text(f, "tone"), th))
                         .child(text(f, "value").to_owned()),
@@ -3539,12 +3560,13 @@ impl<'a> Page<'a> {
         let th = self.th;
         let all = items(v, "items");
         let rows = &all[..all.len().min(fits(v, self.h.long.get()))];
+        let sub = text(v, "sub");
         let mut d = div().flex().flex_col().child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .mb(px(10.))
+                .mb(px(if sub.is_empty() { 10. } else { 4. }))
                 .child(
                     div()
                         .text_size(th.sz(19.))
@@ -3553,6 +3575,15 @@ impl<'a> Page<'a> {
                 )
                 .child(self.go(&v["all"], cx)),
         );
+        if !sub.is_empty() {
+            d = d.child(
+                div()
+                    .mb(px(10.))
+                    .text_size(th.sz(14.))
+                    .text_color(th.muted)
+                    .child(sub.to_owned()),
+            );
+        }
         for (i, r) in rows.iter().enumerate() {
             d = d.child(self.item(r, i + 1 == rows.len(), wide, cx))
         }
@@ -3617,7 +3648,7 @@ impl<'a> Page<'a> {
             .gap(px(14.));
         let tall = b["tall"] == true;
         // A large window gives the list its own column and the charts more height.
-        let listed = !items(&b["list"], "items").is_empty();
+        let listed = !items(&b["list"], "items").is_empty() || !text(&b["list"], "sub").is_empty();
         let three = room >= THREE * th.ui_scale && listed && !tall;
         self.h.long.set(three);
         let spare = ((room / th.ui_scale - 1100.) / 700.).clamp(0., 1.);
@@ -3686,9 +3717,13 @@ impl<'a> Page<'a> {
         if b["side"].is_object() {
             right = right.child(self.side(&b["side"], cx))
         }
+        let side_first = !wide && b["side_first"] == true;
         let mut middle = None;
+        let mut after_side = None;
         if three {
             middle = Some(self.list(&b["list"], true, cx))
+        } else if listed && side_first {
+            after_side = Some(self.list(&b["list"], wide, cx))
         } else if listed {
             left = left.child(self.list(&b["list"], wide, cx))
         }
@@ -3718,6 +3753,7 @@ impl<'a> Page<'a> {
                 .gap(px(24.))
                 .child(left)
                 .child(right)
+                .when_some(after_side, |d, l| d.child(l))
         };
         div().flex().flex_col().gap(px(29.)).child(head).child(body)
     }

@@ -599,9 +599,10 @@ internal fun PopupDictionarySettingsSection(
         val savedCustomThemes: List<SavedReaderTheme> = remember(ctx, pickTheme) { ReaderThemeStore(ctx).all() }
         val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() && !it.startsWith("saved:") }?.let(ReaderTheme::byId)
         val activeSavedName = settings.popupThemeId.takeIf { it.startsWith("saved:") }?.removePrefix("saved:")
-        ModalBottomSheet(
-            onDismissRequest = { pickTheme = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        YeduSheet(
+            close = { pickTheme = false },
+            color = LocalYedu.current.base,
+            whole = true,
         ) {
             Column(
                 Modifier

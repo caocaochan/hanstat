@@ -240,6 +240,7 @@ pub(super) fn render_reader_bar(
                                     .flex()
                                     .flex_shrink_0()
                                     .items_center()
+                                    .gap(px(4.0))
                                     .px(app_th.sz(8.0))
                                     .py(app_th.sz(3.0))
                                     .rounded_full()
@@ -258,13 +259,8 @@ pub(super) fn render_reader_bar(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.accept_reader_peek_here(cx);
                                     }))
-                                    .map(|d| {
-                                        if tiny {
-                                            d.child(icon(Icon::Confirm, 12.0, false, rth.subtle()))
-                                        } else {
-                                            d.child("Read here")
-                                        }
-                                    }),
+                                    .child(icon(Icon::Confirm, 12.0, false, rth.subtle()))
+                                    .when(!tiny, |d| d.child("Read here")),
                             )
                             .when(has_search_hits, |row| {
                                 row.child(
@@ -310,7 +306,7 @@ pub(super) fn render_reader_bar(
                     r_btn(
                         "reader-contents-btn",
                         (!small).then_some("Contents"),
-                        Some(Icon::List),
+                        Some(Icon::Contents),
                         app.reader_contents_open,
                     )
                     .tooltip(tip(

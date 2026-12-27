@@ -2033,7 +2033,7 @@ mod imp {
                         button(
                             "lt-disconnect-yes",
                             "Confirm disconnect",
-                            None,
+                            Some(Icon::SignOut),
                             ButtonVariant::Danger,
                             false,
                             th,
@@ -2063,7 +2063,7 @@ mod imp {
                     button(
                         "lt-disconnect-ask",
                         "Disconnect",
-                        None,
+                        Some(Icon::SignOut),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -2080,7 +2080,7 @@ mod imp {
                 button(
                     "lt-connect-btn",
                     "Connect LastingTales",
-                    None,
+                    Some(Icon::Account),
                     ButtonVariant::Primary,
                     !lt.session_probed,
                     th,
@@ -2157,12 +2157,13 @@ mod imp {
                     .child(
                         button(
                             "lt-open-integration",
-                            "Connected apps & usage ↗",
+                            "Connected apps & usage",
                             None,
                             ButtonVariant::Ghost,
                             false,
                             th,
                         )
+                        .child(icon(Icon::GoToSource, 11.5, false, th.subtext1))
                         .h(th.sz(26.0))
                         .px(px(10.0))
                         .text_size(gpui::rems(11.5 / 16.0))
@@ -3103,7 +3104,7 @@ mod imp {
                                     button(
                                         "lt-unlink-yes",
                                         "Confirm unlink",
-                                        None,
+                                        Some(Icon::Close),
                                         ButtonVariant::Danger,
                                         false,
                                         th,
@@ -3147,7 +3148,7 @@ mod imp {
                                 button(
                                     "lt-unlink-ask",
                                     "Unlink book",
-                                    None,
+                                    Some(Icon::Close),
                                     ButtonVariant::Ghost,
                                     false,
                                     th,
@@ -3237,43 +3238,64 @@ mod imp {
                             .items_center()
                             .gap(px(5.0))
                             .child(
-                                button("lt-cal-minus", "−", None, ButtonVariant::Secondary, mapped == 0, th)
-                                    .w(th.sz(28.0))
-                                    .h(th.sz(28.0))
-                                    .px(px(0.0))
-                                    .when(mapped > 0, |b| {
-                                        b.on_click(cx.listener(move |this, _, _, cx| {
-                                            let next = mapped.saturating_sub(1);
-                                            if let Some(l) = this.lt.store.link_mut(&bid_m) {
-                                                l.calibrate(spine, next);
-                                                let _ = this.lt.store.save();
-                                            }
-                                            set_input(
-                                                &this.lt.inputs.progress_num,
-                                                next.to_string(),
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        }))
-                                    }),
-                            )
-                            .child(
-                                button("lt-cal-plus", "+", None, ButtonVariant::Secondary, false, th)
-                                    .w(th.sz(28.0))
-                                    .h(th.sz(28.0))
-                                    .px(px(0.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let next = mapped.saturating_add(1).min(MAX_PROGRESS);
-                                        if let Some(l) = this.lt.store.link_mut(&bid_p) {
+                                button(
+                                    "lt-cal-minus",
+                                    "",
+                                    Some(Icon::Remove),
+                                    ButtonVariant::Secondary,
+                                    mapped == 0,
+                                    th,
+                                )
+                                .w(th.sz(28.0))
+                                .h(th.sz(28.0))
+                                .px(px(0.0))
+                                .when(mapped > 0, |b| {
+                                    b.on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = mapped.saturating_sub(1);
+                                        if let Some(l) = this.lt.store.link_mut(&bid_m) {
                                             l.calibrate(spine, next);
                                             let _ = this.lt.store.save();
                                         }
-                                        set_input(&this.lt.inputs.progress_num, next.to_string(), cx);
+                                        set_input(
+                                            &this.lt.inputs.progress_num,
+                                            next.to_string(),
+                                            cx,
+                                        );
                                         cx.notify();
-                                    })),
+                                    }))
+                                }),
                             )
                             .child(
-                                button("lt-cal-reset", "Reset", None, ButtonVariant::Ghost, false, th)
+                                button(
+                                    "lt-cal-plus",
+                                    "",
+                                    Some(Icon::Add),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .w(th.sz(28.0))
+                                .h(th.sz(28.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next = mapped.saturating_add(1).min(MAX_PROGRESS);
+                                    if let Some(l) = this.lt.store.link_mut(&bid_p) {
+                                        l.calibrate(spine, next);
+                                        let _ = this.lt.store.save();
+                                    }
+                                    set_input(&this.lt.inputs.progress_num, next.to_string(), cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                button(
+                                    "lt-cal-reset",
+                                    "Reset",
+                                    Some(Icon::Undo),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
                                     .h(th.sz(28.0))
                                     .px(px(8.0))
                                     .text_size(gpui::rems(11.5 / 16.0))
@@ -3410,12 +3432,12 @@ mod imp {
                 );
 
             if let Some(half) = m.finish_rating_half {
-                done_card = done_card.child(pill_badge(
-                    format!("★ {} / 5", format_half_stars(half)),
-                    th.yellow,
-                    th.yellow_ink,
-                    th.dark,
-                ));
+                done_card = done_card.child(
+                    crate::components::pill_shell(th.yellow, th.yellow_ink, th.dark)
+                        .gap(px(4.0))
+                        .child(icon(Icon::Rating, 12.0, true, th.yellow_ink))
+                        .child(format!("{} / 5", format_half_stars(half))),
+                );
             }
 
             let mut actions = div().pt(px(4.0)).flex().items_center().gap(px(8.0));
@@ -3424,7 +3446,7 @@ mod imp {
                     button(
                         "lt-finish-done-overview",
                         "Back to Journey",
-                        None,
+                        Some(Icon::Back),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -4413,7 +4435,7 @@ mod imp {
                         button(
                             ("lt-res-link", ri),
                             "Link Open Journey",
-                            None,
+                            Some(Icon::LocalLink),
                             ButtonVariant::Secondary,
                             m.starting_media_id.is_some(),
                             th,
@@ -4432,7 +4454,7 @@ mod imp {
                             } else {
                                 "Start Journey"
                             },
-                            None,
+                            Some(Icon::Play),
                             ButtonVariant::Primary,
                             m.starting_media_id.is_some() || rate_limited,
                             th,

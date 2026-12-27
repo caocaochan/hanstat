@@ -297,6 +297,12 @@ val fetchKiwi = tasks.register<FetchPinned>("fetchKiwiAndroid") {
     output.set(rootProject.layout.projectDirectory.file(".tooling/kiwi/kiwi-android-v0.24.1.aar"))
 }
 
+val fetchOnyxSdk = tasks.register<FetchPinned>("fetchOnyxSdkDevice") {
+    url.set("http://repo.boox.com/repository/maven-public/com/onyx/android/sdk/onyxsdk-device/1.3.8/onyxsdk-device-1.3.8.aar")
+    sha256.set("6380b6af16ad0a52e6b034d9f997382b2ba2176de3f4c9f925da8ce841d3447c")
+    output.set(rootProject.layout.projectDirectory.file(".tooling/onyx/onyxsdk-device-1.3.8.aar"))
+}
+
 /**
  * ONNX Runtime for the text in comics, Microsoft's own build. Only its C
  * library is packed: `crates/ocr` calls it directly, without the Java API.
@@ -399,6 +405,9 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     "standardImplementation"(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
+    // Onyx/Boox official EPD, frontlight, contrast, and EAC SDK — shipped only in the ereader flavor.
+    "ereaderImplementation"(files(fetchOnyxSdk.flatMap { it.output }).builtBy(fetchOnyxSdk))
+    "ereaderImplementation"("com.alibaba.fastjson2:fastjson2:2.0.48.android8")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

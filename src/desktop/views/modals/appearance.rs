@@ -287,15 +287,22 @@ pub(super) fn render_settings_appearance(
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            button("scale-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.settings.ui_text =
-                                        (this.store.settings.text_scale() - 0.05).clamp(0.75, 1.50);
-                                    let _ = this.store.settings.save();
-                                    cx.notify();
-                                })),
+                            button(
+                                "scale-dec",
+                                "",
+                                Some(Icon::Remove),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.settings.ui_text =
+                                    (this.store.settings.text_scale() - 0.05).clamp(0.75, 1.50);
+                                let _ = this.store.settings.save();
+                                cx.notify();
+                            })),
                         )
                         .child(
                             div()
@@ -308,19 +315,33 @@ pub(super) fn render_settings_appearance(
                                 .child(format!("{cur_pct}%")),
                         )
                         .child(
-                            button("scale-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                .h(th.sz(26.0))
-                                .px(px(9.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.settings.ui_text =
-                                        (this.store.settings.text_scale() + 0.05).clamp(0.75, 1.50);
-                                    let _ = this.store.settings.save();
-                                    cx.notify();
-                                })),
+                            button(
+                                "scale-inc",
+                                "",
+                                Some(Icon::Add),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(px(9.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.settings.ui_text =
+                                    (this.store.settings.text_scale() + 0.05).clamp(0.75, 1.50);
+                                let _ = this.store.settings.save();
+                                cx.notify();
+                            })),
                         )
                         .when((cur_scale - 1.0).abs() > 0.01, |row| {
                             row.child(
-                                button("scale-rst", "Reset", None, ButtonVariant::Ghost, false, th)
+                                button(
+                                    "scale-rst",
+                                    "Reset",
+                                    Some(Icon::Undo),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
                                     .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .text_size(th.sz(11.5))
@@ -666,8 +687,8 @@ pub(super) fn render_settings_appearance(
                             .child(
                                 button(
                                     "mascot-scale-down",
-                                    "−",
-                                    None,
+                                    "",
+                                    Some(Icon::Remove),
                                     ButtonVariant::Secondary,
                                     cur_scale <= min_s,
                                     th,
@@ -689,8 +710,8 @@ pub(super) fn render_settings_appearance(
                             .child(
                                 button(
                                     "mascot-scale-up",
-                                    "+",
-                                    None,
+                                    "",
+                                    Some(Icon::Add),
                                     ButtonVariant::Secondary,
                                     cur_scale >= max_s,
                                     th,
@@ -749,7 +770,14 @@ pub(super) fn render_settings_appearance(
                                     .items_center()
                                     .gap(px(4.0))
                                     .child(
-                                        button("msh-dec", "−", None, ButtonVariant::Secondary, cur_idx == 0, th)
+                                        button(
+                                            "msh-dec",
+                                            "",
+                                            Some(Icon::Remove),
+                                            ButtonVariant::Secondary,
+                                            cur_idx == 0,
+                                            th,
+                                        )
                                             .h(th.sz(26.0))
                                             .px(px(7.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -768,7 +796,14 @@ pub(super) fn render_settings_appearance(
                                             .child(format!("{label} ({}/22)", cur_idx + 1)),
                                     )
                                     .child(
-                                        button("msh-inc", "+", None, ButtonVariant::Secondary, cur_idx + 1 >= SHUFFLE_22.len(), th)
+                                        button(
+                                            "msh-inc",
+                                            "",
+                                            Some(Icon::Add),
+                                            ButtonVariant::Secondary,
+                                            cur_idx + 1 >= SHUFFLE_22.len(),
+                                            th,
+                                        )
                                             .h(th.sz(26.0))
                                             .px(px(7.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1033,7 +1068,7 @@ pub(super) fn render_settings_appearance(
                         } else {
                             "Lower-right (default)"
                         },
-                        None,
+                        Some(Icon::Undo),
                         ButtonVariant::Secondary,
                         app.store.settings.mascot_pos.is_none(),
                         th,
@@ -1170,8 +1205,8 @@ pub(super) fn render_settings_appearance(
                         .child(
                             button(
                                 "mline-add",
-                                if app.mascot_line_busy { "Creating…" } else { "+ Add line" },
-                                None,
+                                if app.mascot_line_busy { "Creating…" } else { "Add line" },
+                                Some(Icon::Add),
                                 ButtonVariant::Primary,
                                 app.mascot_line_busy,
                                 th,
@@ -1256,7 +1291,7 @@ pub(super) fn render_settings_appearance(
                                         button(
                                             ("mline-del", li),
                                             "Delete",
-                                            None,
+                                            Some(Icon::Delete),
                                             ButtonVariant::Ghost,
                                             false,
                                             th,

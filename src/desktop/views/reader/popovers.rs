@@ -308,7 +308,7 @@ pub(super) fn render_stats_popover(
                                 button(
                                     "rstat-discard",
                                     "Discard",
-                                    None,
+                                    Some(Icon::Delete),
                                     ButtonVariant::Ghost,
                                     false,
                                     app_th,

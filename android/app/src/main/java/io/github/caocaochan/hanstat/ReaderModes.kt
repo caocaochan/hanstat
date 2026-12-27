@@ -202,19 +202,48 @@ internal fun LiveReadAloudSheet(
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = onPrevious, enabled = state.sentenceIndex > 0) { Text("Previous") }
-        TextButton(onClick = onRestart, enabled = state.totalSentences > 0) { Text("Restart") }
-        Button(onClick = onPlayPause) {
-            Text(when {
-                state.loading -> "Loading…"
-                state.playing -> "Pause"
-                state.error != null -> "Retry"
-                else -> "Resume"
-            })
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = onPrevious, enabled = state.sentenceIndex > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Symbol(Glyph.Previous, if (state.sentenceIndex > 0) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                Text("Previous")
+            }
         }
-        TextButton(onClick = onNext, enabled = state.sentenceIndex + 1 < state.totalSentences) { Text("Next") }
-        TextButton(onClick = onStop) { Text("Stop", color = p.red) }
+        TextButton(onClick = onRestart, enabled = state.totalSentences > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Symbol(Glyph.Replay, if (state.totalSentences > 0) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                Text("Restart")
+            }
+        }
+        Button(onClick = onPlayPause) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val playGlyph = when {
+                    state.loading -> null
+                    state.playing -> Glyph.Pause
+                    state.error != null -> Glyph.Refresh
+                    else -> Glyph.Play
+                }
+                if (playGlyph != null) Symbol(playGlyph, p.onAccent, 16)
+                Text(when {
+                    state.loading -> "Loading…"
+                    state.playing -> "Pause"
+                    state.error != null -> "Retry"
+                    else -> "Resume"
+                })
+            }
+        }
+        TextButton(onClick = onNext, enabled = state.sentenceIndex + 1 < state.totalSentences) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Next")
+                Symbol(Glyph.Next, if (state.sentenceIndex + 1 < state.totalSentences) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+            }
+        }
+        TextButton(onClick = onStop) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Symbol(Glyph.Stop, p.red, 16)
+                Text("Stop", color = p.red)
+            }
+        }
     }
     if (onSleepTimer != null) {
         var customMins by rememberSaveable { mutableStateOf("") }
@@ -222,7 +251,10 @@ internal fun LiveReadAloudSheet(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Sleep timer", style = MaterialTheme.typography.labelMedium, color = p.muted)
             state.sleepTimerBadge?.let { badge ->
-                Text("☾ $badge", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Symbol(Glyph.SleepTimer, p.accentText, 14)
+                    Text(badge, style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -272,7 +304,10 @@ internal fun LiveReadAloudSheet(
         var genMsg by rememberSaveable { mutableStateOf<String?>(null) }
         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         TextButton(onClick = { showPregen = !showPregen }) {
-            Text(if (showPregen) "Hide chapter pre-generation" else "Pre-generate chapters (${pickedSpines.size} selected)")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Symbol(if (showPregen) Glyph.Collapse else Glyph.Expand, p.accentText, 16)
+                Text(if (showPregen) "Hide chapter pre-generation" else "Pre-generate chapters (${pickedSpines.size} selected)")
+            }
         }
         if (genRunning) {
             val frac = if (genTotal > 0) genDone.toFloat() / genTotal else 0f
@@ -359,11 +394,18 @@ internal fun LivePlaybackControls(
                     if (kotlin.math.abs(state.speed - 1f) > 0.01f) {
                         append(" · ${state.speed.toString().removeSuffix(".0")}×")
                     }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(statusText, Modifier.weight(1f, fill = false), color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     state.sleepTimerBadge?.let { badge ->
-                        append(" · ☾ $badge")
+                        Text("·", color = p.accentText, maxLines = 1)
+                        Symbol(Glyph.SleepTimer, p.accentText, 13)
+                        Text(badge, color = p.accentText, maxLines = 1)
                     }
                 }
-                Text(statusText, color = p.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             GlyphButton(Glyph.Stop, "Stop read aloud", onClick = onStop)
         }
@@ -472,10 +514,18 @@ internal fun ReaderSessionStats(
         FilterChip(
             selected = !timerPaused,
             onClick = onTogglePause,
+            leadingIcon = {
+                Symbol(if (timerPaused) Glyph.Play else Glyph.Pause, if (!timerPaused) p.accentText else p.text, 16)
+            },
             label = { Text(if (timerPaused) "Resume timer" else "Pause timer") },
         )
         if (seconds > 0 || chars > 0 || listenSeconds > 0 || audioChars > 0) {
-            TextButton(onClick = { confirmDiscard = true }) { Text("Discard session") }
+            TextButton(onClick = { confirmDiscard = true }) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Symbol(Glyph.Delete, p.red, 16)
+                    Text("Discard session", color = p.red)
+                }
+            }
         }
     }
 

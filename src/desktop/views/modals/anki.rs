@@ -144,8 +144,8 @@ pub(super) fn render_settings_anki(
                                 .child(
                                     button(
                                         ("ac-mbtn", fi),
-                                        "+",
-                                        None,
+                                        "",
+                                        Some(Icon::Add),
                                         if picker_open {
                                             ButtonVariant::Primary
                                         } else {
@@ -309,7 +309,7 @@ pub(super) fn render_settings_anki(
                                 button(
                                     "ac-copy-other",
                                     format!("Copy from {other_lang}"),
-                                    None,
+                                    Some(Icon::Copy),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -549,7 +549,7 @@ pub(super) fn render_settings_anki(
                                                 button(
                                                     "ac-reset-tpl",
                                                     "Reset defaults",
-                                                    None,
+                                                    Some(Icon::Undo),
                                                     ButtonVariant::Ghost,
                                                     false,
                                                     th,
@@ -897,7 +897,7 @@ pub(super) fn render_anki_collection(
                             button(
                                 "set-anki-clear-cache",
                                 "Clear cache",
-                                None,
+                                Some(Icon::Delete),
                                 ButtonVariant::Ghost,
                                 false,
                                 th,
@@ -914,7 +914,7 @@ pub(super) fn render_anki_collection(
                                 button(
                                     "set-anki-clear",
                                     "Clear",
-                                    None,
+                                    Some(Icon::Close),
                                     ButtonVariant::Ghost,
                                     false,
                                     th,
@@ -1604,7 +1604,11 @@ pub(super) fn render_anki_card_preview_modal(
                     } else {
                         format!("Show {hidden_empty} empty field(s)")
                     },
-                    None,
+                    Some(if prev.show_empty {
+                        Icon::Conceal
+                    } else {
+                        Icon::Reveal
+                    }),
                     ButtonVariant::Ghost,
                     false,
                     th,

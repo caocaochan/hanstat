@@ -92,6 +92,10 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                             .px(px(10.0))
                                             .py(px(6.0))
                                             .rounded(px(6.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
                                             .cursor(CursorStyle::PointingHand)
                                             .bg(if active {
                                                 with_alpha(th.mauve, 0.16)
@@ -101,7 +105,6 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                             .hover(|s| s.bg(th.hover_fill))
                                             .text_size(rems(13.0 / 16.0))
                                             .text_color(if active { th.mauve_ink } else { th.text })
-                                            .truncate()
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 if let Some(p) = app.review.prepare.as_mut() {
                                                     p.chapter = idx;
@@ -110,7 +113,21 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                                 app.load_chapter_prepare_plan(cx);
                                                 cx.notify();
                                             }))
-                                            .child(format!("{}. {}", idx + 1, lbl)),
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(format!("{}. {}", idx + 1, lbl)),
+                                            )
+                                            .when(active, |d| {
+                                                d.child(icon(
+                                                    Icon::Confirm,
+                                                    13.0,
+                                                    true,
+                                                    th.mauve_ink,
+                                                ))
+                                            }),
                                     );
                                 }
                                 deferred(menu).with_priority(4)
@@ -131,6 +148,9 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                             } else {
                                                 th.card_border
                                             })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
                                             .cursor(CursorStyle::PointingHand)
                                             .text_size(rems(11.5 / 16.0))
                                             .text_color(th.subtext1)
@@ -145,7 +165,8 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child("Change chapter ▾"),
+                                            .child("Change chapter")
+                                            .child(icon(Icon::Expand, 11.0, false, th.subtext1)),
                                     )
                                     .children(chapter_menu),
                             )
@@ -282,6 +303,10 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                         .px(px(10.0))
                         .py(px(6.0))
                         .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
                         .cursor(CursorStyle::PointingHand)
                         .bg(if active {
                             with_alpha(th.mauve, 0.16)
@@ -291,7 +316,6 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                         .hover(|s| s.bg(th.hover_fill))
                         .text_size(rems(13.0 / 16.0))
                         .text_color(if active { th.mauve_ink } else { th.text })
-                        .truncate()
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(p) = app.review.prepare.as_mut() {
                                 p.deck = Some(did);
@@ -299,7 +323,10 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                             }
                             cx.notify();
                         }))
-                        .child(d.path.clone()),
+                        .child(div().flex_1().min_w_0().truncate().child(d.path.clone()))
+                        .when(active, |d| {
+                            d.child(icon(Icon::Confirm, 13.0, true, th.mauve_ink))
+                        }),
                 );
             }
             deferred(menu).with_priority(4)
@@ -355,6 +382,9 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                         } else {
                                             th.card_border
                                         })
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
                                         .cursor(CursorStyle::PointingHand)
                                         .text_size(rems(12.0 / 16.0))
                                         .text_color(th.subtext1)
@@ -369,7 +399,8 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                             }
                                             cx.notify();
                                         }))
-                                        .child(format!("Deck: {deck_label} ▾")),
+                                        .child(format!("Deck: {deck_label}"))
+                                        .child(icon(Icon::Expand, 11.0, false, th.subtext1)),
                                 )
                                 .children(deck_menu),
                         )
@@ -488,7 +519,7 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                 .items_center()
                                 .justify_center()
                                 .when(checked, |b| {
-                                    b.child(icon(Icon::Complete, 12.0, true, th.base))
+                                    b.child(icon(Icon::Confirm, 12.0, true, th.base))
                                 }),
                         )
                         .child(

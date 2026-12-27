@@ -12,3 +12,9 @@
 
 # Plain JNI entry points (crates/android-reader/src/typeset.rs) bind by class and method name.
 -keep class io.github.caocaochan.hanstat.NativeTypeset { native <methods>; }
+
+# Onyx/Boox SDK uses reflection against device framework classes (ereader flavor only).
+-keep class com.onyx.android.sdk.** { *; }
+-dontwarn com.onyx.android.sdk.**
+-dontwarn android.onyx.**
+-dontwarn com.alibaba.fastjson2.**

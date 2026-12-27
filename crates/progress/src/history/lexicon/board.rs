@@ -710,7 +710,7 @@ fn first_visit(x: &Ctx) -> Result<Value> {
     };
     b.put("welcome", json!({"title":"Your reading will appear here",
         "text":"Open a book and start reading to see your time, daily activity and vocabulary changes.","primary":go,"secondary":goal}));
-    b.put("foot", json!({"narrow":true,"icon":"hidden","title":"What gets recorded?","sub":"","button":to("Privacy","Privacy")}));
+    b.put("foot", json!({"narrow":true,"icon":"private","title":"What gets recorded?","sub":"","button":to("Privacy","Privacy")}));
     let on = |v: bool| if v { "On" } else { "Off" };
     let paused = meta(x.c, "paused")? == "1";
     let mut facts = vec![
@@ -1029,7 +1029,7 @@ pub(super) fn dates(x: &Ctx) -> Result<Value> {
         json!({"icon":"columns","title":"Choose columns","menu":COLUMNS.iter().enumerate().map(|(i,c)|
             button(if i==1 {short_unit(unit)} else {c},json!({"ov_cols":shown^(1<<i)}),shown&(1<<i)!=0)).collect::<Vec<_>>()}),
         json!({"icon":"calendar","title":"Change dates","button":to("Change dates","Filters")}),
-        json!({"icon":"download","title":"Copy selection","button":{"label":"Copy selection","action":"copy","text":text}}),
+        json!({"icon":"copy","title":"Copy selection","button":{"label":"Copy selection","action":"copy","text":text}}),
     ]);
     Ok(b.0)
 }

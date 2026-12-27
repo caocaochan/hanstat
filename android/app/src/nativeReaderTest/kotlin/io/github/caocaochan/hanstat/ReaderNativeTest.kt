@@ -4433,30 +4433,121 @@ class ReaderNativeTest {
             assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), EInkDark.base)
             assertEquals(androidx.compose.ui.graphics.Color(0xFFFFFFFF), EInkDark.text)
 
-            // 2. E-Ink settings defaults & persistence
+            // 2. E-Ink settings defaults, legacy migration & persistence
             val store = EInkSettingsStore(isolated)
             val defaults = store.load()
             assertEquals(BuildConfig.EREADER_BUILD, defaults.tapZonesEnabled)
+            assertEquals(true, defaults.swipeToTurn)
+            assertEquals(false, defaults.openReaderFullscreen)
+            assertEquals(BuildConfig.EREADER_BUILD, defaults.fullscreenStatusBar)
+            assertEquals(0, defaults.boldEnhancement)
             assertEquals(BuildConfig.EREADER_BUILD, defaults.hardwareKeysEnabled)
             assertEquals(BuildConfig.EREADER_BUILD, defaults.paginatedLists)
             assertEquals(if (BuildConfig.EREADER_BUILD) 10 else 0, defaults.fullRefreshCadence)
+
+            // Legacy boolean font_weight_boost migrates cleanly to boldEnhancement = 10
+            isolated.getSharedPreferences("eink_prefs", android.content.Context.MODE_PRIVATE)
+                .edit()
+                .remove("bold_enhancement")
+                .putBoolean("font_weight_boost", true)
+                .apply()
+            assertEquals(10, store.load().boldEnhancement)
+
             val custom = EInkSettings(
                 invertNight = true,
-                fontWeightBoost = true,
+                boldEnhancement = 18,
                 grayscaleImages = true,
-                tapZonesEnabled = true,
+                tapZonesEnabled = false,
                 tapZonePreset = EInkTapZonePreset.RightHanded,
                 tapWordBeforeTurn = false,
+                swipeToTurn = false,
                 hardwareKeysEnabled = true,
                 swapHardwareKeys = true,
+                openReaderFullscreen = true,
+                fullscreenTopBar = true,
+                fullscreenBottomBar = true,
+                fullscreenItemSlots = linkedMapOf(
+                    FullscreenStatusItemKind.ChapterTitle to StatusBarSlot.TopLeft,
+                    FullscreenStatusItemKind.Battery to StatusBarSlot.TopRight,
+                    FullscreenStatusItemKind.Clock to StatusBarSlot.TopRight,
+                    FullscreenStatusItemKind.Location to StatusBarSlot.BottomLeft,
+                    FullscreenStatusItemKind.ChapterTimeLeft to StatusBarSlot.BottomCenter,
+                    FullscreenStatusItemKind.BookPercent to StatusBarSlot.BottomRight,
+                ),
+                fullscreenProgressBar = StatusBarProgressPosition.Bottom,
+                fullscreenHideTrackingButton = true,
+                keepScreenOn = true,
                 fullRefreshCadence = 5,
                 refreshOnChapter = true,
                 refreshAfterIllustration = true,
                 useOnyxEpd = true,
+                booxRefreshMode = BooxRefreshMode.Balanced,
+                booxUiRefreshMode = BooxRefreshMode.A2,
+                booxDeepGc = true,
+                booxDither = true,
                 paginatedLists = true,
             )
             store.save(custom)
             assertEquals(custom, store.load())
+
+            // 2b. Dual Top + Bottom 3-slot status bar formatting & Boox capability probe safety
+            assertTrue(hasAnyFullscreenStatusItem(custom))
+            assertTrue(custom.hasContentOn(StatusBarPosition.Top))
+            assertTrue(custom.hasContentOn(StatusBarPosition.Bottom))
+            assertFalse(
+                hasAnyFullscreenStatusItem(
+                    EInkSettings(
+                        fullscreenTopBar = false,
+                        fullscreenBottomBar = false,
+                    ),
+                ),
+            )
+            assertEquals(Glyph.BatteryCharging, batteryGlyphFor(50, charging = true))
+            assertEquals(Glyph.BatteryLow, batteryGlyphFor(15, charging = false))
+            assertEquals(Glyph.BatteryHalf, batteryGlyphFor(50, charging = false))
+            assertEquals(Glyph.BatteryFull, batteryGlyphFor(88, charging = false))
+            assertEquals(Glyph.Battery, batteryGlyphFor(null, charging = false))
+
+            val topSlots = formatFullscreenBarSlots(
+                eink = custom,
+                bar = StatusBarPosition.Top,
+                locationLabel = "4/18",
+                chapterTitle = "第1章",
+                chapterTimeLeftSec = 720,
+                chapterPct = 25,
+                bookPct = 42,
+                bookTimeLeftSec = 3600,
+                batteryPercent = 88,
+                batteryCharging = false,
+                clockText = "14:56",
+            )
+            assertEquals(listOf(FullscreenStatusItem(null, "第1章", ellipsize = true)), topSlots.left)
+            assertTrue(topSlots.center.isEmpty())
+            assertEquals(
+                listOf(
+                    FullscreenStatusItem(Glyph.BatteryFull, "88%"),
+                    FullscreenStatusItem(Glyph.Time, "14:56"),
+                ),
+                topSlots.right,
+            )
+            val bottomSlots = formatFullscreenBarSlots(
+                eink = custom,
+                bar = StatusBarPosition.Bottom,
+                locationLabel = "4/18",
+                chapterTitle = "第1章",
+                chapterTimeLeftSec = 720,
+                chapterPct = 25,
+                bookPct = 42,
+                bookTimeLeftSec = 3600,
+                batteryPercent = 88,
+                batteryCharging = false,
+                clockText = "14:56",
+            )
+            assertEquals(listOf(FullscreenStatusItem(Glyph.TextFile, "4/18")), bottomSlots.left)
+            assertEquals(listOf(FullscreenStatusItem(Glyph.Duration, "12m")), bottomSlots.center)
+            assertEquals(listOf(FullscreenStatusItem(Glyph.Reader, "42%")), bottomSlots.right)
+            val booxCaps = EInkEpdBridge.probe(isolated)
+            assertEquals(BuildConfig.EREADER_BUILD, booxCaps.sdkBundled)
 
             // 3. Tap-zone math across presets and vertical-rl direction
             assertEquals(EInkTapAction.Previous, resolveEInkTapZone(100f, 500f, 1000f, 1500f, false, EInkTapZonePreset.Standard))

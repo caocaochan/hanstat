@@ -273,7 +273,9 @@ internal fun LastingTalesSettingsScreen(
                         },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                     ) {
-                        Text("Connected apps & monthly usage ↗", color = p.accentText)
+                        Text("Connected apps & monthly usage", color = p.accentText)
+                        Spacer(Modifier.width(4.dp))
+                        Symbol(Glyph.GoToSource, p.accentText, 14)
                     }
                 }
 
@@ -1186,14 +1188,16 @@ internal fun LastingTalesBookDialog(
                                                         progressNum = next.toString()
                                                     },
                                                     enabled = mapped > 0,
-                                                ) { Text("−") }
+                                                    modifier = Modifier.semantics { contentDescription = "Decrease chapter number" },
+                                                ) { Symbol(Glyph.Remove, if (mapped > 0) p.accentText else p.muted.copy(alpha = 0.45f), 16) }
                                                 OutlinedButton(
                                                     onClick = {
                                                         val next = (mapped + 1).coerceAtMost(LtMaxProgress)
                                                         model.calibrateChapter(bookId, currentSpine, next)
                                                         progressNum = next.toString()
                                                     },
-                                                ) { Text("+") }
+                                                    modifier = Modifier.semantics { contentDescription = "Increase chapter number" },
+                                                ) { Symbol(Glyph.Add, p.accentText, 16) }
                                                 TextButton(
                                                     onClick = {
                                                         model.resetChapterOffset(bookId, defaultOffset)
@@ -1256,7 +1260,7 @@ internal fun LastingTalesBookDialog(
                                             textAlign = TextAlign.Center,
                                         )
                                         finishRatingHalf?.let { half ->
-                                            LtPill("★ ${formatHalfStars(half)} / 5", p.peach)
+                                            LtPill("${formatHalfStars(half)} / 5", p.peach, Glyph.Rating, filled = true)
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             if (!isStandalone) {
@@ -1366,7 +1370,7 @@ internal fun LastingTalesBookDialog(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                LtPill("★ ${formatHalfStars(finishRatingHalf!!)} / 5", p.peach)
+                                                LtPill("${formatHalfStars(finishRatingHalf!!)} / 5", p.peach, Glyph.Rating, filled = true)
                                                 TextButton(
                                                     onClick = { finishRatingHalf = null },
                                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -2110,19 +2114,23 @@ private fun LtKicker(text: String) {
 }
 
 @Composable
-private fun LtPill(text: String, accent: Color) {
+private fun LtPill(text: String, accent: Color, glyph: Glyph? = null, filled: Boolean = false) {
     val p = LocalYedu.current
-    Box(
+    val ink = if (BuildConfig.EREADER_BUILD) p.text else accent
+    Row(
         Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(accent.copy(alpha = if (p.dark) 0.18f else 0.13f))
             .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (glyph != null) Symbol(glyph, ink, 12, filled = filled)
         Text(
             text,
             style = MaterialTheme.typography.labelSmall,
-            color = if (BuildConfig.EREADER_BUILD) p.text else accent,
+            color = ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

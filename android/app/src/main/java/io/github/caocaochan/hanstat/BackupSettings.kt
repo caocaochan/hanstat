@@ -117,8 +117,16 @@ internal fun BackupSettings(model: OfflineLibraryModel) {
             if (index == 4 && !hasReview) return@forEachIndexed
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Checkbox(selected[index], { selected = selected.mapIndexed { i, v -> if (i == index) it else v } }, enabled = !busy); Text(label) }
         }
-        OutlinedButton({ exporter.launch("夜读.yedubak") }, enabled = !busy) { Text("Create backup") }
-        OutlinedButton({ importer.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Inspect backup…") }
+        OutlinedButton({ exporter.launch("夜读.yedubak") }, enabled = !busy) {
+            Symbol(Glyph.SaveFile, LocalContentColor.current, 16)
+            Spacer(Modifier.width(6.dp))
+            Text("Create backup")
+        }
+        OutlinedButton({ importer.launch(arrayOf("*/*")) }, enabled = !busy) {
+            Symbol(Glyph.Folder, LocalContentColor.current, 16)
+            Spacer(Modifier.width(6.dp))
+            Text("Inspect backup…")
+        }
         manifest?.let { m ->
             val filesArr = m.optJSONArray("files") ?: JSONArray()
             val scopeLabels = listOf(

@@ -370,7 +370,7 @@ private fun glossBatchText(lines: List<GlossLine>, depth: Int, p: YeduPalette): 
                     append("    ")
                 }
             }
-            appendGlossLineSpans(line, open = false, p = p, pills = pills, links = links)
+            appendGlossLineSpans(line, p = p, pills = pills, links = links)
         }
         pop()
     }
@@ -423,7 +423,15 @@ internal fun GlossLineRow(
                 end = CopySpace,
             )
         }
-        val built = remember(line, open, palette) { glossText(line, open, palette) }
+        if (line.summary != 0u) {
+            Symbol(
+                if (open) Glyph.Expand else Glyph.Next,
+                palette.accentText,
+                14,
+                modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+            )
+        }
+        val built = remember(line, palette) { glossText(line, palette) }
         PillText(
             text = built.text,
             pills = built.pills,
@@ -450,25 +458,21 @@ private data class BuiltGlossText(
     val links: List<GlossLinkRange>,
 )
 
-private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): BuiltGlossText {
+private fun glossText(line: GlossLine, p: YeduPalette): BuiltGlossText {
     val pills = mutableListOf<Pill>()
     val links = mutableListOf<GlossLinkRange>()
     val text = buildAnnotatedString {
-        appendGlossLineSpans(line, open, p, pills, links)
+        appendGlossLineSpans(line, p, pills, links)
     }
     return BuiltGlossText(text, pills, links)
 }
 
 private fun AnnotatedString.Builder.appendGlossLineSpans(
     line: GlossLine,
-    open: Boolean,
     p: YeduPalette,
     pills: MutableList<Pill>,
     links: MutableList<GlossLinkRange>,
 ) {
-    if (line.summary != 0u) {
-        withStyle(SpanStyle(color = p.accentText)) { append(uncopied(if (open) "▾ " else "▸ ")) }
-    }
     // Whether the text so far ends in a space (or is empty).
     var spaced = true
     var i = 0

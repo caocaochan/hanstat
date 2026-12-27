@@ -407,8 +407,9 @@ fn around<T: 'static>(
     set: impl Fn(&mut T, i32, &mut Context<T>) + 'static,
 ) -> Div {
     let set = Rc::new(set);
-    let part = |by: i32, sign: &'static str, on: bool| {
+    let part = |by: i32, which: Icon, on: bool| {
         let set = set.clone();
+        let fg = if on { th.text } else { th.overlay0 };
         div()
             .id((id, (by + 1) as usize))
             .size(th.sz(28.0))
@@ -416,16 +417,14 @@ fn around<T: 'static>(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(rems(1.0))
-            .text_color(if on { th.text } else { th.overlay0 })
-            .child(sign)
+            .child(icon(which, 13.0, false, fg))
             .when(on, |d| {
                 d.cursor(CursorStyle::PointingHand)
                     .hover(|s| s.bg(th.hover_fill))
                     .on_click(cx.listener(move |t, _, _, cx| set(t, by, cx)))
             })
     };
-    let (minus, plus) = (part(-1, "−", less), part(1, "+", more));
+    let (minus, plus) = (part(-1, Icon::Remove, less), part(1, Icon::Add, more));
     div()
         .flex()
         .items_center()

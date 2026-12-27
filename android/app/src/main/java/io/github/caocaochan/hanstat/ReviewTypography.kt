@@ -43,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -502,11 +504,11 @@ internal fun CardTypographyStudyPanel(
         // Header: Back to ... menu | Title | Overall scale | Close
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                GlyphButton(Glyph.Previous, "Back to menu", onClick = onBackToMenu)
+                GlyphButton(Glyph.Back, "Back to menu", onClick = onBackToMenu)
                 Text("Card fonts & sizes", style = MaterialTheme.typography.titleSmall, color = p.text)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                CompactStepButton("−", enabled = resolved.scale > CARD_MIN_SCALE + 0.001f) {
+                CompactStepButton(Glyph.Remove, "Decrease overall scale", enabled = resolved.scale > CARD_MIN_SCALE + 0.001f) {
                     val next = clampCardScale(resolved.scale - 0.05f)
                     CardTypographyStore.update(context) { pr ->
                         updateScope(pr, script, deckScope) { sc ->
@@ -527,7 +529,7 @@ internal fun CardTypographyStudyPanel(
                     color = if (scalePct != 100) accentText else p.muted,
                     fontWeight = FontWeight.SemiBold,
                 )
-                CompactStepButton("+", enabled = resolved.scale < CARD_MAX_SCALE - 0.001f) {
+                CompactStepButton(Glyph.Add, "Increase overall scale", enabled = resolved.scale < CARD_MAX_SCALE - 0.001f) {
                     val next = clampCardScale(resolved.scale + 0.05f)
                     CardTypographyStore.update(context) { pr ->
                         updateScope(pr, script, deckScope) { sc ->
@@ -644,14 +646,24 @@ internal fun CardTypographyStudyPanel(
                             CardTypographyStore.update(context) { pr -> pr.copySizesToAllLanguages(script) }
                             tab.notice = "Copied card sizes to all languages" to null
                         },
-                    ) { Text("Copy sizes") }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Symbol(Glyph.Copy, p.accentText, 16)
+                            Text("Copy sizes")
+                        }
+                    }
                     TextButton(
                         onClick = {
                             CardTypographyStore.update(context) { pr -> pr.copy(byScript = pr.byScript - script) }
                             tab.notice = "Reset ${script.label} card typography" to null
                         },
                         enabled = prefs.isScriptModified(script),
-                    ) { Text("Reset") }
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Symbol(Glyph.Refresh, if (prefs.isScriptModified(script)) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                            Text("Reset")
+                        }
+                    }
                 }
             }
         }
@@ -670,7 +682,7 @@ internal fun CardTypographyStudyPanel(
 }
 
 @Composable
-private fun CompactStepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun CompactStepButton(glyph: Glyph, description: String, enabled: Boolean, onClick: () -> Unit) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(8.dp)
     Box(
@@ -679,14 +691,14 @@ private fun CompactStepButton(label: String, enabled: Boolean, onClick: () -> Un
             .clip(shape)
             .background(if (p.isEInk) p.base else p.surface)
             .border(1.dp, p.border, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.titleSmall,
-            color = if (enabled) p.text else p.muted.copy(alpha = 0.45f),
-            fontWeight = FontWeight.SemiBold,
+        Symbol(
+            glyph,
+            if (enabled) p.text else p.muted.copy(alpha = 0.45f),
+            16,
         )
     }
 }
@@ -858,7 +870,7 @@ private fun PartEditorCard(
                 color = p.muted,
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactStepButton("−", enabled = rPart.size > part.minSize + 0.05f) {
+                CompactStepButton(Glyph.Remove, "Decrease size", enabled = rPart.size > part.minSize + 0.05f) {
                     val next = part.clampSize(((rPart.size - part.stepSize) / part.stepSize).roundToInt() * part.stepSize)
                     CardTypographyStore.update(context) { pr ->
                         updateScope(pr, script, deckScope) { sc ->
@@ -876,7 +888,7 @@ private fun PartEditorCard(
                     color = p.text,
                     fontWeight = FontWeight.SemiBold,
                 )
-                CompactStepButton("+", enabled = rPart.size < part.maxSize - 0.05f) {
+                CompactStepButton(Glyph.Add, "Increase size", enabled = rPart.size < part.maxSize - 0.05f) {
                     val next = part.clampSize(((rPart.size + part.stepSize) / part.stepSize).roundToInt() * part.stepSize)
                     CardTypographyStore.update(context) { pr ->
                         updateScope(pr, script, deckScope) { sc ->
@@ -1050,11 +1062,22 @@ private fun CardFontPickerSheet(
                         ) {
                             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                                 Text(dl.label, style = MaterialTheme.typography.bodyMedium, color = p.text, modifier = Modifier.weight(1f))
-                                Text(
-                                    if (prog != null) "${(prog * 100).roundToInt()}%" else "↓ %.1f MB".format(mb),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = p.accentText,
-                                )
+                                if (prog != null) {
+                                    Text(
+                                        "${(prog * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.accentText,
+                                    )
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Symbol(Glyph.Download, p.accentText, 14)
+                                        Text(
+                                            "%.1f MB".format(mb),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = p.accentText,
+                                        )
+                                    }
+                                }
                             }
                             if (prog != null) LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
                         }
@@ -1238,7 +1261,7 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
             if (isDeck && deckScope?.let { prefs.byDeck[it]?.scale } == null) "Overall scale (inherited)" else "Overall scale",
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactStepButton("−", enabled = resolved.scale > CARD_MIN_SCALE + 0.001f) {
+                CompactStepButton(Glyph.Remove, "Decrease overall scale", enabled = resolved.scale > CARD_MIN_SCALE + 0.001f) {
                     val next = clampCardScale(resolved.scale - 0.05f)
                     CardTypographyStore.update(context) { pr ->
                         updateScope(pr, script, deckScope) { sc ->
@@ -1257,7 +1280,7 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
                     style = MaterialTheme.typography.labelLarge,
                     color = if (scalePct != 100) p.accentText else p.text,
                 )
-                CompactStepButton("+", enabled = resolved.scale < CARD_MAX_SCALE - 0.001f) {
+                CompactStepButton(Glyph.Add, "Increase overall scale", enabled = resolved.scale < CARD_MAX_SCALE - 0.001f) {
                     val next = clampCardScale(resolved.scale + 0.05f)
                     CardTypographyStore.update(context) { pr ->
                         updateScope(pr, script, deckScope) { sc ->
@@ -1332,13 +1355,14 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
                     tab.notice = "Cleared deck typography overrides" to null
                 }
             } else {
-                ReviewButton("Copy sizes to all", Modifier.weight(1f)) {
+                ReviewButton("Copy sizes to all", Modifier.weight(1f), Glyph.Copy) {
                     CardTypographyStore.update(context) { pr -> pr.copySizesToAllLanguages(script) }
                     tab.notice = "Copied card sizes to all languages" to null
                 }
                 ReviewButton(
                     "Reset ${script.label}",
                     Modifier.weight(1f),
+                    Glyph.Refresh,
                     enabled = prefs.isScriptModified(script),
                 ) {
                     CardTypographyStore.update(context) { pr -> pr.copy(byScript = pr.byScript - script) }

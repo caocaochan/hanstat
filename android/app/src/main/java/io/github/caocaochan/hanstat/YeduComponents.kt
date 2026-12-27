@@ -23,13 +23,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
@@ -133,21 +134,31 @@ internal fun GlyphToggle(glyph: Glyph, on: Boolean, description: String, modifie
 
 @Composable
 internal fun SectionHeading(title: String, action: String? = null, onAction: () -> Unit = {}) {
+    SectionHeading(title = title, action = action, showChevron = false, onAction = onAction)
+}
+
+@Composable
+internal fun SectionHeading(title: String, action: String?, showChevron: Boolean, onAction: () -> Unit) {
+    val p = LocalYedu.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             title,
             Modifier.weight(1f).semantics { heading() },
-            style = if (BuildConfig.EREADER_BUILD) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleLarge,
         )
         if (action != null) {
-            if (BuildConfig.EREADER_BUILD) {
-                TextButton(
-                    onClick = onAction,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                ) { Text(action, style = MaterialTheme.typography.labelMedium) }
-            } else {
-                TextButton(onClick = onAction) { Text(action) }
+            TextButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.minimumInteractiveComponentSize(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(action, style = MaterialTheme.typography.labelLarge)
+                    if (showChevron) Symbol(Glyph.Next, p.accentText, 14)
+                }
             }
         }
     }
@@ -306,14 +317,14 @@ internal fun ActionRow(
     val clickableMod = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
     Row(
         clickableMod.padding(
-            horizontal = if (compact) 10.dp else 14.dp,
-            vertical = if (compact) 6.dp else 13.dp,
+            horizontal = if (compact) 12.dp else 14.dp,
+            vertical = if (compact) 10.dp else 13.dp,
         ),
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (picture != null) picture() else if (glyph != null) Symbol(glyph, p.accent, if (compact) 18 else 21)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
+        if (picture != null) picture() else if (glyph != null) Symbol(glyph, p.accent, if (compact) 20 else 21)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)) {
             Text(
                 title,
                 style = if (titleFontFamily != null) {
@@ -324,13 +335,14 @@ internal fun ActionRow(
             )
             if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, if (compact) 15 else 17)
+        if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, if (compact) 17 else 17)
     }
 }
 
 @Composable
 internal fun AppearancePicker(appearance: Appearance, onSelect: (Appearance) -> Unit) {
     val p = LocalYedu.current
+    val scaledDensity = LocalDensity.current
     val shape = RoundedCornerShape(12.dp)
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -352,32 +364,34 @@ internal fun AppearancePicker(appearance: Appearance, onSelect: (Appearance) -> 
             containerColor = p.mantle,
             shape = shape,
         ) {
-            for (option in Appearance.entries) {
-                if (option == Appearance.Light || option == Appearance.YeduSystem) {
-                    HorizontalDivider(color = p.border)
-                }
-                val active = option == appearance
-                DropdownMenuItem(
-                    modifier = Modifier.semantics { selected = active },
-                    text = { Text(option.title, color = if (active) p.accentText else p.text) },
-                    leadingIcon = {
-                        val light = option.palette(false)
-                        val dark = option.palette(true)
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            for (color in listOf(light.base, dark.accent, dark.teal)) {
-                                Box(Modifier.size(12.dp).background(color, CircleShape)
-                                    .border(1.dp, p.text.copy(alpha = 0.18f), CircleShape))
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
+                for (option in Appearance.entries) {
+                    if (option == Appearance.Light || option == Appearance.YeduSystem) {
+                        HorizontalDivider(color = p.border)
+                    }
+                    val active = option == appearance
+                    DropdownMenuItem(
+                        modifier = Modifier.semantics { selected = active },
+                        text = { Text(option.title, color = if (active) p.accentText else p.text) },
+                        leadingIcon = {
+                            val light = option.palette(false)
+                            val dark = option.palette(true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                for (color in listOf(light.base, dark.accent, dark.teal)) {
+                                    Box(Modifier.size(12.dp).background(color, CircleShape)
+                                        .border(1.dp, p.text.copy(alpha = 0.18f), CircleShape))
+                                }
                             }
-                        }
-                    },
-                    trailingIcon = {
-                        if (active) Symbol(Glyph.Confirm, p.accentText, 18) else Spacer(Modifier.size(18.dp))
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(option)
-                    },
-                )
+                        },
+                        trailingIcon = {
+                            if (active) Symbol(Glyph.Confirm, p.accentText, 18) else Spacer(Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(option)
+                        },
+                    )
+                }
             }
         }
     }
@@ -394,6 +408,7 @@ internal fun YeduDropdown(
     enabled: Boolean = true,
 ) {
     val p = LocalYedu.current
+    val scaledDensity = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
         expanded = expanded && enabled,
@@ -407,7 +422,7 @@ internal fun YeduDropdown(
             enabled = enabled,
             singleLine = true,
             label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            trailingIcon = { Symbol(if (expanded && enabled) Glyph.Collapse else Glyph.Expand, if (enabled) p.muted else p.muted.copy(alpha = 0.45f), 16) },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -418,27 +433,29 @@ internal fun YeduDropdown(
             onDismissRequest = { expanded = false },
             containerColor = p.mantle,
         ) {
-            options.forEach { option ->
-                val isSelected = option == selected
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            option,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (isSelected) p.accent else p.text,
-                        )
-                    },
-                    trailingIcon = if (isSelected) {
-                        { Symbol(Glyph.Confirm, p.accent, 18) }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(option)
-                    },
-                )
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
+                options.forEach { option ->
+                    val isSelected = option == selected
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                option,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isSelected) p.accent else p.text,
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            { Symbol(Glyph.Confirm, p.accent, 18) }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(option)
+                        },
+                    )
+                }
             }
         }
     }
@@ -455,6 +472,7 @@ internal fun <T> YeduKeyedDropdown(
     enabled: Boolean = true,
 ) {
     val p = LocalYedu.current
+    val scaledDensity = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = items.firstOrNull { it.first == selectedKey }?.second.orEmpty()
     ExposedDropdownMenuBox(
@@ -469,7 +487,7 @@ internal fun <T> YeduKeyedDropdown(
             enabled = enabled,
             singleLine = true,
             label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            trailingIcon = { Symbol(if (expanded && enabled) Glyph.Collapse else Glyph.Expand, if (enabled) p.muted else p.muted.copy(alpha = 0.45f), 16) },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -480,27 +498,29 @@ internal fun <T> YeduKeyedDropdown(
             onDismissRequest = { expanded = false },
             containerColor = p.mantle,
         ) {
-            items.forEach { (key, optionLabel) ->
-                val isSelected = key == selectedKey
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            optionLabel,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (isSelected) p.accent else p.text,
-                        )
-                    },
-                    trailingIcon = if (isSelected) {
-                        { Symbol(Glyph.Confirm, p.accent, 18) }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(key)
-                    },
-                )
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
+                items.forEach { (key, optionLabel) ->
+                    val isSelected = key == selectedKey
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                optionLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isSelected) p.accent else p.text,
+                            )
+                        },
+                        trailingIcon = if (isSelected) {
+                            { Symbol(Glyph.Confirm, p.accent, 18) }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(key)
+                        },
+                    )
+                }
             }
         }
     }
@@ -600,6 +620,7 @@ internal fun YeduLanguageChip(
                 stateDescription = if (expanded) "Expanded" else "Collapsed"
             },
         )
+        val scaledDensity = LocalDensity.current
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
@@ -607,6 +628,7 @@ internal fun YeduLanguageChip(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.heightIn(max = 360.dp),
         ) {
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
             primary.forEach { lang ->
                 val isSelected = lang.dictCode == selected.dictCode
                 DropdownMenuItem(
@@ -656,6 +678,7 @@ internal fun YeduLanguageChip(
                         },
                     )
                 }
+            }
             }
         }
     }
@@ -693,18 +716,20 @@ internal fun YeduLanguageDropdown(
             enabled = enabled,
             singleLine = true,
             label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            trailingIcon = { Symbol(if (expanded && enabled) Glyph.Collapse else Glyph.Expand, if (enabled) p.muted else p.muted.copy(alpha = 0.45f), 16) },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
         )
+        val scaledDensity = LocalDensity.current
         ExposedDropdownMenu(
             expanded = expanded && enabled,
             onDismissRequest = { expanded = false },
             containerColor = p.mantle,
             modifier = Modifier.heightIn(max = 360.dp),
         ) {
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
             primary.forEach { lang ->
                 val isSelected = lang.dictCode == selected.dictCode
                 DropdownMenuItem(
@@ -754,6 +779,7 @@ internal fun YeduLanguageDropdown(
                         },
                     )
                 }
+            }
             }
         }
     }
@@ -792,11 +818,67 @@ private fun fitSize(style: TextStyle): TextAutoSize {
 /** A sheet from below in the size chosen in Settings: a window of its own forgets it. [whole]: never opens halfway. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun YeduSheet(close: () -> Unit, color: Color = LocalYedu.current.mantle, whole: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+internal fun YeduSheet(
+    close: () -> Unit,
+    color: Color = LocalYedu.current.mantle,
+    whole: Boolean = false,
+    contentColor: Color = LocalYedu.current.text,
+    scrimColor: Color? = null,
+    dragHandle: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val resolvedScrim = scrimColor ?: if (BuildConfig.EREADER_BUILD) Color.Transparent else BottomSheetDefaults.ScrimColor
     val size = LocalDensity.current
     val inside: @Composable ColumnScope.() -> Unit = { CompositionLocalProvider(LocalDensity provides size) { content() } }
-    if (whole) ModalBottomSheet(close, containerColor = color, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)), content = inside)
-    else ModalBottomSheet(close, containerColor = color, content = inside)
+    val resolvedHandle: @Composable () -> Unit = dragHandle ?: { BottomSheetDefaults.DragHandle() }
+    val scaledHandle: @Composable () -> Unit = { CompositionLocalProvider(LocalDensity provides size) { resolvedHandle() } }
+    if (whole) {
+        ModalBottomSheet(
+            onDismissRequest = close,
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+            containerColor = color,
+            contentColor = contentColor,
+            scrimColor = resolvedScrim,
+            dragHandle = scaledHandle,
+            content = inside,
+        )
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = close,
+            containerColor = color,
+            contentColor = contentColor,
+            scrimColor = resolvedScrim,
+            dragHandle = scaledHandle,
+            content = inside,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun YeduSheetWithState(
+    close: () -> Unit,
+    sheetState: SheetState,
+    color: Color = LocalYedu.current.mantle,
+    contentColor: Color = LocalYedu.current.text,
+    scrimColor: Color = if (BuildConfig.EREADER_BUILD) Color.Transparent else BottomSheetDefaults.ScrimColor,
+    dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val size = LocalDensity.current
+    val inside: @Composable ColumnScope.() -> Unit = { CompositionLocalProvider(LocalDensity provides size) { content() } }
+    val scaledHandle: (@Composable () -> Unit)? = dragHandle?.let { handle ->
+        { CompositionLocalProvider(LocalDensity provides size) { handle() } }
+    }
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = sheetState,
+        containerColor = color,
+        contentColor = contentColor,
+        scrimColor = scrimColor,
+        dragHandle = scaledHandle,
+        content = inside,
+    )
 }
 
 /**
@@ -823,7 +905,7 @@ internal fun BrandedTitle() {
     val p = LocalYedu.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(35.dp).clip(RoundedCornerShape(11.dp)).background(p.accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-            Symbol(Glyph.Reader, p.accent, 20)
+            Symbol(Glyph.AppIcon, p.accent, 20)
         }
         Spacer(Modifier.width(10.dp))
         Text("夜读", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })

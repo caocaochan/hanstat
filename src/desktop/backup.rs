@@ -647,6 +647,7 @@ impl YeduApp {
 
 pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<YeduApp>) -> gpui::Div {
     use crate::components::{ButtonVariant, button, card};
+    use crate::icons::Icon;
     use gpui::{div, prelude::*, px};
     let mut body = card(th)
         .p(px(18.))
@@ -678,8 +679,12 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
         body = body.child(
             button(
                 ("backup-scope", index),
-                format!("{} {label}", if checked { "✓" } else { "□" }),
-                None,
+                label,
+                Some(if checked {
+                    Icon::Selected
+                } else {
+                    Icon::Unselected
+                }),
                 ButtonVariant::Ghost,
                 app.backup.busy,
                 th,
@@ -698,7 +703,7 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
                 button(
                     "backup-export",
                     "Create backup",
-                    None,
+                    Some(Icon::SaveFile),
                     ButtonVariant::Primary,
                     app.backup.busy,
                     th,
@@ -709,7 +714,7 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
                 button(
                     "backup-inspect",
                     "Inspect backup…",
-                    None,
+                    Some(Icon::Folder),
                     ButtonVariant::Secondary,
                     app.backup.busy,
                     th,
@@ -761,7 +766,7 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
                         button(
                             "backup-merge",
                             "Merge into current profile",
-                            None,
+                            Some(Icon::Import),
                             ButtonVariant::Primary,
                             app.backup.busy,
                             th,
@@ -776,7 +781,7 @@ pub fn render(app: &YeduApp, th: &crate::theme::YeduTheme, cx: &mut Context<Yedu
                             } else {
                                 "Replace local profile"
                             },
-                            None,
+                            Some(Icon::Restore),
                             ButtonVariant::Danger,
                             app.backup.busy,
                             th,

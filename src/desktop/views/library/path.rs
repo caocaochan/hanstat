@@ -401,8 +401,8 @@ pub(super) fn render_path_tab(
                                     .child(
                                         button(
                                             "plan-tgt-dec",
-                                            "−",
-                                            None,
+                                            "",
+                                            Some(Icon::Remove),
                                             ButtonVariant::Secondary,
                                             tgt_val <= 80.0,
                                             th,
@@ -429,8 +429,8 @@ pub(super) fn render_path_tab(
                                     .child(
                                         button(
                                             "plan-tgt-inc",
-                                            "+",
-                                            None,
+                                            "",
+                                            Some(Icon::Add),
                                             ButtonVariant::Secondary,
                                             tgt_val >= 99.0,
                                             th,
@@ -562,8 +562,8 @@ pub(super) fn render_path_tab(
                                     r.child(
                                         button(
                                             "po-inc-dec",
-                                            "−",
-                                            None,
+                                            "",
+                                            Some(Icon::Remove),
                                             ButtonVariant::Secondary,
                                             inc_v <= 2,
                                             th,
@@ -582,8 +582,8 @@ pub(super) fn render_path_tab(
                                     .child(
                                         button(
                                             "po-inc-inc",
-                                            "+",
-                                            None,
+                                            "",
+                                            Some(Icon::Add),
                                             ButtonVariant::Secondary,
                                             inc_v >= 30,
                                             th,
@@ -609,8 +609,8 @@ pub(super) fn render_path_tab(
                                 .child(
                                     button(
                                         "po-la-dec",
-                                        "−",
-                                        None,
+                                        "",
+                                        Some(Icon::Remove),
                                         ButtonVariant::Secondary,
                                         la <= 0.0,
                                         th,
@@ -636,8 +636,8 @@ pub(super) fn render_path_tab(
                                 .child(
                                     button(
                                         "po-la-inc",
-                                        "+",
-                                        None,
+                                        "",
+                                        Some(Icon::Add),
                                         ButtonVariant::Secondary,
                                         la >= 5.0,
                                         th,
@@ -707,7 +707,14 @@ pub(super) fn render_path_tab(
                             .flex_col()
                             .gap(px(2.0))
                             .child(
-                                button(("path-up", i), "▲", None, ButtonVariant::Ghost, i == 0, th)
+                                button(
+                                    ("path-up", i),
+                                    "",
+                                    Some(Icon::ArrowUp),
+                                    ButtonVariant::Ghost,
+                                    i == 0,
+                                    th,
+                                )
                                     .h(th.sz(18.0))
                                     .px(th.sz(5.0))
                                     .text_size(gpui::rems(9.5 / 16.0))
@@ -732,8 +739,8 @@ pub(super) fn render_path_tab(
                             .child(
                                 button(
                                     ("path-dn", i),
-                                    "▼",
-                                    None,
+                                    "",
+                                    Some(Icon::ArrowDown),
                                     ButtonVariant::Ghost,
                                     i + 1 >= total_steps,
                                     th,
@@ -849,6 +856,9 @@ pub(super) fn render_path_tab(
                                                         .bg(th.mantle)
                                                         .border_1()
                                                         .border_color(th.hairline)
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(3.0))
                                                         .cursor(CursorStyle::PointingHand)
                                                         .text_size(th.sz(11.0))
                                                         .text_color(th.subtext1)
@@ -856,7 +866,8 @@ pub(super) fn render_path_tab(
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.mark_word_known_for(&wm, lang, cx);
                                                         }))
-                                                        .child(format!("+ {w}"))
+                                                        .child(icon(Icon::Add, 11.0, false, th.muted))
+                                                        .child(w.clone())
                                                 })),
                                         )
                                     }),
@@ -1031,7 +1042,7 @@ pub(super) fn render_path_tab(
         }
     } else if !app.lib_stats_loading {
         list = list.child(placeholder_message(
-            Icon::Reader,
+            Icon::ReadingPath,
             "No unread analysed books on the path",
             "Restore left-out books below, or add and analyse books to build your reading order.",
             None,

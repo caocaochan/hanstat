@@ -892,7 +892,7 @@ pub(super) fn render_popup_menu(
             )
         })
         .child(
-            row("popup-select-all", "Select all", Icon::Confirm).on_click(move |_, _, cx| {
+            row("popup-select-all", "Select all", Icon::SelectAll).on_click(move |_, _, cx| {
                 all.update(cx, |this, cx| this.select_all_popup_text(Some(level), cx));
             }),
         )
@@ -1490,6 +1490,7 @@ pub(super) fn render_lookup_popup(
                                         .rounded(px(5.0))
                                         .flex()
                                         .items_center()
+                                        .gap(px(3.0))
                                         .cursor(CursorStyle::PointingHand)
                                         .hover(move |s| s.bg(chrome_hover))
                                         .text_size(px(11.0))
@@ -1503,6 +1504,7 @@ pub(super) fn render_lookup_popup(
                                                 this.tts.jump_to_sentence(p_idx, jmp_byte);
                                             });
                                         })
+                                        .child(icon(Icon::GoToSource, 12.0, false, rth.muted()))
                                         .child("Jump here"),
                                 )
                             })

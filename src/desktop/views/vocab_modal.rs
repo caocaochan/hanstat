@@ -178,22 +178,22 @@ pub fn render_vocab_modal(
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let lang = app.vocab_lang;
-    let pages: &[(VocabPage, &'static str)] = &[
-        (VocabPage::Overview, "Known words"),
-        (VocabPage::Levels, "Vocabulary levels"),
-        (VocabPage::Lists, "Imported lists"),
-        (VocabPage::Manual, "Manually marked"),
-        (VocabPage::Learned, "Learned from reading"),
-        (VocabPage::LookedUp, "Looked up"),
-        (VocabPage::Saved, "Saved words"),
-        (VocabPage::Notes, "Notes & passages"),
-        (VocabPage::Names, "Names & terms"),
+    let pages: &[(VocabPage, &'static str, Icon)] = &[
+        (VocabPage::Overview, "Known words", Icon::KnownWord),
+        (VocabPage::Levels, "Vocabulary levels", Icon::Frequency),
+        (VocabPage::Lists, "Imported lists", Icon::WordList),
+        (VocabPage::Manual, "Manually marked", Icon::Selected),
+        (VocabPage::Learned, "Learned from reading", Icon::Learned),
+        (VocabPage::LookedUp, "Looked up", Icon::Find),
+        (VocabPage::Saved, "Saved words", Icon::SaveWord),
+        (VocabPage::Notes, "Notes & passages", Icon::Notes),
+        (VocabPage::Names, "Names & terms", Icon::ProperName),
     ];
 
     let page_title = pages
         .iter()
-        .find(|&&(p, _)| p == app.vocab_page)
-        .map(|&(_, label)| label)
+        .find(|&&(p, _, _)| p == app.vocab_page)
+        .map(|&(_, label, _)| label)
         .unwrap_or("Vocabulary");
 
     let lang_selector = div()
@@ -311,7 +311,7 @@ pub fn render_vocab_modal(
         )
         .child(lang_selector);
 
-    for &(page, label) in pages {
+    for &(page, label, ic) in pages {
         let active = app.vocab_page == page;
         let bg = if active {
             with_alpha(th.mauve, if th.dark { 0.18 } else { 0.13 })
@@ -325,6 +325,7 @@ pub fn render_vocab_modal(
                 .id(("vocab-nav", page as usize))
                 .flex()
                 .items_center()
+                .gap(px(8.0))
                 .overflow_hidden()
                 .h(th.sz(32.0))
                 .px(th.sz(10.0))
@@ -344,6 +345,7 @@ pub fn render_vocab_modal(
                     this.add_word_input.update(cx, |inp, cx| inp.clear(win, cx));
                     cx.notify();
                 }))
+                .child(icon(ic, 14.5, active, fg))
                 .child(
                     div()
                         .flex_1()
@@ -364,9 +366,21 @@ pub fn render_vocab_modal(
     rail = rail.child(
         div()
             .id("vocab-progress")
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(th.sz(32.0))
+            .px(th.sz(10.0))
+            .rounded(px(8.0))
             .cursor_pointer()
-            .p(px(10.))
+            .hover({
+                let hover = th.hover_fill;
+                move |s| s.bg(hover)
+            })
+            .text_size(th.sz(13.0))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(th.mauve_ink)
+            .child(icon(Icon::WordHistory, 14.5, false, th.mauve_ink))
             .child("History")
             .on_click(cx.listener(move |app, _, win, cx| {
                 app.close_active_modal(Some(win), cx);
@@ -618,9 +632,13 @@ fn render_overview(
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
                             .text_size(th.sz(11.0))
                             .text_color(th.blue_ink)
-                            .child("Settings →"),
+                            .child("Settings")
+                            .child(icon(Icon::Next, 12.0, false, th.blue_ink)),
                     ),
             )
             .child(
@@ -2112,7 +2130,7 @@ fn render_manual(
                                         "man-clear-all",
                                         "Clear all",
                                         "Confirm clear all?",
-                                        None,
+                                        Some(Icon::Delete),
                                         app.vocab_clear_armed,
                                         th,
                                     )
@@ -2165,8 +2183,8 @@ fn render_manual(
                     .child(
                         button(
                             "man-add-btn",
-                            "+ Add word",
-                            None,
+                            "Add word",
+                            Some(Icon::Add),
                             ButtonVariant::Primary,
                             false,
                             th,
@@ -2297,7 +2315,7 @@ fn render_learned(
                 button(
                     "lrn-edit-rule",
                     "Edit learning rule…",
-                    None,
+                    Some(Icon::Settings),
                     ButtonVariant::Ghost,
                     false,
                     th,
@@ -2726,7 +2744,11 @@ fn render_looked_up(
                                 } else {
                                     "Hide known"
                                 },
-                                None,
+                                Some(if hide_known {
+                                    Icon::Confirm
+                                } else {
+                                    Icon::Hidden
+                                }),
                                 if hide_known {
                                     ButtonVariant::Primary
                                 } else {
@@ -2870,7 +2892,7 @@ fn render_looked_up(
                                                     button(
                                                         ("lu-unmark", i),
                                                         "Unmark",
-                                                        None,
+                                                        Some(Icon::MarkUnknown),
                                                         ButtonVariant::Ghost,
                                                         false,
                                                         &th_c,
@@ -2891,8 +2913,8 @@ fn render_looked_up(
                                                 d.child(
                                                     button(
                                                         ("lu-mark", i),
-                                                        "+ Known",
-                                                        None,
+                                                        "Known",
+                                                        Some(Icon::KnownWord),
                                                         ButtonVariant::Secondary,
                                                         false,
                                                         &th_c,
@@ -2929,7 +2951,7 @@ fn render_looked_up(
                                                 button(
                                                     ("lu-forget", i),
                                                     "Forget",
-                                                    None,
+                                                    Some(Icon::Delete),
                                                     ButtonVariant::Ghost,
                                                     false,
                                                     &th_c,
@@ -3075,7 +3097,7 @@ fn render_names(
                                     "names-clear",
                                     "Remove all",
                                     "Confirm remove all?",
-                                    None,
+                                    Some(Icon::Delete),
                                     app.names_clear_armed,
                                     th,
                                 )
@@ -3123,8 +3145,8 @@ fn render_names(
                 .child(
                     button(
                         "name-add-btn",
-                        "+ Add name",
-                        None,
+                        "Add name",
+                        Some(Icon::ProperName),
                         ButtonVariant::Primary,
                         false,
                         th,
@@ -3328,7 +3350,7 @@ fn render_saved(
                 button(
                     "saved-select",
                     "Select shown",
-                    None,
+                    Some(Icon::Selected),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -3342,7 +3364,7 @@ fn render_saved(
                 button(
                     "saved-clear",
                     "Clear selection",
-                    None,
+                    Some(Icon::Close),
                     ButtonVariant::Ghost,
                     false,
                     th,
@@ -3356,7 +3378,7 @@ fn render_saved(
                 button(
                     "saved-delete",
                     "Delete selected",
-                    None,
+                    Some(Icon::Delete),
                     ButtonVariant::Secondary,
                     selected.is_empty(),
                     th,
@@ -3376,7 +3398,7 @@ fn render_saved(
                 button(
                     "saved-export",
                     "Export filtered CSV",
-                    None,
+                    Some(Icon::Export),
                     ButtonVariant::Secondary,
                     entries.is_empty(),
                     th,
@@ -3503,7 +3525,7 @@ fn render_saved(
                         button(
                             "saved-note",
                             "Save note",
-                            None,
+                            Some(Icon::Confirm),
                             ButtonVariant::Primary,
                             false,
                             th,
@@ -3524,7 +3546,7 @@ fn render_saved(
                             } else {
                                 "Send to Anki"
                             },
-                            None,
+                            Some(Icon::AddCard),
                             ButtonVariant::Secondary,
                             false,
                             th,
@@ -3543,7 +3565,7 @@ fn render_saved(
                         button(
                             "saved-delete-one",
                             "Delete word",
-                            None,
+                            Some(Icon::Delete),
                             ButtonVariant::Danger,
                             false,
                             th,
@@ -3561,7 +3583,7 @@ fn render_saved(
                         button(
                             "saved-detail-close",
                             "Close",
-                            None,
+                            Some(Icon::Close),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -3584,7 +3606,7 @@ fn render_saved(
                 button(
                     "saved-previous",
                     "Previous",
-                    None,
+                    Some(Icon::Previous),
                     ButtonVariant::Ghost,
                     page == 0,
                     th,
@@ -3599,7 +3621,7 @@ fn render_saved(
                 button(
                     "saved-next",
                     "Next",
-                    None,
+                    Some(Icon::Next),
                     ButtonVariant::Ghost,
                     page + 1 >= pages,
                     th,
@@ -3626,8 +3648,12 @@ fn render_saved(
                 .child(
                     button(
                         ("saved-check", index),
-                        if checked { "✓" } else { "□" },
-                        None,
+                        "",
+                        Some(if checked {
+                            Icon::Selected
+                        } else {
+                            Icon::Unselected
+                        }),
                         ButtonVariant::Ghost,
                         false,
                         th,

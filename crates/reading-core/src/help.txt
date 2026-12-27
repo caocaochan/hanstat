@@ -1,8 +1,7 @@
 @reader|Reading|Reader
 #Toolbar
 back|Back|Leave the Reader and return to the previous screen.|Back to review returns to the card that opened the book.|Return to Home|close-window
-D:list|Contents|Open chapters, bookmarks and saved passages.|Choose an entry to jump there.|table of contents list|contents
-A:contents|Contents|Choose a chapter to jump to.||table of contents|contents
+contents|Contents|Open chapters, bookmarks and saved passages.|Choose an entry to jump there.|table of contents list|contents
 find|Find in book|Search inside this book.|Choose a result to jump to the matching text.|magnifier search text|filter
 D:read-aloud|Read aloud|Open the voice, speed and playback panel.|The shortcut starts or pauses narration.||tts
 A:read-aloud|Read aloud|Start narration from the current page.|Available for imported books when narration is inactive.||tts
@@ -19,7 +18,8 @@ prev-chapter next-chapter|Previous / next chapter|Skip to the adjacent chapter i
 undo|Back to place|Return to where you were reading before a jump.|Use this after following a link, search match or bookmark.|back to where you were reading
 D:confirm|Stay here|Keep this location and clear the return history.|This removes the way back through the previous jumps.|back stack
 collapse expand|Previous / next search match|Step through matching passages without typing again.||up down chevron
--|Keep open|Keep search visible after jumping to a match.|Turn off to dismiss the panel when you choose a result.|keep search panel open
+D:pin|Keep open|Keep search visible after jumping to a match.|Turn off to dismiss the panel when you choose a result.|keep search panel open pin
+A:-|Keep open|Keep search visible after jumping to a match.|Turn off to dismiss the panel when you choose a result.|keep search panel open
 -|Show all results · Show more matches|Reveal more search hits for this query.
 D:copy|Copy table of contents|Copy chapter titles and character counts to the clipboard.
 D:focus|Focus mode|Auto-hide the Reader toolbar.|Exit focus mode to keep the bar visible.||focus-mode
@@ -37,7 +37,7 @@ dictionary|Look up selection|Open the popup dictionary for the selected text.
 copy|Copy selection|Copy the selected text to the clipboard.||copy text
 read-aloud|Read aloud from here|Start narration at the selected sentence.||read here
 translate|Translate passage|Request a translation of the current selection or sentence.|Download & Translate first downloads the required model. Copy translation copies the result.|translate sentence translate this sentence|translate
-export|Export quote|Turn the passage into an image with its source.|Select Horizontal, Vertical or Square, then Copy image or Save PNG.|quote card Export Quote Card Vertical 竖排|quote
+export|Export quote|Turn the passage into an image with its source.|Select Horizontal, Vertical or Square, then Copy image or Save PNG.|quote card Export Quote Card Vertical 竖排 夜读 Seal|quote
 #Appearance
 page-layout|Layout|Choose one page, a two-page spread, scrolling, vertical text or Visual Novel mode.|Page layout changes how text flows. It preserves your place.|1 page 2 pages scroll vn
 type|Font|Pick a typeface and adjust size, weight and line spacing.|Add a font file imports a local font. Remove imported font drops that app copy.|ttf ttc otf
@@ -47,13 +47,18 @@ theme|Page colours|Choose a reader theme or edit its colours.|Apply colours prev
 picture|Background|Choose a page image or remove an imported background.|Delete imported background removes that image from the app.
 mark-unknown hidden|Vocabulary highlighting|Choose which word statuses to mark in the text.|A past date shows words you did not know then without changing your vocabulary.|statuses to mark unknown Anki Show current
 -|Bottom bar|Choose the reading indicators shown along the bottom edge.|Select only the counters you want visible.
+A:book-time|Time left in book|Show the estimated remaining reading time in the fullscreen bar.|Configure status bar slots in E-Ink settings.
+A:battery battery-charging battery-full battery-half battery-low|Battery status|Show device battery percentage and charging state in the fullscreen bar.
+A:bold-text|Bold text enhancement|Thicken book text strokes for crisper E-Ink legibility.
+A:brightness warmth|Front light & warmth|Adjust device front light brightness and colour warmth on supported e-readers.
 #Visual Novel
+visual-novel|Visual Novel mode|Read the book as illustrated dialogue slides.|Switch back to Pages leaves Visual Novel mode.|vn visual novel options
 backlog|Backlog|Read earlier lines and jump back to a line.|Replay plays the voice for that line.|history
 previous next|Previous / next slide|Move through the story one slide at a time.||Previous slide
 auto-advance|Auto-advance|Let slides advance automatically.|Turn it off for manual stepping.
 hidden|Hide card|Hide the dialogue to see the artwork.|Show the card again to read the text.
 replay sound|Replay slide|Hear the current line again.||replay voice
-settings|VN settings|Change the dialogue card width, timing and presentation.|Switch back to Pages leaves Visual Novel mode.|visual novel options
+settings|VN settings|Change the dialogue card width, timing and presentation.|Switch back to Pages leaves Visual Novel mode.|visual novel options Decrease delay Increase delay Decrease card width Increase card width
 #Session
 duration|Session time|See how long you spent reading.||clock
 -|Discard session|Throw away this reading session without saving its statistics.|Check the session before confirming Discard.
@@ -88,7 +93,8 @@ expand collapse|Definitions|Expand or collapse entries under a dictionary headin
 grammar|Explain grammar|See how a Korean form is built.|Available for supported conjugations. Select again to hide the explanation.|close grammar explanation conjugation
 -|Related words|Follow a linked form to its full dictionary entry.|Looking up a word inside a definition opens a nested lookup.
 -|Level and frequency badges|Identify a source list, level or frequency rank.|An approximate level is an estimate. These labels do not change your vocabulary.|JLPT NIKL HSK CEFR curriculum frequency
-copy|Copy|Copy selected dictionary text.|Select all first to include the entire entry.
+D:select-all copy|Copy / select all|Copy selected dictionary text or select the entire entry.|Select all first to include the entire entry.
+A:copy|Copy|Copy selected dictionary text.|Select all first to include the entire entry.
 confirm|Existing card|Indicates the word already has a card.|Open it to inspect it. Anki duplicate behavior depends on the selected destination and duplicate settings.|tick check
 @read-aloud|Reading|Read aloud
 #Playback
@@ -97,7 +103,7 @@ replay|Restart sentence|Replay this sentence from the start.||restart current se
 play pause|Play / pause|Start or pause narration.|Resume keeps your position.||tts
 next|Next sentence|Skip forward one sentence.|||tts-next-sentence
 stop|Stop read aloud|End the current playback session.|Use Pause if you want to resume from this point.
-time|Sleep timer|Set when playback should stop.|Set applies the duration. Turn it off to keep listening.|clock
+sleep-timer time|Sleep timer|Set when playback should stop.|Set applies the duration. Turn it off to keep listening.|clock moon
 settings|Read aloud controls|Change voice, speed, playback scope and audio source.|Select the voice settings to manage speech engines.|gear
 #Voices
 sound|Preview voice|Play a short sample before choosing a voice.|Stop preview ends the sample. Retry sample playback tries again after an error.|play preview resume preview sample playback
@@ -172,7 +178,7 @@ vocabulary|Vocabulary levels|Choose the vocabulary lists and levels you already 
 #Books
 add-books|Add books|Choose files, an audio package or an online catalogue.|From files opens the EPUB or TXT picker.|Add a book Add book from files|open
 find filter|Filter & sort|Narrow the list by language, title, difficulty or status.|Apply filter keeps the choices. Clear filters or All languages broadens the list.|search
-sort|Sort by|Choose which value orders the books.|Direction reverses the order. On desktop select a column heading.
+sort arrow-up arrow-down|Sort by|Choose which value orders the books.|Direction reverses the order. On desktop select a column heading.|ascending descending
 reader|Open in Reader|Read the chosen book from its saved position.||Open Reader Back to library|reader
 book-analysis|Book analysis|Inspect vocabulary, readability and reading history for this title.||overview details|book
 more|Book options|Open actions for the selected book.|Includes reading dates, series, analysis and deletion.|dots ellipsis
@@ -195,8 +201,8 @@ A:-|Finish signing in|Return from the login page to the importer.|Open JJWXC pag
 complete|Mark as read or started|Record when you began or finished one or more books.|Save start date records a start only. Edit dates and words lets you check which words are counted as known.|mark read reading dates
 learned|Words from this book|Review the words a completed book contributes to known vocabulary.|Choose Don’t add words to my vocabulary to skip that contribution.|view learned words
 undo|Unmark read|Remove the book’s read status.|Check the associated word changes before saving.
--|Reset reading data|Clear the selected book’s recorded progress and statistics.|Check the scope in the confirmation. Reset stats is separate from deleting the book.
-edit|Edit series|Assign a series title and volume number.|Save series keeps the assignment. Clear series removes it.
+restore|Reset reading data|Clear the selected book’s recorded progress and statistics.|Check the scope in the confirmation. Reset stats is separate from deleting the book.
+series edit|Edit series|Assign a series title and volume number.|Save series keeps the assignment. Clear series removes it.
 refresh|Auto-detect series|Infer series and volume numbers from titles.|Manual assignments are preserved.|detect auto-detect series & volumes
 #Columns
 columns|Columns|Choose which fields appear in the book list.|Reset columns restores the default layout while retaining custom values.
@@ -212,7 +218,7 @@ settings|Options|Choose coverage targets, ordering and learning assumptions.|Use
 -|Keep series together|Keep related volumes together when ordering the path.
 -|Learn while reading|Let each book contribute words as you read.|Study before each book instead plans the words to learn in advance.
 hidden undo|Leave out / include|Exclude a book from the path or add it back.|Restore all brings back every excluded book without reimporting it.
-previous next|Move up / down|Reposition a book in the planned sequence.|The arrows change the plan, not the book files.|▲ ▼ ↑ ↓ Move down
+arrow-up arrow-down previous next|Move up / down|Reposition a book in the planned sequence.|The arrows change the plan, not the book files.|▲ ▼ ↑ ↓ Move down
 learned|Prepare|Plan the words needed before reading this book.|Mark known removes words you already know from the study need.
 save-file export|TSV / TXT|Export study words for the planned book.|TSV includes counts, ranks, levels and context for study tools.
 -|Default planning mode|Choose the initial study approach for new reading paths.
@@ -353,7 +359,7 @@ import folder|Import Anki decks|Open a collection or package for import.|Choose 
 table|Field mapping|Choose how source fields populate Review cards.|Use the guess again restores the suggested mapping. Check the result with Previous note and Next note.
 undo|Use Anki’s|Resolve an import conflict by using the incoming Anki version.|Use Anki’s for all applies the choice to every conflict in the list. Check for local edits first.
 export|Report field names|Copy field names for troubleshooting.|The report excludes the contents of cards.|Report field names (copies names only, no card content)
-pending complete|Import progress|Check which decks are waiting or finished.|Undo import rolls back the imported batch when available.
+pending in-progress complete|Import progress|Check which decks are waiting, running or finished.|Undo import rolls back the imported batch when available.
 -|First row is a heading|Use the first row as column names instead of importing it as a card.
 -|Kind of card|Select the card format generated from the mapped fields.
 -|Keep schedule and history|Retain review dates and past answers during import.|Turn off to treat imported cards as new.
@@ -505,7 +511,7 @@ back close|Back / close|Return to the previous view or dismiss the current panel
 confirm|Confirm / OK|Accept the displayed choice.|Save and Apply commit changes. Check the target before confirming a permanent action.|tick check yes set
 add remove|Add / remove|Add a listed item or remove the indicated item.|Next to a number, + increases it and − decreases it by one step.|plus minus decrease increase
 expand collapse|Expand / collapse|Show or hide the details of a section.|In a picker the chevron opens or closes its choices.|arrow down up
-selected confirm|Select all / none|Check all items or clear the current selection.|Select shown only checks matching rows. Clear search removes the query.|clear all
+selected unselected confirm|Select all / none|Check all items or clear the current selection.|Select shown only checks matching rows. Clear search removes the query.|clear all
 controls|Switches and sliders|Turn the named preference on or off, or drag to adjust its value.|Reset to default restores the original value for the indicated setting.
 more|More|Open actions for the current item or screen.||ellipsis three dots
 find|Search|Find matching items in the current list.|The cross clears the search text.|magnifying glass
@@ -519,7 +525,7 @@ D:restore|Restore window|Return the maximized window to its previous size.
 #Appearance & setup
 theme|Theme|Choose an app palette or follow the system.|Reader page themes can be set separately.|dark light night look
 app-icon|App icon|Choose the launcher artwork for 夜读.
-type|Interface scale|Adjust the size of app text and controls.|Choose Chinese UI font to change the typeface used for Chinese labels.
+ui-scale type|Interface scale|Adjust the size of app text and controls.|Choose Chinese UI font to change the typeface used for Chinese labels.
 reduced-motion|Reduced motion|Limit transitions and seasonal animation.
 seasonal|Seasonal effects|Enable or disable seasonal decoration.
 mascot|Reading companion|Choose the mascot, position and reactions.|Reset Home position moves it back. Preview cheer or Play tests the celebration. Use built-in cheer restores the original.|preview sound
@@ -527,7 +533,7 @@ medal|Achievement emblems|Choose the appearance of achievement symbols.
 languages|Studied languages|Choose languages to prioritize in setup, fonts and resources.
 setup|Run setup wizard|Revisit languages, reading preferences, dictionaries, models and sync.|Get started and Continue advance. Back revisits a step. Start reading exits setup.
 models download|Select models|Choose optional language resources and fonts to install.|Review the download queue. Retry failed downloads repeats failures. Continue in background leaves the queue running.|curated fonts Retry download
-A:e-ink-refresh|E-ink refresh|Change screen refresh behavior on an e-reader.|Run full refresh now redraws the display.
+A:e-ink-refresh|E-ink refresh|Change screen refresh behavior on an e-reader.|Run full refresh now redraws the display.|Customize status bars & items
 -|Interface scale (75%–150%)|Enlarge or shrink app text and controls together.
 mascot|Floating mascot|Show the reading companion on top of the interface.|Keep mascot visible in Reader includes it while reading.
 -|Auto-shuffle mascot design|Choose a different mascot design automatically.
@@ -565,7 +571,8 @@ confirm|Enable dictionary|Include the dictionary in matching lookups.|Choose whe
 download refresh|Check for updates|Check dictionaries that publish an update index.|Update all installs available revisions. Reload refreshes the list.
 delete|Remove dictionary|Delete the selected dictionary from storage.|Check whether removal is local or applies to synced devices before confirming.
 theme|Popup theme|Follow reader colours or choose a custom theme.|Change badge, headword, reading or tone colours. Reset to auto restores automatic choices.|pinyin line characters same as pages Badge colour Headword colour Reading colour Theme default
-resize|Popup size and text|Change the panel size and text scale.|A+ and A− resize text. Reset size restores the default panel dimensions.
+D:font-smaller font-larger resize|Popup size and text|Change the panel size and text scale.|A+ and A− resize text. Reset size restores the default panel dimensions.
+A:resize|Popup size and text|Change the panel size and text scale.|A+ and A− resize text. Reset size restores the default panel dimensions.
 D:-|Lookup modifier key|Choose the key to hold for a hover lookup.
 D:-|Scan delay|Set how long the pointer must rest before lookup.
 D:-|Auto-hide popup when pointer leaves text|Dismiss hover lookups after you move away.

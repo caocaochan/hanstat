@@ -7,7 +7,7 @@ use super::today::{
 use crate::app::YeduApp;
 use crate::components::{
     ButtonVariant, button, card, divider_h, icon_button, keycap, kicker, menu_row,
-    placeholder_message, popover_surface, tip,
+    menu_row_trailing, placeholder_message, popover_surface, tip,
 };
 use crate::icons::{Icon, icon};
 use crate::review_tab::Studying;
@@ -477,9 +477,13 @@ fn menu(
                 .child(
                     div()
                         .id("study-kind-back")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
                         .cursor(CursorStyle::PointingHand)
                         .text_size(rems(12.0 / 16.0))
                         .text_color(th.mauve_ink)
+                        .child(icon(Icon::Back, 12.0, false, th.mauve_ink))
                         .child("Back")
                         .on_click(cx.listener(|app, _, _, cx| {
                             if let Some(s) = app.review.study.as_mut() {
@@ -492,15 +496,17 @@ fn menu(
         for (i, own) in TEXT_KINDS.into_iter().enumerate() {
             let active = current == Some(own);
             sub = sub.child(
-                menu_row(
+                menu_row_trailing(
                     ("study-kind-opt", i),
                     own.label(),
-                    Some(if own == Own::Write {
-                        Icon::Draw
-                    } else {
-                        Icon::Edit
+                    Some(match own {
+                        Own::Word => Icon::Words,
+                        Own::Write => Icon::Draw,
+                        Own::Sides => Icon::CardType,
+                        Own::Gaps => Icon::MakeCloze,
+                        Own::Picture => Icon::Picture,
                     }),
-                    active.then_some("✓"),
+                    active.then_some(Icon::Confirm),
                     th,
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -598,11 +604,11 @@ fn menu(
             )),
         )
         .child(
-            menu_row(
+            menu_row_trailing(
                 "study-change-kind",
                 "Change card type…",
                 Some(Icon::CardType),
-                Some("›"),
+                Some(Icon::Next),
                 th,
             )
             .on_click(cx.listener(|app, _, _, cx| {

@@ -203,7 +203,7 @@ internal class MainActivity : ComponentActivity() {
             var showFirstRunWizard by rememberSaveable { mutableStateOf(!wizardDone) }
             var appearance by rememberSaveable { mutableStateOf(Appearance.YeduSystem) }
             var uiScale by rememberSaveable {
-                mutableFloatStateOf(readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 1.50f))
+                mutableFloatStateOf(readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 2.00f))
             }
             var tapToToggle by remember { mutableStateOf(false) }
             var defaultVertical by remember { mutableStateOf(false) }
@@ -222,7 +222,7 @@ internal class MainActivity : ComponentActivity() {
                 tapToToggle = savedToggle
                 shortcuts = savedShortcuts
                 appearance = savedAppearance
-                uiScale = readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 1.50f)
+                uiScale = readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 2.00f)
                 defaultVertical = readerPreferences.getBoolean("default_vertical", false)
                 readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
@@ -252,7 +252,7 @@ internal class MainActivity : ComponentActivity() {
                     },
                     uiScale = uiScale,
                     onUiScale = { next ->
-                        val clamped = (kotlin.math.round(next * 20f) / 20f).coerceIn(0.75f, 1.50f)
+                        val clamped = (kotlin.math.round(next * 20f) / 20f).coerceIn(0.75f, 2.00f)
                         uiScale = clamped
                         readerPreferences.edit { putFloat("ui_scale", clamped) }
                     },
@@ -599,6 +599,7 @@ private fun YeduApp(
         recentBooks = ArrayList((listOf(it.id) + recentBooks.filterNot { id -> id == it.id }).take(24))
         bookId = it.id
         readerVisitNonce++
+        fullscreen = offlineLibrary.einkSettings.openReaderFullscreen
         detail = DetailScreen.Reader
     }
     var passagePlace by remember { mutableStateOf<Pair<String, ImportedPlace>?>(null) }
@@ -850,6 +851,28 @@ private fun YeduApp(
 
     val immersive = fullscreen && detail in setOf(DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili)
     LaunchedEffect(immersive) { onFullscreen(immersive) }
+    val appHostView = androidx.compose.ui.platform.LocalView.current
+    val einkNow = offlineLibrary.einkSettings
+    val inBookReader = detail == DetailScreen.Reader
+    LifecycleStartEffect(inBookReader, einkNow.useOnyxEpd, einkNow.booxRefreshMode, einkNow.booxUiRefreshMode, appHostView) {
+        if (EInkEpdBridge.isOnyxAvailable && !inBookReader) {
+            if (einkNow.useOnyxEpd) {
+                val uiMode = if (einkNow.booxUiRefreshMode != BooxRefreshMode.SystemDefault) {
+                    einkNow.booxUiRefreshMode
+                } else {
+                    einkNow.booxRefreshMode
+                }
+                EInkEpdBridge.applyRefreshMode(appHostView, uiMode)
+            } else {
+                EInkEpdBridge.clearRefreshMode(appHostView)
+            }
+        }
+        onStopOrDispose {
+            if (EInkEpdBridge.isOnyxAvailable) {
+                EInkEpdBridge.clearRefreshMode(appHostView)
+            }
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val pendingUndo = offlineLibrary.pendingDeleteUndo
     LaunchedEffect(pendingUndo) {
@@ -1078,6 +1101,7 @@ private fun YeduApp(
                     bookTotalChars = offlineLibrary.shelfSummaries[selectedBook.id]?.totalCharacters?.toInt() ?: 0,
                     onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
                     onUpdateBottomBarSettings = offlineLibrary::updateBottomBarSettings,
+                    onUpdateEInkSettings = offlineLibrary::updateEInkSettings,
                     onDiscardSession = offlineLibrary::discardSession,
                     loadLanguageTotals = offlineLibrary::loadLanguageTotals,
                     wordInfo = { word, lang -> offlineLibrary.wordInfoLine(word, lang, selectedBook.id) },

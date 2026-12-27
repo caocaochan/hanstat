@@ -1241,7 +1241,10 @@ private fun VnEndOfBookBanner(
         }
         if (!isBookRead && onMarkBookRead != null) {
             FilledTonalButton(onClick = onMarkBookRead, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                Text("Mark as read")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Symbol(Glyph.Complete, androidx.compose.material3.LocalContentColor.current, 16)
+                    Text("Mark as read")
+                }
             }
         }
     }
@@ -1272,7 +1275,15 @@ private fun VnFooterBar(
         if (onHideCard != null) GlyphButton(Glyph.Hidden, hideCardLabel, onClick = onHideCard)
         GlyphButton(Glyph.Settings, "VN settings", onClick = onSettings)
         TextButton(onClick = onAuto, contentPadding = PaddingValues(horizontal = 3.dp)) {
-            Text(if (autoRunning) "Stop" else "Auto", color = if (autoRunning) palette.tealText else palette.accentText)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Symbol(
+                    if (autoRunning) Glyph.Stop else Glyph.AutoAdvance,
+                    if (autoRunning) palette.tealText else palette.accentText,
+                    18,
+                    filled = autoRunning,
+                )
+                Text(if (autoRunning) "Stop" else "Auto", color = if (autoRunning) palette.tealText else palette.accentText)
+            }
         }
         Spacer(Modifier.weight(1f))
         GlyphButton(Glyph.Previous, "Previous slide", enabled = canPrev, onClick = onPrev)
@@ -1314,8 +1325,12 @@ internal fun VnSettingsPanel(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text((if (settings.autoVoice) "Image delay" else "Reading delay") + " · ${settings.autoSeconds} s",
             color = p.text, modifier = Modifier.weight(1f))
-        TextButton({ onChange(settings.copy(autoSeconds = settings.autoSeconds - 1)) }, enabled = settings.autoSeconds > 1) { Text("−") }
-        TextButton({ onChange(settings.copy(autoSeconds = settings.autoSeconds + 1)) }, enabled = settings.autoSeconds < 30) { Text("+") }
+        GlyphButton(Glyph.Remove, "Decrease delay", enabled = settings.autoSeconds > 1) {
+            onChange(settings.copy(autoSeconds = settings.autoSeconds - 1))
+        }
+        GlyphButton(Glyph.Add, "Increase delay", enabled = settings.autoSeconds < 30) {
+            onChange(settings.copy(autoSeconds = settings.autoSeconds + 1))
+        }
     }
     Text("Tap Auto in the reader to start. Tap Stop to pause.", color = p.muted, style = MaterialTheme.typography.bodySmall)
     Text("Text per slide", style = MaterialTheme.typography.labelLarge, color = p.muted)
@@ -1354,14 +1369,12 @@ internal fun VnSettingsPanel(
     VnToggleRow("Speak each line and pause", settings.voiceOnStep) { onChange(settings.copy(voiceOnStep = it)) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Card width · ${settings.cardWidthDp} dp", color = p.text, modifier = Modifier.weight(1f))
-        TextButton(
-            { onChange(settings.copy(cardWidthDp = (settings.cardWidthDp - 40).coerceAtLeast(480))) },
-            enabled = settings.cardWidthDp > 480,
-        ) { Text("−") }
-        TextButton(
-            { onChange(settings.copy(cardWidthDp = (settings.cardWidthDp + 40).coerceAtMost(1100))) },
-            enabled = settings.cardWidthDp < 1100,
-        ) { Text("+") }
+        GlyphButton(Glyph.Remove, "Decrease card width", enabled = settings.cardWidthDp > 480) {
+            onChange(settings.copy(cardWidthDp = (settings.cardWidthDp - 40).coerceAtLeast(480)))
+        }
+        GlyphButton(Glyph.Add, "Increase card width", enabled = settings.cardWidthDp < 1100) {
+            onChange(settings.copy(cardWidthDp = (settings.cardWidthDp + 40).coerceAtMost(1100)))
+        }
     }
     Button(onClick = onExitVn, modifier = Modifier.fillMaxWidth()) { Text("Switch back to Pages") }
 }

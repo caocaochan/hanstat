@@ -224,6 +224,24 @@ private val YeduType = Typography(
     labelSmall = textStyle(11, 16, FontWeight.SemiBold),
 )
 
+private val EInkType = Typography(
+    displaySmall = textStyle(36, 44, FontWeight.SemiBold),
+    headlineMedium = textStyle(30, 38, FontWeight.SemiBold),
+    headlineSmall = textStyle(26, 34, FontWeight.SemiBold),
+    titleLarge = textStyle(23, 31, FontWeight.SemiBold),
+    titleMedium = textStyle(19, 26, FontWeight.SemiBold),
+    titleSmall = textStyle(16, 23, FontWeight.SemiBold),
+    bodyLarge = textStyle(18, 26),
+    bodyMedium = textStyle(16, 23),
+    bodySmall = textStyle(14, 20),
+    labelLarge = textStyle(16, 22, FontWeight.SemiBold),
+    labelMedium = textStyle(14, 20, FontWeight.SemiBold),
+    labelSmall = textStyle(13, 18, FontWeight.SemiBold),
+)
+
+private val ActiveYeduType: Typography
+    get() = if (BuildConfig.EREADER_BUILD) EInkType else YeduType
+
 
 /**
  * The reader's own colours for its bars, sheets and popup, as the desktop reader's theme colours
@@ -257,7 +275,7 @@ internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit)
     }
     val scheme = remember(effective) { colorScheme(effective) }
     CompositionLocalProvider(LocalYedu provides effective) {
-        MaterialTheme(colorScheme = scheme, typography = YeduType, shapes = YeduShapes) {
+        MaterialTheme(colorScheme = scheme, typography = ActiveYeduType, shapes = YeduShapes) {
             if (BuildConfig.EREADER_BUILD) {
                 CompositionLocalProvider(
                     LocalContentColor provides effective.text,
@@ -341,7 +359,7 @@ internal fun YeduTheme(
     }
     val scheme = remember(p) { colorScheme(p) }
     val baseDensity = LocalDensity.current
-    val clampedScale = uiScale.coerceIn(0.75f, 1.50f)
+    val clampedScale = uiScale.coerceIn(0.75f, 2.00f)
     val scaledDensity = remember(baseDensity, clampedScale) {
         Density(baseDensity.density * clampedScale, baseDensity.fontScale)
     }
@@ -364,7 +382,7 @@ internal fun YeduTheme(
         LocalDensity provides scaledDensity,
         LocalChineseUiFont provides chineseUiFont,
     ) {
-        MaterialTheme(colorScheme = scheme, typography = YeduType, shapes = YeduShapes) {
+        MaterialTheme(colorScheme = scheme, typography = ActiveYeduType, shapes = YeduShapes) {
             if (BuildConfig.EREADER_BUILD) {
                 CompositionLocalProvider(
                     LocalContentColor provides p.text,

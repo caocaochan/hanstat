@@ -1309,7 +1309,7 @@ fn award_icon(id: &str) -> &'static str {
     match id {
         "first" | "volume" => "book",
         "books" | "authors" => "books",
-        "hours" => "history",
+        "hours" => "time",
         "again" => "cards",
         "flow" => "hourglass",
         "reread" => "repeat",

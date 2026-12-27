@@ -684,7 +684,7 @@ fn render_start(
                     button(
                         "web-go-on",
                         format!("Go on reading at {host}"),
-                        Some(Icon::Refresh),
+                        Some(Icon::Reader),
                         ButtonVariant::Primary,
                         starting,
                         th,

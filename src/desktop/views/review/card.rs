@@ -1604,6 +1604,21 @@ impl CardView {
                         .child(l.marker.clone()),
                 );
             }
+            if folds {
+                row = row.child(
+                    div()
+                        .h(px(row_lh))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(icon(
+                            if open { Icon::Expand } else { Icon::Next },
+                            11.5,
+                            false,
+                            rth.accent(),
+                        )),
+                );
+            }
             row = row.child(body);
             if folds {
                 let of = format!("{key}/{}", l.summary);

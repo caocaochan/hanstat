@@ -208,10 +208,10 @@ internal fun ComicLookupPopup(
             lookup.card = null
             state.reopen()
         }
-        ModalBottomSheet(
-            onDismissRequest = back,
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = LocalYedu.current.mantle,
+        YeduSheet(
+            close = back,
+            color = LocalYedu.current.mantle,
+            whole = true,
         ) {
             Column(
                 Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),

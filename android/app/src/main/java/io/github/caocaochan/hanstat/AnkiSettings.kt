@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -130,6 +132,8 @@ internal fun AnkiSettingsScreen(
                             enabled = !anki.syncing,
                             onClick = offlineLibrary::syncAnkiStatuses,
                         ) {
+                            Symbol(Glyph.Sync, if (!anki.syncing) p.onAccent else p.muted, 16)
+                            Spacer(Modifier.width(6.dp))
                             Text(if (anki.syncing) "Syncing…" else "Sync card statuses")
                         }
                         if (anki.snapshot.totalCount > 0) {
@@ -223,6 +227,7 @@ internal fun AnkiSourcesAndDestination(
                 source.noteTypes.isNotEmpty() -> "All decks"
                 else -> "None: no Anki cards count as known $langName words"
             },
+            glyph = Glyph.Decks,
             onClick = { pickDecks = true },
         )
         ActionRow(
@@ -232,6 +237,7 @@ internal fun AnkiSourcesAndDestination(
                 source.decks.isNotEmpty() -> "All note types (sort field)"
                 else -> "None"
             },
+            glyph = Glyph.CardType,
             onClick = { pickTypes = true },
         )
     }
@@ -300,7 +306,7 @@ internal fun AnkiSourcesAndDestination(
     if (anki.decks.isNotEmpty()) {
         val selectedDeck = anki.decks.firstOrNull { it.id == profile.deckId }?.name
             ?: profile.deckName.ifBlank { "Not set" }
-        ActionRow("Deck", selectedDeck) {
+        ActionRow("Deck", selectedDeck, Glyph.Decks) {
             pickerQuery = ""
             pickDestDeck = true
         }
@@ -309,7 +315,7 @@ internal fun AnkiSourcesAndDestination(
     if (anki.models.isNotEmpty()) {
         val selectedModel = anki.models.firstOrNull { it.id == profile.modelId }
             ?: anki.models.firstOrNull { it.name == profile.modelName }
-        ActionRow("Note type", selectedModel?.name ?: "Not set") {
+        ActionRow("Note type", selectedModel?.name ?: "Not set", Glyph.CardType) {
             pickerQuery = ""
             pickDestModel = true
         }
@@ -349,7 +355,11 @@ internal fun AnkiSourcesAndDestination(
                         label = { Text(fieldName) },
                         singleLine = true,
                     )
-                    TextButton(onClick = { markerTargetField = fieldName }) { Text("+ Marker") }
+                    TextButton(onClick = { markerTargetField = fieldName }) {
+                        Symbol(Glyph.Add, p.accentText, 15)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Marker")
+                    }
                 }
             }
         }
@@ -398,10 +408,29 @@ internal fun AnkiSourcesAndDestination(
         offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingBookLang) { it.copy(quickAdd = on) } }
     }
 
-    ActionRow(
-        if (showMarkerRef) "Hide marker reference" else "Marker reference",
-        "${ANKI_STANDARD_MARKERS.size} placeholders",
-    ) { showMarkerRef = !showMarkerRef }
+    val compact = BuildConfig.EREADER_BUILD
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(if (compact) 8.dp else 12.dp))
+            .clickable(role = Role.Button) { showMarkerRef = !showMarkerRef }
+            .padding(
+                horizontal = if (compact) 12.dp else 14.dp,
+                vertical = if (compact) 10.dp else 13.dp,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Symbol(Glyph.Info, p.accent, if (compact) 20 else 21)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)) {
+            Text(
+                if (showMarkerRef) "Hide marker reference" else "Marker reference",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text("${ANKI_STANDARD_MARKERS.size} placeholders", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Symbol(if (showMarkerRef) Glyph.Collapse else Glyph.Expand, p.muted, 17)
+    }
     if (showMarkerRef) {
         Column(
             Modifier

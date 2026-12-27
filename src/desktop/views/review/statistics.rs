@@ -5,8 +5,8 @@
 use super::today::{date, header_tabs, many};
 use crate::app::YeduApp;
 use crate::components::{
-    ButtonVariant, button, card, compact_button, icon_button, menu_row, placeholder_message,
-    popover_surface, rich_tip, tip,
+    ButtonVariant, button, card, compact_button, icon_button, menu_row_trailing,
+    placeholder_message, popover_surface, rich_tip, tip,
 };
 use crate::icons::Icon;
 use crate::review_browse::StatsPopover;
@@ -135,8 +135,8 @@ fn top_bar(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
             compact_button(
                 "stats-deck",
                 deck_name,
+                Some(Icon::Decks),
                 Some(Icon::Expand),
-                None,
                 deck_open,
                 false,
                 th,
@@ -162,11 +162,11 @@ fn top_bar(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                     cx.notify();
                 }))
                 .child(
-                    menu_row(
+                    menu_row_trailing(
                         "stats-deck-all",
                         "All decks",
                         None,
-                        scope.deck.is_none().then_some("✓"),
+                        scope.deck.is_none().then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -183,11 +183,11 @@ fn top_bar(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                 for (i, r) in summary.decks.iter().enumerate() {
                     let id = r.id;
                     m = m.child(
-                        menu_row(
+                        menu_row_trailing(
                             ("stats-deck-opt", i),
                             r.name.clone(),
                             None,
-                            (scope.deck == Some(id)).then_some("✓"),
+                            (scope.deck == Some(id)).then_some(Icon::Confirm),
                             th,
                         )
                         .pl(px(10.0 + 12.0 * r.depth.min(5) as f32))
@@ -212,8 +212,8 @@ fn top_bar(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
             compact_button(
                 "stats-lang",
                 lang_name,
+                Some(Icon::Languages),
                 Some(Icon::Expand),
-                None,
                 lang_open,
                 false,
                 th,
@@ -237,11 +237,11 @@ fn top_bar(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                     cx.notify();
                 }))
                 .child(
-                    menu_row(
+                    menu_row_trailing(
                         "stats-lang-all",
                         "All languages",
                         None,
-                        scope.lang.is_none().then_some("✓"),
+                        scope.lang.is_none().then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -256,11 +256,11 @@ fn top_bar(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                 );
             for (i, &lang) in app.review.stats.offered_langs.iter().enumerate() {
                 m = m.child(
-                    menu_row(
+                    menu_row_trailing(
                         ("stats-lang-opt", i),
                         lang.spec().name,
                         None,
-                        (scope.lang == Some(lang)).then_some("✓"),
+                        (scope.lang == Some(lang)).then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {

@@ -277,7 +277,7 @@ fn render_empty(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Sta
                                 } else {
                                     "Choose files…"
                                 },
-                                None,
+                                Some(Icon::AddBooks),
                                 ButtonVariant::Primary,
                                 app.comics.adding.is_some(),
                                 th,
@@ -288,7 +288,7 @@ fn render_empty(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Sta
                             button(
                                 "comics-first-folder",
                                 "Choose a folder…",
-                                None,
+                                Some(Icon::Folder),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
@@ -843,7 +843,7 @@ fn render_hero(
                                     button(
                                         "comics-volumes",
                                         "Volumes",
-                                        None,
+                                        Some(Icon::Contents),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,

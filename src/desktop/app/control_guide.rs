@@ -1,6 +1,6 @@
 //! Help is a layer above the current view. It never replaces the modal or lookup stack.
 use super::*;
-use crate::components::{modal_frame, segmented_item, text_input};
+use crate::components::{compact_button, modal_frame, segmented_item, text_input};
 use gpui::ScrollHandle;
 use hanstat_reading_core::help::{Control, controls};
 
@@ -546,8 +546,16 @@ impl Guide {
         if self.results.is_some() {
             content = content.child(
                 div().flex_none().flex().child(
-                    segmented_item("guide-back", "‹ Back to results", false, &th)
-                        .on_click(cx.listener(|app, _, win, cx| app.guide_back(win, cx))),
+                    compact_button(
+                        "guide-back",
+                        "Back to results",
+                        Some(Icon::Back),
+                        None,
+                        false,
+                        false,
+                        &th,
+                    )
+                    .on_click(cx.listener(|app, _, win, cx| app.guide_back(win, cx))),
                 ),
             );
         }

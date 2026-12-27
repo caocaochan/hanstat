@@ -588,7 +588,7 @@ fn render_review_card(
                     button(
                         "home-review-decks",
                         "Decks",
-                        Some(Icon::Review),
+                        Some(Icon::Decks),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -808,7 +808,7 @@ fn render_today_card(
                                     } else {
                                         "Set a goal…"
                                     },
-                                    None,
+                                    Some(Icon::Goal),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -973,15 +973,7 @@ fn render_cover_with_menu(
                         }
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.5))
-                            .child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(th.text))
-                            .child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(th.text))
-                            .child(div().w(px(3.0)).h(px(3.0)).rounded_full().bg(th.text)),
-                    ),
+                    .child(icon(Icon::More, 14.0, false, th.text)),
             )
         })
 }

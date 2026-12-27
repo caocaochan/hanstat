@@ -402,21 +402,24 @@ internal fun ReviewPrepareSheet(tab: ReviewTab) {
                 if (ctrl.chapters.size > 1) {
                     Box {
                         val shape = RoundedCornerShape(8.dp)
-                        Text(
-                            "Chapter ▾",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.accentText,
-                            modifier = Modifier
+                        Row(
+                            Modifier
                                 .clip(shape)
                                 .background(p.surface)
                                 .border(1.dp, p.border, shape)
                                 .clickable { chapterMenu = true }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Chapter", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                            Symbol(Glyph.Expand, p.accentText, 14)
+                        }
                         DropdownMenu(chapterMenu, { chapterMenu = false }) {
                             ctrl.chapters.forEach { (idx, label) ->
                                 DropdownMenuItem(
                                     text = { Text("${idx + 1}. $label", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    trailingIcon = if (idx == ctrl.chapter) ({ Symbol(Glyph.Confirm, p.accentText, 16) }) else null,
                                     onClick = { chapterMenu = false; ctrl.selectChapter(idx) },
                                 )
                             }
@@ -459,36 +462,46 @@ internal fun ReviewPrepareSheet(tab: ReviewTab) {
 
                     // Controls row
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text(
-                            if (ctrl.byChapterOrder) "Chapter order" else "By usefulness",
-                            color = p.muted,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
+                        Row(
+                            Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable { ctrl.byChapterOrder = !ctrl.byChapterOrder }
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Symbol(Glyph.Sort, p.muted, 14)
+                            Text(
+                                if (ctrl.byChapterOrder) "Chapter order" else "By usefulness",
+                                color = p.muted,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (ctrl.decks.isNotEmpty()) {
                                 Box {
                                     val deckName = ctrl.decks.firstOrNull { it.id == ctrl.deckId }?.name ?: "Words from books"
-                                    Text(
-                                        "$deckName ▾",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = p.muted,
-                                        modifier = Modifier
+                                    Row(
+                                        Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .clickable { deckMenu = true }
                                             .padding(horizontal = 6.dp, vertical = 4.dp),
-                                    )
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(deckName, style = MaterialTheme.typography.labelMedium, color = p.muted)
+                                        Symbol(Glyph.Expand, p.muted, 14)
+                                    }
                                     DropdownMenu(deckMenu, { deckMenu = false }) {
                                         DropdownMenuItem(
                                             text = { Text("Default (Words from books)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            trailingIcon = if (ctrl.deckId == null) ({ Symbol(Glyph.Confirm, p.accentText, 16) }) else null,
                                             onClick = { deckMenu = false; ctrl.deckId = null },
                                         )
                                         ctrl.decks.forEach { d ->
                                             DropdownMenuItem(
                                                 text = { Text(d.path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                trailingIcon = if (ctrl.deckId == d.id) ({ Symbol(Glyph.Confirm, p.accentText, 16) }) else null,
                                                 onClick = { deckMenu = false; ctrl.deckId = d.id },
                                             )
                                         }
@@ -557,7 +570,7 @@ internal fun ReviewPrepareSheet(tab: ReviewTab) {
                                             .border(1.5.dp, if (checked) p.accent else p.border, RoundedCornerShape(5.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (checked) Symbol(Glyph.Complete, p.onAccent, 13)
+                                        if (checked) Symbol(Glyph.Confirm, p.onAccent, 13)
                                     }
                                     Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -733,8 +746,14 @@ internal fun ReviewHomeCard(
         }
         Spacer(Modifier.size(4.dp))
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-            ReviewButton("Decks", Modifier.weight(1f), onClick = onDecks)
-            ReviewButton(if (waiting > 0) "Start review" else "Open Review", Modifier.weight(1.4f), main = true, onClick = onStart)
+            ReviewButton("Decks", Modifier.weight(1f), Glyph.Decks, onClick = onDecks)
+            ReviewButton(
+                if (waiting > 0) "Start review" else "Open Review",
+                Modifier.weight(1.4f),
+                if (waiting > 0) Glyph.Play else Glyph.Review,
+                main = true,
+                onClick = onStart,
+            )
         }
     }
 }

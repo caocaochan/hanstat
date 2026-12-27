@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -445,7 +446,8 @@ internal fun CataloguesScreen(
                         FilterChip(
                             selected = false,
                             onClick = onOpenJjwxc,
-                            label = { Text("晋江 JJWXC ↗") },
+                            label = { Text("晋江 JJWXC") },
+                            trailingIcon = { Symbol(Glyph.GoToSource, p.muted, 15) },
                             enabled = activeJob == null,
                         )
                     }
@@ -507,12 +509,20 @@ internal fun CataloguesScreen(
                                 TextButton(
                                     enabled = activeJob == null,
                                     onClick = { offlineLibrary.signOutDuChinese() },
-                                ) { Text("Sign out") }
+                                ) {
+                                    Symbol(Glyph.SignOut, if (activeJob == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sign out")
+                                }
                             } else {
                                 OutlinedButton(
                                     enabled = activeJob == null,
                                     onClick = { showDuSignIn = true },
-                                ) { Text("Sign in") }
+                                ) {
+                                    Symbol(Glyph.Account, if (activeJob == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sign in")
+                                }
                             }
                         }
 
@@ -635,7 +645,11 @@ internal fun CataloguesScreen(
                             OutlinedButton(
                                 enabled = !duLoading && activeJob == null,
                                 onClick = { refreshDuChinese() },
-                            ) { Text(if (duLoading) "Refreshing…" else "Refresh catalogue") }
+                            ) {
+                                Symbol(Glyph.Refresh, if (!duLoading && activeJob == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (duLoading) "Refreshing…" else "Refresh catalogue")
+                            }
                             Text("${filteredDu.size} shown", color = p.muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (duLoading && duCourses.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -650,19 +664,25 @@ internal fun CataloguesScreen(
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
-                                "Archive ↗" to "https://kitchenknif.github.io/SlowChinese/",
-                                "About ↗" to "https://kitchenknif.github.io/SlowChinese/menu/about.html",
-                                "CC BY-NC-ND 4.0 ↗" to "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+                                "Archive" to "https://kitchenknif.github.io/SlowChinese/",
+                                "About" to "https://kitchenknif.github.io/SlowChinese/menu/about.html",
+                                "CC BY-NC-ND 4.0" to "https://creativecommons.org/licenses/by-nc-nd/4.0/",
                             ).forEach { (label, url) ->
-                                Text(
-                                    label,
-                                    color = p.accentText,
-                                    style = MaterialTheme.typography.labelMedium,
+                                Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable(role = Role.Button) { runCatching { uriHandler.openUri(url) } }
                                         .padding(vertical = 2.dp),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        label,
+                                        color = p.accentText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                    Symbol(Glyph.GoToSource, p.accentText, 13)
+                                }
                             }
                         }
                         AnalysisCheckRow(
@@ -674,7 +694,11 @@ internal fun CataloguesScreen(
                             OutlinedButton(
                                 enabled = !slowLoading && activeJob == null,
                                 onClick = { refreshSlowChinese() },
-                            ) { Text(if (slowLoading) "Refreshing…" else "Refresh archive") }
+                            ) {
+                                Symbol(Glyph.Refresh, if (!slowLoading && activeJob == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (slowLoading) "Refreshing…" else "Refresh archive")
+                            }
                             Text("${filteredSlow.size} episodes", color = p.muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (slowLoading && slowEpisodes.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -687,17 +711,23 @@ internal fun CataloguesScreen(
                             color = p.muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        Text(
-                            "Publisher: 두루책방.com (CC BY-NC-SA) ↗",
-                            color = p.accentText,
-                            style = MaterialTheme.typography.labelMedium,
+                        Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button) {
                                     runCatching { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
                                 }
                                 .padding(vertical = 2.dp),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                "Publisher: 두루책방.com (CC BY-NC-SA)",
+                                color = p.accentText,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Symbol(Glyph.GoToSource, p.accentText, 13)
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
                                 selected = duruTierFilter == 0,
@@ -764,7 +794,11 @@ internal fun CataloguesScreen(
                                             }
                                         }
                                     },
-                                ) { Text("Download selected (${selectedDuruIds.size})") }
+                                ) {
+                                    Symbol(Glyph.Download, if (activeJob == null) p.onAccent else p.muted, 16)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Download selected (${selectedDuruIds.size})")
+                                }
                             }
                         }
                     }
@@ -1062,17 +1096,27 @@ private fun DuChineseCourseRow(
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (importedRecord != null) {
-                Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+                Button(enabled = !anyBusy, onClick = onOpen) {
+                    Symbol(Glyph.Reader, if (!anyBusy) p.onAccent else p.muted, 16)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open book")
+                }
                 if (onDownloadAudio != null) {
                     OutlinedButton(enabled = !anyBusy, onClick = onDownloadAudio) {
+                        Symbol(Glyph.Audiobook, if (!anyBusy) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                        Spacer(Modifier.width(6.dp))
                         Text(if (busy) "Downloading…" else "Download audio")
                     }
                 }
                 OutlinedButton(enabled = !anyBusy, onClick = onImport) {
+                    Symbol(Glyph.Refresh, if (!anyBusy) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                    Spacer(Modifier.width(6.dp))
                     Text(if (busy) "Updating…" else "Update edition")
                 }
             } else {
                 Button(enabled = !anyBusy, onClick = onImport) {
+                    Symbol(Glyph.Download, if (!anyBusy) p.onAccent else p.muted, 16)
+                    Spacer(Modifier.width(6.dp))
                     Text(if (busy) "Downloading…" else "Download")
                 }
                 if (canEstimate) {
@@ -1130,12 +1174,20 @@ private fun SlowChineseEpisodeRow(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (importedRecord != null) {
-                Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+                Button(enabled = !anyBusy, onClick = onOpen) {
+                    Symbol(Glyph.Reader, if (!anyBusy) p.onAccent else p.muted, 16)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open book")
+                }
                 OutlinedButton(enabled = !anyBusy, onClick = onImport) {
+                    Symbol(Glyph.Refresh, if (!anyBusy) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                    Spacer(Modifier.width(6.dp))
                     Text(if (busy) "Updating…" else "Re-import")
                 }
             } else {
                 Button(enabled = !anyBusy, onClick = onImport) {
+                    Symbol(Glyph.Download, if (!anyBusy) p.onAccent else p.muted, 16)
+                    Spacer(Modifier.width(6.dp))
                     Text(if (busy) "Importing…" else "Import")
                 }
             }
@@ -1199,9 +1251,15 @@ private fun DuruEditionRow(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (isImported) {
-                Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+                Button(enabled = !anyBusy, onClick = onOpen) {
+                    Symbol(Glyph.Reader, if (!anyBusy) p.onAccent else p.muted, 16)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open book")
+                }
             } else {
                 Button(enabled = !anyBusy, onClick = onImport) {
+                    Symbol(Glyph.Download, if (!anyBusy) p.onAccent else p.muted, 16)
+                    Spacer(Modifier.width(6.dp))
                     Text(if (busy) "Downloading…" else "Download")
                 }
             }

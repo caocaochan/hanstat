@@ -1,5 +1,6 @@
 //! Progress reads native book/day totals. Session replay, rekeys and the local
 //! day boundary have already been applied by the tracker. No session writes.
+pub mod char_info;
 pub mod directory;
 pub mod goals;
 pub mod history;

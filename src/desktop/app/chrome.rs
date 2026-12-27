@@ -836,7 +836,7 @@ impl YeduApp {
                         menu_row(
                             "m-help-method",
                             "How analysis works",
-                            Some(Icon::Help),
+                            Some(Icon::Info),
                             None,
                             &th,
                         )
@@ -1151,7 +1151,7 @@ impl YeduApp {
                                 button(
                                     "upd-pop-install-only",
                                     "Install without restarting",
-                                    None,
+                                    Some(Icon::Download),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -2038,6 +2038,9 @@ impl YeduApp {
                                     p.child(
                                         div()
                                             .id("status-batch-stop")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(3.0))
                                             .px(px(6.0))
                                             .py(px(0.5))
                                             .rounded(px(4.0))
@@ -2048,6 +2051,7 @@ impl YeduApp {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.stop_batch_analysis(cx);
                                             }))
+                                            .child(icon(Icon::Stop, 11.0, false, th.red_ink))
                                             .child("Stop"),
                                     )
                                 }),
@@ -2140,6 +2144,9 @@ impl YeduApp {
                         div()
                             .id("floating-undo-btn")
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
                             .px(th.sz(9.0))
                             .py(th.sz(3.0))
                             .rounded(px(6.0))
@@ -2153,6 +2160,7 @@ impl YeduApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.undo_remove_book(cx);
                             }))
+                            .child(icon(Icon::Undo, 12.0, false, th.peach_ink))
                             .child("Undo"),
                     ),
             );
@@ -2224,6 +2232,9 @@ impl YeduApp {
                         div()
                             .id("undo-added-card")
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
                             .px(th.sz(9.0))
                             .py(th.sz(3.0))
                             .rounded(px(6.0))
@@ -2236,6 +2247,7 @@ impl YeduApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.undo_added_card(card.clone(), cx);
                             }))
+                            .child(icon(Icon::Undo, 12.0, false, th.mauve_ink))
                             .child("Undo"),
                     );
                 }

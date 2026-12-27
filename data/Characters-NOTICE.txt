@@ -1,0 +1,32 @@
+crates/progress/data/chars-zh.zst
+
+Compact Chinese character reference table (14,502 characters), combining:
+1. CC-CEDICT single-character entries (https://cc-cedict.org/wiki/,
+   downloaded from MDBG https://www.mdbg.net/chinese/dictionary?page=cc-cedict).
+   Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+   (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+2. Make Me a Hanzi `dictionary.txt` (https://github.com/skishore/makemeahanzi,
+   derived from Unihan and CJKlib).
+   Licensed under the GNU Lesser General Public License v3.0 or later
+   (LGPL-3.0-or-later): https://www.gnu.org/licenses/lgpl-3.0.html
+
+Changes: single-character readings, concise learner glosses, radical, stroke
+count, component decomposition, etymology hints, and Traditional/Simplified
+counterparts are extracted and stored in a block-compressed zstd binary table.
+Built by `crates/progress/examples/build_char_info.rs`.
+
+
+crates/progress/data/chars-ja.zst
+
+Compact Japanese kanji reference table (13,108 kanji), compiled from
+KANJIDIC2 (EDRDG, https://www.edrdg.org/wiki/index.php/KANJIDIC_Project,
+downloaded from http://www.edrdg.org/kanjidic/kanjidic2.xml.gz).
+Used in conformance with the Group's licence:
+https://www.edrdg.org/edrdg/licence.html
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: on'yomi, kun'yomi, English meanings, stroke count, school/jōyō grade,
+old JLPT level, classical radical number, and newspaper frequency rank are
+extracted and stored in a block-compressed zstd binary table.
+Built by `crates/progress/examples/build_char_info.rs`.

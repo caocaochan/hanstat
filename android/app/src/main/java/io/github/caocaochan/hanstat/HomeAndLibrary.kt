@@ -209,15 +209,21 @@ internal fun HomeScreen(
                 val p = LocalYedu.current
                 val bookCount = library.books.size
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Text(
-                        text = if (bookCount == 1) "1 book in your Library ›" else "$bookCount books in your Library ›",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accentText,
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onLibrary)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = if (bookCount == 1) "1 book in your Library" else "$bookCount books in your Library",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.accentText,
+                        )
+                        Symbol(Glyph.Next, p.accentText, 14)
+                    }
                 }
             }
             if (current != null) {
@@ -283,16 +289,29 @@ internal fun HomeScreen(
                             color = LocalYedu.current.muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        val p = LocalYedu.current
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(onImport) { Text("Add books") }
+                            Button(onImport) {
+                                Symbol(Glyph.AddBooks, p.onAccent, 16)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add books")
+                            }
                             if (onOpenAnki != null) {
-                                FilledTonalButton(onClick = onOpenAnki) { Text("Connect Anki") }
+                                FilledTonalButton(onClick = onOpenAnki) {
+                                    AnkiIcon(16.dp, p.text)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Connect Anki")
+                                }
                             }
                             if (onOpenVocab != null) {
-                                OutlinedButton(onClick = onOpenVocab) { Text("Vocabulary levels") }
+                                OutlinedButton(onClick = onOpenVocab) {
+                                    Symbol(Glyph.Vocabulary, p.accentText, 16)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Vocabulary levels")
+                                }
                             }
                         }
                     }
@@ -318,7 +337,7 @@ internal fun HomeScreen(
                 val perRow = if (wide) 4 else 3
                 val p = LocalYedu.current
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeading("Recently read", "See all ›", onLibrary)
+                    SectionHeading("Recently read", "See all", showChevron = true, onAction = onLibrary)
                     recent.chunked(perRow).forEach { row ->
                         Row(Modifier.widthIn(max = if (wide) 760.dp else 570.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                             row.forEach { shown ->
@@ -368,18 +387,24 @@ internal fun HomeScreen(
                                         val timeLeft = timeLeftFor(book)
                                         val covPct = shelfSummaries[book.id]?.coveragePercent
                                         val sub = buildString {
-                                            if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
+                                            if (imp?.read == true) append("Read") else append("${book.progress}%")
                                             if (covPct != null) append(" · ${covPct.roundToInt()}% known")
                                             if (timeLeft != null) append(" · $timeLeft")
                                             else if (ageLabel != null) append(" · $ageLabel")
                                         }
-                                        Text(
-                                            sub,
-                                            color = p.muted,
-                                            style = MaterialTheme.typography.bodySmall.tabular(),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            if (imp?.read == true) Symbol(Glyph.Confirm, p.tealText, 13)
+                                            Text(
+                                                sub,
+                                                color = p.muted,
+                                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                     if (imp != null && hasMenu) {
                                         HomeBookMenu(
@@ -718,7 +743,7 @@ private fun HomeYearHeatmapCard(
 ) {
     val dateTitle = remember { DateTimeFormatter.ofPattern("d MMM") }
     YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
-        SectionHeading("Last 36 weeks · $languageLabel", "Activity ›", onActivity)
+        SectionHeading("Last 36 weeks · $languageLabel", "Activity", showChevron = true, onAction = onActivity)
         ActivityYearHeatmap(
             days = days,
             today = today,
@@ -749,7 +774,11 @@ private fun HomeBookMenu(
     val p = LocalYedu.current
     val isRead = book.imported?.read == true
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(text = { Text("Overview") }, onClick = onOverview)
+        DropdownMenuItem(
+            text = { Text("Overview") },
+            leadingIcon = { Symbol(Glyph.BookAnalysis, p.text, 18) },
+            onClick = onOverview,
+        )
         onLastingTales?.let { fn ->
             DropdownMenuItem(
                 text = {
@@ -758,25 +787,36 @@ private fun HomeBookMenu(
                         else "LastingTales",
                     )
                 },
+                leadingIcon = { LastingTalesIcon(18.dp, p.mauve) },
                 onClick = fn,
             )
         }
         onToggleRead?.let { fn ->
             DropdownMenuItem(
                 text = { Text(if (isRead) "Unmark as read" else "Mark as read or started…") },
+                leadingIcon = { Symbol(Glyph.Complete, p.text, 18) },
                 onClick = fn,
             )
         }
         onHideRecent?.let { fn ->
-            DropdownMenuItem(text = { Text("Remove from recents") }, onClick = fn)
+            DropdownMenuItem(
+                text = { Text("Remove from recents") },
+                leadingIcon = { Symbol(Glyph.Hidden, p.text, 18) },
+                onClick = fn,
+            )
         }
         onResetData?.let { fn ->
-            DropdownMenuItem(text = { Text("Reset reading data…") }, onClick = fn)
+            DropdownMenuItem(
+                text = { Text("Reset reading data…") },
+                leadingIcon = { Symbol(Glyph.Restore, p.text, 18) },
+                onClick = fn,
+            )
         }
         onDelete?.let { fn ->
             HorizontalDivider(color = p.border.copy(alpha = 0.6f))
             DropdownMenuItem(
                 text = { Text("Delete from library", color = p.red) },
+                leadingIcon = { Symbol(Glyph.Delete, p.red, 18) },
                 onClick = fn,
             )
         }
@@ -795,7 +835,7 @@ private fun AllTimeCard(
 ) {
     val p = LocalYedu.current
     YeduCard(modifier = modifier, verticalSpacing = 8.dp) {
-        SectionHeading("All-time reading", "Activity ›", onActivity)
+        SectionHeading("All-time reading", "Activity", showChevron = true, onAction = onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))
             Metric(formatCompactCount(chars.toLong()), "Characters", Modifier.weight(1f))
@@ -866,7 +906,13 @@ private fun ContinueCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (book.imported?.read == true) {
-                    Text("✓ Read · ${book.language.label}", color = p.tealText, style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Symbol(Glyph.Confirm, p.tealText, 14)
+                        Text("Read · ${book.language.label}", color = p.tealText, style = MaterialTheme.typography.bodySmall)
+                    }
                 } else if (chapter != null) {
                     Text(chapter, color = p.text.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -1016,7 +1062,13 @@ private fun TodayCard(
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     } else {
-                        Text("Activity ›", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text("Activity", style = MaterialTheme.typography.labelMedium, color = p.accentText)
+                            Symbol(Glyph.Next, p.accentText, 14)
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1253,7 +1305,11 @@ internal fun LibraryScreen(
                                     else "The books below are samples. Add an EPUB or TXT to start reading your own.",
                                     color = p.muted,
                                 )
-                                Button(onImport) { Text("Add a book") }
+                                Button(onImport) {
+                                    Symbol(Glyph.AddBooks, p.onAccent, 16)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add a book")
+                                }
                             }
                         }
                     }
@@ -1317,17 +1373,25 @@ internal fun LibraryScreen(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 val shown = visible?.size
                                 val activeSortLabel = activeCustomSortCol?.name ?: sort.label
-                                val arrow = if (sortAscending) "↑" else "↓"
-                                Text(
-                                    shown?.let {
-                                        "${formatCount(it)} book${if (it == 1) "" else "s"} · $activeSortLabel $arrow"
-                                    }.orEmpty(),
-                                    color = p.muted,
-                                    style = MaterialTheme.typography.bodySmall.tabular(),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
                                     modifier = Modifier.weight(1f),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        shown?.let {
+                                            "${formatCount(it)} book${if (it == 1) "" else "s"} · $activeSortLabel"
+                                        }.orEmpty(),
+                                        color = p.muted,
+                                        style = MaterialTheme.typography.bodySmall.tabular(),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (shown != null) {
+                                        Symbol(if (sortAscending) Glyph.ArrowUp else Glyph.ArrowDown, p.muted, 13)
+                                    }
+                                }
                                 if (activeFilterCount > 0 || query.isNotBlank()) {
                                     TextButton(
                                         onClick = ::clearAllFilters,
@@ -1338,19 +1402,31 @@ internal fun LibraryScreen(
                                     TextButton(
                                         onClick = { tableView = !tableView },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) { Text(if (tableView) "Cards" else "Table", color = p.accentText) }
+                                    ) {
+                                        Symbol(if (tableView) Glyph.List else Glyph.Table, p.accentText, 15)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (tableView) "Cards" else "Table", color = p.accentText)
+                                    }
                                 }
                                 if (hasImported && (onReanalyzeAll != null || onStopReanalysis != null)) {
                                     if (batchReanalysing && onStopReanalysis != null) {
                                         TextButton(
                                             onClick = onStopReanalysis,
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) { Text("Stop", color = p.red) }
+                                        ) {
+                                            Symbol(Glyph.Stop, p.red, 15)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Stop", color = p.red)
+                                        }
                                     } else if (onReanalyzeAll != null) {
                                         TextButton(
                                             onClick = onReanalyzeAll,
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) { Text("Reanalyse all", color = p.accentText) }
+                                        ) {
+                                            Symbol(Glyph.Refresh, p.accentText, 15)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Reanalyse all", color = p.accentText)
+                                        }
                                     }
                                 }
                                 if (bulkCapable) {
@@ -1360,7 +1436,13 @@ internal fun LibraryScreen(
                                             if (!selecting) selectedIds = emptyList()
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) { Text(if (selecting) "Done" else "Select", color = p.accentText) }
+                                    ) {
+                                        if (!selecting) {
+                                            Symbol(Glyph.Selected, p.accentText, 15)
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        Text(if (selecting) "Done" else "Select", color = p.accentText)
+                                    }
                                 }
                             }
 
@@ -1531,14 +1613,31 @@ internal fun LibraryScreen(
                                                 trackerSettings = trackerSettings,
                                                 measuredCpmByLang = measuredCpmByLang,
                                             ) ?: "—"
-                                            Text(
-                                                cell,
-                                                style = MaterialTheme.typography.bodySmall.tabular(),
-                                                color = p.text,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.width(110.dp),
-                                            )
+                                            if (col == ShelfColumn.ReadStatus && book.imported?.read == true) {
+                                                Row(
+                                                    modifier = Modifier.width(110.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Symbol(Glyph.Confirm, p.tealText, 13)
+                                                    Text(
+                                                        cell,
+                                                        style = MaterialTheme.typography.bodySmall.tabular(),
+                                                        color = p.tealText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    cell,
+                                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                                    color = p.text,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.width(110.dp),
+                                                )
+                                            }
                                         }
                                         customColumns.columns.filter { it.showOnShelf }.forEach { cc ->
                                             val raw = customColumns.valueFor(book.id, cc.id)
@@ -1642,27 +1741,42 @@ internal fun LibraryScreen(
                                             GlyphButton(Glyph.More, "Book options") { rowMenuOpen = true }
                                             DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
                                                 if (onContinueBook != null) {
-                                                    DropdownMenuItem(text = { Text("Read now") }, onClick = { rowMenuOpen = false; onContinueBook(book) })
+                                                    DropdownMenuItem(
+                                                        text = { Text("Read now") },
+                                                        leadingIcon = { Symbol(Glyph.Play, p.text, 18) },
+                                                        onClick = { rowMenuOpen = false; onContinueBook(book) },
+                                                    )
                                                 }
-                                                DropdownMenuItem(text = { Text("Overview") }, onClick = { rowMenuOpen = false; onBook(book) })
+                                                DropdownMenuItem(
+                                                    text = { Text("Overview") },
+                                                    leadingIcon = { Symbol(Glyph.BookAnalysis, p.text, 18) },
+                                                    onClick = { rowMenuOpen = false; onBook(book) },
+                                                )
                                                 onPrepare?.let { fn ->
-                                                    DropdownMenuItem(text = { Text("Prepare to read") }, onClick = { rowMenuOpen = false; fn(listOf(imp)) })
+                                                    DropdownMenuItem(
+                                                        text = { Text("Prepare to read") },
+                                                        leadingIcon = { Symbol(Glyph.ReadingPath, p.text, 18) },
+                                                        onClick = { rowMenuOpen = false; fn(listOf(imp)) },
+                                                    )
                                                 }
                                                 onBulkMarkRead?.let { fn ->
                                                     DropdownMenuItem(
                                                         text = { Text(if (imp.read) "Unmark read" else "Mark read") },
+                                                        leadingIcon = { Symbol(Glyph.Complete, p.text, 18) },
                                                         onClick = { rowMenuOpen = false; fn(listOf(imp), !imp.read) },
                                                     )
                                                 }
                                                 onReanalyzeBooks?.let { fn ->
                                                     DropdownMenuItem(
                                                         text = { Text("Reanalyse") },
+                                                        leadingIcon = { Symbol(Glyph.Refresh, p.text, 18) },
                                                         onClick = { rowMenuOpen = false; fn(listOf(imp)) },
                                                     )
                                                 }
                                                 onBulkResetStats?.let {
                                                     DropdownMenuItem(
                                                         text = { Text("Reset stats…") },
+                                                        leadingIcon = { Symbol(Glyph.Restore, p.text, 18) },
                                                         onClick = { rowMenuOpen = false; singleResetTarget = imp },
                                                     )
                                                 }
@@ -1670,6 +1784,7 @@ internal fun LibraryScreen(
                                                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                                                     DropdownMenuItem(
                                                         text = { Text("Delete", color = p.red) },
+                                                        leadingIcon = { Symbol(Glyph.Delete, p.red, 18) },
                                                         onClick = { rowMenuOpen = false; singleDeleteTarget = imp },
                                                     )
                                                 }
@@ -1711,18 +1826,29 @@ internal fun LibraryScreen(
                                             estimateBookTimeLeftLabel(totalChars, book.progress, cpm)
                                         }
                                     }
-                                    val progressText = when {
-                                        imp?.read == true -> "✓ Read"
-                                        timeLeft != null -> "${book.progress}% · $timeLeft"
-                                        else -> "${book.progress}%"
+                                    if (imp?.read == true) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Symbol(Glyph.Confirm, p.tealText, 13)
+                                            Text(
+                                                "Read",
+                                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                                color = p.tealText,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            if (timeLeft != null) "${book.progress}% · $timeLeft" else "${book.progress}%",
+                                            style = MaterialTheme.typography.labelSmall.tabular(),
+                                            color = p.muted,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
                                     }
-                                    Text(
-                                        progressText,
-                                        style = MaterialTheme.typography.labelSmall.tabular(),
-                                        color = if (imp?.read == true) p.tealText else p.muted,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
                                 }
                                 val extraDetails = buildList {
                                     columns.forEach { column ->
@@ -1774,10 +1900,10 @@ internal fun LibraryScreen(
     }
 
     if (filtersOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { filtersOpen = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = p.base,
+        YeduSheet(
+            close = { filtersOpen = false },
+            color = p.base,
+            whole = true,
             contentColor = p.text,
         ) {
             Column(
@@ -1878,11 +2004,25 @@ internal fun LibraryScreen(
                                     }
                                 }
                                 CustomColumnType.Rating -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("" to "Any", "1" to "1★+", "2" to "2★+", "3" to "3★+", "4" to "4★+", "5" to "5★").forEach { (v, lbl) ->
+                                    listOf("" to "", "1" to "+", "2" to "+", "3" to "+", "4" to "+", "5" to "").forEach { (v, suffix) ->
+                                        val sel = customFilterValue == v
                                         FilterChip(
-                                            selected = customFilterValue == v,
+                                            selected = sel,
                                             onClick = { customFilterValue = v },
-                                            label = { Text(lbl) },
+                                            label = {
+                                                if (v.isEmpty()) {
+                                                    Text("Any")
+                                                } else {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    ) {
+                                                        Text(v)
+                                                        Symbol(Glyph.Rating, if (sel) p.accentText else p.muted, 13, filled = true)
+                                                        if (suffix.isNotEmpty()) Text(suffix)
+                                                    }
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -1911,7 +2051,9 @@ internal fun LibraryScreen(
                         Text("Sort by", color = p.muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                         if (onToggleSortDirection != null) {
                             TextButton(onClick = onToggleSortDirection) {
-                                Text(if (sortAscending) "Ascending ↑" else "Descending ↓", color = p.accentText)
+                                Text(if (sortAscending) "Ascending" else "Descending", color = p.accentText)
+                                Spacer(Modifier.width(4.dp))
+                                Symbol(if (sortAscending) Glyph.ArrowUp else Glyph.ArrowDown, p.accentText, 15)
                             }
                         }
                     }
@@ -1947,10 +2089,10 @@ internal fun LibraryScreen(
     }
 
     if (addSheetOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { addSheetOpen = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = p.base,
+        YeduSheet(
+            close = { addSheetOpen = false },
+            color = p.base,
+            whole = true,
             contentColor = p.text,
         ) {
             Column(
@@ -2103,7 +2245,7 @@ private fun formatShelfColumnValue(
         ShelfColumn.Language -> book.language.label
         ShelfColumn.Format -> book.format
         ShelfColumn.Series -> seriesLabel?.takeIf(String::isNotBlank)
-        ShelfColumn.ReadStatus -> if (imp?.read == true) "✓ Read" else "Unread"
+        ShelfColumn.ReadStatus -> if (imp?.read == true) "Read" else "Unread"
         ShelfColumn.Progress -> if (imp?.read == true) "100%" else "${book.progress}%"
         ShelfColumn.Coverage -> summary?.let { "${it.coveragePercent.roundToInt()}% known" }
         ShelfColumn.Difficulty -> effectiveDifficultyBand(summary?.coveragePercent, styleInfo?.styleOffset ?: 0.0, styleWeight)?.label
@@ -2395,18 +2537,39 @@ internal fun BookScreen(
                         add(book.language.label)
                         add(book.format)
                         if (!sourceBadge.isNullOrBlank()) add(sourceBadge)
-                        if (isMarkedRead) add("✓ Read")
-                        else startedDay?.let {
-                            add("Started ${DateTimeFormatter.ofPattern("d MMM yyyy").format(LocalDate.ofEpochDay(it))}")
+                        if (!isMarkedRead) {
+                            startedDay?.let {
+                                add("Started ${DateTimeFormatter.ofPattern("d MMM yyyy").format(LocalDate.ofEpochDay(it))}")
+                            }
                         }
                     }.joinToString(" · ")
-                    Text(meta, color = p.accentText)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(meta, color = p.accentText)
+                        if (isMarkedRead) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text("·", color = p.accentText)
+                                Symbol(Glyph.Confirm, p.tealText, 14)
+                                Text("Read", color = p.tealText)
+                            }
+                        }
+                    }
                 }
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") }
+                Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Symbol(Glyph.Play, p.onAccent, 15, filled = true)
+                    Spacer(Modifier.width(7.dp))
+                    Text("Continue reading")
+                }
                 if (book.imported != null && onMarkRead != null && onUnmarkRead != null) {
                     if (isMarkedRead) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2454,7 +2617,7 @@ internal fun BookScreen(
         }
         if (onPrepareChapter != null) {
             item {
-                ActionRow("Prepare chapter", "Make flashcards for unknown words in a chapter", onClick = onPrepareChapter)
+                ActionRow("Prepare chapter", "Make flashcards for unknown words in a chapter", Glyph.AddCard, onClick = onPrepareChapter)
             }
         }
         item {
@@ -2465,16 +2628,16 @@ internal fun BookScreen(
                     summary?.let { "${formatCount(it.uniqueCharacters.toInt())} unique chars · ${formatCount(it.uniqueWords.toInt())} unique words" },
                     book.duration.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
-                ActionRow("Book analysis", detail, onClick = onAnalysis)
+                ActionRow("Book analysis", detail, Glyph.BookAnalysis, onClick = onAnalysis)
             }
         }
-        if (onVocabularyHistory != null) item { ActionRow("Vocabulary history", "View language progress", onClick = onVocabularyHistory) }
+        if (onVocabularyHistory != null) item { ActionRow("Vocabulary history", "View language progress", Glyph.WordHistory, onClick = onVocabularyHistory) }
         if (onBookWords != null) {
-            item { ActionRow("Prepare to read", "Plan the words this book needs", onClick = { onBookWords("Prepare") }) }
-            item { ActionRow("Words from this book", "What reading it taught", onClick = { onBookWords("Transfer") }) }
-            item { ActionRow("Compare rereads", "Pace, lookups and words known each time", onClick = { onBookWords("Rereads") }) }
+            item { ActionRow("Prepare to read", "Plan the words this book needs", Glyph.ReadingPath, onClick = { onBookWords("Prepare") }) }
+            item { ActionRow("Words from this book", "What reading it taught", Glyph.Learned, onClick = { onBookWords("Transfer") }) }
+            item { ActionRow("Compare rereads", "Pace, lookups and words known each time", Glyph.Reread, onClick = { onBookWords("Rereads") }) }
         }
-        if (onGoal != null) item { ActionRow("Set a reading goal", "Track this book in Progress", onClick = onGoal) }
+        if (onGoal != null) item { ActionRow("Set a reading goal", "Track this book in Progress", Glyph.Goal, onClick = onGoal) }
         if (mergedSessions.isNotEmpty() && onSelectSession != null) {
             item {
                 BookReadingSessionsCard(
@@ -2543,7 +2706,7 @@ internal fun BookScreen(
                     currentVolTenths != null -> "$series · Vol. ${formatSeriesIndexTenths(currentVolTenths)}"
                     else -> series
                 }
-                ActionRow("Series", seriesLabel) {
+                ActionRow("Series", seriesLabel, Glyph.Series) {
                     seriesDraft = series
                     volumeDraft = currentVolTenths?.let(::formatSeriesIndexTenths).orEmpty()
                     editingSeries = true
@@ -2562,10 +2725,36 @@ internal fun BookScreen(
                         }
                     }
                     CustomColumnType.Rating -> {
-                        val options = listOf("None", "1★", "2★", "3★", "4★", "5★")
-                        val selected = current.toIntOrNull()?.coerceIn(1, 5)?.let { "${it}★" } ?: "None"
-                        AnalysisChoices(col.name, options, selected) { choice ->
-                            onSetCustomValue(col.id, choice.removeSuffix("★").takeIf { it != "None" }.orEmpty())
+                        val selectedNum = current.toIntOrNull()?.coerceIn(1, 5)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Symbol(Glyph.Rating, p.accent, 16)
+                            Text(col.name, style = MaterialTheme.typography.titleSmall)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            FilterChip(
+                                selected = selectedNum == null,
+                                onClick = { onSetCustomValue(col.id, "") },
+                                label = { Text("None") },
+                            )
+                            (1..5).forEach { stars ->
+                                val sel = selectedNum == stars
+                                FilterChip(
+                                    selected = sel,
+                                    onClick = { onSetCustomValue(col.id, stars.toString()) },
+                                    label = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(stars.toString())
+                                            Symbol(Glyph.Rating, if (sel) p.accentText else p.muted, 13, filled = true)
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                     CustomColumnType.Text, CustomColumnType.Number, CustomColumnType.Date -> {
@@ -2596,7 +2785,12 @@ internal fun BookScreen(
                                 }
                             }
                         } else {
-                            ActionRow(col.name, current.ifBlank { "Set ${col.type.label.lowercase()}" }) {
+                            val fieldGlyph = when (col.type) {
+                                CustomColumnType.Date -> Glyph.Calendar
+                                CustomColumnType.Number -> Glyph.Columns
+                                else -> Glyph.Edit
+                            }
+                            ActionRow(col.name, current.ifBlank { "Set ${col.type.label.lowercase()}" }, fieldGlyph) {
                                 columnDraft = current
                                 editingColumnId = col.id
                             }

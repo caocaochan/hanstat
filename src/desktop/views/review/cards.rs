@@ -5,8 +5,9 @@ use super::study::{FLAGS, flag_color};
 use super::today::{header_tabs, many, new_card_button};
 use crate::app::YeduApp;
 use crate::components::{
-    ButtonVariant, button, compact_button, divider_h, icon_button, kicker, menu_row, pill_badge,
-    placeholder_message, popover_surface, text_input, tip, two_step_danger_button,
+    ButtonVariant, button, compact_button, divider_h, icon_button, kicker, menu_row,
+    menu_row_trailing, pill_badge, placeholder_message, popover_surface, text_input, tip,
+    two_step_danger_button,
 };
 use crate::icons::{Icon, icon};
 use crate::review_browse::CardsPopover;
@@ -216,11 +217,11 @@ fn top_bar(
                 }));
             for (i, s) in Sort::MENU.into_iter().enumerate() {
                 m = m.child(
-                    menu_row(
+                    menu_row_trailing(
                         ("cards-sort-opt", i),
                         s.name(),
                         None,
-                        (sort == s).then_some("✓"),
+                        (sort == s).then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(move |app, _, _, cx| app.set_cards_sort(s, cx))),
@@ -320,7 +321,7 @@ fn active_chips(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opt
             .unwrap_or_else(|| "Note type".to_owned());
         chips.push(chip(
             "chip-kind",
-            None,
+            Some((Icon::CardType, th.mauve_ink)),
             name,
             Box::new(|app, cx| {
                 app.review.browse.filter.kind = None;
@@ -468,11 +469,11 @@ fn filter_popover(
             let on = f.tag.as_deref() == Some(tag.as_str());
             let t = tag.clone();
             list = list.child(
-                menu_row(
+                menu_row_trailing(
                     ("flt-tag", i),
                     format!("{tag} ({n})"),
                     Some(Icon::Tags),
-                    on.then_some("✓"),
+                    on.then_some(Icon::Confirm),
                     th,
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -492,13 +493,18 @@ fn filter_popover(
             let kid = *kid;
             let on = f.kind == Some(kid);
             list = list.child(
-                menu_row(("flt-kind", i), name.clone(), None, on.then_some("✓"), th).on_click(
-                    cx.listener(move |app, _, _, cx| {
-                        app.review.browse.filter.kind = if on { None } else { Some(kid) };
-                        app.review.browse.popover = None;
-                        app.refresh_cards(cx);
-                    }),
-                ),
+                menu_row_trailing(
+                    ("flt-kind", i),
+                    name.clone(),
+                    Some(Icon::CardType),
+                    on.then_some(Icon::Confirm),
+                    th,
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.review.browse.filter.kind = if on { None } else { Some(kid) };
+                    app.review.browse.popover = None;
+                    app.refresh_cards(cx);
+                })),
             );
         }
         box_ = box_.child(list);
@@ -512,11 +518,11 @@ fn filter_popover(
             let bid = book_id.clone();
             let title = app.book_title_for(book_id);
             list = list.child(
-                menu_row(
+                menu_row_trailing(
                     ("flt-book", i),
                     format!("{title} ({n})"),
                     Some(Icon::Reader),
-                    on.then_some("✓"),
+                    on.then_some(Icon::Confirm),
                     th,
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -1242,10 +1248,12 @@ fn bottom_bar(
                     menu_row(
                         ("bulk-kind-opt", i),
                         own.label(),
-                        Some(if own == Own::Write {
-                            Icon::Draw
-                        } else {
-                            Icon::Edit
+                        Some(match own {
+                            Own::Word => Icon::Words,
+                            Own::Write => Icon::Draw,
+                            Own::Sides => Icon::CardType,
+                            Own::Gaps => Icon::MakeCloze,
+                            Own::Picture => Icon::Picture,
                         }),
                         None,
                         th,
@@ -1509,9 +1517,13 @@ fn look_menu(
                 .child(
                     div()
                         .id("look-kind-back")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
                         .cursor(CursorStyle::PointingHand)
                         .text_size(rems(12.0 / 16.0))
                         .text_color(th.mauve_ink)
+                        .child(icon(Icon::Back, 12.0, false, th.mauve_ink))
                         .child("Back")
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.review.browse.popover = Some(CardsPopover::CardMenu);
@@ -1523,15 +1535,17 @@ fn look_menu(
         for (i, own) in TEXT_KINDS.into_iter().enumerate() {
             let is_cur = cur_own == Some(own);
             m = m.child(
-                menu_row(
+                menu_row_trailing(
                     ("look-kind-opt", i),
                     own.label(),
-                    Some(if own == Own::Write {
-                        Icon::Draw
-                    } else {
-                        Icon::Edit
+                    Some(match own {
+                        Own::Word => Icon::Words,
+                        Own::Write => Icon::Draw,
+                        Own::Sides => Icon::CardType,
+                        Own::Gaps => Icon::MakeCloze,
+                        Own::Picture => Icon::Picture,
                     }),
-                    is_cur.then_some("✓"),
+                    is_cur.then_some(Icon::Confirm),
                     th,
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
@@ -1543,11 +1557,11 @@ fn look_menu(
     }
     m = m
         .child(
-            menu_row(
+            menu_row_trailing(
                 "look-change-kind",
                 "Change card type…",
                 Some(Icon::CardType),
-                Some("›"),
+                Some(Icon::Next),
                 th,
             )
             .on_click(cx.listener(|app, _, _, cx| {
@@ -1668,12 +1682,16 @@ fn look_meta(app: &YeduApp, look: &Look, th: &YeduTheme, cx: &mut Context<YeduAp
             div()
                 .id("look-open-book")
                 .pt(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
                 .cursor(CursorStyle::PointingHand)
                 .text_size(rems(13.0 / 16.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(th.mauve_ink)
                 .hover(|s| s.underline())
-                .child(format!("Open in {title} ›"))
+                .child(format!("Open in {title}"))
+                .child(icon(Icon::Next, 13.0, false, th.mauve_ink))
                 .on_click(cx.listener(|app, _, window, cx| app.open_look_source(window, cx))),
         );
     }

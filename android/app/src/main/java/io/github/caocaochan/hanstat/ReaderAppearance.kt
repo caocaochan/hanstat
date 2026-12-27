@@ -924,6 +924,9 @@ internal fun ReadingAppearancePanel(
     onVnSettings: (() -> Unit)? = null,
     /** Shown right under the reading modes (the open book's 简/繁 switch). */
     afterModes: @Composable () -> Unit = {},
+    /** Live 0–30 bold enhancement shown inside Reading Appearance on E-Ink builds. */
+    einkBoldEnhancement: Int? = null,
+    onEinkBoldEnhancement: ((Int) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     SectionHeading(title)
@@ -969,10 +972,16 @@ internal fun ReadingAppearancePanel(
         )
     }
     if (layout.visualNovel && onVnSettings != null) {
-        ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.PageLayout, onClick = onVnSettings)
+        ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.VisualNovel, onClick = onVnSettings)
     }
     afterModes()
     ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Type, onClick = onFonts)
+    if (BuildConfig.EREADER_BUILD && einkBoldEnhancement != null && onEinkBoldEnhancement != null) {
+        BoldEnhancementControl(
+            level = einkBoldEnhancement,
+            onChange = onEinkBoldEnhancement,
+        )
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         YeduDropdown(
             label = "Spacing",
@@ -1240,8 +1249,8 @@ internal fun ReadingAppearancePanel(
             }
         }
     }
-    ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
     if (!BuildConfig.EREADER_BUILD) {
+        ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
         ActionRow("Page colours", theme.title, Glyph.Theme, onClick = onTheme)
     }
 }
@@ -1397,7 +1406,7 @@ internal fun ReaderThemePanel(
     if (saved.isNotEmpty()) {
         SectionHeading("Saved themes")
         for (preset in saved) {
-            ActionRow(preset.name, "${preset.paper} · ${preset.ink}") {
+            ActionRow(preset.name, "${preset.paper} · ${preset.ink}", Glyph.Theme) {
                 themeName = preset.name
                 draft = preset.colors
                 onCustomColors?.invoke(preset.colors)
@@ -1435,6 +1444,7 @@ private fun CustomColorRoleRow(
             )
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             Text(hex.uppercase(), color = if (parsed != null) p.muted else p.red, style = MaterialTheme.typography.labelSmall)
+            Symbol(if (expanded) Glyph.Collapse else Glyph.Expand, p.muted, 16)
         }
         if (expanded) {
             val rgb = parsed?.toArgb() ?: 0xFF888888.toInt()
@@ -1509,7 +1519,7 @@ private fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) ->
     val p = LocalYedu.current
     Row(
         Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-            .padding(vertical = if (BuildConfig.EREADER_BUILD) 2.dp else 8.dp),
+            .padding(vertical = if (BuildConfig.EREADER_BUILD) 5.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

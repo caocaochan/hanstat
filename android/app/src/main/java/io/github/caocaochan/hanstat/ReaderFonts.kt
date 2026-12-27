@@ -774,7 +774,10 @@ internal fun ReaderFontPanel(
     SectionHeading("Your fonts")
     for (f in fitting.filter { it.source == FontSource.Own }) installedRow(f)
     OutlinedButton({ pick.launch(ReaderFontStore.MIME_TYPES) }, Modifier.fillMaxWidth()) {
-        Text("Add a font file…")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Symbol(Glyph.Import, LocalYedu.current.accentText, 18)
+            Text("Add a font file…")
+        }
     }
 
     val selectedLangCode = when (selectedLang) {
@@ -887,7 +890,10 @@ private fun FontDownloadRow(font: FontDownload, onDownload: () -> Unit) {
             else -> {
                 if (error != null) OperationStatus(error, failed = true)
                 TextButton(onDownload, Modifier.semantics { contentDescription = "Download ${font.family}" }) {
-                    Text(if (error != null) "Try again" else "Download")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Symbol(if (error != null) Glyph.Refresh else Glyph.Download, p.accentText, 17)
+                        Text(if (error != null) "Try again" else "Download")
+                    }
                 }
             }
         }

@@ -183,10 +183,14 @@ internal fun DropboxSyncScreen(
                                 enabled = busy == null,
                                 modifier = Modifier.weight(1f),
                             ) {
+                                Symbol(Glyph.Sync, if (busy == null) p.onAccent else p.muted, 16)
+                                Spacer(Modifier.width(6.dp))
                                 Text(if (busy != null) "Syncing…" else "Sync now")
                             }
                         }
                         OutlinedButton(onClick = { confirmSignOut = true }) {
+                            Symbol(Glyph.SignOut, p.accentText, 16)
+                            Spacer(Modifier.width(6.dp))
                             Text("Sign out")
                         }
                     }
@@ -337,11 +341,17 @@ internal fun DropboxSyncScreen(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (showBooks) "Hide" else "Show",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.accent,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                if (showBooks) "Hide" else "Show",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.accent,
+                            )
+                            Symbol(if (showBooks) Glyph.Collapse else Glyph.Expand, p.accent, 16)
+                        }
                     }
                     if (showBooks) {
                         if (downloadable.isNotEmpty()) {
@@ -370,7 +380,11 @@ internal fun DropboxSyncScreen(
                                     OutlinedButton(
                                         onClick = { model.downloadCloudBook(entry) },
                                         enabled = busy == null,
-                                    ) { Text("Download") }
+                                    ) {
+                                        Symbol(Glyph.Download, if (busy == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Download")
+                                    }
                                 }
                             }
                             HorizontalDivider(color = p.border.copy(alpha = 0.5f))
@@ -401,7 +415,11 @@ internal fun DropboxSyncScreen(
                                         OutlinedButton(
                                             onClick = { model.uploadBook(book) },
                                             enabled = busy == null,
-                                        ) { Text("Upload") }
+                                        ) {
+                                            Symbol(Glyph.Upload, if (busy == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Upload")
+                                        }
                                     }
                                 }
                             }

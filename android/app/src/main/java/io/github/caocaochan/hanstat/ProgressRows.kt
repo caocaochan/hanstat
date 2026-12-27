@@ -247,7 +247,18 @@ internal fun RowTable(row: JSONObject, activate: (JSONObject) -> Unit) {
     val rows = table.objects("rows")
     val tall = with(androidx.compose.ui.platform.LocalDensity.current) { 52.sp.toDp() }
     val small = MaterialTheme.typography.bodySmall
-    fun title(c: JSONObject) = c.optString("label") + when { !c.has("on") -> ""; c.getBoolean("on") -> " ↓"; else -> " ↑" }
+    @Composable fun colHeader(c: JSONObject, alignEnd: Boolean, modifier: Modifier = Modifier) {
+        val color = if (c.has("on")) p.text else p.muted
+        val glyph = if (!c.has("on")) null else if (c.getBoolean("on")) Glyph.ArrowDown else Glyph.ArrowUp
+        Row(
+            modifier,
+            horizontalArrangement = if (alignEnd) Arrangement.spacedBy(3.dp, Alignment.End) else Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(c.optString("label"), style = small, textAlign = if (alignEnd) TextAlign.End else TextAlign.Start, maxLines = 3, color = color, fontWeight = FontWeight.Medium)
+            if (glyph != null) Symbol(glyph, color, 12)
+        }
+    }
     @Composable fun line(r: JSONObject, width: Modifier = Modifier, content: @Composable () -> Unit) = Box(
         width.height(tall).then(if (r.optBoolean("on")) Modifier.background(p.border) else Modifier)
             .then(if (r.has("patch")) Modifier.clickable { activate(r) } else Modifier),
@@ -255,19 +266,23 @@ internal fun RowTable(row: JSONObject, activate: (JSONObject) -> Unit) {
     // A comparison of texts shares the width evenly, and its lines grow with the text.
     if (table.optBoolean("even")) {
         Column(Modifier.fillMaxWidth()) {
-            @Composable fun texts(cells: List<String>, top: Boolean) = Row(Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                cells.forEachIndexed { i, it -> Text(it, Modifier.weight(1f), style = small, textAlign = if (i > 0) TextAlign.End else TextAlign.Start,
-                    color = if (top) p.muted else p.text, fontWeight = if (top) FontWeight.Medium else null) }
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                columns.forEachIndexed { i, c -> colHeader(c, i > 0, Modifier.weight(1f)) }
             }
-            texts(columns.map(::title), true)
-            rows.forEach { HorizontalDivider(color = p.border); texts(it.strings("cells"), false) }
+            rows.forEach {
+                HorizontalDivider(color = p.border)
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    it.strings("cells").forEachIndexed { i, cell ->
+                        Text(cell, Modifier.weight(1f), style = small, textAlign = if (i > 0) TextAlign.End else TextAlign.Start, color = p.text)
+                    }
+                }
+            }
         }
         return
     }
     Row(Modifier.fillMaxWidth()) {
         Column(Modifier.weight(1f)) {
-            line(columns[0], Modifier.fillMaxWidth()) { Text(title(columns[0]), style = small, color = p.muted, fontWeight = FontWeight.Medium) }
+            line(columns[0], Modifier.fillMaxWidth()) { colHeader(columns[0], false) }
             rows.forEach { r ->
                 HorizontalDivider(color = p.border)
                 line(r, Modifier.fillMaxWidth()) {
@@ -280,8 +295,7 @@ internal fun RowTable(row: JSONObject, activate: (JSONObject) -> Unit) {
             val wide = 86.dp
             Row {
                 columns.drop(1).forEach { c ->
-                    line(c) { Text(title(c), Modifier.width(wide), style = small, textAlign = TextAlign.End, maxLines = 3,
-                        color = if (c.has("on")) p.text else p.muted, fontWeight = FontWeight.Medium) }
+                    line(c) { colHeader(c, true, Modifier.width(wide)) }
                 }
             }
             rows.forEach { r ->

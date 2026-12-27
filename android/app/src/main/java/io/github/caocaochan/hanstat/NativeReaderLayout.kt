@@ -410,7 +410,6 @@ internal object NativeReaderLayoutEngine {
         val latinGap: Boolean,
         val koBreaks: KoreanLineBreaks,
         val koIndent: KoreanParagraphIndent,
-        val fontWeightBoost: Boolean,
         val furiganaMode: JapaneseFuriganaMode,
         val knownJaVersion: Int,
         val latinHyphenation: LatinHyphenationMode,
@@ -418,30 +417,18 @@ internal object NativeReaderLayoutEngine {
         val forceSpread: Boolean,
     )
 
-    @Volatile
-    var einkFontWeightBoost: Boolean = false
-
     private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
-    private val boostedCache = HashMap<Pair<Typeface, Boolean>, Typeface>()
-
-    private fun maybeBoost(base: Typeface, bold: Boolean, italic: Boolean): Typeface {
-        if (!einkFontWeightBoost || bold) return base
-        return synchronized(boostedCache) {
-            boostedCache.getOrPut(base to italic) { Typeface.create(base, 550, italic) }
-        }
-    }
 
     /** The reader's typeface: the family chosen for the book's script, else the system's. */
     fun typefaceFor(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface =
-        maybeBoost(ReaderTypefaces.typeface(font, bold, language), bold, italic = false)
+        ReaderTypefaces.typeface(font, bold, language)
 
     private val italicCache = HashMap<Typeface, Typeface>()
 
     /** As [typefaceFor]; italic is the font's own or slanted by the system when it has none. */
     fun typefaceFor(font: ReaderFont, bold: Boolean, italic: Boolean, language: BookLanguage, cssFamily: Int = 0): Typeface {
         val base = ReaderTypefaces.typefaceForCssFamily(cssFamily, font, bold, language)
-        if (!italic) return maybeBoost(base, bold, italic = false)
-        if (einkFontWeightBoost && !bold) return maybeBoost(base, bold = false, italic = true)
+        if (!italic) return base
         return synchronized(italicCache) {
             italicCache.getOrPut(base) { Typeface.create(base, if (bold) Typeface.BOLD_ITALIC else Typeface.ITALIC) }
         }
@@ -481,7 +468,6 @@ internal object NativeReaderLayoutEngine {
         latinGap = layout.latinGap,
         koBreaks = layout.koBreaks,
         koIndent = layout.koIndent,
-        fontWeightBoost = einkFontWeightBoost,
         furiganaMode = if (language == BookLanguage.Japanese) layout.furiganaMode else JapaneseFuriganaMode.Off,
         knownJaVersion = if (language == BookLanguage.Japanese && layout.furiganaMode == JapaneseFuriganaMode.UnknownOnly) knownJaVersion else 0,
         latinHyphenation = if (language.isLatin) layout.latinHyphenation else LatinHyphenationMode.Auto,

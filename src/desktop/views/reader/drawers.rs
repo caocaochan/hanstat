@@ -922,7 +922,7 @@ pub(super) fn render_search_drawer(
                                 this.reader_search_panel = SearchPanel::Right;
                                 cx.notify();
                             }))
-                            .child(icon(Icon::Contents, 15.0, false, rth.subtle())),
+                            .child(icon(Icon::List, 15.0, false, rth.subtle())),
                     )
                     .child(close_btn),
             )
@@ -1164,33 +1164,36 @@ pub(super) fn render_search_drawer(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(
+                                .child({
+                                    let keep_open = app.reader_prefs.search_keep_open;
+                                    let pin_fg = if keep_open {
+                                        rth.accent()
+                                    } else {
+                                        rth.subtle()
+                                    };
                                     div()
                                         .id("search-keep-open")
                                         .h(app_th.sz(24.0))
                                         .px(px(7.0))
                                         .rounded(px(6.0))
-                                        .bg(if app.reader_prefs.search_keep_open {
+                                        .bg(if keep_open {
                                             with_alpha(rth.accent(), 0.20)
                                         } else {
                                             rth.desk()
                                         })
                                         .border_1()
-                                        .border_color(if app.reader_prefs.search_keep_open {
+                                        .border_color(if keep_open {
                                             rth.accent()
                                         } else {
                                             rth.border()
                                         })
                                         .flex()
                                         .items_center()
+                                        .gap(px(4.0))
                                         .cursor(CursorStyle::PointingHand)
                                         .text_size(gpui::rems(10.5 / 16.0))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if app.reader_prefs.search_keep_open {
-                                            rth.accent()
-                                        } else {
-                                            rth.subtle()
-                                        })
+                                        .text_color(pin_fg)
                                         .tooltip(tip(
                                             "Keep search panel open when clicking the page",
                                             app_th.dark,
@@ -1201,8 +1204,9 @@ pub(super) fn render_search_drawer(
                                             this.save_reader_prefs();
                                             cx.notify();
                                         }))
-                                        .child("Pin"),
-                                )
+                                        .child(icon(Icon::Pin, 13.0, keep_open, pin_fg))
+                                        .child("Pin")
+                                })
                                 .child(prev_btn)
                                 .child(next_btn)
                                 .child(close_btn),

@@ -243,10 +243,12 @@ internal fun ReviewStatsPage(tab: ReviewTab) {
             StatTile(
                 "Remembered", s.remembered.pct(),
                 "target: ${(s.target * 100).roundToInt()}%", Modifier.weight(1f),
+                glyph = Glyph.Accuracy,
             )
             StatTile(
                 "Streak", if (s.streak == 0) "0 days" else many(s.streak, "day"),
                 "best: ${formatCount(s.best)}", Modifier.weight(1f),
+                glyph = Glyph.Streak,
             )
         }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
@@ -255,13 +257,13 @@ internal fun ReviewStatsPage(tab: ReviewTab) {
                 s.weekAnswers > 0 -> "%.1f s per card".format(Locale.ENGLISH, s.weekMs.toDouble() / s.weekAnswers / 1000.0)
                 else -> "no answers yet"
             }
-            StatTile("Time this week", formatDuration(s.weekMs), sec, Modifier.weight(1f))
+            StatTile("Time this week", formatDuration(s.weekMs), sec, Modifier.weight(1f), glyph = Glyph.Time)
             val maturedSub = when {
                 s.matured > 0 -> "+${formatCount(s.matured)} this month"
                 s.matured < 0 -> "−${formatCount(-s.matured)} this month"
                 else -> "no change this month"
             }
-            StatTile("Mature cards", formatCount(s.states[3]), maturedSub, Modifier.weight(1f))
+            StatTile("Mature cards", formatCount(s.states[3]), maturedSub, Modifier.weight(1f), glyph = Glyph.Learned)
         }
 
         StatsActivityCard(tab, s)
@@ -290,9 +292,12 @@ private fun ScopeChip(label: String, modifier: Modifier, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StatTile(label: String, big: String, sub: String, modifier: Modifier) = YeduCard(modifier = modifier, contentPadding = PaddingValues(14.dp)) {
+private fun StatTile(label: String, big: String, sub: String, modifier: Modifier, glyph: Glyph? = null) = YeduCard(modifier = modifier, contentPadding = PaddingValues(14.dp)) {
     val p = LocalYedu.current
-    Text(label, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (glyph != null) Symbol(glyph, p.muted, 14)
+        Text(label, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     Text(big, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Text(sub, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
@@ -305,7 +310,7 @@ private fun ChartHeader(title: String, subtitle: String?, asTable: Boolean, onTo
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             if (!subtitle.isNullOrEmpty()) Text(subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        GlyphButton(Glyph.Table, if (asTable) "Show chart" else "Show as table", onClick = onToggle)
+        GlyphButton(if (asTable) Glyph.Progress else Glyph.Table, if (asTable) "Show chart" else "Show as table", onClick = onToggle)
     }
 }
 

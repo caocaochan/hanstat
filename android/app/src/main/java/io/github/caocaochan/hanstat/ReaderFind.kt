@@ -214,7 +214,8 @@ internal fun ReaderContents(
                 if (BuildConfig.EREADER_BUILD) {
                     CompactTocRow(
                         title = book.chapters[index].title,
-                        countLabel = listOfNotNull(audioBadge?.let { "♪" }, count?.let { nf.format(it) }).joinToString(" ").ifEmpty { null },
+                        countLabel = count?.let { nf.format(it) },
+                        hasAudio = audioBadge != null,
                         isCurrent = isCurrent,
                         indentDp = 0,
                         titleFontFamily = tocTitleFont,
@@ -223,14 +224,19 @@ internal fun ReaderContents(
                 } else {
                     val detail = listOfNotNull(
                         if (isCurrent) "Current chapter" else null,
-                        audioBadge?.let { "♪ $it" },
+                        audioBadge,
                         count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(
                         if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                         else Modifier.fillMaxWidth(),
                     ) {
-                        ActionRow(book.chapters[index].title, detail, titleFontFamily = tocTitleFont) { onOpen(index, null) }
+                        ActionRow(
+                            book.chapters[index].title,
+                            detail,
+                            glyph = if (audioBadge != null) Glyph.Audiobook else null,
+                            titleFontFamily = tocTitleFont,
+                        ) { onOpen(index, null) }
                     }
                 }
             }
@@ -245,7 +251,8 @@ internal fun ReaderContents(
                 if (BuildConfig.EREADER_BUILD) {
                     CompactTocRow(
                         title = native?.shownLabel(entry.label) ?: entry.label,
-                        countLabel = listOfNotNull(audioBadge?.let { "♪" }, count?.let { nf.format(it) }).joinToString(" ").ifEmpty { null },
+                        countLabel = count?.let { nf.format(it) },
+                        hasAudio = audioBadge != null,
                         isCurrent = isCurrent,
                         indentDp = 12 * entry.depth.toInt().coerceIn(0, 4),
                         titleFontFamily = tocTitleFont,
@@ -254,7 +261,7 @@ internal fun ReaderContents(
                 } else {
                     val detail = listOfNotNull(
                         if (isCurrent) "Current chapter" else null,
-                        audioBadge?.let { "♪ $it" },
+                        audioBadge,
                         count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(
@@ -265,7 +272,12 @@ internal fun ReaderContents(
                                 if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
                             },
                     ) {
-                        ActionRow(native?.shownLabel(entry.label) ?: entry.label, detail, titleFontFamily = tocTitleFont) {
+                        ActionRow(
+                            native?.shownLabel(entry.label) ?: entry.label,
+                            detail,
+                            glyph = if (audioBadge != null) Glyph.Audiobook else null,
+                            titleFontFamily = tocTitleFont,
+                        ) {
                             onOpen(index, entry.fragment)
                         }
                     }
@@ -297,6 +309,7 @@ private fun tocUnitLabel(language: BookLanguage, count: Int): String = when {
 private fun CompactTocRow(
     title: String,
     countLabel: String?,
+    hasAudio: Boolean = false,
     isCurrent: Boolean,
     indentDp: Int,
     titleFontFamily: androidx.compose.ui.text.font.FontFamily? = null,
@@ -315,8 +328,11 @@ private fun CompactTocRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (isCurrent) {
+            Symbol(Glyph.Next, p.accentText, 13)
+        }
         Text(
-            if (isCurrent) "▸ $title" else title,
+            title,
             Modifier.weight(1f),
             style = MaterialTheme.typography.titleSmall.copy(
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
@@ -326,6 +342,9 @@ private fun CompactTocRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (hasAudio) {
+            Symbol(Glyph.Audiobook, p.muted, 13)
+        }
         if (countLabel != null) {
             Text(countLabel, style = MaterialTheme.typography.labelSmall, color = p.muted, maxLines = 1)
         }
@@ -410,6 +429,7 @@ internal fun ReaderFind(
                 Modifier.fillMaxWidth(),
                 singleLine = true,
                 label = { Text("Search text") },
+                leadingIcon = { Symbol(Glyph.Find, p.muted, 18) },
                 trailingIcon = if (query.isNotEmpty()) {
                     { GlyphButton(Glyph.Close, "Clear search") { performance.cancel(); onQuery("") } }
                 } else null,

@@ -78,21 +78,28 @@ pub(super) fn render_settings_reading(
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            button("set-idle-dec", "−", None, ButtonVariant::Secondary, idle_mins <= 1, th)
-                                .w(th.sz(26.0))
-                                .h(th.sz(26.0))
-                                .px(px(0.0))
-                                .when(idle_mins > 1, |b| {
-                                    b.on_click(cx.listener(|_, _, _, cx| {
-                                        rs::update_meta(|st| {
-                                            st.settings.idle_mins =
-                                                st.settings.idle_mins.saturating_sub(1).max(1);
-                                        });
-                                        let _ = rs::save();
-                                        crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                        cx.notify();
-                                    }))
-                                }),
+                            button(
+                                "set-idle-dec",
+                                "",
+                                Some(Icon::Remove),
+                                ButtonVariant::Secondary,
+                                idle_mins <= 1,
+                                th,
+                            )
+                            .w(th.sz(26.0))
+                            .h(th.sz(26.0))
+                            .px(px(0.0))
+                            .when(idle_mins > 1, |b| {
+                                b.on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.idle_mins =
+                                            st.settings.idle_mins.saturating_sub(1).max(1);
+                                    });
+                                    let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                    cx.notify();
+                                }))
+                            }),
                         )
                         .child(
                             div()
@@ -104,21 +111,28 @@ pub(super) fn render_settings_reading(
                                 .child(format!("{idle_mins} min")),
                         )
                         .child(
-                            button("set-idle-inc", "+", None, ButtonVariant::Secondary, idle_mins >= 60, th)
-                                .w(th.sz(26.0))
-                                .h(th.sz(26.0))
-                                .px(px(0.0))
-                                .when(idle_mins < 60, |b| {
-                                    b.on_click(cx.listener(|_, _, _, cx| {
-                                        rs::update_meta(|st| {
-                                            st.settings.idle_mins =
-                                                (st.settings.idle_mins + 1).min(60);
-                                        });
-                                        let _ = rs::save();
-                                        crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                        cx.notify();
-                                    }))
-                                }),
+                            button(
+                                "set-idle-inc",
+                                "",
+                                Some(Icon::Add),
+                                ButtonVariant::Secondary,
+                                idle_mins >= 60,
+                                th,
+                            )
+                            .w(th.sz(26.0))
+                            .h(th.sz(26.0))
+                            .px(px(0.0))
+                            .when(idle_mins < 60, |b| {
+                                b.on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.idle_mins =
+                                            (st.settings.idle_mins + 1).min(60);
+                                    });
+                                    let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                    cx.notify();
+                                }))
+                            }),
                         ),
                     th,
                 ))
@@ -130,20 +144,27 @@ pub(super) fn render_settings_reading(
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            button("set-daystart-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                .w(th.sz(26.0))
-                                .h(th.sz(26.0))
-                                .px(px(0.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    rs::update_meta(|st| {
-                                        st.settings.day_start_hour =
-                                            (st.settings.day_start_hour + 23) % 24;
-                                    });
-                                    let _ = rs::save();
-                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                    this.store.refresh_reading_summary();
-                                    cx.notify();
-                                })),
+                            button(
+                                "set-daystart-dec",
+                                "",
+                                Some(Icon::Remove),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .w(th.sz(26.0))
+                            .h(th.sz(26.0))
+                            .px(px(0.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                rs::update_meta(|st| {
+                                    st.settings.day_start_hour =
+                                        (st.settings.day_start_hour + 23) % 24;
+                                });
+                                let _ = rs::save();
+                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                this.store.refresh_reading_summary();
+                                cx.notify();
+                            })),
                         )
                         .child(
                             div()
@@ -155,20 +176,27 @@ pub(super) fn render_settings_reading(
                                 .child(format!("{day_start_hour:02}:00")),
                         )
                         .child(
-                            button("set-daystart-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                .w(th.sz(26.0))
-                                .h(th.sz(26.0))
-                                .px(px(0.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    rs::update_meta(|st| {
-                                        st.settings.day_start_hour =
-                                            (st.settings.day_start_hour + 1) % 24;
-                                    });
-                                    let _ = rs::save();
-                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
-                                    this.store.refresh_reading_summary();
-                                    cx.notify();
-                                })),
+                            button(
+                                "set-daystart-inc",
+                                "",
+                                Some(Icon::Add),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .w(th.sz(26.0))
+                            .h(th.sz(26.0))
+                            .px(px(0.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                rs::update_meta(|st| {
+                                    st.settings.day_start_hour =
+                                        (st.settings.day_start_hour + 1) % 24;
+                                });
+                                let _ = rs::save();
+                                crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                this.store.refresh_reading_summary();
+                                cx.notify();
+                            })),
                         ),
                     th,
                 ))
@@ -182,7 +210,7 @@ pub(super) fn render_settings_reading(
                     button(
                         "set-goal-btn",
                         goal_str,
-                        None,
+                        Some(Icon::Goal),
                         ButtonVariant::Secondary,
                         false,
                         th,
@@ -347,7 +375,7 @@ pub(super) fn render_settings_reading(
                                                 button(
                                                     "gs-reset",
                                                     "Reset",
-                                                    None,
+                                                    Some(Icon::Undo),
                                                     ButtonVariant::Ghost,
                                                     false,
                                                     th,
@@ -511,7 +539,7 @@ pub(super) fn render_settings_reading(
                     } else {
                         "Reset all reading stats…"
                     },
-                    None,
+                    Some(Icon::Undo),
                     if app.reset_stats_armed {
                         ButtonVariant::Danger
                     } else {
@@ -769,8 +797,8 @@ fn render_break_reminders_card(
                     .child(
                         button(
                             ("set-rem-dec", ki),
-                            "−",
-                            None,
+                            "",
+                            Some(Icon::Remove),
                             ButtonVariant::Secondary,
                             dec_disabled,
                             th,
@@ -806,8 +834,8 @@ fn render_break_reminders_card(
                     .child(
                         button(
                             ("set-rem-inc", ki),
-                            "+",
-                            None,
+                            "",
+                            Some(Icon::Add),
                             ButtonVariant::Secondary,
                             inc_disabled,
                             th,

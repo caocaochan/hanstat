@@ -115,14 +115,14 @@ internal fun SyncPreview(books: List<LibraryBook>) {
                     Text(if (scenarios) "Hide preview scenarios" else "Preview other scenarios")
                 }
                 if (scenarios) {
-                    ActionRow("Camera access denied") { step = LanStep.Denied }
-                    ActionRow("Expired QR code") { step = LanStep.Expired }
-                    ActionRow("Conflicting reading positions") {
+                    ActionRow("Camera access denied", glyph = Glyph.Warning) { step = LanStep.Denied }
+                    ActionRow("Expired QR code", glyph = Glyph.Time) { step = LanStep.Expired }
+                    ActionRow("Conflicting reading positions", glyph = Glyph.Sync) {
                         sample = LanSample.Conflict
                         choice = null
                         step = LanStep.Review
                     }
-                    ActionRow("Interrupted transfer") {
+                    ActionRow("Interrupted transfer", glyph = Glyph.Error) {
                         sample = LanSample.Interrupted
                         step = LanStep.Review
                     }
@@ -154,15 +154,15 @@ internal fun SyncPreview(books: List<LibraryBook>) {
                 SectionHeading("Choose a reading position")
                 Text(conflictBook?.title.orEmpty(), style = MaterialTheme.typography.titleMedium)
                 val chapters = conflictBook?.chapters.orEmpty()
-                ActionRow(PositionChoice.Phone.label, chapters.getOrNull(1)?.title) {
+                ActionRow(PositionChoice.Phone.label, chapters.getOrNull(1)?.title, Glyph.Reader) {
                     choice = PositionChoice.Phone
                     startTransfer()
                 }
-                ActionRow(PositionChoice.Peer.label, chapters.getOrNull(2)?.title) {
+                ActionRow(PositionChoice.Peer.label, chapters.getOrNull(2)?.title, Glyph.LocalLink) {
                     choice = PositionChoice.Peer
                     startTransfer()
                 }
-                ActionRow(PositionChoice.Both.label, "Decide later on either device") {
+                ActionRow(PositionChoice.Both.label, "Decide later on either device", Glyph.Sync) {
                     choice = PositionChoice.Both
                     startTransfer()
                 }
@@ -244,16 +244,16 @@ internal fun DropboxPreview(books: List<LibraryBook>) {
                     }
                     if (selection.includes(book, SharedData.Positions)) {
                         choice?.let { Text("Sample position conflict · ${it.label}", color = p.muted) }
-                        ActionRow("Review a sample position conflict", book.title) { state = DropboxState.Conflict }
+                        ActionRow("Review a sample position conflict", book.title, Glyph.Sync) { state = DropboxState.Conflict }
                     }
                 }
                 SyncSelectionPanel(books, selection, { selection = it }, individualUploads = true)
-                ActionRow("Disconnect", "Books and settings stay on this phone") {
+                ActionRow("Disconnect", "Books and settings stay on this phone", Glyph.SignOut) {
                     synced = false
                     state = DropboxState.Disconnected
                 }
-                ActionRow("Preview expired authorization") { state = DropboxState.Expired }
-                if (book != null) ActionRow("Preview an interrupted book download") {
+                ActionRow("Preview expired authorization", glyph = Glyph.Warning) { state = DropboxState.Expired }
+                if (book != null) ActionRow("Preview an interrupted book download", glyph = Glyph.Error) {
                     interrupted = true
                     progress = 0
                     state = DropboxState.Download
@@ -287,15 +287,15 @@ internal fun DropboxPreview(books: List<LibraryBook>) {
                 SectionHeading("Choose a reading position")
                 Text(book?.title.orEmpty(), style = MaterialTheme.typography.titleMedium)
                 val chapters = book?.chapters.orEmpty()
-                ActionRow(PositionChoice.Phone.label, chapters.firstOrNull()?.title) {
+                ActionRow(PositionChoice.Phone.label, chapters.firstOrNull()?.title, Glyph.Reader) {
                     choice = PositionChoice.Phone
                     state = DropboxState.Connected
                 }
-                ActionRow(PositionChoice.Peer.label, chapters.getOrNull(1)?.title) {
+                ActionRow(PositionChoice.Peer.label, chapters.getOrNull(1)?.title, Glyph.Cloud) {
                     choice = PositionChoice.Peer
                     state = DropboxState.Connected
                 }
-                ActionRow(PositionChoice.Both.label, "Review both sample positions later") {
+                ActionRow(PositionChoice.Both.label, "Review both sample positions later", Glyph.Sync) {
                     choice = PositionChoice.Both
                     state = DropboxState.Connected
                 }

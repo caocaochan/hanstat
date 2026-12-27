@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -195,7 +196,7 @@ internal fun ShelfToolsPreview(
             ActionRow(
                 "Auto-detect series & volumes",
                 "Fill series and volume numbers from book titles",
-                Glyph.Library,
+                Glyph.Autofill,
             ) {
                 scope.launch {
                     val count = onAutoDetectSeries()
@@ -241,12 +242,14 @@ internal fun ShelfToolsPreview(
                 FilterChip(
                     selected = sortAscending,
                     onClick = { if (!sortAscending) onToggleSortDirection() },
-                    label = { Text("Ascending ↑") },
+                    label = { Text("Ascending") },
+                    trailingIcon = { Symbol(Glyph.ArrowUp, if (sortAscending) p.accentText else p.muted, 15) },
                 )
                 FilterChip(
                     selected = !sortAscending,
                     onClick = { if (sortAscending) onToggleSortDirection() },
-                    label = { Text("Descending ↓") },
+                    label = { Text("Descending") },
+                    trailingIcon = { Symbol(Glyph.ArrowDown, if (!sortAscending) p.accentText else p.muted, 15) },
                 )
             }
         }
@@ -301,7 +304,7 @@ internal fun ShelfToolsPreview(
                                 onToggleCustomColumn(col.id, enabled)
                             }
                         }
-                        GlyphButton(Glyph.Close, "Delete ${col.name}") { deletingColumnId = col.id }
+                        GlyphButton(Glyph.Delete, "Delete ${col.name}") { deletingColumnId = col.id }
                     }
                     if (onMoveCustomColumn != null || onRenameCustomColumn != null) {
                         Row(
@@ -314,12 +317,20 @@ internal fun ShelfToolsPreview(
                                     enabled = idx > 0,
                                     onClick = { onMoveCustomColumn(col.id, -1) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) { Text("Move up ↑") }
+                                ) {
+                                    Symbol(Glyph.ArrowUp, if (idx > 0) p.accentText else p.muted.copy(alpha = 0.45f), 15)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Move up")
+                                }
                                 TextButton(
                                     enabled = idx < customColumns.columns.lastIndex,
                                     onClick = { onMoveCustomColumn(col.id, 1) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) { Text("Move down ↓") }
+                                ) {
+                                    Symbol(Glyph.ArrowDown, if (idx < customColumns.columns.lastIndex) p.accentText else p.muted.copy(alpha = 0.45f), 15)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Move down")
+                                }
                             }
                             if (onRenameCustomColumn != null) {
                                 TextButton(
@@ -1223,18 +1234,16 @@ internal fun ReadingPathPreview(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (path.steps.size > 1) {
-                                    TextButton(
-                                        modifier = Modifier.width(40.dp).semantics { contentDescription = "Move ${book.title} up" },
+                                    GlyphButton(
+                                        Glyph.ArrowUp,
+                                        "Move ${book.title} up",
                                         enabled = index > 0,
-                                        onClick = { moveStepInManualOrder(orderedIds, index, -1) },
-                                        contentPadding = PaddingValues(4.dp),
-                                    ) { Text("↑") }
-                                    TextButton(
-                                        modifier = Modifier.width(40.dp).semantics { contentDescription = "Move ${book.title} down" },
+                                    ) { moveStepInManualOrder(orderedIds, index, -1) }
+                                    GlyphButton(
+                                        Glyph.ArrowDown,
+                                        "Move ${book.title} down",
                                         enabled = index < path.steps.lastIndex,
-                                        onClick = { moveStepInManualOrder(orderedIds, index, 1) },
-                                        contentPadding = PaddingValues(4.dp),
-                                    ) { Text("↓") }
+                                    ) { moveStepInManualOrder(orderedIds, index, 1) }
                                 }
                                 GlyphButton(Glyph.Close, "Exclude ${book.title} from path") {
                                     offlineLibrary.updateReadingPathPlan {
@@ -1672,7 +1681,7 @@ internal fun BookAudioScreen(
                             ActionRow(
                                 "Pre-generate full book with Azure",
                                 offlineLibrary.readAloudConfig.voiceFor(selectedBook.language),
-                                Glyph.Import,
+                                Glyph.ReadAloud,
                             ) { startPregen(null) }
                             TextButton(onClick = { showChapterPicker = !showChapterPicker }) {
                                 Text(

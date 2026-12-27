@@ -5,6 +5,7 @@ use super::parts::{EDGE, dialog, foot, named, small};
 use super::today::{lasting_short, many, mascot_picture};
 use crate::app::YeduApp;
 use crate::components::{ButtonVariant, button};
+use crate::icons::{Icon, icon};
 use crate::store::fmt_int;
 use crate::theme::{YeduTheme, with_alpha};
 use gpui::{Context, CursorStyle, Div, FontWeight, div, prelude::*, px, rems};
@@ -17,7 +18,7 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let o = state.offer;
     let selected = state.way;
 
-    let option = |id: &'static str, way: Way, title: String, sub: String| {
+    let option = |id: &'static str, way: Way, glyph: Icon, title: String, sub: String| {
         let on = selected == way;
         let bg = if on {
             with_alpha(th.mauve, if th.dark { 0.16 } else { 0.10 })
@@ -57,8 +58,14 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
             .gap(th.sz(12.0))
             .cursor(CursorStyle::PointingHand)
             .hover(|s| s.border_color(with_alpha(th.mauve, 0.6)))
-            .child(radio)
+            .child(icon(
+                glyph,
+                18.0,
+                false,
+                if on { th.mauve_ink } else { th.subtext1 },
+            ))
             .child(named(title, sub, th))
+            .child(radio)
             .on_click(cx.listener(move |app, _, _, cx| {
                 if let Some(c) = app.review.catch_up.as_mut() {
                     c.way = way;
@@ -113,6 +120,7 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                         .child(option(
                             "catchup-spread",
                             Way::Spread,
+                            Icon::Schedule,
                             format!("Spread them over {}", many(o.days, "day")),
                             format!(
                                 "about {} a day, the most urgent first",
@@ -122,12 +130,14 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                         .child(option(
                             "catchup-all",
                             Way::All,
+                            Icon::Backlog,
                             "Do them all now".into(),
                             all_sub,
                         ))
                         .child(option(
                             "catchup-urgent",
                             Way::Urgent,
+                            Icon::UntilTomorrow,
                             format!("Only today's most urgent {}", fmt_int(u64::from(o.urgent))),
                             "the rest moves one day on".into(),
                         )),

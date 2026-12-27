@@ -8,8 +8,8 @@ use super::card::{CardEvent, CardView};
 use super::parts::slider;
 use crate::app::{ActiveModal, YeduApp};
 use crate::components::{
-    ButtonVariant, button, divider_h, icon_button, kicker, menu_row, modal_frame, popover_surface,
-    segmented_item, segmented_track, tip, toggle_switch,
+    ButtonVariant, button, divider_h, icon_button, kicker, menu_row_trailing, modal_frame,
+    popover_surface, segmented_item, segmented_track, tip, toggle_switch,
 };
 use crate::fonts::{active_reader_font_for_script, ensure_reader_font_loaded, weight_name};
 use crate::icons::{FONT_UI, Icon, icon};
@@ -338,7 +338,8 @@ fn scale_and_front_card(
     let can_dec = resolved.scale > MIN_SCALE + 0.001;
     let can_inc = resolved.scale < MAX_SCALE - 0.001;
 
-    let step_btn = |id: &'static str, lbl: &'static str, enabled: bool| {
+    let step_btn = |id: &'static str, which: Icon, enabled: bool| {
+        let fg = if enabled { th.text } else { th.disabled };
         div()
             .id(id)
             .size(th.sz(24.0))
@@ -349,14 +350,11 @@ fn scale_and_front_card(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(rems(13.0 / 16.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if enabled { th.text } else { th.disabled })
             .when(enabled, |d| {
                 d.cursor(CursorStyle::PointingHand)
                     .hover(|s| s.bg(th.surface1))
             })
-            .child(lbl)
+            .child(icon(which, 12.0, false, fg))
     };
 
     div()
@@ -390,26 +388,29 @@ fn scale_and_front_card(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(step_btn("typo-scale-dec", "−", can_dec).when(can_dec, |b| {
-                            b.on_click(cx.listener(move |app, _, _, cx| {
-                                let cur = app
-                                    .review
-                                    .typography
-                                    .resolve(script, &app.deck_chain(deck_scope))
-                                    .scale;
-                                let next = clamp_scale(cur - 0.05);
-                                app.mutate_card_typography(
-                                    |p| match deck_scope {
-                                        Some(id) => p.deck_scope_mut(id).scale = Some(next),
-                                        None => {
-                                            p.script_scope_mut(script).scale =
-                                                ((next - 1.0).abs() >= 0.001).then_some(next)
-                                        }
-                                    },
-                                    cx,
-                                );
-                            }))
-                        }))
+                        .child(step_btn("typo-scale-dec", Icon::Remove, can_dec).when(
+                            can_dec,
+                            |b| {
+                                b.on_click(cx.listener(move |app, _, _, cx| {
+                                    let cur = app
+                                        .review
+                                        .typography
+                                        .resolve(script, &app.deck_chain(deck_scope))
+                                        .scale;
+                                    let next = clamp_scale(cur - 0.05);
+                                    app.mutate_card_typography(
+                                        |p| match deck_scope {
+                                            Some(id) => p.deck_scope_mut(id).scale = Some(next),
+                                            None => {
+                                                p.script_scope_mut(script).scale =
+                                                    ((next - 1.0).abs() >= 0.001).then_some(next)
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }))
+                            },
+                        ))
                         .child(
                             div()
                                 .id("typo-scale-reset")
@@ -438,7 +439,9 @@ fn scale_and_front_card(
                                     );
                                 })),
                         )
-                        .child(step_btn("typo-scale-inc", "+", can_inc).when(can_inc, |b| {
+                        .child(step_btn("typo-scale-inc", Icon::Add, can_inc).when(
+                            can_inc,
+                            |b| {
                             b.on_click(cx.listener(move |app, _, _, cx| {
                                 let cur = app
                                     .review
@@ -776,7 +779,8 @@ fn part_editor_controls(
         format!("{cur_sz:.1} px")
     };
 
-    let sz_btn = |id: &'static str, lbl: &'static str, enabled: bool| {
+    let sz_btn = |id: &'static str, which: Icon, enabled: bool| {
+        let fg = if enabled { th.text } else { th.disabled };
         div()
             .id(id)
             .size(th.sz(24.0))
@@ -787,14 +791,11 @@ fn part_editor_controls(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(rems(13.0 / 16.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if enabled { th.text } else { th.disabled })
             .when(enabled, |d| {
                 d.cursor(CursorStyle::PointingHand)
                     .hover(|s| s.bg(th.surface1))
             })
-            .child(lbl)
+            .child(icon(which, 12.0, false, fg))
     };
 
     let slider_el = slider("typo-size-slider", norm, th, cx, move |app, at, cx| {
@@ -842,31 +843,35 @@ fn part_editor_controls(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(sz_btn("typo-sz-dec", "−", can_dec).when(can_dec, |b| {
-                            b.on_click(cx.listener(move |app, _, _, cx| {
-                                let cur = app
-                                    .review
-                                    .typography
-                                    .resolve(script, &app.deck_chain(deck_scope))
-                                    .part(part)
-                                    .size;
-                                let next =
-                                    part.clamp_size(((cur - step_sz) / step_sz).round() * step_sz);
-                                app.mutate_card_typography(
-                                    |p| match deck_scope {
-                                        Some(id) => {
-                                            p.deck_scope_mut(id).part_mut(part).size = Some(next)
-                                        }
-                                        None => {
-                                            p.script_scope_mut(script).part_mut(part).size =
-                                                ((next - part.default_size()).abs() >= 0.05)
-                                                    .then_some(next)
-                                        }
-                                    },
-                                    cx,
-                                );
-                            }))
-                        }))
+                        .child(sz_btn("typo-sz-dec", Icon::Remove, can_dec).when(
+                            can_dec,
+                            |b| {
+                                b.on_click(cx.listener(move |app, _, _, cx| {
+                                    let cur = app
+                                        .review
+                                        .typography
+                                        .resolve(script, &app.deck_chain(deck_scope))
+                                        .part(part)
+                                        .size;
+                                    let next = part
+                                        .clamp_size(((cur - step_sz) / step_sz).round() * step_sz);
+                                    app.mutate_card_typography(
+                                        |p| match deck_scope {
+                                            Some(id) => {
+                                                p.deck_scope_mut(id).part_mut(part).size =
+                                                    Some(next)
+                                            }
+                                            None => {
+                                                p.script_scope_mut(script).part_mut(part).size =
+                                                    ((next - part.default_size()).abs() >= 0.05)
+                                                        .then_some(next)
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }))
+                            },
+                        ))
                         .child(
                             div()
                                 .min_w(th.sz(48.0))
@@ -876,7 +881,9 @@ fn part_editor_controls(
                                 .text_color(th.text)
                                 .child(size_text),
                         )
-                        .child(sz_btn("typo-sz-inc", "+", can_inc).when(can_inc, |b| {
+                        .child(sz_btn("typo-sz-inc", Icon::Add, can_inc).when(
+                            can_inc,
+                            |b| {
                             b.on_click(cx.listener(move |app, _, _, cx| {
                                 let cur = app
                                     .review
@@ -1239,12 +1246,18 @@ fn font_picker_list(
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
                             .text_size(rems(10.5 / 16.0))
                             .text_color(accent_ink)
+                            .when(!is_dl, |d| {
+                                d.child(icon(Icon::Download, 11.0, false, accent_ink))
+                            })
                             .child(if is_dl {
                                 "Downloading…".to_owned()
                             } else {
-                                format!("↓ {mb:.1} MB")
+                                format!("{mb:.1} MB")
                             }),
                     ),
             );
@@ -1780,11 +1793,11 @@ pub fn render_modal(
                     cx.notify();
                 }))
                 .child(
-                    menu_row(
+                    menu_row_trailing(
                         "typo-scope-all",
                         format!("All {} decks (language default)", script.label()),
                         None,
-                        (!is_deck).then_some("✓"),
+                        (!is_deck).then_some(Icon::Confirm),
                         th,
                     )
                     .on_click(cx.listener(|app, _, _, cx| {
@@ -1807,11 +1820,11 @@ pub fn render_modal(
                     let on = deck_scope == Some(did);
                     let d_lang = dr.lang;
                     m = m.child(
-                        menu_row(
+                        menu_row_trailing(
                             ("typo-scope-deck-row", did as usize),
                             row_lbl,
                             None,
-                            on.then_some("✓"),
+                            on.then_some(Icon::Confirm),
                             th,
                         )
                         .pl(th.sz(10.0 + 12.0 * dr.depth.min(5) as f32))

@@ -385,13 +385,13 @@ private fun OpenedComic(
     if (sheet == ComicSheet.View) {
         // Never half open: Back does nothing in a sheet that became lower than half the screen.
         val state = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
-        ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = state, containerColor = p.mantle, scrimColor = Color.Transparent) {
+        YeduSheetWithState(close = { sheet = null }, sheetState = state, color = p.mantle, scrimColor = Color.Transparent) {
             ViewSheet(reading, eink, model.comicTime, model::updateEInkSettings)
         }
     }
     if (sheet == ComicSheet.Text && !wide) {
         val state = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded))
-        ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = state, containerColor = p.mantle, scrimColor = Color.Transparent) {
+        YeduSheetWithState(close = { sheet = null }, sheetState = state, color = p.mantle, scrimColor = Color.Transparent) {
             Column(Modifier.fillMaxHeight()) { TextPanel(reading, onClose = null) }
         }
     }
@@ -807,7 +807,10 @@ internal fun EngineCard(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onDownload, enabled = state !is LtpModelState.Downloading) {
-                Text(if (state is LtpModelState.Downloading) "Downloading…" else "Download")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state !is LtpModelState.Downloading) Symbol(Glyph.Download, p.onAccent, 18)
+                    Text(if (state is LtpModelState.Downloading) "Downloading…" else "Download")
+                }
             }
             TextButton(onLater) { Text(if (state is LtpModelState.Downloading) "Hide" else "Not now") }
         }
@@ -868,9 +871,13 @@ private fun ViewSheet(reading: ComicReading, eink: EInkSettings, time: ComicTime
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val contrast = reading.settings.contrast
                 Text("Contrast", Modifier.weight(1f), color = p.text)
-                OutlinedButton({ reading.set(reading.settings.copy(contrast = contrast - 1)) }, enabled = contrast > -5) { Text("−") }
+                OutlinedButton({ reading.set(reading.settings.copy(contrast = contrast - 1)) }, enabled = contrast > -5) {
+                    Symbol(Glyph.Remove, if (contrast > -5) p.text else p.muted.copy(alpha = 0.45f), 18)
+                }
                 Text(if (contrast > 0) "+$contrast" else "$contrast", color = p.text)
-                OutlinedButton({ reading.set(reading.settings.copy(contrast = contrast + 1)) }, enabled = contrast < 5) { Text("+") }
+                OutlinedButton({ reading.set(reading.settings.copy(contrast = contrast + 1)) }, enabled = contrast < 5) {
+                    Symbol(Glyph.Add, if (contrast < 5) p.text else p.muted.copy(alpha = 0.45f), 18)
+                }
             }
         }
         if (BuildConfig.EREADER_BUILD) {

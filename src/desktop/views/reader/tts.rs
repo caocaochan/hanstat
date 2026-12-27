@@ -131,11 +131,17 @@ pub(super) fn render_tts_mini_bar(
                             this.reader_tts_open = true;
                             cx.notify();
                         }))
-                        .child(
-                            sleep_badge
-                                .map(|b| format!("☾ {b}"))
-                                .unwrap_or_else(|| "☾".to_owned()),
-                        ),
+                        .child(icon(
+                            Icon::SleepTimer,
+                            12.5,
+                            sleep_badge.is_some(),
+                            if sleep_badge.is_some() {
+                                rth.accent()
+                            } else {
+                                rth.muted()
+                            },
+                        ))
+                        .when_some(sleep_badge, |d, b| d.child(b)),
                 )
                 .child(
                     btn("rtts-mini-stop", Icon::Stop, rth.muted())
@@ -208,11 +214,18 @@ pub(super) fn render_tts_popover(
             .flex()
             .items_center()
             .justify_center()
+            .gap(px(5.0))
             .cursor(CursorStyle::PointingHand)
             .text_size(gpui::rems(11.5 / 16.0))
             .whitespace_nowrap()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if primary { primary_ink } else { rth.text() })
+            .when(!lbl.is_empty(), |d| d.child(lbl.to_owned()))
+    };
+    let r_btn_icon = |id: &'static str, ic: Icon, lbl: &str, primary: bool| {
+        let fg = if primary { primary_ink } else { rth.text() };
+        r_btn(id, "", primary)
+            .child(icon(ic, 13.0, primary, fg))
             .when(!lbl.is_empty(), |d| d.child(lbl.to_owned()))
     };
 
@@ -384,12 +397,14 @@ pub(super) fn render_tts_popover(
                 div()
                     .flex()
                     .gap(px(8.0))
-                    .child(r_btn("tts-back", "Back", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.tts_picker = None;
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        r_btn_icon("tts-back", Icon::Back, "Back", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.tts_picker = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         r_btn(
                             "tts-generate",
@@ -595,13 +610,15 @@ pub(super) fn render_tts_popover(
                                 })),
                         )
                         .when(active, |d| {
-                            d.child(r_btn("rtts-stop", "Stop", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.tts.stop();
-                                    this.reader_tts_playing = false;
-                                    cx.notify();
-                                },
-                            )))
+                            d.child(
+                                r_btn_icon("rtts-stop", Icon::Stop, "Stop", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.tts.stop();
+                                        this.reader_tts_playing = false;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
                         }),
                 )
         })
@@ -717,24 +734,30 @@ pub(super) fn render_tts_popover(
                     div()
                         .flex()
                         .gap(px(5.0))
-                        .child(r_btn("rtts-spd-dn", "−", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let s = ((this.tts.config.playback_speed - 0.1).max(0.5) * 10.0)
-                                    .round()
-                                    / 10.0;
-                                this.tts.set_speed(s);
-                                cx.notify();
-                            },
-                        )))
-                        .child(r_btn("rtts-spd-up", "+", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let s = ((this.tts.config.playback_speed + 0.1).min(2.0) * 10.0)
-                                    .round()
-                                    / 10.0;
-                                this.tts.set_speed(s);
-                                cx.notify();
-                            },
-                        ))),
+                        .child(
+                            r_btn("rtts-spd-dn", "", false)
+                                .child(icon(Icon::Remove, 12.0, false, rth.text()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let s = ((this.tts.config.playback_speed - 0.1).max(0.5)
+                                        * 10.0)
+                                        .round()
+                                        / 10.0;
+                                    this.tts.set_speed(s);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            r_btn("rtts-spd-up", "", false)
+                                .child(icon(Icon::Add, 12.0, false, rth.text()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let s = ((this.tts.config.playback_speed + 0.1).min(2.0)
+                                        * 10.0)
+                                        .round()
+                                        / 10.0;
+                                    this.tts.set_speed(s);
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         )
         // Sleep Timer (Off / 15 / 30 / 45 / 60 min / End of chapter / custom 1-180)
@@ -796,10 +819,14 @@ pub(super) fn render_tts_popover(
                         .when_some(badge, |d, b| {
                             d.child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rth.accent())
-                                    .child(format!("☾ {b}")),
+                                    .child(icon(Icon::SleepTimer, 12.0, true, rth.accent()))
+                                    .child(b),
                             )
                         }),
                 )
@@ -851,12 +878,17 @@ pub(super) fn render_tts_popover(
                                 .child("PRE-GENERATE & AUDIOBOOK"),
                         )
                         .child(
-                            r_btn("rtts-dashboard", "Audio dashboard…", false)
-                                .h(app_th.sz(22.0))
-                                .px(px(7.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_book_audio_dashboard(cx);
-                                })),
+                            r_btn_icon(
+                                "rtts-dashboard",
+                                Icon::Audiobook,
+                                "Audio dashboard…",
+                                false,
+                            )
+                            .h(app_th.sz(22.0))
+                            .px(px(7.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_book_audio_dashboard(cx);
+                            })),
                         ),
                 )
                 .child(
@@ -875,18 +907,19 @@ pub(super) fn render_tts_popover(
                                     }))
                                 }),
                         )
-                        .child(r_btn("rtts-exp-hb", ".hbook…", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let inc = this.hbook_export_include_book;
-                                this.export_book_hbook(inc, cx);
-                            },
-                        )))
                         .child(
-                            r_btn("rtts-exp-mp3", "Audiobook…", false).on_click(cx.listener(
-                                |this, _, _, cx| {
+                            r_btn_icon("rtts-exp-hb", Icon::Export, ".hbook…", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    let inc = this.hbook_export_include_book;
+                                    this.export_book_hbook(inc, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            r_btn_icon("rtts-exp-mp3", Icon::Export, "Audiobook…", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.export_book_audiobook_mp3(cx);
-                                },
-                            )),
+                                })),
                         ),
                 )
                 .child(

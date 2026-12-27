@@ -5,7 +5,7 @@ use crate::app::{Route, YeduApp};
 use crate::components::{
     ButtonVariant, button, card, icon_button, kicker, text_input, tip, toggle_switch,
 };
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::reader_state::SavedItem;
 use crate::store::BookRow;
 use crate::text_input::TextInput;
@@ -283,13 +283,53 @@ pub fn render(
         .child(text_input(&state.search, th, window, cx));
 
     if total == 0 {
-        return page.child(div().text_size(th.sz(13.0)).text_color(th.subtext1).child(
-            if query.lower.is_empty() && !state.noted_only {
-                "Nothing saved yet. Right-click a passage in the Reader to save it or add a note."
-            } else {
-                "No notes or passages match."
-            },
-        ));
+        let (title, subtitle) = if query.lower.is_empty() && !state.noted_only {
+            (
+                "No notes or passages yet",
+                "Right-click a passage in the Reader to save it or add a note.",
+            )
+        } else {
+            ("No matching notes", "No notes or passages match your filter.")
+        };
+        return page.child(
+            div()
+                .w_full()
+                .py(px(28.0))
+                .px(px(16.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(th.sz(40.0))
+                        .h(th.sz(40.0))
+                        .rounded(px(11.0))
+                        .bg(with_alpha(th.mauve, if th.dark { 0.14 } else { 0.10 }))
+                        .border_1()
+                        .border_color(with_alpha(th.mauve, if th.dark { 0.28 } else { 0.22 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::Notes, 20.0, false, th.mauve_ink)),
+                )
+                .child(
+                    div()
+                        .text_size(th.sz(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.text)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .max_w(th.sz(420.0))
+                        .text_center()
+                        .text_size(th.sz(12.5))
+                        .text_color(th.muted)
+                        .child(subtitle),
+                ),
+        );
     }
 
     let mut n = 0;
@@ -488,7 +528,7 @@ fn row(
                         button(
                             "notes-save",
                             "Save note",
-                            None,
+                            Some(Icon::Confirm),
                             ButtonVariant::Primary,
                             false,
                             th,

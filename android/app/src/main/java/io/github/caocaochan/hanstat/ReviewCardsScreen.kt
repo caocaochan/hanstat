@@ -829,7 +829,13 @@ private fun CardLookSheet(tab: ReviewTab, b: ReviewBrowse, look: CardLookView) {
         Text("Change card type", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
         Column(Modifier.padding(bottom = 16.dp)) {
             for ((tag, label) in listOf("word" to "Word", "write" to "Writing", "sides" to "Front and back", "gaps" to "Cloze")) {
-                SheetRow(if (tag == "write") Glyph.Draw else Glyph.Edit, label) {
+                val glyph = when (tag) {
+                    "word" -> Glyph.Words
+                    "write" -> Glyph.Draw
+                    "gaps", "cloze" -> Glyph.MakeCloze
+                    else -> Glyph.CardType
+                }
+                SheetRow(glyph, label) {
                     pickKind = false
                     b.applyChange(listOf(look.id), JSONObject().put("kind", tag).toString(), "Changed card type to $label")
                 }
@@ -932,7 +938,13 @@ private fun BulkSheetDialog(tab: ReviewTab, b: ReviewBrowse, which: String, clos
             Text("Change card type (${many(ids.size, "card")})", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
             Column(Modifier.padding(bottom = 16.dp)) {
                 for ((tag, label) in listOf("word" to "Word", "write" to "Writing", "sides" to "Front and back", "gaps" to "Cloze")) {
-                    SheetRow(if (tag == "write") Glyph.Draw else Glyph.Edit, label) {
+                    val glyph = when (tag) {
+                        "word" -> Glyph.Words
+                        "write" -> Glyph.Draw
+                        "gaps", "cloze" -> Glyph.MakeCloze
+                        else -> Glyph.CardType
+                    }
+                    SheetRow(glyph, label) {
                         close()
                         b.applyChange(ids, JSONObject().put("kind", tag).toString(), "Changed card type to $label", clearSel = true)
                     }

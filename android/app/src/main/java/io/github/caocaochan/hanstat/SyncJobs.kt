@@ -249,7 +249,7 @@ internal class SyncService : Service() {
         val progress = job?.progress
         val known = progress != null && progress.total > 0L
         return NotificationCompat.Builder(this, Channel)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_sync_notification)
             .setContentTitle(if (job == null) "Sync" else "Syncing with ${job.with}")
             .setContentText(job?.text ?: "Done")
             .setProgress(1_000, if (known) (progress.done * 1_000 / progress.total).toInt().coerceIn(0, 1_000) else 0, !known)

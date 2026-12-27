@@ -201,7 +201,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                             button(
                                 "lib-stop-batch-btn",
                                 "Stop analysis",
-                                None,
+                                Some(Icon::Stop),
                                 ButtonVariant::Danger,
                                 false,
                                 &th,

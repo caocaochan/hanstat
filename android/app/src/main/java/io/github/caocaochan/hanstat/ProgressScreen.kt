@@ -416,11 +416,13 @@ private fun LazyListScope.board(x: ProgressPanel, page: ProgressPage, board: JSO
         itemsIndexed(all, { i, v -> "$key $i ${v.str("t")}" }) { i, v -> fit(if (i == 0) (if (plain) 0.dp else 16.dp) else space(all[i - 1].str("t"), v.str("t"))) { if (v.str("t") == "quick") Quick(v.parts("buttons"), x) else Block(v, x, i == 0, wide) } }
         // What the reader set for themselves stands before the books on a phone too.
         if (goal) item("$key goal") { fit(16.dp) { GoalCard(x) } }
-        // The chosen day belongs right below its month.
+        // The chosen day belongs right below its month; pages that ask for their status first place SideCard before the list.
         val near = calendar
+        val sideFirst = board.yes("side_first")
         if (near) card?.let { item("$key side") { fit(22.dp) { DayCard(it, x) } } }
+        if (!near && sideFirst) card?.let { item("$key side") { fit(16.dp) { SideCard(it, x) } } }
         list(x, key, list, room)
-        if (!near) card?.let { item("$key side") { fit(22.dp) { SideCard(it, x) } } }
+        if (!near && !sideFirst) card?.let { item("$key side") { fit(22.dp) { SideCard(it, x) } } }
         milestone?.let { item("$key milestone") { fit { MilestoneCard(it, x) } } }
     }
     links?.let { item("$key links") { fit(22.dp) { Links(it, x) } } }
@@ -469,6 +471,7 @@ private fun LazyListScope.list(x: ProgressPanel, key: String, list: JSONObject?,
         if (list.str("title").isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Say(list.str("title"), 17.5f, p().text, Modifier.weight(1f).semantics { heading() }, FontWeight.SemiBold); Go(more, x)
         }
+        if (list.str("sub").isNotEmpty()) Say(list.str("sub"), 13.5f, p().muted, Modifier.padding(bottom = 4.dp), lines = 3)
         Column { shown.forEachIndexed { i, v -> Item(v, i == shown.lastIndex, x) } }
     } }
 }

@@ -554,6 +554,7 @@ internal fun ActivityPreview(
                 ActionRow(
                     title = entry.bookTitle,
                     detail = detail,
+                    glyph = Glyph.Reader,
                     showChevron = canOpen,
                     onClick = if (canOpen) { { onOpenBookById.invoke(entry.bookId) } } else null,
                 )
@@ -608,7 +609,7 @@ internal fun ActivityPreview(
                     // A mark in another period has its own dates.
                     (if (rb != null) rb.started else startedById[b.bookId].takeIf { readBooks.none { it.bookId == b.bookId } })?.let { add("started ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
                     rb?.finished?.let { add("finished ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
-                    if (rb != null) add("✓ Read")
+                    if (rb != null) add("Read")
                 }.joinToString(" · ")
                 val detail = listOfNotNull(
                     "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} ${language.countUnitShort}$speedPart",
@@ -637,6 +638,11 @@ internal fun ActivityPreview(
                     horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Symbol(
+                        if (rb != null) Glyph.Complete else Glyph.Reader,
+                        if (rb != null) p.tealText else p.accent,
+                        if (compact) 18 else 20,
+                    )
                     Column(
                         Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp),
@@ -666,6 +672,7 @@ internal fun ActivityPreview(
                                 if (canOpen) {
                                     DropdownMenuItem(
                                         text = { Text("Open in Reader") },
+                                        leadingIcon = { Symbol(Glyph.Reader, p.text, 18) },
                                         onClick = {
                                             menuOpen = false
                                             (onOpenBookInReaderById ?: onOpenBookById).invoke(b.bookId)
@@ -675,6 +682,7 @@ internal fun ActivityPreview(
                                 }
                                 DropdownMenuItem(
                                     text = { Text("Delete reading stats…", color = p.red) },
+                                    leadingIcon = { Symbol(Glyph.Delete, p.red, 18) },
                                     onClick = {
                                         menuOpen = false
                                         confirmDeleteBookStats = b
@@ -691,7 +699,7 @@ internal fun ActivityPreview(
                 val inLibrary = libraryBookIds == null || rb.bookId in libraryBookIds
                 val canOpen = onOpenBookById != null && inLibrary
                 val sub = buildList {
-                    add("✓ Marked read")
+                    add("Marked read")
                     if (rb.han > 0L) add("${numberFormat.format(rb.han)} ${language.countUnitShort}")
                     rb.started?.let { add("started ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
                     rb.finished?.let { add("finished ${dateTitle.format(LocalDate.ofEpochDay(it))}") }
@@ -699,6 +707,7 @@ internal fun ActivityPreview(
                 ActionRow(
                     title = rb.title.ifBlank { rb.bookId },
                     detail = sub,
+                    glyph = Glyph.Complete,
                     showChevron = canOpen,
                     onClick = if (canOpen) { { onOpenBookById.invoke(rb.bookId) } } else null,
                 )
@@ -708,6 +717,7 @@ internal fun ActivityPreview(
             ActionRow(
                 title = b.title,
                 detail = "started ${dateTitle.format(LocalDate.ofEpochDay(b.day))}",
+                glyph = Glyph.Reader,
                 showChevron = onOpenBookById != null,
                 onClick = onOpenBookById?.let { open -> { open(b.bookId) } },
             )

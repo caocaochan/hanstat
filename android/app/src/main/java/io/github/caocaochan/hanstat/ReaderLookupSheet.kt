@@ -560,7 +560,7 @@ internal fun ReaderLookupSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        DisableSelection { Text(if (barOpen) "▾" else "▸", style = MaterialTheme.typography.labelSmall, color = labelColor) }
+                                        Symbol(if (barOpen) Glyph.Expand else Glyph.Next, labelColor, 14)
                                         HorizontalDivider(color = palette.border)
                                     }
                                 } else {
@@ -742,7 +742,12 @@ internal fun ReaderLookupSheet(
                             val known = word.id in knownWords
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 LookupText(AnnotatedString("${word.term} · ${word.gloss}"), openNested, Modifier.weight(1f))
-                                TextButton(onClick = { onSampleMarkKnown(word, !known) }) { Text(if (known) "Known" else "Mark known") }
+                                TextButton(onClick = { onSampleMarkKnown(word, !known) }) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Symbol(Glyph.KnownWord, if (known) palette.green else palette.accentText, 16, filled = known)
+                                        Text(if (known) "Known" else "Mark known")
+                                    }
+                                }
                             }
                         }
                         if (entries.isEmpty()) item(key = "sample-empty") { PopupText("No entry in the sample dictionary", color = palette.muted) }
@@ -938,15 +943,22 @@ private fun UnlistedFields(word: String) {
 @Composable
 private fun LookupBar(label: String, open: Boolean, color: Color, onToggle: () -> Unit) {
     val selection = LocalLookupSelection.current
-    PopupText(
-        remember(label, open) { AnnotatedString(uncopied(if (open) "▾  " else "▸  ") + label) },
+    Row(
         Modifier.fillMaxWidth()
             .clickable(onClickLabel = if (open) "Collapse" else "Expand") { if (selection?.end() != true) onToggle() }
             .padding(vertical = 1.dp),
-        style = MaterialTheme.typography.labelSmall,
-        color = color,
-        onTap = { onToggle(); true },
-    )
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Symbol(if (open) Glyph.Expand else Glyph.Next, color, 14)
+        PopupText(
+            remember(label) { AnnotatedString(label) },
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            onTap = { onToggle(); true },
+        )
+    }
 }
 
 internal fun DictionaryLookupGroup.ankiMeaning(): String = buildString {

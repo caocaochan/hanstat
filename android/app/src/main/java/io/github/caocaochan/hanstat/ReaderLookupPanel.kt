@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -214,14 +215,16 @@ internal fun LookupStrip(
                 }
             }
             if (backTo != null) {
-                Box(
+                Row(
                     Modifier.align(Alignment.CenterStart).fillMaxHeight().widthIn(max = 220.dp)
                         .clickable(role = Role.Button, onClick = onBack)
                         .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Symbol(Glyph.Back, p.accentText, 16)
                     Text(
-                        "‹ $backTo", Modifier.semantics { contentDescription = "Back to $backTo" },
+                        backTo, Modifier.semantics { contentDescription = "Back to $backTo" },
                         style = MaterialTheme.typography.labelLarge, color = p.accentText,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )

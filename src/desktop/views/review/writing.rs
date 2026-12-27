@@ -308,9 +308,14 @@ pub fn render(app: &YeduApp, width: f32, th: &YeduTheme, cx: &mut Context<YeduAp
             let active = i == w.pad.index;
             let done = w.pad.is_slot_complete(i);
             let answered = app.review.study.as_ref().is_some_and(|s| s.answered);
-            let label = if done {
-                format!("✓ {ch}")
-            } else if answered {
+            let fg = if active {
+                th.mauve_ink
+            } else if done {
+                th.green_ink
+            } else {
+                th.subtext1
+            };
+            let label = if done || answered {
                 ch.to_string()
             } else {
                 format!("{}", i + 1)
@@ -341,19 +346,15 @@ pub fn render(app: &YeduApp, width: f32, th: &YeduTheme, cx: &mut Context<YeduAp
                     .flex()
                     .items_center()
                     .justify_center()
+                    .gap(px(4.0))
                     .text_size(rems(13.0 / 16.0))
                     .font_weight(if active || done {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(if active {
-                        th.mauve_ink
-                    } else if done {
-                        th.green_ink
-                    } else {
-                        th.subtext1
-                    })
+                    .text_color(fg)
+                    .when(done, |d| d.child(icon(Icon::Confirm, 12.0, false, fg)))
                     .child(label)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.select_writing_char(i, cx);
@@ -424,7 +425,7 @@ pub fn render(app: &YeduApp, width: f32, th: &YeduTheme, cx: &mut Context<YeduAp
             button(
                 "writing-next-char",
                 format!("Next character ({}/{})", next_idx + 1, w.pad.chars.len()),
-                None,
+                Some(Icon::Next),
                 ButtonVariant::Secondary,
                 false,
                 th,

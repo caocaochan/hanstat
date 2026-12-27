@@ -112,7 +112,7 @@ pub(super) fn render_reading_dates(
                 button(
                     "dates-unmark",
                     "Unmark read",
-                    None,
+                    Some(Icon::Undo),
                     ButtonVariant::Danger,
                     false,
                     th,
@@ -138,7 +138,7 @@ pub(super) fn render_reading_dates(
                 button(
                     "dates-start-only",
                     "Save start date",
-                    None,
+                    Some(Icon::Calendar),
                     ButtonVariant::Secondary,
                     false,
                     th,
@@ -150,7 +150,7 @@ pub(super) fn render_reading_dates(
             button(
                 "dates-save",
                 if form.editing { "Save" } else { "Mark read" },
-                None,
+                Some(Icon::Confirm),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -238,7 +238,7 @@ pub(super) fn render_edit_series(
                 button(
                     "series-clear",
                     "Clear series",
-                    None,
+                    Some(Icon::Delete),
                     ButtonVariant::Danger,
                     false,
                     th,
@@ -263,7 +263,7 @@ pub(super) fn render_edit_series(
             button(
                 "series-save",
                 "Save",
-                None,
+                Some(Icon::Confirm),
                 ButtonVariant::Primary,
                 false,
                 th,
@@ -436,7 +436,11 @@ pub(super) fn render_reset_book_confirm_modal(
             button(
                 "reset-bk-confirm",
                 confirm_label,
-                None,
+                Some(if info.from_stats_delete {
+                    Icon::Delete
+                } else {
+                    Icon::Undo
+                }),
                 ButtonVariant::Danger,
                 false,
                 th,

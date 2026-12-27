@@ -658,9 +658,16 @@ private fun StudyMenu(
                 }
                 for ((tag, label) in listOf("word" to "Word", "write" to "Writing", "sides" to "Front and back", "gaps" to "Cloze")) {
                     val active = v.own == tag
+                    val glyph = when (tag) {
+                        "word" -> Glyph.Words
+                        "write" -> Glyph.Draw
+                        "gaps", "cloze" -> Glyph.MakeCloze
+                        else -> Glyph.CardType
+                    }
                     SheetRow(
-                        if (tag == "write") Glyph.Draw else Glyph.Edit,
-                        if (active) "$label ✓" else label,
+                        glyph,
+                        label,
+                        trailing = if (active) ({ Symbol(Glyph.Confirm, p.accentText, 18) }) else null,
                     ) {
                         close()
                         if (!active) round.convertKind(tag, label)
@@ -736,11 +743,17 @@ private fun BoxScope.SwipeHint(tab: ReviewTab, edges: WindowInsets) {
     ) {
         Text("Answer with a swipe", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for ((n, label) in listOf(1 to "←  Again", 3 to "Good  →")) {
+            for ((n, label, isLeft) in listOf(Triple(1, "Again", true), Triple(3, "Good", false))) {
                 val color = answerLook(n)!!.color
                 val round = RoundedCornerShape(14.dp)
-                Box(Modifier.weight(1f).heightIn(min = 58.dp).background(color.copy(alpha = 0.16f), round).border(1.dp, color.copy(alpha = 0.5f), round).padding(8.dp), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier.weight(1f).heightIn(min = 58.dp).background(color.copy(alpha = 0.16f), round).border(1.dp, color.copy(alpha = 0.5f), round).padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isLeft) Symbol(Glyph.Previous, p.text, 18)
                     Text(label, style = MaterialTheme.typography.titleMedium)
+                    if (!isLeft) Symbol(Glyph.Next, p.text, 18)
                 }
             }
         }
@@ -924,8 +937,8 @@ private fun Finished(tab: ReviewTab, round: ReviewRound, ways: ReviewWays, modif
                     // The same round, if what is left has come back.
                     if (v.later != null && v.later <= System.currentTimeMillis()) round.goOn() else tab.study(ReviewWhat.All)
                 } else if (ways.book != null) ReviewButton("Continue ${ways.book.title}", wide, Glyph.Reader, main = true) { tab.leave(); ways.read(ways.book) }
-                if ((s?.newLeft ?: 0) > 0) ReviewButton("10 more new cards", wide) { tab.moreNew() }
-                ReviewButton("Back to decks", wide) { tab.leave() }
+                if ((s?.newLeft ?: 0) > 0) ReviewButton("10 more new cards", wide, Glyph.Add) { tab.moreNew() }
+                ReviewButton("Back to decks", wide, Glyph.Decks) { tab.leave() }
             }
             if (left == 0 && s != null && v.later == null) nextTime(s)?.let { Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center) }
         }

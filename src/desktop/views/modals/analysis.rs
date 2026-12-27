@@ -135,7 +135,7 @@ pub(super) fn render_settings_analysis(
                             button(
                                 "style-stop-btn",
                                 "Stop rating",
-                                None,
+                                Some(Icon::Stop),
                                 ButtonVariant::Danger,
                                 false,
                                 th,
@@ -422,7 +422,7 @@ pub(super) fn render_settings_path(
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        button("rp-dec", "−", None, ButtonVariant::Secondary, false, th)
+                        button("rp-dec", "", Some(Icon::Remove), ButtonVariant::Secondary, false, th)
                             .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -434,7 +434,7 @@ pub(super) fn render_settings_path(
                     )
                     .child(div().w(th.sz(54.0)).child(rp_pct_el))
                     .child(
-                        button("rp-inc", "+", None, ButtonVariant::Secondary, false, th)
+                        button("rp-inc", "", Some(Icon::Add), ButtonVariant::Secondary, false, th)
                             .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -453,7 +453,7 @@ pub(super) fn render_settings_path(
                             .child("≥"),
                     )
                     .child(
-                        button("rm-dec", "−", None, ButtonVariant::Secondary, false, th)
+                        button("rm-dec", "", Some(Icon::Remove), ButtonVariant::Secondary, false, th)
                             .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -465,7 +465,7 @@ pub(super) fn render_settings_path(
                     )
                     .child(div().w(th.sz(52.0)).child(rp_min_el))
                     .child(
-                        button("rm-inc", "+", None, ButtonVariant::Secondary, false, th)
+                        button("rm-inc", "", Some(Icon::Add), ButtonVariant::Secondary, false, th)
                             .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -475,7 +475,7 @@ pub(super) fn render_settings_path(
                                 this.on_read_rule_changed(0, cx);
                             })),
                     )
-                    .child(icon(Icon::Close, 12., false, th.muted)),
+                    .child(div().text_size(th.sz(11.5)).text_color(th.muted).child("×")),
                 th,
             ))
             .child(setting_row(

@@ -1017,7 +1017,9 @@ fn render_view_menu(
     }
     let zoom = segmented_track(th)
         .child(
-            segmented_item("comic-zoom-out", "−", false, th)
+            segmented_item("comic-zoom-out", "", false, th)
+                .px(th.sz(9.0))
+                .child(icon(Icon::Remove, 12.0, false, th.subtext1))
                 .on_click(cx.listener(|this, _, _, cx| this.comic_zoom(0.8, None, cx))),
         )
         .child(
@@ -1025,7 +1027,9 @@ fn render_view_menu(
                 .on_click(cx.listener(|this, _, _, cx| this.comic_unzoom(cx))),
         )
         .child(
-            segmented_item("comic-zoom-in", "+", false, th)
+            segmented_item("comic-zoom-in", "", false, th)
+                .px(th.sz(9.0))
+                .child(icon(Icon::Add, 12.0, false, th.subtext1))
                 .on_click(cx.listener(|this, _, _, cx| this.comic_zoom(1.25, None, cx))),
         );
     let shift = c.comic.shift;

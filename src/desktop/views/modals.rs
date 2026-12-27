@@ -322,7 +322,7 @@ pub fn render_modal_overlay(
                     button(
                         "comic-epub-book",
                         "Add as book",
-                        None,
+                        Some(Icon::AddBooks),
                         ButtonVariant::Secondary,
                         false,
                         &th,
@@ -333,7 +333,7 @@ pub fn render_modal_overlay(
                     button(
                         "comic-epub-comic",
                         "Open as comic",
-                        None,
+                        Some(Icon::Comics),
                         ButtonVariant::Primary,
                         false,
                         &th,
@@ -393,7 +393,7 @@ pub fn render_modal_overlay(
                     button(
                         "dup-replace",
                         "Replace",
-                        None,
+                        Some(Icon::Refresh),
                         ButtonVariant::Danger,
                         false,
                         &th,

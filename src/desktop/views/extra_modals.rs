@@ -7,8 +7,8 @@
 use crate::app::{CatalogueTab, DuSort, YeduApp};
 use crate::catalogues_backend::{duchinese_account_email, duchinese_signed_in, duru_catalogue};
 use crate::components::{
-    ButtonVariant, button, card, icon_button, kicker, modal_frame, pill_badge, segmented_item,
-    segmented_track, text_input, tip, toggle_switch,
+    ButtonVariant, button, card, icon_button, kicker, modal_frame, pill_badge, pill_shell,
+    segmented_item, segmented_track, text_input, tip, toggle_switch,
 };
 use crate::icons::{Icon, icon};
 use crate::quote_export::{QuoteAspect, rgba_to_render_image};
@@ -1149,12 +1149,12 @@ pub fn render_quote_modal(
                                     .child(
                                         button(
                                             "q-tog-ch",
+                                            "Chapter",
                                             if app.quote_show_chapter {
-                                                "Chapter ✓"
+                                                Some(Icon::Confirm)
                                             } else {
-                                                "Chapter"
+                                                None
                                             },
-                                            None,
                                             if app.quote_show_chapter {
                                                 ButtonVariant::Primary
                                             } else {
@@ -1172,12 +1172,12 @@ pub fn render_quote_modal(
                                     .child(
                                         button(
                                             "q-tog-dt",
+                                            "Date",
                                             if app.quote_show_date {
-                                                "Date ✓"
+                                                Some(Icon::Confirm)
                                             } else {
-                                                "Date"
+                                                None
                                             },
-                                            None,
                                             if app.quote_show_date {
                                                 ButtonVariant::Primary
                                             } else {
@@ -1195,12 +1195,12 @@ pub fn render_quote_modal(
                                     .child(
                                         button(
                                             "q-tog-seal",
+                                            "夜读 Seal",
                                             if app.quote_show_seal {
-                                                "夜读 Seal ✓"
+                                                Some(Icon::Confirm)
                                             } else {
-                                                "夜读 Seal"
+                                                None
                                             },
-                                            None,
                                             if app.quote_show_seal {
                                                 ButtonVariant::Primary
                                             } else {
@@ -1568,7 +1568,7 @@ pub fn render_catalogues_modal(
                                         } else {
                                             "Sign in"
                                         },
-                                        None,
+                                        Some(Icon::Account),
                                         ButtonVariant::Primary,
                                         false,
                                         th,
@@ -1589,7 +1589,7 @@ pub fn render_catalogues_modal(
                                     button(
                                         "du-signout",
                                         "Sign out",
-                                        None,
+                                        Some(Icon::SignOut),
                                         ButtonVariant::Secondary,
                                         false,
                                         th,
@@ -1661,7 +1661,7 @@ pub fn render_catalogues_modal(
                                     button(
                                         "du-do-signin",
                                         "Sign in",
-                                        None,
+                                        Some(Icon::Account),
                                         ButtonVariant::Primary,
                                         false,
                                         th,
@@ -2124,7 +2124,13 @@ pub fn render_catalogues_modal(
                                                 } else {
                                                     "Download"
                                                 },
-                                                None,
+                                                Some(if downloading {
+                                                    Icon::Close
+                                                } else if in_lib_id.is_some() {
+                                                    Icon::Refresh
+                                                } else {
+                                                    Icon::Download
+                                                }),
                                                 ButtonVariant::Secondary,
                                                 false,
                                                 th,
@@ -2246,7 +2252,7 @@ pub fn render_catalogues_modal(
                                             } else {
                                                 "Sign in"
                                             },
-                                            None,
+                                            Some(Icon::Account),
                                             ButtonVariant::Primary,
                                             signing_in || downloading,
                                             th,
@@ -2271,7 +2277,7 @@ pub fn render_catalogues_modal(
                                             } else {
                                                 "Sign out"
                                             },
-                                            None,
+                                            Some(Icon::SignOut),
                                             ButtonVariant::Secondary,
                                             signing_in || downloading,
                                             th,
@@ -2699,7 +2705,12 @@ pub fn render_catalogues_modal(
                                     d.child(pill_badge("In book", th.green, th.green_ink, th.dark))
                                 })
                                 .when(!owned && !ch.available, |d| {
-                                    d.child(pill_badge("Locked", th.surface2, th.muted, th.dark))
+                                    d.child(
+                                        pill_shell(th.surface2, th.muted, th.dark)
+                                            .gap(px(4.0))
+                                            .child(icon(Icon::Locked, 11.0, false, th.muted))
+                                            .child("Locked"),
+                                    )
                                 })
                                 .when(!owned && ch.available && ch.vip, |d| {
                                     d.child(pill_badge(
@@ -3183,12 +3194,13 @@ pub fn render_catalogues_modal(
             });
             let mut links = div().flex().gap(px(8.0));
             for (id, label, url) in [
-                ("sc-site", "Archive ↗", sc::SITE),
-                ("sc-about", "About ↗", sc::ABOUT),
-                ("sc-license", "CC BY-NC-ND 4.0 ↗", sc::LICENSE),
+                ("sc-site", "Archive", sc::SITE),
+                ("sc-about", "About", sc::ABOUT),
+                ("sc-license", "CC BY-NC-ND 4.0", sc::LICENSE),
             ] {
                 links = links.child(
                     button(id, label, None, ButtonVariant::Secondary, false, th)
+                        .child(icon(Icon::GoToSource, 11.5, false, th.text))
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url))),
                 );
             }
@@ -3270,7 +3282,7 @@ pub fn render_catalogues_modal(
                                             button(
                                                 ("sc-open", i),
                                                 "Open",
-                                                None,
+                                                Some(Icon::Reader),
                                                 ButtonVariant::Secondary,
                                                 false,
                                                 th,
@@ -3496,12 +3508,13 @@ pub fn render_catalogues_modal(
                         .child(
                             button(
                                 "duru-link",
-                                "Publisher ↗",
+                                "Publisher",
                                 None,
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
                             )
+                            .child(icon(Icon::GoToSource, 11.5, false, th.text))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.open_url(hanstat_media::catalogues::duru::PUBLISHER)
                             })),
@@ -4239,12 +4252,7 @@ pub fn render_custom_theme_modal(
                                     .text_color(preview_rth.text())
                                     .child(app.custom_theme_draft.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(11.0 / 16.0))
-                                    .text_color(preview_rth.accent())
-                                    .child("Aa"),
-                            ),
+                            .child(icon(Icon::Type, 13.0, false, preview_rth.accent())),
                     )
                     .child(
                         div()
@@ -4391,7 +4399,7 @@ pub fn render_custom_theme_modal(
                                     button(
                                         "ct-del",
                                         "Delete theme",
-                                        None,
+                                        Some(Icon::Delete),
                                         ButtonVariant::Danger,
                                         false,
                                         th,
@@ -4537,7 +4545,7 @@ pub fn render_voice_designer_modal(
                             button(
                                 ("vd-del", i),
                                 "Delete",
-                                None,
+                                Some(Icon::Delete),
                                 ButtonVariant::Danger,
                                 false,
                                 th,

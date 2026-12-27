@@ -2,10 +2,10 @@
 
 use crate::app::{SyncTab, YeduApp};
 use crate::components::{
-    ButtonVariant, button, card, kicker, modal_frame, pill_badge, progress_bar, segmented_item,
-    segmented_track, tip, toggle_switch, two_step_danger_button,
+    ButtonVariant, button, card, kicker, modal_frame, pill_badge, pill_shell, progress_bar,
+    segmented_item, segmented_track, tip, toggle_switch, two_step_danger_button,
 };
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::sync_backend::{is_dropbox_connected, lan_ipv4_interfaces};
 use crate::sync_status::{self, DROPBOX, SyncResult, count, size_text};
 use crate::theme::{YeduTheme, with_alpha};
@@ -452,7 +452,7 @@ fn phone(
                     ("lan-forget", i),
                     "Unpair",
                     "Really unpair?",
-                    None,
+                    Some(Icon::SignOut),
                     armed,
                     th,
                 )
@@ -754,9 +754,10 @@ fn dropbox(app: &YeduApp, body: Div, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                     .flex()
                     .gap(px(8.0))
                     .child(
-                        small_button("dbx-space-yes", "Upload them", None, th).on_click(
-                            cx.listener(|this, _, _, cx| this.answer_dropbox_space(true, cx)),
-                        ),
+                        small_button("dbx-space-yes", "Upload them", Some(Icon::Upload), th)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.answer_dropbox_space(true, cx)),
+                            ),
                     )
                     .child(
                         small_button("dbx-space-no", "Don’t sync dictionaries", None, th).on_click(
@@ -803,7 +804,7 @@ fn dropbox(app: &YeduApp, body: Div, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                 button(
                     "dbx-disconnect",
                     "Disconnect",
-                    None,
+                    Some(Icon::SignOut),
                     ButtonVariant::Danger,
                     false,
                     th,
@@ -925,7 +926,10 @@ fn cloud_books(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
                             ),
                     )
                     .child(if entry.local_present {
-                        pill_badge("In library ✓", th.green, th.green_ink, th.dark)
+                        pill_shell(th.green, th.green_ink, th.dark)
+                            .gap(px(4.0))
+                            .child(icon(Icon::Confirm, 11.5, false, th.green_ink))
+                            .child("In library")
                             .into_any_element()
                     } else {
                         button(

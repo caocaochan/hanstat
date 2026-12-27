@@ -116,6 +116,7 @@ internal fun ComicWebStart(tab: ComicWebTab, onOpen: (String) -> Unit) {
             }
             OutlinedTextField(
                 typed, { typed = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Address or search") },
+                leadingIcon = { Symbol(Glyph.Website, p.muted, 18) },
                 keyboardOptions = AddressKeys, keyboardActions = KeyboardActions(onGo = {
                     comicWebAddress(typed)?.let {
                         typed = ""
@@ -329,10 +330,10 @@ private fun OpenedWeb(
         ComicLookupPopup(lookup, web.source, web.title.ifBlank { web.onSite }, web.language, model, p, picture = web::cardPicture)
     }
     if (sheet) {
-        ModalBottomSheet(
-            onDismissRequest = { sheet = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = p.mantle,
+        YeduSheet(
+            close = { sheet = false },
+            color = p.mantle,
+            whole = true,
         ) {
             PageSheet(web, model.comicTime, onFull = { sheet = false; full = true }, onStart = { sheet = false; onClose() }, onDone = { sheet = false })
         }
@@ -371,9 +372,10 @@ private fun WebBar(
         val shape = RoundedCornerShape(12.dp)
         Row(
             Modifier.weight(1f).height(48.dp).clip(shape).background(p.base).border(1.dp, p.border, shape)
-                .clickable(onClickLabel = "Change the address") { onEdit(true) }.padding(start = 14.dp),
+                .clickable(onClickLabel = "Change the address") { onEdit(true) }.padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Symbol(if (safe) Glyph.SafeSite else Glyph.Warning, if (safe) p.muted else p.red, 16, modifier = Modifier.padding(end = 8.dp))
             val host = web.onSite
             Text(
                 buildAnnotatedString {

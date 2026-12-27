@@ -1047,7 +1047,12 @@ pub(super) fn render_stage(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
+                        .child({
+                            let prev_fg = if ch_idx > 0 {
+                                rth_c.text()
+                            } else {
+                                rth_c.muted()
+                            };
                             div()
                                 .id("scroll-prev-ch")
                                 .px(px(12.0))
@@ -1056,12 +1061,11 @@ pub(super) fn render_stage(
                                 .bg(with_alpha(rth_c.muted(), 0.12))
                                 .border_1()
                                 .border_color(rth_c.border())
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .text_size(gpui::rems(12.5 / 16.0))
-                                .text_color(if ch_idx > 0 {
-                                    rth_c.text()
-                                } else {
-                                    rth_c.muted()
-                                })
+                                .text_color(prev_fg)
                                 .when(ch_idx > 0, |d| {
                                     d.cursor(CursorStyle::PointingHand)
                                         .on_click(move |_, _, cx| {
@@ -1070,8 +1074,9 @@ pub(super) fn render_stage(
                                             });
                                         })
                                 })
-                                .child("← Previous chapter"),
-                        )
+                                .child(icon(Icon::PrevChapter, 13.5, false, prev_fg))
+                                .child("Previous chapter")
+                        })
                         .when(app_review_on && ch_idx + 1 < total_chapters, |row| {
                             let ent_prep = entity_c.clone();
                             let prep_book_id = book_id_c.clone();
@@ -1085,6 +1090,9 @@ pub(super) fn render_stage(
                                     .bg(with_alpha(rth_c.accent(), 0.10))
                                     .border_1()
                                     .border_color(with_alpha(rth_c.accent(), 0.35))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
                                     .cursor(CursorStyle::PointingHand)
                                     .text_size(gpui::rems(12.5 / 16.0))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1098,10 +1106,16 @@ pub(super) fn render_stage(
                                             );
                                         });
                                     })
+                                    .child(icon(Icon::Review, 13.5, false, rth_c.accent()))
                                     .child("Prepare next chapter"),
                             )
                         })
-                        .child(
+                        .child({
+                            let next_fg = if ch_idx + 1 < total_chapters {
+                                rth_c.accent()
+                            } else {
+                                rth_c.muted()
+                            };
                             div()
                                 .id("scroll-next-ch")
                                 .px(px(12.0))
@@ -1118,13 +1132,12 @@ pub(super) fn render_stage(
                                 } else {
                                     rth_c.border()
                                 })
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .text_size(gpui::rems(12.5 / 16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if ch_idx + 1 < total_chapters {
-                                    rth_c.accent()
-                                } else {
-                                    rth_c.muted()
-                                })
+                                .text_color(next_fg)
                                 .when(ch_idx + 1 < total_chapters, |d| {
                                     d.cursor(CursorStyle::PointingHand)
                                         .on_click(move |_, _, cx| {
@@ -1133,8 +1146,9 @@ pub(super) fn render_stage(
                                             });
                                         })
                                 })
-                                .child("Next chapter →"),
-                        )
+                                .child("Next chapter")
+                                .child(icon(Icon::NextChapter, 13.5, false, next_fg))
+                        })
                         .into_any_element();
                     if is_scroll_book_end {
                         let ent_fin = entity_c.clone();
@@ -2183,10 +2197,13 @@ pub(super) fn render_stage(
                                 .w_full()
                                 .flex()
                                 .justify_end()
-                                .text_size(gpui::rems(12.0 / 16.0))
-                                .text_color(with_alpha(rth.accent(), 0.72))
                                 .when(is_revealing, |d| d.opacity(0.0))
-                                .child("▾"),
+                                .child(icon(
+                                    Icon::Expand,
+                                    13.0,
+                                    false,
+                                    with_alpha(rth.accent(), 0.72),
+                                )),
                         );
 
                         if *is_dialogue && framed {

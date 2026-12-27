@@ -409,9 +409,9 @@ private fun Files(e: CardEditor, pick: CardPickers) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             EditImage(m, 132.dp, 132.dp)
             Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
-                SmallButton("Replace picture", null, Modifier.fillMaxWidth()) { pick.picture(EditTarget(f.at, m.name)) }
-                if (heard != null && !s.isNew) SmallButton("Replace audio", null, Modifier.fillMaxWidth()) { pick.sound(EditTarget(heard.at, heard.media.first { it.sound }.name)) }
-                SmallButton("Remove picture", null, Modifier.fillMaxWidth()) { e.remove(f.at, m.name) }
+                SmallButton("Replace picture", Glyph.Picture, Modifier.fillMaxWidth()) { pick.picture(EditTarget(f.at, m.name)) }
+                if (heard != null && !s.isNew) SmallButton("Replace audio", Glyph.Sound, Modifier.fillMaxWidth()) { pick.sound(EditTarget(heard.at, heard.media.first { it.sound }.name)) }
+                SmallButton("Remove picture", Glyph.Delete, Modifier.fillMaxWidth()) { e.remove(f.at, m.name) }
             }
         }
     }

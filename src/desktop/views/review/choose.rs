@@ -5,7 +5,7 @@ use super::parts::{EDGE, dialog, foot, named, small, stepper};
 use super::today::{lasting, many};
 use crate::app::YeduApp;
 use crate::components::{
-    ButtonVariant, button, icon_button, menu_row, popover_surface, toggle_switch,
+    ButtonVariant, button, icon_button, menu_row_trailing, popover_surface, toggle_switch,
 };
 use crate::icons::{Icon, icon};
 use crate::review_browse::ChoosePick;
@@ -229,11 +229,11 @@ pub fn render(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
                 for (i, (bid, n)) in choices.books.iter().enumerate() {
                     let title = format!("{} ({})", app.book_title_for(bid), many(*n, "card"));
                     m = m.child(
-                        menu_row(
+                        menu_row_trailing(
                             ("choose-book-opt", i),
                             title,
                             None,
-                            (state.book_idx == i).then_some("✓"),
+                            (state.book_idx == i).then_some(Icon::Confirm),
                             th,
                         )
                         .on_click(cx.listener(move |app, _, _, cx| {

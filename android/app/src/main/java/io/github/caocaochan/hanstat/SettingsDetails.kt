@@ -46,9 +46,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -342,9 +344,10 @@ private fun ReaderDefaultSettings(
         onFonts = { fonts = true },
     )
     if (fonts) {
-        ModalBottomSheet(
-            onDismissRequest = { fonts = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        YeduSheet(
+            close = { fonts = false },
+            color = LocalYedu.current.base,
+            whole = true,
         ) {
             Column(
                 Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
@@ -364,9 +367,10 @@ private fun ReaderDefaultSettings(
         }
     }
     if (!BuildConfig.EREADER_BUILD && colours) {
-        ModalBottomSheet(
-            onDismissRequest = { colours = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        YeduSheet(
+            close = { colours = false },
+            color = LocalYedu.current.base,
+            whole = true,
         ) {
             Column(
                 Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
@@ -719,7 +723,12 @@ private fun GoalClipSettings() {
                 error = "No Android file picker is available."
             }
         }) { Text("Choose audio") }
-        TextButton(onClick = { sound.play() }, enabled = !busy) { Text("Preview sound") }
+        TextButton(onClick = { sound.play() }, enabled = !busy) {
+            val soundTint = if (!busy) LocalYedu.current.accentText else LocalYedu.current.muted.copy(alpha = 0.45f)
+            Symbol(Glyph.Sound, soundTint, 16)
+            Spacer(Modifier.width(6.dp))
+            Text("Preview sound")
+        }
         if (custom) {
             TextButton(onClick = {
                 scope.launch {
@@ -1006,7 +1015,7 @@ private fun DictionarySettings(
                                 onToggle(dict.id, enabled)
                             }
                         }
-                        GlyphButton(Glyph.Close, "Remove ${dict.title}") { confirmRemoveDict = dict }
+                        GlyphButton(Glyph.Delete, "Remove ${dict.title}") { confirmRemoveDict = dict }
                     }
                     FlowRow(
                         Modifier.padding(start = 8.dp, end = 8.dp, bottom = 2.dp),
@@ -1022,7 +1031,14 @@ private fun DictionarySettings(
                         androidx.compose.material3.FilterChip(
                             selected = dict.languageOverride.isNotBlank(),
                             onClick = { languageEditDict = dict },
-                            label = { Text("${dict.languageLabel} ▾") },
+                            label = { Text(dict.languageLabel) },
+                            trailingIcon = {
+                                Symbol(
+                                    Glyph.Expand,
+                                    if (dict.languageOverride.isNotBlank()) p.accentText else p.muted,
+                                    15,
+                                )
+                            },
                         )
                         androidx.compose.material3.FilterChip(
                             selected = detailsOpen,
@@ -1113,12 +1129,16 @@ private fun DictionarySettings(
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onImport) {
+            Symbol(Glyph.Import, p.onAccent, 16)
+            Spacer(Modifier.width(6.dp))
             Text("Import Yomitan dictionary")
         }
         androidx.compose.material3.OutlinedButton(
             enabled = installingDefaultDictId == null,
             onClick = { collectionPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
         ) {
+            Symbol(Glyph.Import, if (installingDefaultDictId == null) p.accentText else p.muted.copy(alpha = 0.45f), 16)
+            Spacer(Modifier.width(6.dp))
             Text("Import collection (.json)")
         }
         if (dictionaries.isNotEmpty()) {
@@ -1126,6 +1146,12 @@ private fun DictionarySettings(
                 enabled = !checkingDictUpdates && installingDefaultDictId == null,
                 onClick = onCheckUpdates,
             ) {
+                Symbol(
+                    Glyph.Refresh,
+                    if (!checkingDictUpdates && installingDefaultDictId == null) p.accentText else p.muted.copy(alpha = 0.45f),
+                    16,
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(if (checkingDictUpdates) "Checking updates…" else "Check for updates")
             }
         }
@@ -1199,7 +1225,13 @@ private fun DictionarySettings(
                     Text(spec.subtitle, style = MaterialTheme.typography.bodySmall, color = p.muted)
                 }
                 if (installed && !busyThis) {
-                    Text("✓ Installed", style = MaterialTheme.typography.labelMedium, color = p.green)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Symbol(Glyph.Confirm, p.green, 14)
+                        Text("Installed", style = MaterialTheme.typography.labelMedium, color = p.green)
+                    }
                 } else {
                     TextButton(
                         enabled = !busyAny,
@@ -2921,7 +2953,11 @@ private fun SystemInfoScreen(
             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("Yedu diagnostics", diag))
             status = "Copied diagnostics to clipboard."
-        }) { Text("Copy diagnostics") }
+        }) {
+            Symbol(Glyph.Copy, p.onAccent, 16)
+            Spacer(Modifier.width(6.dp))
+            Text("Copy diagnostics")
+        }
         if (!crashLog.isNullOrBlank()) {
             androidx.compose.material3.OutlinedButton(onClick = {
                 CrashLogStore.clear(context)

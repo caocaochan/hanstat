@@ -644,7 +644,7 @@ pub fn render_session_summary_modal(
                         button(
                             "session-summary-words",
                             "Words from this book",
-                            None,
+                            Some(Icon::Learned),
                             ButtonVariant::Ghost,
                             false,
                             th,
@@ -886,7 +886,11 @@ pub fn render_book_sessions_card(
                                 } else {
                                     format!("View all ({total_sessions})")
                                 },
-                                None,
+                                Some(if expanded {
+                                    Icon::Collapse
+                                } else {
+                                    Icon::Expand
+                                }),
                                 ButtonVariant::Ghost,
                                 false,
                                 th,

@@ -517,20 +517,27 @@ internal fun ReviewWritingPad(
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            when {
-                                slotDone -> "✓ $ch"
-                                round.state.answered -> ch
-                                else -> "${idx + 1}"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = when {
-                                selected -> p.accentText
-                                slotDone -> if (p.isEInk) p.text else p.green
-                                else -> p.muted
-                            },
-                            fontWeight = if (selected || slotDone) FontWeight.SemiBold else FontWeight.Normal,
-                        )
+                        val fg = when {
+                            selected -> p.accentText
+                            slotDone -> if (p.isEInk) p.text else p.green
+                            else -> p.muted
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            if (slotDone) Symbol(Glyph.Confirm, fg, 13)
+                            Text(
+                                when {
+                                    slotDone -> ch
+                                    round.state.answered -> ch
+                                    else -> "${idx + 1}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fg,
+                                fontWeight = if (selected || slotDone) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
                     }
                 }
             }

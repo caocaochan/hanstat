@@ -47,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -175,7 +177,7 @@ internal fun SettingsPreview(
                             .let { m -> if (surface.eink) m.border(1.dp, p.border, tileShape) else m },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Symbol(Glyph.Settings, p.accentText, if (surface.eink) 16 else 18)
+                        Symbol(Glyph.UiScale, p.accentText, if (surface.eink) 16 else 18)
                     }
                     // The buttons go below the title when both don't fit. "Reset" stands in the
                     // title, so that + and − stay where they are.
@@ -193,7 +195,7 @@ internal fun SettingsPreview(
                         ) {
                             Text("Interface scale", style = MaterialTheme.typography.titleSmall, color = p.text)
                             Text(
-                                if (changed) "Reset to 100%" else "75%–150%",
+                                if (changed) "Reset to 100%" else "75%–200%",
                                 style = MaterialTheme.typography.bodySmall.tabular(),
                                 color = if (changed) p.accentText else p.muted,
                             )
@@ -203,8 +205,8 @@ internal fun SettingsPreview(
                                 onClick = { onUiScale((uiScale - 0.05f).coerceAtLeast(0.75f)) },
                                 enabled = uiScale > 0.76f,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize(),
-                            ) { Text("−") }
+                                modifier = Modifier.minimumInteractiveComponentSize().semantics { contentDescription = "Decrease interface scale" },
+                            ) { Symbol(Glyph.Remove, if (uiScale > 0.76f) p.accentText else p.muted.copy(alpha = 0.45f), 16) }
                             Text(
                                 "$scalePct%",
                                 style = MaterialTheme.typography.titleSmall.tabular(),
@@ -212,11 +214,11 @@ internal fun SettingsPreview(
                                 modifier = Modifier.widthIn(min = 42.dp),
                             )
                             OutlinedButton(
-                                onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(1.50f)) },
-                                enabled = uiScale < 1.49f,
+                                onClick = { onUiScale((uiScale + 0.05f).coerceAtMost(2.00f)) },
+                                enabled = uiScale < 1.99f,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize(),
-                            ) { Text("+") }
+                                modifier = Modifier.minimumInteractiveComponentSize().semantics { contentDescription = "Increase interface scale" },
+                            ) { Symbol(Glyph.Add, if (uiScale < 1.99f) p.accentText else p.muted.copy(alpha = 0.45f), 16) }
                         }
                     }
                 }
@@ -466,7 +468,7 @@ internal fun SettingsPreview(
                 PreferenceRow(
                     title = "About & updates",
                     detail = "Check for updates and view What's New",
-                    glyph = Glyph.Info,
+                    glyph = Glyph.WhatsNew,
                     onClick = onUpdates,
                 )
                 PreferenceDivider()
@@ -482,10 +484,10 @@ internal fun SettingsPreview(
     }
 
     if (showStudiedSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showStudiedSheet = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = p.base,
+        YeduSheet(
+            close = { showStudiedSheet = false },
+            color = p.base,
+            whole = true,
         ) {
             Column(
                 Modifier
@@ -521,10 +523,10 @@ internal fun SettingsPreview(
     }
 
     if (showFontSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showFontSheet = false },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = p.base,
+        YeduSheet(
+            close = { showFontSheet = false },
+            color = p.base,
+            whole = true,
             contentColor = p.text,
         ) {
             Column(
@@ -581,20 +583,20 @@ internal fun SettingsPreview(
         }
     }
 
-    if (Emblems.asked) ModalBottomSheet(
-        onDismissRequest = { Emblems.asked = false },
-        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-        containerColor = p.base,
+    if (Emblems.asked) YeduSheet(
+        close = { Emblems.asked = false },
+        color = p.base,
+        whole = true,
         contentColor = p.text,
     ) { EmblemPicker(Modifier.navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp)) }
     if (showIconSheet) {
-        ModalBottomSheet(
-            onDismissRequest = {
+        YeduSheet(
+            close = {
                 currentIcon = AppIcon.current(context)
                 showIconSheet = false
             },
-            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-            containerColor = p.base,
+            color = p.base,
+            whole = true,
             contentColor = p.text,
         ) {
             Column(

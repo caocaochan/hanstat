@@ -260,19 +260,19 @@ internal fun CatchUpSheet(tab: ReviewTab) {
             Text("${many(o.waiting, "card")} are waiting. You don't have to do them all today.", color = p.muted)
 
             RadioCardRow(
-                null, "Spread them over ${many(o.days, "day")}",
+                Glyph.Schedule, "Spread them over ${many(o.days, "day")}",
                 "about ${formatCount(o.aDay)} a day, the most urgent first",
                 way == "spread", true,
             ) { way = "spread" }
 
             RadioCardRow(
-                null, "Do them all now",
+                Glyph.Backlog, "Do them all now",
                 o.minutes?.let { "about ${lastingShort(it)}" } ?: "everything waiting today",
                 way == "all", true,
             ) { way = "all" }
 
             RadioCardRow(
-                null, "Only today's most urgent ${formatCount(o.urgent)}",
+                Glyph.UntilTomorrow, "Only today's most urgent ${formatCount(o.urgent)}",
                 "the rest moves one day on",
                 way == "urgent", true,
             ) { way = "urgent" }

@@ -334,7 +334,13 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
                         Alignment.CenterVertically,
                     ) {
                         val fg = if (!on) p.text else if (p.isEInk) p.base else p.accentText
-                        if (tag == "write") Symbol(Glyph.Draw, fg, 14)
+                        val glyph = when (tag) {
+                            "word" -> Glyph.Words
+                            "write" -> Glyph.Draw
+                            "gaps", "cloze" -> Glyph.MakeCloze
+                            else -> Glyph.CardType
+                        }
+                        Symbol(glyph, fg, 14)
                         Text(label, color = fg, style = MaterialTheme.typography.labelMedium)
                     }
                 }

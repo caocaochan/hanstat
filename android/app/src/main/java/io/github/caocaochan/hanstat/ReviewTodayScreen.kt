@@ -344,12 +344,12 @@ private fun ColumnScope.WhatWaits(tab: ReviewTab, s: ReviewSummary) {
     if (all > 0) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
             ReviewButton("Start review", Modifier.weight(1f), if (p.isEInk) null else Glyph.Play, main = true) { tab.study(ReviewWhat.All) }
-            ReviewButton("Choose cards") { tab.choose.show() }
+            ReviewButton("Choose cards", glyph = Glyph.Filter) { tab.choose.show() }
         }
     } else {
-        if (s.nextAt != null || s.nextIn != null) ReviewButton("Get ahead", Modifier.fillMaxWidth()) { tab.study(ReviewWhat.Ahead) }
-        if (s.newLeft > 0) ReviewButton("10 more new cards", Modifier.fillMaxWidth()) { tab.moreNew() }
-        ReviewButton("Choose cards", Modifier.fillMaxWidth()) { tab.choose.show() }
+        if (s.nextAt != null || s.nextIn != null) ReviewButton("Get ahead", Modifier.fillMaxWidth(), Glyph.Time) { tab.study(ReviewWhat.Ahead) }
+        if (s.newLeft > 0) ReviewButton("10 more new cards", Modifier.fillMaxWidth(), Glyph.Add) { tab.moreNew() }
+        ReviewButton("Choose cards", Modifier.fillMaxWidth(), Glyph.Filter) { tab.choose.show() }
     }
 }
 
@@ -440,7 +440,7 @@ private fun DeckMenu(tab: ReviewTab, r: DeckRow, close: () -> Unit, ask: (DeckAs
             val isTarget = s.plusDeck(langObj.dictCode) == r.id
             SheetRow(
                 if (isTarget) Glyph.Confirm else Glyph.Add,
-                if (isTarget) "Use for new ${langObj.groupLabel} cards (+) ✓" else "Use for new ${langObj.groupLabel} cards (+)",
+                "Use for new ${langObj.groupLabel} cards (+)",
             ) {
                 close()
                 tab.setPlusDeck(
@@ -484,12 +484,20 @@ private fun DeckPlusLang(tab: ReviewTab, r: DeckRow, close: () -> Unit) = YeduSh
 }
 
 @Composable
-internal fun SheetRow(glyph: Glyph?, label: String, color: Color = LocalYedu.current.text, inset: Dp = 0.dp, onClick: () -> Unit) = Row(
+internal fun SheetRow(
+    glyph: Glyph?,
+    label: String,
+    color: Color = LocalYedu.current.text,
+    inset: Dp = 0.dp,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) = Row(
     Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp).padding(start = inset).heightIn(min = 52.dp),
     Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
 ) {
     if (glyph != null) Symbol(glyph, color, 20)
-    Text(label, color = color, style = MaterialTheme.typography.bodyLarge)
+    Text(label, Modifier.weight(1f), color = color, style = MaterialTheme.typography.bodyLarge)
+    trailing?.invoke()
 }
 
 @Composable

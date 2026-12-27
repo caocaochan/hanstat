@@ -471,8 +471,18 @@ private fun EmptyShelf(actions: ComicActions, elsewhere: List<ComicEntry>) {
         Image(painterResource(R.drawable.comics_empty), null, Modifier.widthIn(max = 330.dp).fillMaxWidth(), contentScale = ContentScale.FillWidth, colorFilter = filter)
         Text("Read comics, look up any word", color = p.text, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Text("Tap a word in the picture to see its meaning.", color = p.muted, textAlign = TextAlign.Center)
-        Button(actions.addFiles, Modifier.padding(top = 10.dp)) { Text("Choose files") }
-        OutlinedButton(actions.addFolder) { Text("Choose a folder") }
+        Button(actions.addFiles, Modifier.padding(top = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Symbol(Glyph.Import, p.onAccent, 18)
+                Text("Choose files")
+            }
+        }
+        OutlinedButton(actions.addFolder) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Symbol(Glyph.Folder, p.accentText, 18)
+                Text("Choose a folder")
+            }
+        }
         Text(
             "CBZ, CBR, CB7, CBT, or a folder of pictures. The files stay where they are.", color = p.muted,
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,

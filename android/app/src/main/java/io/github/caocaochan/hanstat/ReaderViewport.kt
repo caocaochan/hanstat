@@ -34,6 +34,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -159,7 +160,6 @@ internal fun ReaderViewport(
     val density = LocalBaseDensity.current
     val resources = LocalResources.current
     val einkSettings = LocalEInkSettings.current
-    NativeReaderLayoutEngine.einkFontWeightBoost = einkSettings.fontWeightBoost
     BoxWithConstraints(modifier.clipToBounds()) {
         val widthPx = constraints.maxWidth
         val heightPx = constraints.maxHeight
@@ -167,8 +167,7 @@ internal fun ReaderViewport(
         val syncBitmap = remember(chapter, fullPageDrawable) {
             chapter.source?.illustration ?: fullPageDrawable?.let { FixtureBitmapCache.get(it) }
         }
-        // A new font choice or ink weight boost lays the pages out again.
-        val fontKey = "${ReaderTypefaces.key(layout.font, language)}|boost=${einkSettings.fontWeightBoost}"
+        val fontKey = ReaderTypefaces.key(layout.font, language)
         val syncLaidOut = remember(
             chapterReady, language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout, fontKey, knownJapaneseVersion,
         ) {
@@ -316,11 +315,14 @@ internal class NativePageView(context: Context) : View(context) {
     var hasNextChapter: Boolean = false
     var performance: ReaderPerformance? = null
     private var einkSettings: EInkSettings = EInkSettings()
-    private var onyxRegalApplied: Boolean = false
+    private var appliedBooxDither: Boolean? = null
 
     fun applyEInkSettings(settings: EInkSettings) {
         val changed = einkSettings != settings
         einkSettings = settings
+        if (keepScreenOn != settings.keepScreenOn) {
+            keepScreenOn = settings.keepScreenOn
+        }
         val filter = if (settings.grayscaleImages) EInkAndroidGrayscaleFilter else null
         if (bitmapPaint.colorFilter !== filter) {
             bitmapPaint.colorFilter = filter
@@ -330,9 +332,32 @@ internal class NativePageView(context: Context) : View(context) {
             clearRenderNodeCaches()
             invalidate()
         }
-        if (settings.useOnyxEpd && !onyxRegalApplied && isAttachedToWindow) {
-            onyxRegalApplied = true
-            EInkEpdBridge.applyRegalMode(this)
+        if (isAttachedToWindow && settings.useOnyxEpd && appliedBooxDither != settings.booxDither) {
+            appliedBooxDither = settings.booxDither
+            EInkEpdBridge.applyDither(settings.booxDither)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        appliedBooxDither = null
+        if (einkSettings.useOnyxEpd) {
+            appliedBooxDither = einkSettings.booxDither
+            EInkEpdBridge.applyDither(einkSettings.booxDither)
+        }
+    }
+
+    private fun applyBoldStroke(paint: Paint, sizePx: Float, ruby: Boolean = false) {
+        val level = einkSettings.boldEnhancement.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
+        if (level <= 0) {
+            paint.style = Paint.Style.FILL
+            paint.strokeWidth = 0f
+        } else {
+            val maxRatio = if (ruby) 0.024f else 0.048f
+            paint.style = Paint.Style.FILL_AND_STROKE
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = sizePx * (level / EINK_BOLD_ENHANCEMENT_MAX.toFloat()) * maxRatio
         }
     }
 
@@ -467,6 +492,37 @@ internal class NativePageView(context: Context) : View(context) {
         textSize = 14f * density
         textAlign = Paint.Align.CENTER
     }
+    private val reedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private fun drawReedOnCanvas(
+        canvas: Canvas,
+        glyph: Glyph,
+        x: Float,
+        y: Float,
+        sizePx: Float,
+        colorArgb: Int,
+    ) {
+        val factor = sizePx / 24f
+        reedPaint.color = colorArgb
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.scale(factor, factor)
+        for (part in glyph.paths) {
+            val androidPath = part.path.asAndroidPath()
+            if (part.width == 0f) {
+                reedPaint.style = Paint.Style.FILL
+                canvas.drawPath(androidPath, reedPaint)
+            } else {
+                reedPaint.style = Paint.Style.STROKE
+                reedPaint.strokeWidth = part.width
+                canvas.drawPath(androidPath, reedPaint)
+            }
+        }
+        canvas.restore()
+    }
     private val scrollbarWidthPx = 3.5f * density
     private val scrollbarMinThumbPx = 28f * density
     private val pageRenderNodes = LinkedHashMap<Int, RenderNode>(8, 0.75f, true)
@@ -533,6 +589,7 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        appliedBooxDither = null
         super.onDetachedFromWindow()
         clearRenderNodeCaches()
     }
@@ -714,7 +771,7 @@ internal class NativePageView(context: Context) : View(context) {
                     }
                 }
             }
-            if (!chapter.continuous && einkSettings.tapZonesEnabled) {
+            if (!chapter.continuous && einkSettings.tapZonesEnabled && !einkSettings.tapWordBeforeTurn) {
                 val zoneAction = resolveEInkTapZone(
                     x = e.x,
                     y = e.y,
@@ -723,22 +780,19 @@ internal class NativePageView(context: Context) : View(context) {
                     vertical = chapter.vertical,
                     preset = einkSettings.tapZonePreset,
                 )
-                val forceZone = !einkSettings.tapWordBeforeTurn ||
-                    (zoneAction != EInkTapAction.ToggleControls && isEInkOuterEdgeTap(e.x, width.toFloat()))
-                if (forceZone) {
-                    when (zoneAction) {
-                        EInkTapAction.Previous -> onPageSwipe(false)
-                        EInkTapAction.Next -> onPageSwipe(true)
-                        EInkTapAction.ToggleControls -> (onToggleControlsTap ?: onBlankTap)?.invoke()
-                    }
-                    return true
+                when (zoneAction) {
+                    EInkTapAction.Previous -> onPageSwipe(false)
+                    EInkTapAction.Next -> onPageSwipe(true)
+                    EInkTapAction.ToggleControls -> (onToggleControlsTap ?: onBlankTap)?.invoke()
                 }
+                return true
             }
+            val strictWordHit = !chapter.continuous && einkSettings.tapZonesEnabled && einkSettings.tapWordBeforeTurn
             val wordHandler = onWordTap
             if (wordHandler != null) {
                 val perf = lookupPerformance
                 perf?.begin("Yedu.reader.lookup.${language.dictCode}")
-                val tapSelection = buildTapLookupSelection(e.x, e.y)
+                val tapSelection = buildTapLookupSelection(e.x, e.y, strictBounds = strictWordHit)
                 if (tapSelection != null) {
                     val id = perf?.pendingId
                     if (id != null) perf.mark(id, "hit")
@@ -785,6 +839,7 @@ internal class NativePageView(context: Context) : View(context) {
                 postInvalidateOnAnimation()
                 return true
             }
+            if (!einkSettings.swipeToTurn) return false
             val dx = e2.x - e1.x
             val dy = e2.y - e1.y
             if (abs(dx) < width * 0.14f || abs(dx) < 1.35f * abs(dy)) return false
@@ -1314,6 +1369,7 @@ internal class NativePageView(context: Context) : View(context) {
                         if (lastSize < 0f) textPaint.textAlign = Paint.Align.LEFT
                         if (line.fontSize != lastSize) {
                             textPaint.textSize = line.fontSize
+                            applyBoldStroke(textPaint, line.fontSize)
                             lastSize = line.fontSize
                         }
                         val boldFlag = if (line.bold) 1 else 0
@@ -1336,6 +1392,7 @@ internal class NativePageView(context: Context) : View(context) {
                         val rSize = typesetRubySize(line.fontSize, gap) ?: (line.fontSize * 0.45f)
                         if (rSize != lastRubySize) {
                             rubyPaint.textSize = rSize
+                            applyBoldStroke(rubyPaint, rSize, ruby = true)
                             lastRubySize = rSize
                         }
                         val rubyBaseline = line.baseline - line.fontSize * 0.96f
@@ -1568,13 +1625,19 @@ internal class NativePageView(context: Context) : View(context) {
             val textY = (btnTop + btnBottom) * 0.5f - (fm.ascent + fm.descent) * 0.5f
             val screenOffsetX = chapter.marginLeft
             val screenOffsetY = chapter.marginTop - sy
+            val iconSize = 16f * density
+            val iconGap = 6f * density
             if (hasPreviousChapter) {
                 val w = min(chapter.pageWidth * 0.46f, 152f * density)
                 tmpRect.set(0f, btnTop, w, btnBottom)
                 fillPaint.color = withAlpha(borderArgb, 0.42f)
                 canvas.drawRoundRect(tmpRect, radius, radius, fillPaint)
+                val label = "Previous"
+                val textW = footerPaint.measureText(label)
+                val startX = tmpRect.centerX() - (iconSize + iconGap + textW) * 0.5f
+                drawReedOnCanvas(canvas, Glyph.PrevChapter, startX, tmpRect.centerY() - iconSize * 0.5f, iconSize, textArgb)
                 footerPaint.color = textArgb
-                canvas.drawText("← Previous", tmpRect.centerX(), textY, footerPaint)
+                canvas.drawText(label, startX + iconSize + iconGap + textW * 0.5f, textY, footerPaint)
                 prevFooterRect.set(
                     tmpRect.left + screenOffsetX,
                     tmpRect.top + screenOffsetY,
@@ -1587,8 +1650,12 @@ internal class NativePageView(context: Context) : View(context) {
                 tmpRect.set(chapter.pageWidth - w, btnTop, chapter.pageWidth, btnBottom)
                 fillPaint.color = withAlpha(accentArgb, 0.20f)
                 canvas.drawRoundRect(tmpRect, radius, radius, fillPaint)
+                val label = "Next chapter"
+                val textW = footerPaint.measureText(label)
+                val startX = tmpRect.centerX() - (textW + iconGap + iconSize) * 0.5f
                 footerPaint.color = accentArgb
-                canvas.drawText("Next chapter →", tmpRect.centerX(), textY, footerPaint)
+                canvas.drawText(label, startX + textW * 0.5f, textY, footerPaint)
+                drawReedOnCanvas(canvas, Glyph.NextChapter, startX + textW + iconGap, tmpRect.centerY() - iconSize * 0.5f, iconSize, accentArgb)
                 nextFooterRect.set(
                     tmpRect.left + screenOffsetX,
                     tmpRect.top + screenOffsetY,
@@ -1840,6 +1907,7 @@ internal class NativePageView(context: Context) : View(context) {
     /** Sets [textPaint] to [line]'s look: size, weight, slant, family, colour, opacity and letter spacing. */
     private fun applyLineLook(line: NativeTextLine) {
         textPaint.textSize = line.fontSize
+        applyBoldStroke(textPaint, line.fontSize)
         textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
         textPaint.color = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
         textPaint.letterSpacing = if (line.vertical) 0f else line.letterSpacing
@@ -1865,6 +1933,7 @@ internal class NativePageView(context: Context) : View(context) {
             }
             val isLinked = links.any { it.start < line.utf16Start + runEnd && it.end > line.utf16Start + run.start }
             textPaint.textSize = run.fontSize
+            applyBoldStroke(textPaint, run.fontSize)
             textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, run.bold, run.italic, language, run.family)
             textPaint.color = if (isLinked && run.colorArgb == null) {
                 faded(accentArgb, run.alpha)
@@ -1963,6 +2032,7 @@ internal class NativePageView(context: Context) : View(context) {
             var metricsDirty = false
             if (drawSize != curSize) {
                 textPaint.textSize = drawSize
+                applyBoldStroke(textPaint, drawSize)
                 curSize = drawSize
                 metricsDirty = true
             }
@@ -2177,6 +2247,7 @@ internal class NativePageView(context: Context) : View(context) {
         if (line.ruby.isNotEmpty()) {
             val rSize = typesetRubySize(line.fontSize, line.fontSize * 0.55f) ?: (line.fontSize * 0.44f)
             rubyPaint.textSize = rSize
+            applyBoldStroke(rubyPaint, rSize, ruby = true)
             rubyPaint.typeface = rubyTf
             rubyPaint.color = mutedArgb
             val rfm = rubyPaint.fontMetrics
@@ -2588,7 +2659,7 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
-    internal fun buildTapLookupSelection(viewX: Float, viewY: Float): ViewportSelection? {
+    internal fun buildTapLookupSelection(viewX: Float, viewY: Float, strictBounds: Boolean = false): ViewportSelection? {
         val chapter = laidOut ?: return null
         val sy = if (chapter.continuous) scrollYFloat else 0f
         val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
@@ -2613,8 +2684,8 @@ internal class NativePageView(context: Context) : View(context) {
                 val line = page.lines[li]
                 if (line.utf16End <= line.utf16Start || line.text.isEmpty()) continue
                 if (!line.vertical) {
-                    val padX = max(16f * density, line.fontSize * 0.70f)
-                    val padY = max(14f * density, line.height * 0.48f)
+                    val padX = if (strictBounds) min(4f * density, line.fontSize * 0.15f) else max(16f * density, line.fontSize * 0.70f)
+                    val padY = if (strictBounds) min(4f * density, line.fontSize * 0.18f) else max(14f * density, line.height * 0.48f)
                     val glyphTop = line.baseline - line.fontSize * 0.95f
                     val glyphBottom = line.baseline + line.fontSize * 0.28f
                     if (lx !in (line.x - padX)..(line.x + line.width + padX) ||
@@ -2639,8 +2710,8 @@ internal class NativePageView(context: Context) : View(context) {
                     }
                 } else {
                     val half = line.fontSize * 0.58f
-                    val padX = max(14f * density, line.fontSize * 0.60f)
-                    val padY = max(16f * density, line.fontSize * 0.70f)
+                    val padX = if (strictBounds) min(4f * density, line.fontSize * 0.18f) else max(14f * density, line.fontSize * 0.60f)
+                    val padY = if (strictBounds) min(4f * density, line.fontSize * 0.15f) else max(16f * density, line.fontSize * 0.70f)
                     if (lx !in (line.x - half - padX)..(line.x + half + padX) ||
                         ly !in (line.y - padY)..(line.y + line.height + padY)
                     ) continue
@@ -2666,10 +2737,12 @@ internal class NativePageView(context: Context) : View(context) {
         }
         val line = bestLine ?: return null
         val axisPos = if (!line.vertical) (bestLx - line.x) else (bestLy - line.y)
+        val lineSpan = if (!line.vertical) line.width else line.height
         var idx = findTapCharIndex(line.charOffsets, line.text, axisPos)
         // If user grazed punctuation or whitespace, snap to an adjacent lookupable character on this line.
         val initialCp = line.text.codePointAt(idx)
         if (!isLookupChar(initialCp)) {
+            if (strictBounds && (axisPos < 0f || axisPos > lineSpan)) return null
             val len = Character.charCount(initialCp)
             val charMid = (line.charOffsets[idx] + line.charOffsets[idx + len]) * 0.5f
             val prevIdx = if (idx > 0) idx - Character.charCount(line.text.codePointBefore(idx)) else -1
@@ -2680,7 +2753,7 @@ internal class NativePageView(context: Context) : View(context) {
                 prevOk && nextOk -> if (axisPos < charMid) prevIdx else nextIdx
                 prevOk -> prevIdx
                 nextOk -> nextIdx
-                else -> idx
+                else -> if (strictBounds) return null else idx
             }
         }
         val cp = line.text.codePointAt(idx)

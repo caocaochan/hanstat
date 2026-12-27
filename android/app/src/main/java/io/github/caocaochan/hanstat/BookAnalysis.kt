@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -742,21 +744,27 @@ private fun RealBookAnalysisScreen(
                             if (duruCredit.credits.isNotBlank()) {
                                 Text(duruCredit.credits, color = p.muted, style = MaterialTheme.typography.bodySmall)
                             }
-                            Text(
-                                "Published by Enuma / 두루책방 (CC BY-NC-SA) ↗",
-                                color = p.accentText,
-                                style = MaterialTheme.typography.labelMedium,
+                            Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable(role = Role.Button) {
                                         runCatching { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
                                     }
                                     .padding(vertical = 2.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    "Published by Enuma / 두루책방 (CC BY-NC-SA)",
+                                    color = p.accentText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                Symbol(Glyph.GoToSource, p.accentText, 14)
+                            }
                         }
                     }
                 }
-                item { ActionRow("Review words", "${formatCount(current.words.size)} unique words") { tab = AnalysisTab.Words } }
+                item { ActionRow("Review words", "${formatCount(current.words.size)} unique words", Glyph.Words) { tab = AnalysisTab.Words } }
                 item {
                     ActionRow("Export…", "PNG card, CSV, TSV, TXT, JSON, EPUB copy & clipboard", Glyph.Export) {
                         exportOpen = true
@@ -873,11 +881,17 @@ private fun RealBookAnalysisScreen(
                         }
                         if (!isKnown && row.word !in activeNames) {
                             TextButton(onClick = { offlineLibrary.addNames(listOf(row.word), reportLang) }) {
-                                Text("+ Name")
+                                Symbol(Glyph.ProperName, p.accentText, 15)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Name")
                             }
                         }
                         TextButton(onClick = { offlineLibrary.setWordKnown(row.word, reportLang, !isKnown) }) {
-                            Text(if (isKnown) "✓ Known" else "Mark known")
+                            if (isKnown) {
+                                Symbol(Glyph.KnownWord, p.accentText, 15)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(if (isKnown) "Known" else "Mark known")
                         }
                     }
                     HorizontalDivider(color = p.border)
@@ -1080,7 +1094,7 @@ private fun RealBookAnalysisScreen(
     }
 
     if (optionsOpen) {
-        ModalBottomSheet(onDismissRequest = { optionsOpen = false }) {
+        YeduSheet(close = { optionsOpen = false }, color = LocalYedu.current.base) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1171,7 +1185,7 @@ private fun RealBookAnalysisScreen(
                 offlineLibrary.lookupWord(lookupWord, lookupLang)
             }
         }
-        ModalBottomSheet(onDismissRequest = { inlineLookupWord = null }) {
+        YeduSheet(close = { inlineLookupWord = null }, color = LocalYedu.current.base) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1186,9 +1200,13 @@ private fun RealBookAnalysisScreen(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(lookupWord, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = { offlineLibrary.setWordKnown(lookupWord, lookupLang, !knownNow) }) {
-                        Text(if (knownNow) "✓ Known" else "Mark known")
+                        if (knownNow) {
+                            Symbol(Glyph.KnownWord, p.accentText, 15)
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(if (knownNow) "Known" else "Mark known")
                     }
-                    TextButton(onClick = { inlineLookupWord = null }) { Text("Close") }
+                    GlyphButton(Glyph.Close, "Close") { inlineLookupWord = null }
                 }
                 val loaded = groups
                 when {
@@ -1227,7 +1245,7 @@ private fun RealBookAnalysisScreen(
                 renderBookOverviewImage(book, rep, cpm, p, pngMode, pngTheme, bars).asImageBitmap()
             }
         }
-        ModalBottomSheet(onDismissRequest = { pngPreviewOpen = false }) {
+        YeduSheet(close = { pngPreviewOpen = false }, color = LocalYedu.current.base) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1271,7 +1289,7 @@ private fun RealBookAnalysisScreen(
     }
 
     if (exportOpen) {
-        ModalBottomSheet(onDismissRequest = { exportOpen = false }) {
+        YeduSheet(close = { exportOpen = false }, color = LocalYedu.current.base) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1587,11 +1605,21 @@ private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Text("${m.targetPercent}%", style = MaterialTheme.typography.labelLarge, color = p.accentText)
-                    Text(
-                        if (m.alreadyReached) "✓ Reached" else "+${formatCount(m.wordsNeeded.toInt())}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (m.alreadyReached) p.green else p.text,
-                    )
+                    if (m.alreadyReached) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Symbol(Glyph.Complete, p.green, 14)
+                            Text("Reached", style = MaterialTheme.typography.bodySmall, color = p.green)
+                        }
+                    } else {
+                        Text(
+                            "+${formatCount(m.wordsNeeded.toInt())}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.text,
+                        )
+                    }
                     if (m.totalBookWords > 0u) {
                         Text(
                             "top ${formatCount(m.totalBookWords.toInt())}",
@@ -1737,7 +1765,7 @@ private fun SampleBookAnalysisScreen(
                     Text("$knownOccurrences of $tracked tracked word occurrences known", style = MaterialTheme.typography.titleSmall)
                     ProgressLine(fraction, p.teal, Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-                item { ActionRow("Review tracked words") { tab = AnalysisTab.Words } }
+                item { ActionRow("Review tracked words", glyph = Glyph.Words) { tab = AnalysisTab.Words } }
             }
             AnalysisTab.Characters -> {
                 item { AnalysisSearch("Search characters", query, { query = it }) }
@@ -1793,7 +1821,7 @@ private fun SampleBookAnalysisScreen(
     }
 
     if (optionsOpen) {
-        ModalBottomSheet(onDismissRequest = { optionsOpen = false }) {
+        YeduSheet(close = { optionsOpen = false }, color = LocalYedu.current.base) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1833,12 +1861,14 @@ private fun suggestionDetail(row: SuggestedWord, language: BookLanguage): String
 
 @Composable
 internal fun AnalysisSearch(label: String, text: String, onChange: (String) -> Unit) {
+    val p = LocalYedu.current
     OutlinedTextField(
         value = text,
         onValueChange = onChange,
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         label = { Text(label) },
+        leadingIcon = { Symbol(Glyph.Find, p.muted, 18) },
         trailingIcon = if (text.isNotEmpty()) {
             { GlyphButton(Glyph.Close, "Clear") { onChange("") } }
         } else null,

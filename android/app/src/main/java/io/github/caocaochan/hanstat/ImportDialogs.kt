@@ -38,7 +38,7 @@ internal fun SharedTextSheet(input: IncomingRead.Text, model: OfflineLibraryMode
     var title by rememberSaveable(input) { mutableStateOf(sharedTitle(input.subject, input.body)) }
     var language by rememberSaveable(input) { mutableStateOf(ImportLanguage.Auto) }
     val name = title.trim().map { if (it in "/\\:*?\"<>|" || it.isISOControl()) '_' else it }.joinToString("")
-    ModalBottomSheet(onDismissRequest = { model.incoming = null }) {
+    YeduSheet(close = { model.incoming = null }, color = LocalYedu.current.base) {
         Column(
             Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

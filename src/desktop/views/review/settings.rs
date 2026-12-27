@@ -5,7 +5,7 @@ use super::parts::{Count, Lists, slider, stepper, switch};
 use crate::app::YeduApp;
 use crate::components::{
     ButtonVariant, button, card, compact_button, divider_h, inline_banner, kicker, menu_row,
-    popover_surface, segmented_item, segmented_track, toggle_switch,
+    menu_row_trailing, popover_surface, segmented_item, segmented_track, toggle_switch,
 };
 use crate::icons::{Icon, icon};
 use crate::theme::{YeduTheme, with_alpha};
@@ -537,7 +537,13 @@ fn popup(app: &YeduApp, rules: &Rules, th: &YeduTheme, window: &Window, cx: &mut
     let mut kind_chips = div().flex().flex_wrap().justify_end().gap(px(6.0));
     for (i, own) in TEXT_KINDS.into_iter().enumerate() {
         let on = active_kinds.contains(&own);
-        let glyph = (own == Own::Write).then_some(Icon::Draw);
+        let glyph = Some(match own {
+            Own::Word => Icon::Words,
+            Own::Write => Icon::Draw,
+            Own::Sides => Icon::CardType,
+            Own::Gaps => Icon::MakeCloze,
+            Own::Picture => Icon::Picture,
+        });
         kind_chips = kind_chips.child(
             compact_button(
                 ("set-plus-kind", i),
@@ -798,11 +804,11 @@ fn plus_deck_menu(
         .flex()
         .flex_col();
     list = list.child(
-        menu_row(
+        menu_row_trailing(
             SharedString::from(format!("set-plus-default-{}", lang.tag())),
             format!("Default ({default_name})"),
             None,
-            chosen_id.is_none().then_some("✓"),
+            chosen_id.is_none().then_some(Icon::Confirm),
             th,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -816,11 +822,11 @@ fn plus_deck_menu(
         let did = d.id;
         let on = chosen_id == Some(did);
         list = list.child(
-            menu_row(
+            menu_row_trailing(
                 SharedString::from(format!("set-plus-opt-{}-{did}", lang.tag())),
                 d.name.clone(),
                 None,
-                on.then_some("✓"),
+                on.then_some(Icon::Confirm),
                 th,
             )
             .pl(th.sz(10.0 + 14.0 * d.depth.min(6) as f32))

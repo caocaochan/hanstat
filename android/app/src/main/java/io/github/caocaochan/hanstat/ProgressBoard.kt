@@ -336,6 +336,7 @@ internal fun Item(v: JSONObject, last: Boolean, x: ProgressPanel, line: Boolean 
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (cover.isNotEmpty() && !plain) 2.dp else 5.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (cover.isNotEmpty() && !plain) Say(title, 17.5f, p.text, Modifier.weight(1f), lines = 2, literary = true)
+                        else if (v.yes("hanzi")) Say(title, 19f, p.text, Modifier.weight(1f), lines = 2, literary = true)
                         else Say(title, 14.5f, p.text, Modifier.weight(1f), FontWeight.Medium, lines = 3)
                         if (value.isNotEmpty() && !large) Say(value, 14.5f, if (cover.isNotEmpty() && !plain) p.text else p.ink(v.str("tone")), Modifier.widthIn(max = 150.dp), weight = FontWeight.Medium, align = TextAlign.End, lines = 2)
                     }
@@ -722,7 +723,11 @@ private fun Top(v: JSONObject, x: ProgressPanel) {
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (titled) 4.dp else 8.dp)) {
                 val badge = v.obj("badge")?.takeIf { it.acts() }
-                val value: @Composable () -> Unit = { Turns(v, x) { Say(v.str("value"), if (hanzi) 36f else if (titled) 31f else 27f, p.text, weight = if (hanzi) null else FontWeight.SemiBold, literary = hanzi) } }
+                val tap = v.obj("tap")?.takeIf { it.acts() }
+                val value: @Composable () -> Unit = {
+                    val inner: @Composable () -> Unit = { Turns(v, x) { Say(v.str("value"), if (hanzi) 36f else if (titled) 31f else 27f, p.text, weight = if (hanzi) null else FontWeight.SemiBold, literary = hanzi) } }
+                    if (tap != null) Press(tap, x, Modifier, tap.label()) { Box(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) { inner() } } else inner()
+                }
                 @Composable
                 fun aside(modifier: Modifier) {
                     if (note.isNotEmpty() && right.isNotEmpty()) Column(modifier, Arrangement.spacedBy(4.dp), if (roomy) Alignment.End else Alignment.Start) {

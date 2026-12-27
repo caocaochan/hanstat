@@ -58,20 +58,22 @@ pub(super) fn render_settings_audio(
         .child(
             button(
                 "tts-slot-toggle",
-                format!(
-                    "{} {}",
-                    slot.label(),
-                    if app.settings_tts_lang_open {
-                        "▴"
-                    } else {
-                        "▾"
-                    }
-                ),
-                Some(Icon::Website),
+                slot.label(),
+                Some(Icon::Languages),
                 ButtonVariant::Secondary,
                 false,
                 th,
             )
+            .child(icon(
+                if app.settings_tts_lang_open {
+                    Icon::Collapse
+                } else {
+                    Icon::Expand
+                },
+                11.5,
+                false,
+                th.text,
+            ))
             .h(th.sz(28.0))
             .px(px(11.0))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -556,8 +558,8 @@ pub(super) fn render_settings_audio(
                                     .child(
                                         button(
                                             "loc-design-voice",
-                                            "+ Design a voice…",
-                                            None,
+                                            "Design a voice…",
+                                            Some(Icon::Add),
                                             ButtonVariant::Primary,
                                             false,
                                             th,
@@ -699,28 +701,44 @@ pub(super) fn render_settings_audio(
                                         .text_color(th.subtext1)
                                         .child(format!("Parallel batch: {}", cfg.local_parallel))
                                         .child(
-                                            button("loc-par-dec", "Batch −", None, ButtonVariant::Ghost, false, th)
-                                                .h(th.sz(22.0))
-                                                .px(px(7.0))
-                                                .text_size(th.sz(11.0))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.tts.config.local_parallel =
-                                                        this.tts.config.local_parallel.saturating_sub(1).max(1);
-                                                    this.tts.config.save();
-                                                    cx.notify();
-                                                })),
+                                            button(
+                                                "loc-par-dec",
+                                                "Batch",
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                false,
+                                                th,
+                                            )
+                                            .child(icon(Icon::Remove, 11.5, false, th.subtext1))
+                                            .h(th.sz(22.0))
+                                            .px(px(7.0))
+                                            .text_size(th.sz(11.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.tts.config.local_parallel =
+                                                    this.tts.config.local_parallel.saturating_sub(1).max(1);
+                                                this.tts.config.save();
+                                                cx.notify();
+                                            })),
                                         )
                                         .child(
-                                            button("loc-par-inc", "Batch +", None, ButtonVariant::Ghost, false, th)
-                                                .h(th.sz(22.0))
-                                                .px(px(7.0))
-                                                .text_size(th.sz(11.0))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.tts.config.local_parallel =
-                                                        (this.tts.config.local_parallel + 1).min(8);
-                                                    this.tts.config.save();
-                                                    cx.notify();
-                                                })),
+                                            button(
+                                                "loc-par-inc",
+                                                "Batch",
+                                                None,
+                                                ButtonVariant::Ghost,
+                                                false,
+                                                th,
+                                            )
+                                            .child(icon(Icon::Add, 11.5, false, th.subtext1))
+                                            .h(th.sz(22.0))
+                                            .px(px(7.0))
+                                            .text_size(th.sz(11.0))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.tts.config.local_parallel =
+                                                    (this.tts.config.local_parallel + 1).min(8);
+                                                this.tts.config.save();
+                                                cx.notify();
+                                            })),
                                         )
                                         .child(pill_badge(
                                             crate::tts_engine::local_server_status_label(),
@@ -837,7 +855,7 @@ pub(super) fn render_settings_audio(
                                     button(
                                         "az-rm-key",
                                         "Remove",
-                                        None,
+                                        Some(Icon::Delete),
                                         ButtonVariant::Ghost,
                                         false,
                                         th,
@@ -1218,7 +1236,7 @@ pub(super) fn render_book_audio_dashboard_modal(
                             button(
                                 ("audio-dash-use", i),
                                 "Use for book",
-                                None,
+                                Some(Icon::Confirm),
                                 ButtonVariant::Secondary,
                                 false,
                                 th,
