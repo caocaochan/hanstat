@@ -786,7 +786,8 @@ private fun CardLookSheet(tab: ReviewTab, b: ReviewBrowse, look: CardLookView) {
                         GlyphButton(Glyph.Close, "Close") { b.closeLook() }
                     }
                 }
-                ReviewCardView(look.card, state, act, popup = tab.model.popupSettings, font = rememberCardFont(tab.model))
+                val lookTypo = CardTypographyStore.prefs(context).resolve(CardScriptKey.of(look.card.language), tab.deckChain(look.deck))
+                ReviewCardView(look.card, state, act, popup = tab.model.popupSettings, font = rememberCardFont(tab.model), typography = lookTypo)
                 ThinLine()
                 look.now?.let { MetaRow("Chance you know it now", "${(it * 100).toInt()}%") }
                 MetaRow("Reviews · forgotten", "${look.reps} · ${look.lapses}")

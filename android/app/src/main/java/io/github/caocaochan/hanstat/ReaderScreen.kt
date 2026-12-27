@@ -3606,7 +3606,7 @@ internal fun ReaderLookupOverlay(
             if (state.highlightRanges.isNotEmpty() && state.selectionEnd > location.offset) {
                 onOpenTools(selectedText, location, state.selectionEnd)
             } else {
-                val primary = groups.firstOrNull()
+                val primary = groups?.firstOrNull()
                 val range = matchedLookupUtf16Range(selectedText, primary)
                 if (range != null && range.last + 1 <= selectedText.length) {
                     val matchedText = selectedText.substring(range.first, range.last + 1)

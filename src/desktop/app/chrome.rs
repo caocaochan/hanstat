@@ -38,6 +38,142 @@ impl YeduApp {
         }
     }
 
+    pub fn modal_min_size(modal: ResizableModal) -> [f32; 2] {
+        match modal {
+            ResizableModal::Settings => [660.0, 460.0],
+            ResizableModal::CardTypography => [720.0, 520.0],
+        }
+    }
+
+    /// Logical `[left, top, width, height]` (before `ui_scale`) clamped inside the
+    /// viewport margins. Centered when `pos` is `None`; otherwise anchored at `pos`.
+    pub fn modal_rect(&self, modal: ResizableModal, window: &Window, ui_scale: f32) -> [f32; 4] {
+        let scale = ui_scale.max(0.5);
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width) / scale;
+        let vp_h = f32::from(vp.height) / scale;
+        let margin = 24.0 / scale;
+        let avail_w = (vp_w - 2.0 * margin).max(360.0);
+        let avail_h = (vp_h - 2.0 * margin).max(320.0);
+        let [min_w, min_h] = Self::modal_min_size(modal);
+        let place = match modal {
+            ResizableModal::Settings => self.settings_modal,
+            ResizableModal::CardTypography => self.typo_modal,
+        };
+        let w = place.size[0].clamp(min_w.min(avail_w), avail_w);
+        let h = place.size[1].clamp(min_h.min(avail_h), avail_h);
+        let max_x = (vp_w - margin - w).max(margin);
+        let max_y = (vp_h - margin - h).max(margin);
+        let [x, y] = match place.pos {
+            Some([px_x, px_y]) => [px_x.clamp(margin, max_x), px_y.clamp(margin, max_y)],
+            None => [
+                ((vp_w - w) * 0.5).clamp(margin, max_x),
+                ((vp_h - h) * 0.5).clamp(margin, max_y),
+            ],
+        };
+        [x, y, w, h]
+    }
+
+    pub fn modal_size(&self, modal: ResizableModal, window: &Window, ui_scale: f32) -> [f32; 2] {
+        let [_, _, w, h] = self.modal_rect(modal, window, ui_scale);
+        [w, h]
+    }
+
+    pub fn begin_modal_resize(&mut self, drag: ModalResizeDrag, cx: &mut Context<Self>) {
+        self.modal_resize_drag = Some(drag);
+        self.modal_resize_just_finished = false;
+        cx.notify();
+    }
+
+    pub fn update_modal_resize(
+        &mut self,
+        ev: &MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal_resize_drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_modal_resize(cx);
+            return;
+        }
+        let Some(mut drag) = self.modal_resize_drag else {
+            return;
+        };
+        let scale = self.store.settings.text_scale().max(0.5);
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width) / scale;
+        let vp_h = f32::from(vp.height) / scale;
+        let margin = 24.0 / scale;
+        let dx = (f32::from(ev.position.x) - f32::from(drag.start_mouse.x)) / scale;
+        let dy = (f32::from(ev.position.y) - f32::from(drag.start_mouse.y)) / scale;
+
+        let [l0, t0, w0, h0] = drag.start_rect;
+        let r0 = l0 + w0;
+        let b0 = t0 + h0;
+        let avail_w = (vp_w - 2.0 * margin).max(360.0);
+        let avail_h = (vp_h - 2.0 * margin).max(320.0);
+        let min_w = drag.min_size[0].min(avail_w);
+        let min_h = drag.min_size[1].min(avail_h);
+
+        let (next_l, next_t, next_w, next_h) = if drag.edges.moving {
+            let max_l = (vp_w - margin - w0).max(margin);
+            let max_t = (vp_h - margin - h0).max(margin);
+            (
+                (l0 + dx).clamp(margin, max_l),
+                (t0 + dy).clamp(margin, max_t),
+                w0,
+                h0,
+            )
+        } else {
+            // Anchor the opposite edge so dragging any edge/corner moves only that edge 1:1.
+            let (nl, nw) = if drag.edges.right {
+                let max_w = (vp_w - margin - l0).max(min_w);
+                (l0, (w0 + dx).clamp(min_w, max_w))
+            } else if drag.edges.left {
+                let max_w = (r0 - margin).max(min_w);
+                let w = (w0 - dx).clamp(min_w, max_w);
+                (r0 - w, w)
+            } else {
+                (l0, w0)
+            };
+
+            let (nt, nh) = if drag.edges.bottom {
+                let max_h = (vp_h - margin - t0).max(min_h);
+                (t0, (h0 + dy).clamp(min_h, max_h))
+            } else if drag.edges.top {
+                let max_h = (b0 - margin).max(min_h);
+                let h = (h0 - dy).clamp(min_h, max_h);
+                (b0 - h, h)
+            } else {
+                (t0, h0)
+            };
+            (nl, nt, nw, nh)
+        };
+
+        let next_pos = [next_l.round(), next_t.round()];
+        let next_size = [next_w.round(), next_h.round()];
+
+        let slot = match drag.modal {
+            ResizableModal::Settings => &mut self.settings_modal,
+            ResizableModal::CardTypography => &mut self.typo_modal,
+        };
+        if slot.size != next_size || slot.pos != Some(next_pos) {
+            slot.size = next_size;
+            slot.pos = Some(next_pos);
+            drag.moved = true;
+            self.modal_resize_drag = Some(drag);
+            cx.notify();
+        }
+    }
+
+    pub fn finish_modal_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.modal_resize_drag.take() {
+            if drag.moved {
+                self.modal_resize_just_finished = true;
+            }
+            cx.notify();
+        }
+    }
+
     pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::store::persist_window_bounds(window);
         self.tts.stop();

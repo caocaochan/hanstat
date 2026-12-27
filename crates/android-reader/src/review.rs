@@ -138,6 +138,34 @@ pub fn review_word_size(widest: f32, room: f32, question: bool) -> f32 {
     cards::word_size(widest, room, question)
 }
 
+/// Auto-fit headword size honouring user-configured base size, scale, and question boost.
+#[uniffi::export]
+pub fn review_word_size_for(
+    widest: f32,
+    room: f32,
+    question: bool,
+    base_size: f32,
+    scale: f32,
+    larger_question: bool,
+) -> f32 {
+    hanstat_review::typography::word_size_for(
+        widest,
+        room,
+        question,
+        base_size,
+        scale,
+        larger_question,
+    )
+}
+
+/// Rich sample card containing all 6 configurable parts for live previews in Settings / Deck Options.
+#[uniffi::export]
+pub fn review_sample_card(script: String) -> Result<ReviewCard, ReaderError> {
+    let key = hanstat_review::typography::ScriptKey::from_tag(&script)
+        .unwrap_or(hanstat_review::typography::ScriptKey::Latin);
+    card_of(hanstat_review::typography::sample_card(key))
+}
+
 #[uniffi::export]
 pub fn review_ems(lines: Vec<String>) -> f32 {
     cards::text_ems(lines.iter().map(String::as_str))

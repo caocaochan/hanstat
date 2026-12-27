@@ -28,6 +28,7 @@ use hanstat_review::card::typed::{Compared, Mark, compare};
 use hanstat_review::card::{
     self as cards, Block, Cell, Drawn, Fold, Line, Mask, Page, Picture, Pitch, Span, Style, Toned,
 };
+use hanstat_review::typography::{CardPart, word_size_for};
 use std::cell::Cell as Count;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -48,6 +49,8 @@ pub enum CardEvent {
     Typed,
     /// The pointer is on a word.
     Over(Box<Over>),
+    /// A part of the card was clicked while Card Appearance editing is active.
+    SelectPart(CardPart),
 }
 
 /// Where the pointer is in the text of a card.
@@ -62,6 +65,73 @@ pub struct Over {
     pub keys: gpui::Modifiers,
 }
 
+/// Resolved typography for one [`CardPart`].
+#[derive(Clone, PartialEq)]
+pub struct PartLook {
+    pub font: SharedString,
+    pub weight: FontWeight,
+    /// Unscaled base size in logical px (before `scale` and `ui_scale`).
+    pub size: f32,
+    /// True when the user explicitly picked a font (not `Auto` default).
+    pub custom_font: bool,
+    /// Use reader typography options (e.g. Latin hyphenation/optical opts).
+    pub reader_opts: bool,
+    /// Whether this part came from a per-deck override.
+    pub from_deck: bool,
+}
+
+/// Resolved typography for all 6 parts of a card.
+#[derive(Clone, PartialEq)]
+pub struct CardLookParts {
+    pub scale: f32,
+    pub larger_question: bool,
+    pub parts: [PartLook; 6],
+    /// When `Some`, clicking any part on the card emits `CardEvent::SelectPart`,
+    /// and this active part is highlighted with a subtle accent border + badge.
+    pub interactive_part: Option<CardPart>,
+    /// True when editing a deck-override scope (uses teal accent tint).
+    pub interactive_deck_scope: bool,
+}
+
+impl CardLookParts {
+    pub fn part(&self, part: CardPart) -> &PartLook {
+        &self.parts[part.index()]
+    }
+
+    pub fn default_for(lang: Option<Lang>, reader_font: SharedString, weight: FontWeight) -> Self {
+        let lang_val = lang.unwrap_or(Lang::En);
+        let ui: SharedString = FONT_UI.into();
+        let gloss: SharedString = crate::icons::popup_body_font(lang_val).into();
+        let reading_font = if lang_val == Lang::Ja {
+            reader_font.clone()
+        } else {
+            ui.clone()
+        };
+        let make = |part: CardPart, font: SharedString, w: FontWeight, reader_opts: bool| PartLook {
+            font,
+            weight: w,
+            size: part.default_size(),
+            custom_font: false,
+            reader_opts,
+            from_deck: false,
+        };
+        Self {
+            scale: 1.0,
+            larger_question: true,
+            parts: [
+                make(CardPart::Word, reader_font.clone(), weight, true),
+                make(CardPart::Reading, reading_font, FontWeight::MEDIUM, lang_val == Lang::Ja),
+                make(CardPart::Meaning, ui.clone(), FontWeight::NORMAL, false),
+                make(CardPart::Sentence, reader_font, weight, true),
+                make(CardPart::Dictionary, gloss, FontWeight::NORMAL, false),
+                make(CardPart::Notes, ui, FontWeight::NORMAL, false),
+            ],
+            interactive_part: None,
+            interactive_deck_scope: false,
+        }
+    }
+}
+
 /// The user's colours and fonts.
 #[derive(Clone)]
 pub struct Look {
@@ -72,6 +142,8 @@ pub struct Look {
     pub font: SharedString,
     pub weight: FontWeight,
     pub popup: PopupConfig,
+    /// Per-part resolved flashcard typography.
+    pub typo: CardLookParts,
 }
 
 impl Look {
@@ -80,6 +152,7 @@ impl Look {
         let of = |t: &YeduTheme| (t.dark, t.text, t.card_bg, t.mauve, t.ui_scale);
         of(&self.th) == of(&o.th)
             && (self.rth, &self.font, self.weight) == (o.rth, &o.font, o.weight)
+            && self.typo == o.typo
             && format!("{:?}", self.popup) == format!("{:?}", o.popup)
     }
 }
@@ -116,13 +189,15 @@ const MORE_LINES: usize = 16;
 impl EventEmitter<CardEvent> for CardView {}
 
 /// How lines are written.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Hand {
     size: f32,
     line: f32,
     color: Hsla,
     weight: FontWeight,
-    /// In the reader's font.
+    font_family: SharedString,
+    custom_font: bool,
+    /// In the reader's font (applies reader typography opts).
     reader: bool,
     fill: bool,
 }
@@ -307,6 +382,85 @@ impl CardView {
         base * self.look.th.ui_scale
     }
 
+    fn card_sz(&self, base: f32) -> f32 {
+        base * self.look.typo.scale * self.look.th.ui_scale
+    }
+
+    fn wrap_part_zone(
+        &self,
+        part: CardPart,
+        key: &str,
+        inner: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(active_part) = self.look.typo.interactive_part else {
+            return inner;
+        };
+        let th = &self.look.th;
+        let is_active = active_part == part;
+        let (accent, accent_ink) = if self.look.typo.interactive_deck_scope {
+            (th.teal, th.teal_ink)
+        } else {
+            (th.mauve, th.mauve_ink)
+        };
+        let soft_bg = with_alpha(accent, if th.dark { 0.14 } else { 0.10 });
+        let hover_bg = with_alpha(accent, if th.dark { 0.09 } else { 0.06 });
+        let border_col = with_alpha(accent, if is_active { 0.72 } else { 0.0 });
+        let hover_border = with_alpha(accent, 0.45);
+        let p_look = self.look.typo.part(part);
+        let eff_px = (p_look.size * self.look.typo.scale).round() as u32;
+        let badge_text = if p_look.from_deck {
+            format!("{} · {eff_px}px · Deck", part.short_label())
+        } else {
+            format!("{} · {eff_px}px", part.short_label())
+        };
+        div().w_full().child(
+            div()
+                .id(SharedString::from(format!(
+                    "card-zone-{}-{key}",
+                    part.tag()
+                )))
+                .relative()
+                .w_full()
+                .rounded(px(9.0))
+                .p(px(4.0))
+                .border_1()
+                .border_color(border_col)
+                .when(is_active, |d| d.bg(soft_bg))
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(CardEvent::SelectPart(part));
+                }))
+                .child(inner)
+                .when(is_active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(-9.0))
+                            .right(px(6.0))
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded_full()
+                            .bg(accent)
+                            .text_size(px(10.0))
+                            .font_family(FONT_UI)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if self.look.typo.interactive_deck_scope && !th.dark {
+                                th.on_accent
+                            } else if th.dark {
+                                th.crust
+                            } else {
+                                let _ = accent_ink;
+                                th.on_accent
+                            })
+                            .child(badge_text),
+                    )
+                }),
+        )
+    }
+
     fn opts(&self, reader: bool, center: bool) -> TypographyOpts {
         let lang = self.card.lang.unwrap_or(Lang::En);
         TypographyOpts {
@@ -333,19 +487,26 @@ impl CardView {
 
     fn hand(&self, style: Style) -> Hand {
         let th = &self.look.th;
-        let up = if self.answered { 1.0 } else { 1.2 };
-        let (size, line, color) = match style {
-            Style::Lead => (20.0 * up, 1.42, th.text),
-            Style::Body => (16.0, 1.5, th.text),
-            Style::Sentence => (20.0 * up, 1.6, th.text),
-            Style::Quiet => (15.0, 1.5, th.subtext1),
+        let up = if !self.answered && self.look.typo.larger_question {
+            1.2
+        } else {
+            1.0
         };
+        let (part, mult, line, color) = match style {
+            Style::Lead => (CardPart::Meaning, up, 1.42, th.text),
+            Style::Body => (CardPart::Meaning, 0.85, 1.5, th.text),
+            Style::Sentence => (CardPart::Sentence, up, 1.6, th.text),
+            Style::Quiet => (CardPart::Notes, 1.0, 1.5, th.subtext1),
+        };
+        let p = self.look.typo.part(part);
         Hand {
-            size: self.sz(size),
+            size: self.card_sz(p.size * mult),
             line,
             color,
-            weight: FontWeight::NORMAL,
-            reader: matches!(style, Style::Sentence),
+            weight: p.weight,
+            font_family: p.font.clone(),
+            custom_font: p.custom_font,
+            reader: p.reader_opts,
             fill: true,
         }
     }
@@ -353,7 +514,7 @@ impl CardView {
     fn line(
         &self,
         line: &Line,
-        hand: Hand,
+        hand: &Hand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CardText {
@@ -461,11 +622,7 @@ impl CardView {
             mark: with_alpha(th.mauve, 0.30),
             shut,
             text,
-            font_family: if hand.reader {
-                self.look.font.clone()
-            } else {
-                FONT_UI.into()
-            },
+            font_family: hand.font_family.clone(),
             weight: hand.weight,
             font_size: size,
             line_height: line_height.ceil(),
@@ -562,24 +719,29 @@ impl CardView {
         if spans().any(|s| s.ruby.is_some()) {
             hand.line = 1.95;
         }
-        // English on a card of another language is not for the reader's font.
+        // English on a card of another language is not for the reader's font
+        // unless the user explicitly chose a font for this part.
         let lang = self.card.lang.unwrap_or(Lang::En);
-        if !lang.is_latin() {
+        if !lang.is_latin() && !hand.custom_font && hand.reader {
             let wide = |s: &Span| s.text.chars().filter(|c| *c >= '\u{1100}').count();
             let all: usize = spans().map(|s| s.text.chars().count()).sum();
-            hand.reader &= spans().map(wide).sum::<usize>() * 5 >= all;
+            let is_cjk_line = spans().map(wide).sum::<usize>() * 5 >= all;
+            if !is_cjk_line {
+                hand.reader = false;
+                hand.font_family = FONT_UI.into();
+            }
         }
         for l in lines {
             if l.spans.is_empty() {
                 out = out.child(div().h(px(hand.size * 0.6)));
                 continue;
             }
-            let mut hand = hand;
+            let mut hand = hand.clone();
             let ruby = l.spans.iter().any(|s| s.ruby.is_some());
             if !ruby && !l.spans.iter().any(|s| s.text.contains(|c| c >= '\u{1100}')) {
                 hand.line = alone;
             }
-            let text = self.line(l, hand, window, cx);
+            let text = self.line(l, &hand, window, cx);
             let indent = l.depth as f32;
             if indent == 0.0 && l.marker.is_empty() {
                 out = out.child(text);
@@ -701,19 +863,15 @@ impl CardView {
     fn reading(&self, reading: &[Toned], fs: f32) -> Div {
         let th = &self.look.th;
         let cfg = &self.look.popup;
-        let kana = self.card.lang == Some(Lang::Ja);
+        let r_look = self.look.typo.part(CardPart::Reading);
         let row = div()
             .flex()
             .flex_wrap()
             .justify_center()
             .text_size(px(fs))
             .line_height(px(fs * 1.4))
-            .font_weight(FontWeight::MEDIUM);
-        let row = if kana {
-            row.font_family(self.look.font.clone())
-        } else {
-            row
-        };
+            .font_weight(r_look.weight)
+            .font_family(r_look.font.clone());
         row.children(reading.iter().map(|t| {
             let color = if t.tone > 0 && cfg.tone_colors {
                 resolve_tone_color(t.tone, cfg, th)
@@ -734,6 +892,7 @@ impl CardView {
         pitch: &[Pitch],
         sounds: &[usize],
         room: f32,
+        key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -754,7 +913,15 @@ impl CardView {
         let left = room / scale - beside - 16.0;
         let under = !center && beside > 0.0 && left < (ems + 0.1) * 40.0;
         let left = if center || under { room / scale } else { left };
-        let fs = cards::word_size(ems, left, !self.answered) * scale;
+        let word_part = self.look.typo.part(CardPart::Word);
+        let fs = word_size_for(
+            ems,
+            left,
+            !self.answered,
+            word_part.size,
+            self.look.typo.scale,
+            self.look.typo.larger_question,
+        ) * scale;
         let ruby = lines
             .iter()
             .flat_map(|l| &l.spans)
@@ -763,8 +930,10 @@ impl CardView {
             size: fs,
             line: if ruby { 1.7 } else { 1.2 },
             color: self.look.th.text,
-            weight: self.look.weight,
-            reader: true,
+            weight: word_part.weight,
+            font_family: word_part.font.clone(),
+            custom_font: word_part.custom_font,
+            reader: word_part.reader_opts,
             // The typesetter takes no line for shorter than four characters.
             fill: center && room >= fs * 4.0,
         };
@@ -773,15 +942,33 @@ impl CardView {
             col = col.w_full();
         }
         if !reading.is_empty() {
-            col = col.child(self.reading(reading, (fs * 0.3).clamp(self.sz(16.0), self.sz(26.0))));
+            let read_part = self.look.typo.part(CardPart::Reading);
+            let read_fs = self.card_sz(read_part.size);
+            let read_el = self.reading(reading, read_fs);
+            col = col.child(self.wrap_part_zone(
+                CardPart::Reading,
+                &format!("{key}.r"),
+                read_el,
+                cx,
+            ));
+        }
+        let mut word_lines_col = div().min_w_0().flex().flex_col().items_center();
+        if center {
+            word_lines_col = word_lines_col.w_full();
         }
         for l in lines {
             let line = Line {
                 center: hand.fill,
                 ..l.clone()
             };
-            col = col.child(self.line(&line, hand, window, cx));
+            word_lines_col = word_lines_col.child(self.line(&line, &hand, window, cx));
         }
+        col = col.child(self.wrap_part_zone(
+            CardPart::Word,
+            &format!("{key}.w"),
+            word_lines_col,
+            cx,
+        ));
         let mut side = div()
             .flex()
             .flex_none()
@@ -1132,8 +1319,16 @@ impl CardView {
                 reading,
                 pitch,
                 sounds,
-            } => self.word(lines, reading, pitch, sounds, room, window, cx),
-            Block::Text { style, lines } => self.lines(lines, self.hand(*style), window, cx),
+            } => self.word(lines, reading, pitch, sounds, room, key, window, cx),
+            Block::Text { style, lines } => {
+                let part = match style {
+                    Style::Sentence => CardPart::Sentence,
+                    Style::Lead | Style::Body => CardPart::Meaning,
+                    Style::Quiet => CardPart::Notes,
+                };
+                let body = self.lines(lines, self.hand(*style), window, cx);
+                self.wrap_part_zone(part, key, body, cx)
+            }
             Block::Pictures { pictures } => self.pictures(pictures, room, false, key, window, cx),
             Block::Split { blocks, pictures } => {
                 let gap = self.sz(24.0);
@@ -1181,7 +1376,8 @@ impl CardView {
                             .child(title.clone()),
                     );
                 }
-                out.child(self.gloss(lines, key, cx))
+                let out = out.child(self.gloss(lines, key, cx));
+                self.wrap_part_zone(CardPart::Dictionary, key, out, cx)
             }
             Block::Table { rows } => self.table(rows, window, cx),
             Block::Type => self.typed(window, cx),
@@ -1327,8 +1523,8 @@ impl CardView {
 
     fn gloss(&self, lines: &[GlossLine], key: &str, cx: &mut Context<Self>) -> Div {
         let (th, rth) = (&self.look.th, &self.look.rth);
-        let lang = self.card.lang.unwrap_or(Lang::En);
-        let fs = self.sz(14.5);
+        let dict_part = self.look.typo.part(CardPart::Dictionary);
+        let fs = self.card_sz(dict_part.size);
         let lh = (fs * 1.5).round();
         let mut starts: HashMap<u32, bool> = HashMap::new();
         for l in lines.iter().filter(|l| l.summary != 0) {
@@ -1340,7 +1536,8 @@ impl CardView {
             .w_full()
             .flex()
             .flex_col()
-            .font_family(crate::icons::popup_body_font(lang));
+            .font_family(dict_part.font.clone())
+            .font_weight(dict_part.weight);
         let mut before = None;
         for (i, l) in lines.iter().enumerate() {
             if l.folds.iter().any(|f| starts.get(f) == Some(&false)) {
@@ -1476,7 +1673,8 @@ impl CardView {
             let field = div().w(px(self.sz(360.0).min(self.inner())));
             return center.child(field.child(text_input(&self.input, th, window, cx)));
         }
-        let fs = self.sz(22.0);
+        let sent_part = self.look.typo.part(CardPart::Sentence);
+        let fs = self.card_sz((sent_part.size * 1.1).clamp(16.0, 44.0));
         let row = |parts: &[(Mark, String)]| {
             let part = |(m, s): &(Mark, String)| {
                 let color = match m {
@@ -1503,7 +1701,8 @@ impl CardView {
             .flex_col()
             .items_center()
             .gap(th.sz(6.0))
-            .font_family(self.look.font.clone())
+            .font_family(sent_part.font.clone())
+            .font_weight(sent_part.weight)
             .text_size(px(fs))
             .line_height(px(fs * 1.35));
         let right = self.card.expects.clone().unwrap_or_default();

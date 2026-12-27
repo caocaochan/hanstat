@@ -21,4 +21,5 @@ pub mod statistics;
 pub mod study;
 mod text;
 pub mod today;
+pub mod typography;
 pub mod writing;

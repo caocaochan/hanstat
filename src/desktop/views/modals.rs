@@ -5,8 +5,8 @@
 
 use super::anki_picker::{AnkiSchema, Choice};
 use crate::app::{
-    AboutTab, ActiveModal, AnkiSettingsTab, DictSettingsTab, ReaderLayoutMode, SettingsPage,
-    SyncTab, YeduApp,
+    AboutTab, ActiveModal, AnkiSettingsTab, DictSettingsTab, ModalResizeDrag, ModalResizeEdges,
+    ReaderLayoutMode, ResizableModal, SettingsPage, SyncTab, YeduApp,
 };
 use crate::components::{
     ButtonVariant, button, card, divider_h, icon_button, kicker, modal_frame, pill_badge,
@@ -52,6 +52,183 @@ use goal::*;
 use reading::*;
 use system::*;
 
+fn with_modal_resize_handles(
+    el: Div,
+    modal: ResizableModal,
+    cur_rect: [f32; 4],
+    min_size: [f32; 2],
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let none = ModalResizeEdges::default();
+    let handle = |id: &'static str, edges: ModalResizeEdges| {
+        div()
+            .id(id)
+            .absolute()
+            .cursor(edges.cursor())
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.begin_modal_resize(
+                        ModalResizeDrag {
+                            modal,
+                            edges,
+                            start_mouse: ev.position,
+                            start_rect: cur_rect,
+                            min_size,
+                            moved: false,
+                        },
+                        cx,
+                    );
+                    cx.stop_propagation();
+                }),
+            )
+    };
+
+    let drag_left = match modal {
+        ResizableModal::Settings => th.sz(220.0),
+        ResizableModal::CardTypography => px(14.0),
+    };
+    let move_strip = div()
+        .id("modal-drag-move")
+        .absolute()
+        .top(px(7.0))
+        .left(drag_left)
+        .right(th.sz(56.0))
+        .h(th.sz(41.0))
+        .cursor(CursorStyle::OpenHand)
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                this.begin_modal_resize(
+                    ModalResizeDrag {
+                        modal,
+                        edges: ModalResizeEdges {
+                            moving: true,
+                            ..none
+                        },
+                        start_mouse: ev.position,
+                        start_rect: cur_rect,
+                        min_size,
+                        moved: false,
+                    },
+                    cx,
+                );
+                cx.stop_propagation();
+            }),
+        );
+
+    el.relative()
+        // Header bar drag-to-move strip
+        .child(move_strip)
+        // Edge handles
+        .child(
+            handle(
+                "modal-resize-w",
+                ModalResizeEdges { left: true, ..none },
+            )
+            .top(px(14.0))
+            .bottom(px(14.0))
+            .left(px(0.0))
+            .w(px(7.0)),
+        )
+        .child(
+            handle(
+                "modal-resize-e",
+                ModalResizeEdges {
+                    right: true,
+                    ..none
+                },
+            )
+            .top(px(14.0))
+            .bottom(px(20.0))
+            .right(px(0.0))
+            .w(px(7.0)),
+        )
+        .child(
+            handle("modal-resize-n", ModalResizeEdges { top: true, ..none })
+                .left(px(14.0))
+                .right(px(14.0))
+                .top(px(0.0))
+                .h(px(7.0)),
+        )
+        .child(
+            handle(
+                "modal-resize-s",
+                ModalResizeEdges {
+                    bottom: true,
+                    ..none
+                },
+            )
+            .left(px(14.0))
+            .right(px(20.0))
+            .bottom(px(0.0))
+            .h(px(7.0)),
+        )
+        // Corner handles
+        .child(
+            handle(
+                "modal-resize-nw",
+                ModalResizeEdges {
+                    left: true,
+                    top: true,
+                    ..none
+                },
+            )
+            .left(px(0.0))
+            .top(px(0.0))
+            .w(px(14.0))
+            .h(px(14.0)),
+        )
+        .child(
+            handle(
+                "modal-resize-ne",
+                ModalResizeEdges {
+                    right: true,
+                    top: true,
+                    ..none
+                },
+            )
+            .right(px(0.0))
+            .top(px(0.0))
+            .w(px(14.0))
+            .h(px(14.0)),
+        )
+        .child(
+            handle(
+                "modal-resize-sw",
+                ModalResizeEdges {
+                    left: true,
+                    bottom: true,
+                    ..none
+                },
+            )
+            .left(px(0.0))
+            .bottom(px(0.0))
+            .w(px(14.0))
+            .h(px(14.0)),
+        )
+        // Bottom-right corner grip with subtle visual indicator
+        .child(
+            handle(
+                "modal-resize-se",
+                ModalResizeEdges {
+                    right: true,
+                    bottom: true,
+                    ..none
+                },
+            )
+            .right(px(2.0))
+            .bottom(px(2.0))
+            .w(px(20.0))
+            .h(px(20.0))
+            .flex()
+            .items_end()
+            .justify_end()
+            .child(icon(Icon::Resize, 15.0, false, with_alpha(th.muted, 0.72))),
+        )
+}
+
 pub fn render_modal_overlay(
     app: &mut YeduApp,
     window: &Window,
@@ -72,8 +249,30 @@ pub fn render_modal_overlay(
         return Some(super::review::parts::overlay(app, view.into()));
     }
 
+    let anchored_pos = match modal {
+        ActiveModal::Settings => {
+            let [x, y, _, _] = app.modal_rect(ResizableModal::Settings, window, th.ui_scale);
+            Some([x, y])
+        }
+        ActiveModal::CardTypography => {
+            let [x, y, _, _] = app.modal_rect(ResizableModal::CardTypography, window, th.ui_scale);
+            Some([x, y])
+        }
+        _ => None,
+    };
+
     let dialog = match modal {
-        ActiveModal::Settings => render_settings_modal(app, &th, window, cx),
+        ActiveModal::Settings => {
+            let rect = app.modal_rect(ResizableModal::Settings, window, th.ui_scale);
+            with_modal_resize_handles(
+                render_settings_modal(app, &th, window, cx),
+                ResizableModal::Settings,
+                rect,
+                YeduApp::modal_min_size(ResizableModal::Settings),
+                &th,
+                cx,
+            )
+        }
         ActiveModal::Vocabulary => {
             crate::views::vocab_modal::render_vocab_modal(app, &th, window, cx)
         }
@@ -94,6 +293,17 @@ pub fn render_modal_overlay(
         ActiveModal::ReviewChoose => super::review::choose::render(app, &th, cx),
         ActiveModal::ReviewCatchUp => super::review::catchup::render(app, &th, cx),
         ActiveModal::ReviewPrepare => super::review::prepare::render_prepare_modal(app, &th, cx),
+        ActiveModal::CardTypography => {
+            let rect = app.modal_rect(ResizableModal::CardTypography, window, th.ui_scale);
+            with_modal_resize_handles(
+                super::review::typography::render_modal(app, &th, window, cx),
+                ResizableModal::CardTypography,
+                rect,
+                YeduApp::modal_min_size(ResizableModal::CardTypography),
+                &th,
+                cx,
+            )
+        }
         ActiveModal::CustomThemeEditor => {
             crate::views::extra_modals::render_custom_theme_modal(app, &th, window, cx)
         }
@@ -238,16 +448,41 @@ pub fn render_modal_overlay(
             .items_center()
             .justify_center()
             .p(px(24.0))
+            .when_some(app.modal_resize_drag, |d, drag| {
+                d.cursor(drag.edges.cursor())
+            })
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, win, cx| {
+                this.update_modal_resize(ev, win, cx);
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+                    this.finish_modal_resize(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+                    this.finish_modal_resize(cx);
+                }),
+            )
             .on_scroll_wheel(|_, _, cx| {
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |this, _, window, cx| {
+                if this.modal_resize_just_finished {
+                    this.modal_resize_just_finished = false;
+                    return;
+                }
                 if !block_scrim_dismiss {
                     this.close_active_modal(Some(window), cx);
                 }
             }))
             .child(
                 dialog
+                    .when_some(anchored_pos, |d, [x, y]| {
+                        d.absolute().left(th.sz(x)).top(th.sz(y))
+                    })
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -556,9 +791,10 @@ fn render_settings_modal(
         SettingsPage::About => render_settings_about(app, th, cx),
     };
 
+    let [w, h] = app.modal_size(ResizableModal::Settings, window, th.ui_scale);
     crate::components::modal_frame_with_rail(
-        940.0,
-        660.0,
+        w,
+        h,
         rail.into_any_element(),
         page_title,
         None,

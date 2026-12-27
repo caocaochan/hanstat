@@ -238,6 +238,12 @@ pub fn render(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>)
                 )
                 .when(about, |d| d.child(about_card(app, &th, cx))),
         );
+    if app.review.typo_ui.study_open {
+        root = root.child(
+            deferred(super::typography::render_study_popover(app, window, &th, cx))
+                .with_priority(3),
+        );
+    }
     if app.active_lookup.is_some() {
         root = root.child(app.dict_popup_view.clone());
     }
@@ -370,9 +376,16 @@ fn bar(app: &YeduApp, window: &Window, th: &YeduTheme, cx: &mut Context<YeduApp>
                 .children(undo)
                 .when(s.shown().is_some(), |d| {
                     let open = s.menu;
+                    let typo_open = app.review.typo_ui.study_open;
                     let drawing = s.writing.is_some();
                     let draw = icon_button("study-draw", Icon::Draw, drawing, None, th)
                         .tooltip(tip("Write on this card", th.dark));
+                    let typo_btn = icon_button("study-typo", Icon::Type, typo_open, None, th)
+                        .tooltip(tip("Card fonts & sizes", th.dark))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.toggle_study_typography(cx);
+                        }));
                     let edit = tool("study-edit", Icon::Edit, "Edit this card (E)".to_owned());
                     let more = icon_button("study-more", Icon::More, open, None, th)
                         // Over the open menu it would take the first click.
@@ -380,6 +393,7 @@ fn bar(app: &YeduApp, window: &Window, th: &YeduTheme, cx: &mut Context<YeduApp>
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.close_all_popups();
+                            app.review.typo_ui.study_open = false;
                             if let Some(s) = app.review.study.as_mut() {
                                 s.menu = !open;
                                 s.kind_menu = false;
@@ -389,6 +403,7 @@ fn bar(app: &YeduApp, window: &Window, th: &YeduTheme, cx: &mut Context<YeduApp>
                     d.child(draw.on_click(cx.listener(|app, _, _, cx| {
                         app.toggle_writing_pad(cx);
                     })))
+                    .child(typo_btn)
                     .child(edit.on_click(cx.listener(|app, _, _, cx| {
                         app.edit_shown_card(cx);
                     })))
@@ -625,72 +640,25 @@ fn menu(
             app.flag_card(if on { 0 } else { n }, cx);
         })));
     }
-    let zoom_pct = (app.study_zoom_factor() * 100.0).round() as u32;
-    let zoom_row = div()
-        .px(px(10.0))
-        .py(px(6.0))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .flex_1()
-                .text_size(rems(13.0 / 16.0))
-                .child("Card size"),
-        )
-        .child(
-            div()
-                .id("study-zoom-out")
-                .size(th.sz(24.0))
-                .rounded(px(6.0))
-                .bg(th.surface0)
-                .hover(|s| s.bg(th.surface1))
-                .cursor(CursorStyle::PointingHand)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(rems(14.0 / 16.0))
-                .child("−")
-                .on_click(cx.listener(|app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.adjust_study_zoom(-0.1, cx);
-                })),
-        )
-        .child(
-            div()
-                .id("study-zoom-reset")
-                .min_w(th.sz(40.0))
-                .text_center()
-                .cursor(CursorStyle::PointingHand)
-                .text_size(rems(12.5 / 16.0))
-                .text_color(th.muted)
-                .child(format!("{zoom_pct}%"))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.adjust_study_zoom(0.0, cx);
-                })),
-        )
-        .child(
-            div()
-                .id("study-zoom-in")
-                .size(th.sz(24.0))
-                .rounded(px(6.0))
-                .bg(th.surface0)
-                .hover(|s| s.bg(th.surface1))
-                .cursor(CursorStyle::PointingHand)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(rems(14.0 / 16.0))
-                .child("+")
-                .on_click(cx.listener(|app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.adjust_study_zoom(0.1, cx);
-                })),
-        );
+    let deck_overrides = app.review.typography.deck_override_count(shown.card.deck);
+    let typo_hint = if deck_overrides > 0 {
+        Some("Deck")
+    } else {
+        None
+    };
+    let typo_row = menu_row(
+        "study-card-typo",
+        "Card fonts & sizes…",
+        Some(Icon::Type),
+        typo_hint,
+        th,
+    )
+    .on_click(cx.listener(|app, _, _, cx| {
+        app.toggle_study_typography(cx);
+    }));
     out.child(flags)
         .child(divider_h(th))
-        .child(zoom_row)
+        .child(typo_row)
         .child(divider_h(th))
         .child(
             menu_row(

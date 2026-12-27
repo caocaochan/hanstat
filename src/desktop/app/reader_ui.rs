@@ -212,6 +212,13 @@ impl YeduApp {
         let returning_to = self.modal_return.take();
         let closed = self.active_modal;
         self.active_modal = returning_to;
+        self.modal_resize_drag = None;
+        self.modal_resize_just_finished = false;
+        match closed {
+            Some(ActiveModal::Settings) => self.settings_modal.pos = None,
+            Some(ActiveModal::CardTypography) => self.typo_modal.pos = None,
+            _ => {}
+        }
         if returning_to == Some(ActiveModal::SetupWizard)
             && matches!(self.wizard.mode, crate::views::wizard::WizardMode::FirstRun)
             && self.wizard.step == crate::views::wizard::WizardStep::Welcome
@@ -1308,6 +1315,10 @@ impl YeduApp {
                 crate::fonts::ensure_prefs_fonts_loaded(&app.reader_prefs, &mut fams, cx);
                 if let Some(ref zh_ui) = app.store.settings.chinese_ui_font {
                     let _ = crate::fonts::ensure_reader_font_loaded(&mut fams, zh_ui, cx);
+                }
+                app.ensure_card_typography_loaded();
+                for name in app.review.typography.all_custom_families() {
+                    let _ = crate::fonts::ensure_reader_font_loaded(&mut fams, &name, cx);
                 }
                 app.reader_fonts = fams;
                 app.reader_fonts_scanned = true;

@@ -151,6 +151,8 @@ internal fun ReviewWritingPad(
     onPlaySound: (Int) -> Unit,
     onHintsChanged: (Int) -> Unit,
     close: () -> Unit,
+    typography: ResolvedCardTypographyData? = null,
+    readerFont: ReaderFont = ReaderFont.Serif,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
@@ -368,13 +370,23 @@ internal fun ReviewWritingPad(
                     }
                 }
 
+                val sentSp = typography?.let { (it.part(CardPart.Sentence).size * it.scale).coerceIn(14f, 48f) } ?: 20f
+                val sentFamily = typography?.let { t ->
+                    val lang = card?.language ?: if (preferJa) BookLanguage.Japanese else BookLanguage.Simplified
+                    when (val f = t.part(CardPart.Sentence).font) {
+                        CardFontChoice.Auto, CardFontChoice.Reader -> androidx.compose.ui.text.font.FontFamily(NativeReaderLayoutEngine.typefaceFor(readerFont, false, lang))
+                        CardFontChoice.Ui -> null
+                        is CardFontChoice.Family -> ReaderTypefaces.typefaceForFamily(f.name, t.part(CardPart.Sentence).weight)?.let { androidx.compose.ui.text.font.FontFamily(it) }
+                    }
+                }
                 if (writingPrompt.sentence.isNotEmpty()) {
                     for (piece in writingPrompt.sentence) {
                         when (piece) {
                             is PromptPieceData.Text -> Text(
                                 piece.text,
-                                fontSize = 20.sp,
-                                lineHeight = 30.sp,
+                                fontSize = sentSp.sp,
+                                lineHeight = (sentSp * 1.5f).sp,
+                                fontFamily = sentFamily,
                                 color = p.text,
                             )
                             is PromptPieceData.Slot -> SlotPill(piece.index, piece.ch)
@@ -403,9 +415,10 @@ internal fun ReviewWritingPad(
                                 withStyle(SpanStyle(color = col)) { append(t.text) }
                             }
                         }
+                        val readSp = typography?.let { (it.part(CardPart.Reading).size * it.scale).coerceIn(12f, 44f) } ?: 17f
                         Text(
                             styled,
-                            fontSize = 17.sp,
+                            fontSize = readSp.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center,
                         )
@@ -420,9 +433,10 @@ internal fun ReviewWritingPad(
             }
 
             if (writingPrompt.meaning.isNotEmpty()) {
+                val meanSp = typography?.let { (it.part(CardPart.Meaning).size * 0.85f * it.scale).coerceIn(12f, 36f) } ?: 14f
                 Text(
                     writingPrompt.meaning,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = meanSp.sp, lineHeight = (meanSp * 1.4f).sp),
                     color = p.muted,
                     textAlign = TextAlign.Center,
                     maxLines = 3,

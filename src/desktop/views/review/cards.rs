@@ -56,12 +56,15 @@ pub fn render(
     // Prepare CardView width and live theme for the preview pane if present.
     if show_preview && let Some(look_card) = app.review.browse.look_card.clone() {
         let preview_w = 280.0 * th.ui_scale;
-        let card_look = app
-            .review
-            .browse
-            .look
-            .as_ref()
-            .map(|l| app.card_look(l.drawn.lang, l.drawn.traditional));
+        let card_look = app.review.browse.look.as_ref().map(|l| {
+            app.card_look_for(
+                l.drawn.lang,
+                l.drawn.traditional,
+                Some(l.card.deck),
+                None,
+                false,
+            )
+        });
         look_card.update(cx, |v, cx| {
             if let Some(cl) = card_look {
                 v.set_look(cl, cx);

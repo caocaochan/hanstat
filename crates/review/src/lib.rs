@@ -61,6 +61,7 @@ pub mod study;
 pub mod sync;
 pub mod table;
 pub mod today;
+pub mod typography;
 pub mod undo;
 
 #[cfg(test)]

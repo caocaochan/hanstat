@@ -172,6 +172,34 @@ fn options(w: &mut DeckWindow, th: &YeduTheme, window: &Window, cx: &mut Cx) -> 
             }),
             th,
         ))
+        .child(option(
+            "Card fonts & sizes",
+            if w.typo_overrides > 0 {
+                format!(
+                    "{} for this deck (on this device)",
+                    count(w.typo_overrides as u32, "override")
+                )
+            } else {
+                format!(
+                    "inheriting {} defaults (on this device)",
+                    hanstat_review::typography::ScriptKey::of(d.lang, false).label()
+                )
+            },
+            button(
+                "deck-typo",
+                "Customize…",
+                Some(Icon::Type),
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .on_click(cx.listener({
+                let did = d.id;
+                let dlang = d.lang;
+                move |_, _, _, cx| cx.emit(DeckEvent::Typography(did, dlang))
+            })),
+            th,
+        ))
         .child(option("Language", "", lang.w(th.sz(190.0)), th));
     let paused = d.paused;
     let (label, glyph) = match paused {

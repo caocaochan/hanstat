@@ -253,6 +253,8 @@ pub enum ActiveModal {
     CardEditor,
     CardImport,
     CardDeck,
+    /// Per-part flashcard typography editor (fonts, weights, sizes, per-deck overrides).
+    CardTypography,
     /// Asks once whether the user wants flashcards.
     ReviewOffer,
     /// Choose cards for a custom study or practice round.
@@ -263,6 +265,55 @@ pub enum ActiveModal {
     ReviewPrepare,
     #[cfg(feature = "lastingtales")]
     LastingTales,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizableModal {
+    Settings,
+    CardTypography,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ModalResizeEdges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+    pub moving: bool,
+}
+
+impl ModalResizeEdges {
+    pub fn cursor(self) -> gpui::CursorStyle {
+        if self.moving {
+            return gpui::CursorStyle::ClosedHand;
+        }
+        match (self.left || self.right, self.top || self.bottom) {
+            (true, true) if (self.left && self.top) || (self.right && self.bottom) => {
+                gpui::CursorStyle::ResizeUpLeftDownRight
+            }
+            (true, true) => gpui::CursorStyle::ResizeUpRightDownLeft,
+            (true, false) => gpui::CursorStyle::ResizeLeftRight,
+            (false, true) => gpui::CursorStyle::ResizeUpDown,
+            (false, false) => gpui::CursorStyle::Arrow,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModalPlacement {
+    pub size: [f32; 2],
+    pub pos: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModalResizeDrag {
+    pub modal: ResizableModal,
+    pub edges: ModalResizeEdges,
+    pub start_mouse: gpui::Point<gpui::Pixels>,
+    /// Logical `[left, top, width, height]` (before `ui_scale`) at drag start.
+    pub start_rect: [f32; 4],
+    pub min_size: [f32; 2],
+    pub moved: bool,
 }
 
 #[derive(Clone, Debug)]

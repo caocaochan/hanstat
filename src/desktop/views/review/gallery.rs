@@ -3,7 +3,7 @@
 //! `review.db` and `media`. With `HANSTAT_CARDS_TIMES` it only measures.
 
 use super::art::Art;
-use super::card::{CardView, Look};
+use super::card::{CardLookParts, CardView, Look};
 use crate::fonts::active_reader_font_for_script;
 use gpui::{
     App, Application, Bounds, Context, Entity, FontWeight, Window, WindowBounds, WindowOptions,
@@ -41,11 +41,14 @@ fn look(lang: Option<hanstat_reading_core::lang::Lang>, traditional: bool, light
         "catppuccin-mocha"
     };
     let scale = std::env::var("HANSTAT_CARDS_SCALE").ok();
+    let font: gpui::SharedString =
+        active_reader_font_for_script(&prefs, &FONTS, lang, traditional).into();
     Look {
         th: crate::theme::YeduTheme::for_dark(!light)
             .with_scale(scale.and_then(|s| s.parse().ok()).unwrap_or(1.0)),
         rth: *crate::theme::reader_theme_by_id(id),
-        font: active_reader_font_for_script(&prefs, &FONTS, lang, traditional).into(),
+        typo: CardLookParts::default_for(Some(lang), font.clone(), FontWeight::NORMAL),
+        font,
         weight: FontWeight::NORMAL,
         popup: crate::dict_popup::PopupConfig::default(),
     }

@@ -165,8 +165,10 @@ internal enum class ReaderFontSlot(val key: String, val title: String) {
 internal object ReaderTypefaces {
     private const val PREFS = "reader_fonts"
     private const val WEIGHT_PREFIX = "weight_"
+    private const val NAMED_PREFIX = "named_"
     private const val CHINESE_UI_KEY = "zh_ui"
     private val choices = ConcurrentHashMap<String, ChosenFont>()
+    private val namedFonts = ConcurrentHashMap<String, ChosenFont>()
     private val bodyWeights = ConcurrentHashMap<String, Int>()
     private val cache = ConcurrentHashMap<String, Typeface>()
     private val uiFamilyCache = ConcurrentHashMap<String, FontFamily>()
@@ -187,6 +189,9 @@ internal object ReaderTypefaces {
             for ((key, value) in prefs.all) {
                 if (key.startsWith(WEIGHT_PREFIX) && value is Int) {
                     bodyWeights[key.removePrefix(WEIGHT_PREFIX)] = value.coerceIn(100, 900)
+                } else if (key.startsWith(NAMED_PREFIX)) {
+                    val chosen = (value as? String)?.let { runCatching { ChosenFont.fromJson(JSONObject(it)) }.getOrNull() }
+                    if (chosen != null) namedFonts[chosen.family.lowercase()] = chosen
                 } else {
                     val chosen = (value as? String)?.let { runCatching { ChosenFont.fromJson(JSONObject(it)) }.getOrNull() }
                     if (chosen != null) choices[key] = chosen
@@ -362,6 +367,42 @@ internal object ReaderTypefaces {
             bold -> sansBold
             else -> Typeface.SANS_SERIF
         }
+    }
+
+    /** Persist a family's face metadata so named flashcard fonts render without rescanning. */
+    fun rememberNamedFont(context: Context, family: ChosenFont) {
+        val k = family.family.lowercase()
+        namedFonts[k] = family
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putString("$NAMED_PREFIX$k", family.toJson().toString())
+        }
+        cache.keys.removeIf { it.startsWith("${family.family}|") }
+        version++
+    }
+
+    /** Lookup a saved named family's faces (or null if never picked/deleted). */
+    fun namedFont(familyName: String): ChosenFont? {
+        version
+        val k = familyName.lowercase()
+        return namedFonts[k] ?: choices.values.firstOrNull { it.family.equals(familyName, ignoreCase = true) }
+    }
+
+    /** Build a typeface for an arbitrary named family with optional explicit upright weight. */
+    fun typefaceForFamily(
+        familyName: String,
+        weightOverride: Int? = null,
+        bold: Boolean = false,
+        fallbackSerif: Boolean = true,
+    ): Typeface? {
+        val chosen = namedFont(familyName) ?: return null
+        val bw = weightOverride?.takeIf { it in 100..900 } ?: bodyWeight(chosen.family)
+        val key = "${chosen.family}|$fallbackSerif|$bold|$bw"
+        cache[key]?.let { return it }
+        val built = runCatching { buildUncached(chosen.faces, fallbackSerif, bold, bw) }
+            .onFailure { android.util.Log.w("ReaderFonts", "Can't load ${chosen.family}", it) }
+            .getOrNull() ?: return null
+        cache[key] = built
+        return built
     }
 
     /** Build a typeface for any installed family (used by Quote Export and font previews). */

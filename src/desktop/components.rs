@@ -875,6 +875,7 @@ pub fn modal_frame(
     th: &YeduTheme,
 ) -> Div {
     let mut shell = div()
+        .relative()
         .w(th.sz(width_px))
         .max_w_full()
         .max_h_full()

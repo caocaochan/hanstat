@@ -269,6 +269,9 @@ internal fun GlossBatchBlock(
     sourceDictId: String? = null,
     allowLatinLookup: Boolean = true,
     onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
+    baseFontSizeSp: Float? = null,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
+    fontWeight: FontWeight? = null,
 ) {
     val palette = LocalYedu.current
     val isCallout = kind == GlossLineKind.EXAMPLE || kind == GlossLineKind.NOTE
@@ -279,11 +282,26 @@ internal fun GlossBatchBlock(
         val key = GlossBatchCacheKey(lines, effectiveDepth, kind, palette)
         glossBatchCache.get(key) ?: glossBatchText(lines, effectiveDepth, palette).also { glossBatchCache.put(key, it) }
     }
-    val textStyle = when (kind) {
-        GlossLineKind.FOOTER -> MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp)
-        GlossLineKind.NOTE -> MaterialTheme.typography.bodySmall.copy(lineHeight = 17.5.sp)
-        GlossLineKind.EXAMPLE -> MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.5.sp)
-        GlossLineKind.PLAIN -> MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp)
+    val textStyle = if (baseFontSizeSp != null) {
+        val (sz, lh) = when (kind) {
+            GlossLineKind.FOOTER -> (baseFontSizeSp * 0.82f) to (baseFontSizeSp * 1.12f)
+            GlossLineKind.NOTE -> (baseFontSizeSp * 0.90f) to (baseFontSizeSp * 1.32f)
+            GlossLineKind.EXAMPLE -> (baseFontSizeSp * 0.95f) to (baseFontSizeSp * 1.38f)
+            GlossLineKind.PLAIN -> baseFontSizeSp to (baseFontSizeSp * 1.45f)
+        }
+        MaterialTheme.typography.bodyMedium.copy(
+            fontSize = sz.sp,
+            lineHeight = lh.sp,
+            fontFamily = fontFamily ?: MaterialTheme.typography.bodyMedium.fontFamily,
+            fontWeight = fontWeight ?: MaterialTheme.typography.bodyMedium.fontWeight,
+        )
+    } else {
+        when (kind) {
+            GlossLineKind.FOOTER -> MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp)
+            GlossLineKind.NOTE -> MaterialTheme.typography.bodySmall.copy(lineHeight = 17.5.sp)
+            GlossLineKind.EXAMPLE -> MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.5.sp)
+            GlossLineKind.PLAIN -> MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp)
+        }
     }
     val baseColor = if (kind == GlossLineKind.FOOTER) palette.muted else Color.Unspecified
     var modifier: Modifier = Modifier.fillMaxWidth().padding(
@@ -367,6 +385,9 @@ internal fun GlossLineRow(
     sourceDictId: String? = null,
     allowLatinLookup: Boolean = true,
     onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
+    baseFontSizeSp: Float? = null,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
+    fontWeight: FontWeight? = null,
     onToggle: () -> Unit,
 ) {
     val palette = LocalYedu.current
@@ -382,11 +403,22 @@ internal fun GlossLineRow(
                 stateDescription = if (open) "Expanded" else "Collapsed"
             }
     }
+    val rowStyle = if (baseFontSizeSp != null) {
+        MaterialTheme.typography.bodyMedium.copy(
+            fontSize = baseFontSizeSp.sp,
+            lineHeight = (baseFontSizeSp * 1.45f).sp,
+            fontFamily = fontFamily ?: MaterialTheme.typography.bodyMedium.fontFamily,
+            fontWeight = fontWeight ?: MaterialTheme.typography.bodyMedium.fontWeight,
+        )
+    } else {
+        MaterialTheme.typography.bodyMedium
+    }
     Row(modifier) {
         if (depth > 0) {
             PopupText(
                 line.marker,
                 Modifier.width(22.dp),
+                style = rowStyle,
                 color = if (line.marker == "•") palette.muted else palette.accentText,
                 end = CopySpace,
             )
@@ -401,6 +433,7 @@ internal fun GlossLineRow(
             sourceDictId = sourceDictId,
             isExampleLine = line.kind == GlossLineKind.EXAMPLE,
             allowLatinLookup = allowLatinLookup,
+            style = rowStyle,
         )
     }
 }

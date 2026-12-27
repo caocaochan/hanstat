@@ -20,6 +20,7 @@ use gpui::{
     div, fill, point, prelude::*, px, rems, size,
 };
 use hanstat_review::card::{PromptPiece, WritingPrompt};
+use hanstat_review::typography::CardPart;
 use hanstat_review::strokes::{GRID, Stroke, StrokeLibrary, StrokeOutcome, WritingPad};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -555,8 +556,23 @@ fn render_standalone_prompt(
 ) -> Div {
     let shown = app.review.study.as_ref().and_then(|s| s.shown());
     let look = shown
-        .map(|s| app.card_look(s.drawn.lang, s.drawn.traditional))
+        .map(|s| {
+            app.card_look_for(
+                s.drawn.lang,
+                s.drawn.traditional,
+                Some(s.card.deck),
+                None,
+                false,
+            )
+        })
         .unwrap_or_else(|| app.card_look(None, false));
+    let sent_p = look.typo.part(CardPart::Sentence);
+    let read_p = look.typo.part(CardPart::Reading);
+    let mean_p = look.typo.part(CardPart::Meaning);
+    let sc = look.typo.scale * th.ui_scale;
+    let sent_fs = (sent_p.size * 1.1 * sc).clamp(14.0, 56.0);
+    let read_fs = (read_p.size * sc).clamp(12.0, 48.0);
+    let mean_fs = (mean_p.size * 0.85 * sc).clamp(12.0, 42.0);
 
     let slot_pill = |idx: usize, ch: &str, th: &YeduTheme, cx: &mut Context<YeduApp>| {
         let active = idx == w.pad.index;
@@ -614,9 +630,10 @@ fn render_standalone_prompt(
         .items_center()
         .justify_center()
         .gap(px(2.0))
-        .font_family(look.font.clone())
-        .text_size(rems(22.0 / 16.0))
-        .line_height(rems(34.0 / 16.0))
+        .font_family(sent_p.font.clone())
+        .font_weight(sent_p.weight)
+        .text_size(px(sent_fs))
+        .line_height(px((sent_fs * 1.55).round()))
         .text_color(th.text);
 
     if !prompt.sentence.is_empty() {
@@ -651,8 +668,9 @@ fn render_standalone_prompt(
                 .flex()
                 .flex_wrap()
                 .justify_center()
-                .text_size(rems(17.0 / 16.0))
-                .font_weight(FontWeight::MEDIUM);
+                .font_family(read_p.font.clone())
+                .font_weight(read_p.weight)
+                .text_size(px(read_fs));
             for t in &prompt.reading {
                 let color = if t.tone > 0 && cfg.tone_colors {
                     resolve_tone_color(t.tone, cfg, th)
@@ -718,7 +736,9 @@ fn render_standalone_prompt(
                 div()
                     .max_w(px(560.0))
                     .text_center()
-                    .text_size(rems(15.0 / 16.0))
+                    .font_family(mean_p.font.clone())
+                    .font_weight(mean_p.weight)
+                    .text_size(px(mean_fs))
                     .text_color(th.subtext1)
                     .child(prompt.meaning.clone()),
             )

@@ -159,6 +159,9 @@ private fun BoxScope.Studying(tab: ReviewTab, round: ReviewRound, keys: ReaderKe
     val state = round.state
     var menu by remember { mutableStateOf(false) }
     var tagging by remember { mutableStateOf(false) }
+    var typoOpen by remember { mutableStateOf(false) }
+    var typoPart by remember { mutableStateOf(CardPart.Word) }
+    var typoDeckScope by remember { mutableStateOf<Long?>(null) }
 
     val lookup = remember { ComicLookup(model, scope) }
     var corner by remember { mutableStateOf(Offset.Zero) }
@@ -337,6 +340,12 @@ private fun BoxScope.Studying(tab: ReviewTab, round: ReviewRound, keys: ReaderKe
                         }
                     }
                 }
+                val cardScript = CardScriptKey.of(card.language)
+                val activeDeckId = round.view.deck
+                val typoPrefs = CardTypographyStore.prefs(context)
+                val activeChain = remember(activeDeckId, tab.summary) { tab.deckChain(activeDeckId) }
+                val cardTypo = remember(typoPrefs, cardScript, activeChain) { typoPrefs.resolve(cardScript, activeChain) }
+                val cardFont = rememberCardFont(model)
                 if (round.writingOpen) {
                     val word = round.writingWordOverride ?: round.view.word
                     val preferJa = round.view.lang == "ja" || card.language == BookLanguage.Japanese
@@ -351,30 +360,50 @@ private fun BoxScope.Studying(tab: ReviewTab, round: ReviewRound, keys: ReaderKe
                         onPlaySound = { idx -> round.play(idx, video) },
                         onHintsChanged = { round.writingHints = it },
                         close = round::toggleWriting,
+                        typography = cardTypo,
+                        readerFont = cardFont,
                     )
                     if (state.answered) {
-                        val baseDensity = LocalDensity.current
-                        CompositionLocalProvider(
-                            LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * tab.studyZoom),
-                        ) {
-                            Box(Modifier.drawWithContent { drawContent(); if (state === round.state) round.drawn() }) {
-                                ReviewCardView(card, state, act, popup = model.popupSettings, font = rememberCardFont(model))
-                            }
+                        Box(Modifier.drawWithContent { drawContent(); if (state === round.state) round.drawn() }) {
+                            ReviewCardView(
+                                card, state, act, popup = model.popupSettings, font = cardFont,
+                                typography = cardTypo,
+                                highlightPart = if (typoOpen) typoPart else null,
+                                highlightDeckScope = typoDeckScope == activeDeckId,
+                                onSelectPart = if (typoOpen) { { typoPart = it } } else null,
+                            )
                         }
                     }
                 } else {
-                    val baseDensity = LocalDensity.current
-                    CompositionLocalProvider(
-                        LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * tab.studyZoom),
-                    ) {
-                        Box(Modifier.drawWithContent { drawContent(); if (state === round.state) round.drawn() }) {
-                            ReviewCardView(card, state, act, popup = model.popupSettings, font = rememberCardFont(model))
-                        }
+                    Box(Modifier.drawWithContent { drawContent(); if (state === round.state) round.drawn() }) {
+                        ReviewCardView(
+                            card, state, act, popup = model.popupSettings, font = cardFont,
+                            typography = cardTypo,
+                            highlightPart = if (typoOpen) typoPart else null,
+                            highlightDeckScope = typoDeckScope == activeDeckId,
+                            onSelectPart = if (typoOpen) { { typoPart = it } } else null,
+                        )
                     }
                 }
             }
         }
-        Answers(tab, round)
+        if (typoOpen && card != null) {
+            val activeDeckId = round.view.deck
+            CardTypographyStudyPanel(
+                tab = tab,
+                script = CardScriptKey.of(card.language),
+                deckId = activeDeckId,
+                deckName = tab.deckName(activeDeckId),
+                selectedPart = typoPart,
+                deckScope = typoDeckScope?.takeIf { it == activeDeckId },
+                onSelectPart = { typoPart = it },
+                onSetDeckScope = { typoDeckScope = it },
+                onBackToMenu = { typoOpen = false; menu = true },
+                onClose = { typoOpen = false },
+            )
+        } else {
+            Answers(tab, round)
+        }
     }
     ComicLookupPopup(lookup, "review", tab.deckName(round.view.deck), card?.language ?: BookLanguage.Simplified, model, p)
     }
@@ -382,7 +411,21 @@ private fun BoxScope.Studying(tab: ReviewTab, round: ReviewRound, keys: ReaderKe
         BackHandler { round.enlarged = null }
         Enlarged(x) { round.enlarged = null }
     }
-    if (menu && card != null) StudyMenu(tab, round, { menu = false }, source) { menu = false; tagging = true }
+    if (menu && card != null) {
+        StudyMenu(
+            tab = tab,
+            round = round,
+            close = { menu = false },
+            source = source,
+            tags = { menu = false; tagging = true },
+            openTypography = {
+                menu = false
+                val did = round.view.deck
+                typoDeckScope = if (CardTypographyStore.prefs(context).hasDeckOverride(did)) did else null
+                typoOpen = true
+            },
+        )
+    }
     if (tagging && card != null) Tags(round.view.tags, { tagging = false }) { tagging = false; round.tag(it) }
     if (round.aboutOpen && card != null) About(round)
     round.view.leech?.let { LeechSheet(round, it) }
@@ -590,8 +633,16 @@ internal fun flagColor(n: Int): Color = LocalYedu.current.let { p -> listOf(p.mu
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StudyMenu(tab: ReviewTab, round: ReviewRound, close: () -> Unit, source: () -> Unit, tags: () -> Unit) {
+private fun StudyMenu(
+    tab: ReviewTab,
+    round: ReviewRound,
+    close: () -> Unit,
+    source: () -> Unit,
+    tags: () -> Unit,
+    openTypography: () -> Unit,
+) {
     var pickKind by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     YeduSheet(close) {
         val p = LocalYedu.current
         val v = round.view
@@ -622,26 +673,11 @@ private fun StudyMenu(tab: ReviewTab, round: ReviewRound, close: () -> Unit, sou
             if (round.card?.writing == null || round.state.answered) {
                 SheetRow(Glyph.Draw, if (round.writingOpen) "Hide writing pad" else "Write on this card") { close(); round.toggleWriting() }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp).heightIn(min = 52.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Card text size", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                val pct = (tab.studyZoom * 100f).roundToInt()
-                TextButton(
-                    onClick = { tab.changeStudyZoom(tab.studyZoom - 0.10f) },
-                    enabled = tab.studyZoom > 0.76f,
-                ) { Text("A−") }
-                TextButton(
-                    onClick = { tab.changeStudyZoom(1f) },
-                    enabled = pct != 100,
-                ) { Text("$pct%") }
-                TextButton(
-                    onClick = { tab.changeStudyZoom(tab.studyZoom + 0.10f) },
-                    enabled = tab.studyZoom < 1.49f,
-                ) { Text("A+") }
-            }
+            val typoPrefs = CardTypographyStore.prefs(context)
+            val dCount = typoPrefs.deckOverrideCount(v.deck)
+            val scriptLabel = CardScriptKey.of(round.card?.language).label
+            val typoTitle = if (dCount > 0) "Card fonts & sizes ($dCount deck)…" else "Card fonts & sizes ($scriptLabel)…"
+            SheetRow(Glyph.Type, typoTitle, onClick = openTypography)
             SheetRow(Glyph.Info, "About this card") { close(); round.toggleAbout() }
             SheetRow(Glyph.GameController, "Controller and keys…") { close(); tab.controlsOpen = true }
             SheetRow(Glyph.Sound, "Play the sound") { close(); round.play(true) }

@@ -86,6 +86,7 @@ internal fun ReviewSettings(review: ReviewTab) {
         EveryDay(review, rules)
         Memory(review, rules)
         Answering(review, rules)
+        CardAppearance(review)
         Fun(review, rules)
         InPopup(review, rules)
     }
@@ -195,6 +196,29 @@ private fun Answering(review: ReviewTab, rules: JSONObject) {
         }
         OptionRow("Game controller", padName?.let { "$it connected" } ?: "answer and navigate with a gamepad") {
             ReviewButton("Buttons…", glyph = Glyph.GameController) { review.controlsOpen = true }
+        }
+    }
+}
+
+@Composable
+private fun CardAppearance(review: ReviewTab) {
+    val context = LocalContext.current
+    val prefs = CardTypographyStore.prefs(context)
+    val customLangs = CardScriptKey.entries.count { prefs.isScriptModified(it) }
+    val customDecks = prefs.byDeck.size
+    val summary = when {
+        customLangs == 0 && customDecks == 0 -> "Set individual fonts, weights, and sizes for each part of a card (per device)."
+        customDecks == 0 -> "Customized for ${many(customLangs, "language")} · on this device."
+        customLangs == 0 -> "${many(customDecks, "deck")} with custom overrides · on this device."
+        else -> "Customized for ${many(customLangs, "language")} and ${many(customDecks, "deck")} · on this device."
+    }
+    PartTitle("Card appearance")
+    Column {
+        OptionRow("Card fonts & sizes", summary) {
+            ReviewButton("Customize…", glyph = Glyph.Type) {
+                val defaultScript = CardScriptKey.fromTag(review.model.studiedLanguages.firstOrNull() ?: "zh")
+                review.typographyEditor = defaultScript to null
+            }
         }
     }
 }

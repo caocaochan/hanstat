@@ -7,8 +7,9 @@ use crate::fonts::{active_reader_font_for_script, active_reader_weight_for_scrip
 use crate::review_sound::{Clip, Player};
 use crate::text_input::TextInput;
 use crate::views::review::art::Art;
-use crate::views::review::card::{CardEvent, CardView, Look, Over};
-use gpui::{AnyElement, Context, Entity, SharedString, Subscription, Window, prelude::*, px};
+use crate::views::review::card::{CardEvent, CardLookParts, CardView, Look, Over, PartLook};
+use crate::views::review::typography::CardTypographyUiState;
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window, prelude::*, px};
 use hanstat_reading_core::lang::Lang;
 use hanstat_review::about::{self, About};
 use hanstat_review::card::Picture;
@@ -18,6 +19,7 @@ use hanstat_review::rules::Rules;
 use hanstat_review::store::{Act, now_ms};
 use hanstat_review::study::{Shown, Step, Study, View, What};
 use hanstat_review::today::{self, Summary};
+use hanstat_review::typography::{CardFontChoice, CardPart, CardTypographyPrefs, ScriptKey};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,8 +124,10 @@ pub struct ReviewTab {
     pub controls_open: bool,
     pub controls_listen: Option<hanstat_review::controls::Action>,
     pub pending_open_book: bool,
-    /// Per-session card zoom multiplier (0.75..=1.50; 0.0 treated as 1.0).
-    pub study_zoom: f32,
+    /// Per-device per-part flashcard typography preferences (`card-typography.json`).
+    pub typography: CardTypographyPrefs,
+    pub typography_loaded: bool,
+    pub typo_ui: CardTypographyUiState,
 }
 
 /// A round on the screen.
@@ -220,6 +224,7 @@ impl YeduApp {
 
     /// Opens the cards in the background, if the user wants them.
     pub fn open_review(&mut self, cx: &mut Context<Self>) {
+        self.ensure_card_typography_loaded();
         let tab = &mut self.review;
         if !self.store.settings.review || tab.desk.is_some() || tab.opening {
             return;
@@ -1081,6 +1086,8 @@ impl YeduApp {
 
     pub fn leave_study(&mut self, cx: &mut Context<Self>) {
         self.close_all_popups();
+        self.review.typo_ui.study_open = false;
+        self.review.typo_ui.font_menu_open = false;
         if let Some(study) = self.review.study.take() {
             self.comic_full_screen |= study.full_screen;
             self.sync_controller_polling(cx);
@@ -1100,48 +1107,170 @@ impl YeduApp {
         self.route == Route::Review && study.is_some_and(|s| !s.is_done())
     }
 
-    /// The user's theme and the reader's font for a language.
+    /// The user's theme and resolved per-part typography for a card.
     pub fn card_look(&self, lang: Option<Lang>, traditional: bool) -> Look {
+        self.card_look_for(lang, traditional, None, None, false)
+    }
+
+    /// Resolves flashcard colours, fonts, weights, and sizes for `(lang, traditional, deck_id)`.
+    pub fn card_look_for(
+        &self,
+        lang: Option<Lang>,
+        traditional: bool,
+        deck_id: Option<i64>,
+        interactive_part: Option<CardPart>,
+        interactive_deck_scope: bool,
+    ) -> Look {
         let (prefs, fonts) = (&self.reader_prefs, &self.reader_fonts);
-        let lang = lang.unwrap_or(Lang::En);
-        let weight = active_reader_weight_for_script(prefs, fonts, lang, traditional);
-        let mut th = self.theme();
-        let zoom = self.study_zoom_factor();
-        if self.review.study.is_some() && (zoom - 1.0).abs() > 0.001 {
-            th.ui_scale *= zoom;
-        }
+        let lang_val = lang.unwrap_or(Lang::En);
+        let script = ScriptKey::of(lang, traditional);
+        let reader_font: SharedString =
+            active_reader_font_for_script(prefs, fonts, lang_val, traditional).into();
+        let reader_weight_u16 = active_reader_weight_for_script(prefs, fonts, lang_val, traditional);
+        let reader_weight = FontWeight(f32::from(reader_weight_u16));
+
+        let chain = self.deck_chain(deck_id);
+        let resolved = self.review.typography.resolve(script, &chain);
+
+        let resolve_part = |part: CardPart| -> PartLook {
+            let rp = resolved.part(part);
+            let auto_resolve = || -> (SharedString, FontWeight, bool) {
+                if part == CardPart::Dictionary {
+                    (
+                        crate::icons::popup_body_font(lang_val).into(),
+                        FontWeight::NORMAL,
+                        false,
+                    )
+                } else if part.auto_uses_reader_font(script) {
+                    (
+                        reader_font.clone(),
+                        if part == CardPart::Reading {
+                            FontWeight::MEDIUM
+                        } else {
+                            reader_weight
+                        },
+                        true,
+                    )
+                } else {
+                    (
+                        crate::icons::FONT_UI.into(),
+                        if part == CardPart::Reading {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        },
+                        false,
+                    )
+                }
+            };
+            let (font, base_w, custom_font, reader_opts) = match &rp.font {
+                CardFontChoice::Auto => {
+                    let (f, w, r) = auto_resolve();
+                    (f, w, false, r)
+                }
+                CardFontChoice::Reader => (reader_font.clone(), reader_weight, true, true),
+                CardFontChoice::Ui => (
+                    crate::icons::FONT_UI.into(),
+                    if part == CardPart::Reading {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    },
+                    true,
+                    false,
+                ),
+                CardFontChoice::Family(name) => {
+                    if let Some(fam) = fonts.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
+                        let snapped = fam.resolve_weight(rp.weight);
+                        (
+                            SharedString::from(fam.render_family().to_owned()),
+                            FontWeight(f32::from(snapped)),
+                            true,
+                            true,
+                        )
+                    } else {
+                        let (f, w, r) = auto_resolve();
+                        (f, w, false, r)
+                    }
+                }
+            };
+            let weight = match (&rp.font, rp.weight) {
+                (CardFontChoice::Family(_), _) => base_w,
+                (_, Some(w)) => FontWeight(f32::from(w.clamp(100, 900))),
+                (_, None) => base_w,
+            };
+            PartLook {
+                font,
+                weight,
+                size: rp.size,
+                custom_font,
+                reader_opts,
+                from_deck: rp.from_deck,
+            }
+        };
+
+        let typo = CardLookParts {
+            scale: resolved.scale,
+            larger_question: resolved.larger_question,
+            parts: [
+                resolve_part(CardPart::Word),
+                resolve_part(CardPart::Reading),
+                resolve_part(CardPart::Meaning),
+                resolve_part(CardPart::Sentence),
+                resolve_part(CardPart::Dictionary),
+                resolve_part(CardPart::Notes),
+            ],
+            interactive_part,
+            interactive_deck_scope,
+        };
+
         Look {
-            th,
+            th: self.theme(),
             rth: self.effective_reader_theme(),
-            font: active_reader_font_for_script(prefs, fonts, lang, traditional).into(),
-            weight: gpui::FontWeight(f32::from(weight)),
+            font: reader_font,
+            weight: reader_weight,
             popup: self.dict_engine.config.clone(),
+            typo,
         }
     }
 
-    pub fn study_zoom_factor(&self) -> f32 {
-        if self.review.study_zoom <= 0.0 {
-            1.0
-        } else {
-            self.review.study_zoom.clamp(0.75, 1.50)
-        }
-    }
-
+    /// Keyboard shortcut (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`) adjusts the active card's overall scale
+    /// in per-device card typography (respecting deck override scope when active).
     pub fn adjust_study_zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.ensure_card_typography_loaded();
+        let Some(shown) = self.review.study.as_ref().and_then(|s| s.shown()).cloned() else {
+            return;
+        };
+        let script = ScriptKey::of(shown.drawn.lang, shown.drawn.traditional);
+        let deck_scope = if self.review.typo_ui.deck_scope == Some(shown.card.deck)
+            || self.review.typography.has_deck_override(shown.card.deck)
+        {
+            Some(shown.card.deck)
+        } else {
+            None
+        };
+        let cur = self
+            .review
+            .typography
+            .resolve(script, &self.deck_chain(deck_scope))
+            .scale;
         let next = if delta == 0.0 {
             1.0
         } else {
-            ((self.study_zoom_factor() + delta) * 20.0).round() / 20.0
-        }
-        .clamp(0.75, 1.50);
-        self.review.study_zoom = next;
-        if let Some(shown) = self.review.study.as_ref().and_then(|s| s.shown()).cloned() {
-            let look = self.card_look(shown.drawn.lang, shown.drawn.traditional);
-            if let Some(s) = &self.review.study {
-                s.card.update(cx, |c, cx| c.set_look(look, cx));
-            }
-        }
-        cx.notify();
+            hanstat_review::typography::clamp_scale(cur + delta)
+        };
+        self.mutate_card_typography(
+            |p| match deck_scope {
+                Some(id) => {
+                    p.deck_scope_mut(id).scale = if delta == 0.0 { None } else { Some(next) };
+                }
+                None => {
+                    p.script_scope_mut(script).scale =
+                        ((next - 1.0).abs() >= 0.001).then_some(next);
+                }
+            },
+            cx,
+        );
     }
 
     /// Shows what the round says now.
@@ -1188,7 +1317,19 @@ impl YeduApp {
 
     fn show_card(&mut self, shown: &Arc<Shown>, cx: &mut Context<Self>) {
         self.close_all_popups();
-        let look = self.card_look(shown.drawn.lang, shown.drawn.traditional);
+        let interactive = self
+            .review
+            .typo_ui
+            .study_open
+            .then_some(self.review.typo_ui.selected_part);
+        let deck_scope = self.review.typo_ui.deck_scope == Some(shown.card.deck);
+        let look = self.card_look_for(
+            shown.drawn.lang,
+            shown.drawn.traditional,
+            Some(shown.card.deck),
+            interactive,
+            deck_scope,
+        );
         let Some(s) = self.review.study.as_mut() else {
             return;
         };
@@ -1616,6 +1757,11 @@ impl YeduApp {
             }
             CardEvent::Typed => self.show_answer(cx),
             CardEvent::Over(over) => self.over_card(over, false, cx),
+            CardEvent::SelectPart(part) => {
+                self.review.typo_ui.selected_part = *part;
+                self.review.typo_ui.font_menu_open = false;
+                cx.notify();
+            }
         }
     }
 
@@ -1694,8 +1840,20 @@ impl YeduApp {
             Some((text, l.highlight_byte_ranges.clone()))
         });
         let look = self.review.study.as_ref().and_then(|s| {
-            let drawn = &s.shown()?.drawn;
-            Some(self.card_look(drawn.lang, drawn.traditional))
+            let shown = s.shown()?;
+            let interactive = self
+                .review
+                .typo_ui
+                .study_open
+                .then_some(self.review.typo_ui.selected_part);
+            let deck_scope = self.review.typo_ui.deck_scope == Some(shown.card.deck);
+            Some(self.card_look_for(
+                shown.drawn.lang,
+                shown.drawn.traditional,
+                Some(shown.card.deck),
+                interactive,
+                deck_scope,
+            ))
         });
         let Some(s) = self.review.study.as_mut() else {
             return;
@@ -1744,7 +1902,13 @@ impl YeduApp {
     pub fn review_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_keys = !self.focus_handle.is_focused(window);
         if let Some(s) = self.review.study.as_mut() {
-            if s.view.leech.is_some() {
+            if self.review.typo_ui.study_open {
+                if self.review.typo_ui.font_menu_open {
+                    self.review.typo_ui.font_menu_open = false;
+                } else {
+                    self.review.typo_ui.study_open = false;
+                }
+            } else if s.view.leech.is_some() {
                 self.leech_seen(cx);
             } else if s.writing.as_ref().is_some_and(|w| !w.is_standalone()) {
                 s.writing = None;

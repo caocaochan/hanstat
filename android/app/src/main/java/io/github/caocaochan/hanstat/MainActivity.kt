@@ -2162,6 +2162,7 @@ private fun YeduApp(
     }
     if (review.enabled) {
         DeckScreen(review, review.decks)
+        CardTypographyEditorOverlay(review)
         CardBringScreen(review, review.bringer)
     }
     review.maker.editor?.let { CardEditScreen(it) }

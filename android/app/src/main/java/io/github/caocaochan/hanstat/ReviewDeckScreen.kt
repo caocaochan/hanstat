@@ -232,6 +232,19 @@ private fun Options(tab: ReviewTab, d: DeckPages) {
             }
             OptionSwitch("Sibling cards on different days", null, o.yes("apart")) { d.change("apart", it) }
             OptionSwitch("Counts as known words", "same rules as Anki cards", o.yes("known")) { d.change("known", it) }
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val typoPrefs = CardTypographyStore.prefs(context)
+            val dCount = typoPrefs.deckOverrideCount(d.id)
+            val deckScript = CardScriptKey.fromTag(language)
+            OptionRow(
+                "Card fonts & sizes",
+                if (dCount > 0) "${many(dCount, "override")} for this deck (on this device)"
+                else "inheriting ${deckScript.label} defaults (on this device)",
+            ) {
+                ReviewButton("Customize…", glyph = Glyph.Type) {
+                    tab.typographyEditor = deckScript to d.id
+                }
+            }
             OptionRow("Language") {
                 PickOne("Language", languages.map(::named), languages.indexOf(language).coerceAtLeast(0), "", Modifier.weight(1f)) { d.change("lang", languages[it]) }
             }

@@ -210,6 +210,8 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
     private var catchUpShown = false
     /** "Controller and keys" sheet open state. */
     var controlsOpen by mutableStateOf(false)
+    /** Full-screen Card Typography editor `(script, optionalDeckId)`. */
+    var typographyEditor by mutableStateOf<Pair<CardScriptKey, Long?>?>(null)
     /** Extra languages added via "Add language…" in Settings > Review > + in the popup. */
     val plusDeckLangs = mutableStateListOf<String>()
 
@@ -224,6 +226,19 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
     fun swipe(on: Boolean) { swipes = on; prefs.edit { putBoolean("swipes", on) } }
     fun useVolumeKeys(on: Boolean) { volumeKeys = on; prefs.edit { putBoolean("volume_keys", on) } }
     fun gotHint() { hinted = true; prefs.edit { putBoolean("hinted", true) } }
+
+    fun deckChain(deckId: Long?): List<Long> {
+        if (deckId == null) return emptyList()
+        val decks = summary?.decks ?: return listOf(deckId)
+        val byId = decks.associateBy { it.id }
+        val out = ArrayList<Long>()
+        var cur: Long? = deckId
+        while (cur != null && cur !in out && out.size < 32) {
+            out += cur
+            cur = byId[cur]?.parent
+        }
+        return out
+    }
 
     fun wasAsked() { asked = true; prefs.edit { putBoolean("asked", true) } }
 

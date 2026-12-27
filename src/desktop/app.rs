@@ -149,6 +149,10 @@ pub struct YeduApp {
     pub active_modal: Option<ActiveModal>,
     pub modal_return: Option<ActiveModal>,
     pub modal_epoch: usize,
+    pub settings_modal: ModalPlacement,
+    pub typo_modal: ModalPlacement,
+    pub modal_resize_drag: Option<ModalResizeDrag>,
+    pub modal_resize_just_finished: bool,
     pub home_hovered_cover: Option<String>,
     pub home_cover_menu: Option<HomeCoverMenu>,
     pub stats_book_menu: Option<StatsBookMenu>,
@@ -1238,6 +1242,10 @@ impl YeduApp {
                 if let Some(ref zh_ui) = app.store.settings.chinese_ui_font {
                     let _ = crate::fonts::ensure_reader_font_loaded(&mut fams, zh_ui, cx);
                 }
+                app.ensure_card_typography_loaded();
+                for name in app.review.typography.all_custom_families() {
+                    let _ = crate::fonts::ensure_reader_font_loaded(&mut fams, &name, cx);
+                }
                 app.reader_fonts = fams;
                 app.reader_fonts_scanned = true;
                 cx.notify();
@@ -1774,6 +1782,16 @@ impl YeduApp {
             active_modal: None,
             modal_return: None,
             modal_epoch: 1,
+            settings_modal: ModalPlacement {
+                size: [940.0, 680.0],
+                pos: None,
+            },
+            typo_modal: ModalPlacement {
+                size: [1040.0, 820.0],
+                pos: None,
+            },
+            modal_resize_drag: None,
+            modal_resize_just_finished: false,
             home_hovered_cover: None,
             home_cover_menu: None,
             stats_book_menu: None,
@@ -2384,12 +2402,14 @@ impl Render for YeduApp {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
                 this.update_mascot_drag(ev, win, cx);
                 this.update_lib_col_resize(ev, cx);
+                this.update_modal_resize(ev, win, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.finish_mascot_drag(cx);
                     this.finish_lib_col_resize(cx);
+                    this.finish_modal_resize(cx);
                 }),
             )
             .on_mouse_up_out(
@@ -2397,10 +2417,14 @@ impl Render for YeduApp {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.finish_mascot_drag(cx);
                     this.finish_lib_col_resize(cx);
+                    this.finish_modal_resize(cx);
                 }),
             )
             .when(self.lib_col_resize_drag.is_some(), |d| {
                 d.cursor(CursorStyle::ResizeLeftRight)
+            })
+            .when_some(self.modal_resize_drag, |d, drag| {
+                d.cursor(drag.edges.cursor())
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.handle_dropped_paths(paths, cx);

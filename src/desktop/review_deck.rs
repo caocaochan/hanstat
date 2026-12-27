@@ -19,6 +19,8 @@ pub enum DeckEvent {
     Changed,
     Pause(bool),
     Delete,
+    /// Open per-deck flashcard typography customization for `(deck_id, lang)`.
+    Typography(i64, Option<hanstat_reading_core::lang::Lang>),
     /// An export goes on in the background.
     Began,
 }
@@ -54,6 +56,8 @@ pub struct DeckWindow {
     changes: async_channel::Sender<Change>,
     /// The field for new cards a day.
     pub new_cards: Count<Self>,
+    /// Number of local per-deck typography overrides currently set for this deck.
+    pub typo_overrides: usize,
     pub focus: FocusHandle,
     wants_focus: bool,
 }
@@ -72,6 +76,7 @@ impl DeckWindow {
         deck: i64,
         page: Page,
         rows: Vec<Row>,
+        typo_overrides: usize,
         cx: &mut Context<Self>,
     ) -> Self {
         let (changes, to_do) = async_channel::unbounded::<Change>();
@@ -100,6 +105,7 @@ impl DeckWindow {
             said: None,
             changes,
             new_cards,
+            typo_overrides,
             focus,
             wants_focus: true,
         };
@@ -166,6 +172,7 @@ impl DeckWindow {
             said: None,
             changes,
             new_cards,
+            typo_overrides: 0,
             focus,
             wants_focus: true,
         };
@@ -335,21 +342,29 @@ impl DeckWindow {
 
 impl YeduApp {
     pub fn open_deck(&mut self, id: i64, page: Page, cx: &mut Context<Self>) {
-        let (Some(desk), Some(summary)) = (&self.review.desk, &self.review.summary) else {
-            return;
-        };
         if self.active_modal.is_some() {
             return;
         }
+        self.ensure_card_typography_loaded();
+        let (Some(desk), Some(summary)) = (&self.review.desk, &self.review.summary) else {
+            return;
+        };
         let (desk, rows) = (desk.clone(), summary.decks.clone());
+        let typo_overrides = self.review.typography.deck_override_count(id);
         self.review.menu = None;
-        let window = cx.new(|cx| DeckWindow::new(desk, id, page, rows, cx));
+        let window = cx.new(|cx| DeckWindow::new(desk, id, page, rows, typo_overrides, cx));
         cx.subscribe(&window, move |app, window, event, cx| match event {
             DeckEvent::Close => app.close_deck(cx),
             DeckEvent::Changed => {
                 app.refresh_review(cx);
                 app.refresh_review_knowledge(cx);
                 app.sync_review_progress(cx);
+            }
+            DeckEvent::Typography(deck_id, lang) => {
+                let script = hanstat_review::typography::ScriptKey::of(*lang, false);
+                let deck_id = *deck_id;
+                app.close_deck(cx);
+                app.open_card_typography_modal(Some(script), Some(deck_id), cx);
             }
             DeckEvent::Pause(on) => {
                 let on = *on;

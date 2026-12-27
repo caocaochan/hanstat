@@ -77,6 +77,7 @@ pub fn render(app: &YeduApp, th: &YeduTheme, window: &Window, cx: &mut Cx) -> Di
     page.child(every_day(&rules, new, th, cx))
         .child(memory(app, &rules, th, cx))
         .child(answering(app, &rules, th, cx))
+        .child(card_appearance(app, th, cx))
         .child(fun(&rules, th, cx))
         .child(popup(app, &rules, th, window, cx))
 }
@@ -392,6 +393,48 @@ fn answering(app: &YeduApp, rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {
             controller_btn,
             th,
         ))
+}
+
+fn card_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Cx) -> Div {
+    let custom_langs = hanstat_review::typography::ScriptKey::ALL
+        .into_iter()
+        .filter(|&s| app.review.typography.is_script_modified(s))
+        .count();
+    let custom_decks = app.review.typography.by_deck.len();
+    let summary = match (custom_langs, custom_decks) {
+        (0, 0) => "Set individual fonts, weights, and sizes for each part of a card (per device)."
+            .to_owned(),
+        (l, 0) => format!(
+            "Customized for {} · stored on this device.",
+            count(l as u32, "language")
+        ),
+        (0, d) => format!(
+            "{} with custom overrides · stored on this device.",
+            count(d as u32, "deck")
+        ),
+        (l, d) => format!(
+            "Customized for {} and {} · stored on this device.",
+            count(l as u32, "language"),
+            count(d as u32, "deck")
+        ),
+    };
+    let open_btn = button(
+        "set-review-typo",
+        "Customize…",
+        Some(Icon::Type),
+        ButtonVariant::Secondary,
+        false,
+        th,
+    )
+    .on_click(cx.listener(|app, _, _, cx| {
+        app.open_card_typography_modal(None, None, cx);
+    }));
+    part("CARD APPEARANCE", th).child(setting_row(
+        "Card fonts & sizes",
+        summary,
+        open_btn,
+        th,
+    ))
 }
 
 fn fun(rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {

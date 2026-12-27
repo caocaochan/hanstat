@@ -339,7 +339,13 @@ impl YeduApp {
                 }
                 match read {
                     Ok(Some(look)) => {
-                        let card_look = app.card_look(look.drawn.lang, look.drawn.traditional);
+                        let card_look = app.card_look_for(
+                            look.drawn.lang,
+                            look.drawn.traditional,
+                            Some(look.card.deck),
+                            None,
+                            false,
+                        );
                         let drawn = look.drawn.clone();
                         let b = &mut app.review.browse;
                         let art = b

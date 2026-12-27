@@ -102,7 +102,8 @@ import io.github.caocaochan.hanstat.readerbridge.ReviewMark
 import io.github.caocaochan.hanstat.readerbridge.ReviewPart
 import io.github.caocaochan.hanstat.readerbridge.reviewCompare
 import io.github.caocaochan.hanstat.readerbridge.reviewEms
-import io.github.caocaochan.hanstat.readerbridge.reviewWordSize
+import io.github.caocaochan.hanstat.readerbridge.reviewWordSizeFor
+import androidx.compose.ui.platform.LocalContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -144,37 +145,94 @@ internal class CardActions(
     val beside: () -> Unit = {},
 )
 
+/** Resolved font, weight, and size for one card part. */
+private data class PartStyle(
+    val family: FontFamily?,
+    val boldFamily: FontFamily?,
+    val weight: FontWeight,
+    val sizeSp: Float,
+    val customFont: Boolean,
+    val readerOpts: Boolean,
+    val fromDeck: Boolean,
+)
+
 /** What every part of one card needs. */
 private class Hand(
     /** The side that is drawn. The answer is made ready while the question is still on screen. */
     val answered: Boolean,
     val card: ShownCard, val state: CardState, val act: CardActions, val popup: PopupSettings, val font: ReaderFont,
+    val typo: ResolvedCardTypographyData,
+    val highlightPart: CardPart?,
+    val highlightDeckScope: Boolean,
+    val onSelectPart: ((CardPart) -> Unit)?,
     val p: YeduPalette, val density: Density, val measurer: TextMeasurer,
 ) {
     /** The user's text size: `dp` of the computer's sizes. */
     val scale = density.fontScale
     fun sz(v: Float): Dp = (v * scale).dp
     private val language = card.language ?: BookLanguage.English
+    private val script = CardScriptKey.of(card.language)
     val locale = LocaleList(language.tag)
     val reader = FontFamily(NativeReaderLayoutEngine.typefaceFor(font, false, language))
     val readerBold = FontFamily(NativeReaderLayoutEngine.typefaceFor(font, true, language))
     val quiet = p.muted
     val box = p.surface.copy(alpha = 0.45f)
+
+    private val partStyles: Map<CardPart, PartStyle> = CardPart.entries.associateWith { part ->
+        val rp = typo.part(part)
+        val defaultWeight = if (part == CardPart.Reading) FontWeight.Medium else FontWeight.Normal
+        val autoUsesReader = part.autoUsesReaderFont(script)
+        val (fam, boldFam, customFont, readerOpts) = when (val choice = rp.font) {
+            CardFontChoice.Auto -> if (autoUsesReader) {
+                PartQuad(reader, readerBold, false, true)
+            } else {
+                PartQuad(null, null, false, false)
+            }
+            CardFontChoice.Reader -> PartQuad(reader, readerBold, true, true)
+            CardFontChoice.Ui -> PartQuad(null, null, true, false)
+            is CardFontChoice.Family -> {
+                val tf = ReaderTypefaces.typefaceForFamily(choice.name, rp.weight, bold = false, fallbackSerif = font == ReaderFont.Serif)
+                val tfBold = ReaderTypefaces.typefaceForFamily(choice.name, rp.weight, bold = true, fallbackSerif = font == ReaderFont.Serif)
+                if (tf != null) {
+                    PartQuad(FontFamily(tf), tfBold?.let(::FontFamily) ?: FontFamily(tf), true, true)
+                } else if (autoUsesReader) {
+                    PartQuad(reader, readerBold, false, true)
+                } else {
+                    PartQuad(null, null, false, false)
+                }
+            }
+        }
+        val weight = rp.weight?.let { FontWeight(it.coerceIn(100, 900)) } ?: defaultWeight
+        PartStyle(fam, boldFam, weight, rp.size, customFont, readerOpts, rp.fromDeck)
+    }
+
+    fun part(p: CardPart): PartStyle = partStyles[p]!!
+
     /** In pixels. */
     fun across(x: ShownPicture, room: Float, tall: Float) = with(density) { sz(io.github.caocaochan.hanstat.across(x, room, tall)).toPx().roundToInt() }
 }
+
+private data class PartQuad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
 @Composable
 internal fun ReviewCardView(
     card: ShownCard, state: CardState, act: CardActions, modifier: Modifier = Modifier,
     popup: PopupSettings = PopupSettings(), font: ReaderFont = ReaderFont.Serif,
+    typography: ResolvedCardTypographyData? = null,
+    highlightPart: CardPart? = null,
+    highlightDeckScope: Boolean = false,
+    onSelectPart: ((CardPart) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer(64)
     val fonts = ReaderTypefaces.version
-    val hands = remember(card, state, act, popup, font, p, density, measurer, fonts) {
-        List(2) { Hand(it == 1, card, state, act, popup, font, p, density, measurer) }
+    val resolvedTypo = typography ?: remember(card.language, CardTypographyStore.version) {
+        CardTypographyStore.prefs(context).resolve(CardScriptKey.of(card.language), emptyList())
+    }
+    val hands = remember(card, state, act, popup, font, resolvedTypo, highlightPart, highlightDeckScope, onSelectPart, p, density, measurer, fonts) {
+        List(2) { Hand(it == 1, card, state, act, popup, font, resolvedTypo, highlightPart, highlightDeckScope, onSelectPart, p, density, measurer) }
     }
     var ahead by remember(state) { mutableStateOf(false) }
     LaunchedEffect(state) {
@@ -222,9 +280,62 @@ private fun Blocks(h: Hand, blocks: List<CardBlock>, room: Float, key: String) {
 }
 
 @Composable
+private fun PartZone(h: Hand, part: CardPart, content: @Composable () -> Unit) {
+    val activePart = h.highlightPart
+    if (activePart == null && h.onSelectPart == null) {
+        content()
+        return
+    }
+    val active = activePart == part
+    val accent = if (h.p.isEInk) h.p.text else if (h.highlightDeckScope) h.p.teal else h.p.accent
+    val bg = when {
+        !active -> Color.Transparent
+        h.p.isEInk -> h.p.surface
+        else -> accent.copy(alpha = if (h.p.dark) 0.14f else 0.10f)
+    }
+    val shape = RoundedCornerShape(10.dp)
+    val ps = h.part(part)
+    val effSp = (ps.sizeSp * h.typo.scale).roundToInt()
+    val badgeText = if (ps.fromDeck) "${part.shortLabel} · ${effSp}sp · Deck" else "${part.shortLabel} · ${effSp}sp"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .then(if (active) Modifier.border(if (h.p.isEInk) 1.5.dp else 1.dp, accent.copy(alpha = if (h.p.isEInk) 1f else 0.7f), shape) else Modifier)
+            .clickable(enabled = h.onSelectPart != null) { h.onSelectPart?.invoke(part) }
+            .padding(4.dp),
+    ) {
+        if (active) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Text(
+                    badgeText,
+                    Modifier
+                        .clip(CircleShape)
+                        .background(accent)
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                    color = if (h.p.isEInk) h.p.base else if (h.p.dark) h.p.crust else h.p.onAccent,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        content()
+    }
+}
+
+@Composable
 private fun Block(h: Hand, b: CardBlock, room: Float, key: String): Unit = when (b) {
     is CardBlock.Word -> Word(h, b, room)
-    is CardBlock.Words -> Lines(h, b.lines, look(h, b.style), room)
+    is CardBlock.Words -> {
+        val part = when (b.style) {
+            CardStyle.Sentence -> CardPart.Sentence
+            CardStyle.Lead, CardStyle.Body -> CardPart.Meaning
+            CardStyle.Quiet -> CardPart.Notes
+        }
+        PartZone(h, part) { Lines(h, b.lines, look(h, b.style), room) }
+    }
     is CardBlock.Pictures -> Pictures(h, b.pictures, room, false)
     is CardBlock.Split -> if (room < Beside) Column(verticalArrangement = Arrangement.spacedBy(h.sz(14f))) {
         Pictures(h, b.pictures, room, true)
@@ -238,7 +349,7 @@ private fun Block(h: Hand, b: CardBlock, room: Float, key: String): Unit = when 
     }
     is CardBlock.Pages -> Pages(h, b.pages, room, key)
     is CardBlock.Folds -> Folds(h, b.folds, room, key)
-    is CardBlock.Gloss -> Gloss(h, b, key)
+    is CardBlock.Gloss -> PartZone(h, CardPart.Dictionary) { Gloss(h, b, key) }
     is CardBlock.Table -> Table(h, b.rows, room)
     CardBlock.Type -> Typed(h)
     CardBlock.Rule -> Spacer(Modifier.padding(vertical = h.sz(4f)).fillMaxWidth().height(1.dp).background(h.p.border))
@@ -249,18 +360,31 @@ private fun Block(h: Hand, b: CardBlock, room: Float, key: String): Unit = when 
 /** How lines are written: [size] and [line] height in parts of it. */
 private data class Look(
     val size: Float, val line: Float, val color: Color, val weight: FontWeight = FontWeight.Normal,
+    val family: FontFamily? = null, val boldFamily: FontFamily? = null,
+    val customFont: Boolean = false,
     /** In the reader's font for the card's language. */
     val reader: Boolean = false, val fill: Boolean = true,
 )
 
 private fun look(h: Hand, style: CardStyle): Look {
-    val up = if (h.answered) 1f else 1.2f
-    return when (style) {
-        CardStyle.Lead -> Look(20f * up, 1.42f, h.p.text)
-        CardStyle.Body -> Look(16f, 1.5f, h.p.text)
-        CardStyle.Sentence -> Look(20f * up, 1.6f, h.p.text, reader = true)
-        CardStyle.Quiet -> Look(15f, 1.5f, androidx.compose.ui.graphics.lerp(h.p.text, h.p.muted, 0.6f))
+    val up = if (!h.answered && h.typo.largerQuestion) 1.2f else 1f
+    val (part, mult, line, color) = when (style) {
+        CardStyle.Lead -> Quad(CardPart.Meaning, up, 1.42f, h.p.text)
+        CardStyle.Body -> Quad(CardPart.Meaning, 0.85f, 1.5f, h.p.text)
+        CardStyle.Sentence -> Quad(CardPart.Sentence, up, 1.6f, h.p.text)
+        CardStyle.Quiet -> Quad(CardPart.Notes, 1f, 1.5f, androidx.compose.ui.graphics.lerp(h.p.text, h.p.muted, 0.6f))
     }
+    val ps = h.part(part)
+    return Look(
+        size = (ps.sizeSp * mult * h.typo.scale).coerceIn(9f, 180f),
+        line = line,
+        color = color,
+        weight = ps.weight,
+        family = ps.family,
+        boldFamily = ps.boldFamily,
+        customFont = ps.customFont,
+        reader = ps.readerOpts,
+    )
 }
 
 private fun wide(c: Char) = c >= '\u1100'
@@ -270,9 +394,12 @@ private fun Lines(h: Hand, lines: List<CardLine>, look: Look, room: Float) {
     val spans = remember(lines) { lines.flatMap { it.spans } }
     // Lines with ruby and without stay evenly apart.
     val ruby = spans.any { it.ruby != null }
-    // English on a card of another language is not for the reader's font.
+    // English on a card of another language is not for the reader's font unless explicitly chosen.
     val latin = h.card.language?.isLatin ?: true
-    val reader = look.reader && (latin || spans.sumOf { s -> s.text.count(::wide) } * 5 >= spans.sumOf { it.text.length })
+    val keepReader = look.customFont || !look.reader || latin || spans.sumOf { s -> s.text.count(::wide) } * 5 >= spans.sumOf { it.text.length }
+    val effFamily = if (keepReader) look.family else null
+    val effBoldFamily = if (keepReader) look.boldFamily else null
+    val reader = look.reader && keepReader
     Column(Modifier.fillMaxWidth()) {
         for (l in lines) {
             if (l.spans.isEmpty()) {
@@ -280,7 +407,7 @@ private fun Lines(h: Hand, lines: List<CardLine>, look: Look, room: Float) {
                 continue
             }
             val even = ruby && l.spans.any { s -> s.ruby != null || s.text.any(::wide) }
-            val own = look.copy(line = if (even) 1.95f else look.line, reader = reader)
+            val own = look.copy(line = if (even) 1.95f else look.line, reader = reader, family = effFamily, boldFamily = effBoldFamily)
             if (l.depth == 0 && l.marker.isEmpty()) {
                 TextLine(h, l, own, room)
                 continue
@@ -474,9 +601,9 @@ private fun lay(h: Hand, line: CardLine, look: Look, room: Float): Laid {
             val line = s.underline || s.link != null || BuildConfig.EREADER_BUILD && s.accent && h.answered
             var style = SpanStyle(
                 color = if (color == look.color) Color.Unspecified else color,
-                fontWeight = if (s.bold && !look.reader) FontWeight.Bold else null,
+                fontWeight = if (s.bold && look.boldFamily == null) FontWeight.Bold else null,
                 fontStyle = if (s.italic) FontStyle.Italic else null,
-                fontFamily = if (s.mono || s.tex != null) FontFamily.Monospace else if (s.bold && look.reader) h.readerBold else null,
+                fontFamily = if (s.mono || s.tex != null) FontFamily.Monospace else if (s.bold && look.boldFamily != null) look.boldFamily else null,
                 textDecoration = when {
                     line && s.strike -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
                     line -> TextDecoration.Underline
@@ -513,12 +640,13 @@ private fun lay(h: Hand, line: CardLine, look: Look, room: Float): Laid {
     val height = maxOf(size * look.line, need(up, 0.86f), need(down, 0.14f))
     val style = TextStyle(
         color = look.color, fontSize = size.sp, lineHeight = height.sp, fontWeight = look.weight,
-        fontFamily = if (look.reader) h.reader else null, localeList = h.locale,
+        fontFamily = look.family, localeList = h.locale,
         textAlign = if (line.center && look.fill) TextAlign.Center else TextAlign.Start,
         lineBreak = LineBreak.Paragraph.copy(strictness = LineBreak.Strictness.Strict),
         lineHeightStyle = LineHeightStyle(if (ruby.isEmpty()) LineHeightStyle.Alignment.Center else LineHeightStyle.Alignment(0.68f), LineHeightStyle.Trim.None),
     )
-    val over = TextStyle(color = look.color, fontSize = (size * 0.5f).sp, lineHeight = (size * 0.56f).sp, fontFamily = style.fontFamily, localeList = h.locale)
+    val rubyFamily = h.part(CardPart.Reading).takeIf { it.customFont }?.family ?: style.fontFamily
+    val over = TextStyle(color = look.color, fontSize = (size * 0.5f).sp, lineHeight = (size * 0.56f).sp, fontFamily = rubyFamily, localeList = h.locale)
     return Laid(text, inline, ruby, style, over, asked, if (h.answered) emptyList() else h.card.tested)
 }
 
@@ -558,14 +686,15 @@ private fun Pitch(h: Hand, pitch: CardPitch) {
 
 @Composable
 private fun Reading(h: Hand, reading: List<CardTone>, size: Float) {
+    val rp = h.part(CardPart.Reading)
     val text = remember(h, reading) {
         buildAnnotatedString {
             for (t in reading) withStyle(SpanStyle(if (t.tone > 0 && h.popup.toneColors) h.popup.toneColor(t.tone, h.p) else h.p.accentText)) { append(t.text) }
         }
     }
     Text(
-        text, fontSize = size.sp, lineHeight = (size * 1.4f).sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
-        fontFamily = if (h.card.language == BookLanguage.Japanese) h.reader else null,
+        text, fontSize = size.sp, lineHeight = (size * 1.4f).sp, fontWeight = rp.weight, textAlign = TextAlign.Center,
+        fontFamily = rp.family,
     )
 }
 
@@ -583,12 +712,30 @@ private fun Word(h: Hand, w: CardBlock.Word, room: Float) {
     val beside = w.pitch.take(3).sumOf { (maxOf(it.high.size * 23f, 88f) + 14f).toDouble() }.toFloat() + if (w.sounds.isEmpty()) 0f else w.sounds.size * 48f - 8f
     val left = room - (beside + 16f) / h.scale
     val under = !center && beside > 0 && left < (ems + 0.1f) * 40f
-    val size = reviewWordSize(ems, if (center || under) room else left, asked)
-    val look = Look(size, if (w.lines.any { l -> l.spans.any { it.ruby != null } }) 1.7f else 1.2f, h.p.text, reader = true, fill = center)
+    val wp = h.part(CardPart.Word)
+    val size = reviewWordSizeFor(ems, if (center || under) room else left, asked, wp.sizeSp, h.typo.scale, h.typo.largerQuestion)
+    val look = Look(
+        size = size,
+        line = if (w.lines.any { l -> l.spans.any { it.ruby != null } }) 1.7f else 1.2f,
+        color = h.p.text,
+        weight = wp.weight,
+        family = wp.family,
+        boldFamily = wp.boldFamily,
+        customFont = wp.customFont,
+        reader = wp.readerOpts,
+        fill = center,
+    )
     val word: @Composable (Modifier) -> Unit = { m ->
         Column(m, horizontalAlignment = Alignment.CenterHorizontally) {
-            if (w.reading.isNotEmpty()) Reading(h, w.reading, (size * 0.3f).coerceIn(16f, 26f))
-            for (l in w.lines) TextLine(h, l.copy(center = center), look, room)
+            if (w.reading.isNotEmpty()) {
+                val readSize = (h.part(CardPart.Reading).sizeSp * h.typo.scale).coerceIn(10f, 64f)
+                PartZone(h, CardPart.Reading) { Reading(h, w.reading, readSize) }
+            }
+            PartZone(h, CardPart.Word) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    for (l in w.lines) TextLine(h, l.copy(center = center), look, room)
+                }
+            }
         }
     }
     val side: @Composable () -> Unit = {
@@ -764,15 +911,17 @@ private fun Folds(h: Hand, folds: List<CardFold>, room: Float, key: String) {
 private fun Gloss(h: Hand, b: CardBlock.Gloss, key: String) {
     val lines = h.card.glosses.getOrNull(b.at).orEmpty()
     val folds = h.state.folds
+    val dp = h.part(CardPart.Dictionary)
+    val baseSp = (dp.sizeSp * h.typo.scale).coerceIn(10f, 48f)
     val chunks = chunkGlossLines(visibleGlossLines(lines) { fold, open -> folds["$key/$fold"] ?: open })
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(3.dp)) {
         if (b.title.isNotEmpty()) Text(b.title, color = h.p.muted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
         for (c in chunks) when (c) {
             is GlossChunk.PillRow -> GlossPillRow(c.depth, c.line, c.topSpace)
-            is GlossChunk.Batch -> GlossBatchBlock(c.depth, c.kind, c.lines)
+            is GlossChunk.Batch -> GlossBatchBlock(c.depth, c.kind, c.lines, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight)
             is GlossChunk.Summary -> {
                 val open = folds["$key/${c.line.summary}"] ?: c.line.open
-                GlossLineRow(c.line, open) { folds["$key/${c.line.summary}"] = !open }
+                GlossLineRow(c.line, open, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight) { folds["$key/${c.line.summary}"] = !open }
             }
         }
     }
@@ -822,7 +971,9 @@ private fun Typed(h: Hand) {
     // Nothing to compare while it is still being typed.
     val typed = if (state.answered) state.typed else ""
     val compared = remember(right, typed) { typed.takeIf { it.isNotBlank() }?.let { reviewCompare(right, it, h.card.loose) } }
-    val style = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontFamily = h.reader, localeList = h.locale, textAlign = TextAlign.Center)
+    val sp = h.part(CardPart.Sentence)
+    val fs = (sp.sizeSp * 1.1f * h.typo.scale).coerceIn(14f, 48f)
+    val style = TextStyle(fontSize = fs.sp, lineHeight = (fs * 1.35f).sp, fontFamily = sp.family ?: h.reader, fontWeight = sp.weight, localeList = h.locale, textAlign = TextAlign.Center)
     fun row(parts: List<ReviewPart>) = buildAnnotatedString {
         for (x in parts) withStyle(
             when (x.mark) {
