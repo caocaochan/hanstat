@@ -15,6 +15,7 @@ pub mod extract;
 pub mod fonts;
 pub mod fr;
 pub mod hangul;
+pub mod help;
 pub mod ja;
 pub mod jiten;
 pub mod knowledge;

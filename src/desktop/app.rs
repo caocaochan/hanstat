@@ -79,6 +79,8 @@ mod books;
 mod catalogues;
 #[path = "app/chrome.rs"]
 mod chrome;
+#[path = "app/control_guide.rs"]
+mod control_guide;
 #[path = "app/data.rs"]
 mod data;
 #[path = "app/dictionaries.rs"]
@@ -147,6 +149,7 @@ pub struct YeduApp {
     pub route_epoch: usize,
     pub open_menu: Option<OpenMenu>,
     pub active_modal: Option<ActiveModal>,
+    guide: Option<control_guide::Guide>,
     pub modal_return: Option<ActiveModal>,
     pub modal_epoch: usize,
     pub settings_modal: ModalPlacement,
@@ -1604,7 +1607,8 @@ impl YeduApp {
                                 if app.reader_layout == ReaderLayoutMode::ContinuousScroll {
                                     app.sync_continuous_scroll_chars(false);
                                 }
-                                let menus = app.active_modal.is_some()
+                                let menus = app.guide.is_some()
+                                    || app.active_modal.is_some()
                                     || app.reader_contents_open
                                     || app.reader_aa_open
                                     || app.reader_search_open
@@ -1780,6 +1784,7 @@ impl YeduApp {
             route_epoch: 1,
             open_menu: None,
             active_modal: None,
+            guide: None,
             modal_return: None,
             modal_epoch: 1,
             settings_modal: ModalPlacement {
@@ -2334,7 +2339,8 @@ impl Render for YeduApp {
         if std::mem::take(&mut self.review.wants_keys) {
             self.focus_handle.focus(window);
         }
-        let reader_has_text_input = self.active_modal.is_some()
+        let reader_has_text_input = self.guide.is_some()
+            || self.active_modal.is_some()
             || self.comic.as_ref().is_some_and(|c| c.editing.is_some())
             || self.review_typing(cx)
             || self.reader_search_open
@@ -2527,6 +2533,10 @@ impl Render for YeduApp {
 
         if let Some(notifs) = self.render_floating_notifications(in_reader, window, cx) {
             shell = shell.child(notifs);
+        }
+
+        if let Some(guide) = &self.guide {
+            shell = shell.child(guide.render(self, window, cx));
         }
 
         if cfg!(target_os = "linux")

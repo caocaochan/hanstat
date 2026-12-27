@@ -17,6 +17,7 @@ mod dropbox;
 mod european;
 mod fonts;
 mod gloss;
+mod help;
 mod japanese;
 mod korean;
 mod library;

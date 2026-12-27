@@ -485,6 +485,15 @@ impl YeduApp {
         })
     }
 
+    /// A guide may stay open longer than the hover or dismissal delays.
+    pub(super) fn suspend_popup_hover(&mut self) {
+        self.cancel_child_popup_scan();
+        self.keep_child_popups();
+        self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
+        self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
+        self.popup_auto_hide_armed = false;
+    }
+
     fn keep_child_popups(&mut self) {
         self.popup_child_hide = None;
         self.popup_child_hide_seq = self.popup_child_hide_seq.wrapping_add(1);
@@ -579,7 +588,8 @@ impl YeduApp {
         mouse_pos: Option<gpui::Point<gpui::Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        if !self.dict_engine.config.auto_hide
+        if self.guide.is_some()
+            || !self.dict_engine.config.auto_hide
             || self.active_lookup.is_none()
             || self.popup_hovered()
             || self.popup_resize_drag.is_some()

@@ -14,7 +14,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -205,13 +204,15 @@ internal fun LookupStrip(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
-    if (playback == null && backTo == null) {
-        Spacer(modifier.fillMaxWidth().height(12.dp))
-        return
-    }
+    val openGuide = LocalOpenGuide.current
     Column {
         // The buttons start below the mark's touch area.
-        Box(modifier.fillMaxWidth().height(40.dp).padding(top = LOOKUP_MARK_IN, start = 6.dp, end = 6.dp)) {
+        Box(modifier.fillMaxWidth().height(48.dp).padding(horizontal = 6.dp)) {
+            if (backTo == null) {
+                GlyphButton(Glyph.Help, "Icons & buttons", Modifier.align(Alignment.CenterStart)) {
+                    openGuide("dictionary")
+                }
+            }
             if (backTo != null) {
                 Box(
                     Modifier.align(Alignment.CenterStart).fillMaxHeight().widthIn(max = 220.dp)
@@ -230,7 +231,7 @@ internal fun LookupStrip(
                     style = MaterialTheme.typography.labelSmall, color = p.muted,
                 )
             } else if (playback != null) {
-                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.align(Alignment.Center).padding(top = LOOKUP_MARK_IN), verticalAlignment = Alignment.CenterVertically) {
                     LookupStripButton(Glyph.Replay, "Replay sentence", playback.onReplay)
                     if (playback.loading) {
                         Box(Modifier.size(40.dp, 24.dp), contentAlignment = Alignment.Center) {

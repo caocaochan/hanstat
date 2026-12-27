@@ -178,6 +178,16 @@ pub(super) fn render_more_popover(
                 cx.notify();
             })),
         )
+        .child(
+            item(
+                "rmore-guide",
+                "Icons & buttons".into(),
+                Icon::Help,
+                app.guide_f1_available().then_some("F1"),
+                false,
+            )
+            .on_click(cx.listener(|this, _, win, cx| this.open_guide(win, cx))),
+        )
         .when_some(lt_row, |d, row| d.child(divider_h(app_th)).child(row))
         .with_animation("more-pop", motion::snappy(reduce), |el, t| el.opacity(t))
 }

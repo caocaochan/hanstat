@@ -112,6 +112,7 @@ internal fun SettingsPreview(
     onRunSetupWizard: () -> Unit = {},
 ) {
     val p = LocalYedu.current
+    val openGuide = LocalOpenGuide.current
     val surface = LocalYeduSurface.current
     val context = LocalContext.current
     val fontStore = remember(context) { ReaderFontStore(context) }
@@ -453,6 +454,13 @@ internal fun SettingsPreview(
                     glyph = Glyph.Storage,
                     selected = selectedGroup == SettingsGroup.Storage,
                     onClick = { onDetail(SettingsGroup.Storage) },
+                )
+                PreferenceDivider()
+                PreferenceRow(
+                    title = "Icons & buttons",
+                    detail = "Find a control and see what it does",
+                    glyph = Glyph.Help,
+                    onClick = { openGuide("") },
                 )
                 PreferenceDivider()
                 PreferenceRow(

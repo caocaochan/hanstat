@@ -426,7 +426,7 @@ impl YeduApp {
                     false,
                     &th,
                 )
-                .tooltip(tip("What's new, how analysis works, keyboard shortcuts & updates", th.dark))
+                .tooltip(tip("Icons & buttons, shortcuts, analysis, news and updates", th.dark))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_menu = if this.open_menu == Some(OpenMenu::Help) {
                         None
@@ -844,6 +844,16 @@ impl YeduApp {
                             this.settings_about_tab = AboutTab::HowItWorks;
                             this.open_settings(SettingsPage::About, cx);
                         })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-help-controls",
+                            "Icons & buttons",
+                            Some(Icon::Help),
+                            self.guide_f1_available().then_some("F1"),
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, win, cx| this.open_guide(win, cx))),
                     )
                     .child(
                         menu_row(

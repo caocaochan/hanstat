@@ -498,6 +498,8 @@ internal fun ReaderScreen(
     var searchHit by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var matchLength by rememberSaveable { mutableIntStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
+    val openGuide = LocalOpenGuide.current
+    val guideOpen = LocalGuideVisible.current
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
     val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
     var vocabMode by rememberSaveable { mutableStateOf(loadVocabHighlightMode(readerPrefs)) }
@@ -1503,7 +1505,7 @@ internal fun ReaderScreen(
             hud.readingSeconds = cur
         }
     }
-    val readerBlockedForReminders = panel != null || peek != null || lookupState.visible ||
+    val readerBlockedForReminders = guideOpen || panel != null || peek != null || lookupState.visible ||
         selectedText.isNotEmpty() || mascotCheerVisible || glowStart != null
     LaunchedEffect(breakReminders, readerBlockedForReminders) {
         breakReminders?.reportScreenBlocked(readerBlockedForReminders)
@@ -1511,8 +1513,8 @@ internal fun ReaderScreen(
     DisposableEffect(breakReminders) {
         onDispose { breakReminders?.reportScreenBlocked(false) }
     }
-    LaunchedEffect(lifecycle, panel, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing) {
-        if (panel == null && peek == null && !timerPaused && !(liveAudioActive && liveAudio.playing)) {
+    LaunchedEffect(lifecycle, panel, guideOpen, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing) {
+        if (!guideOpen && panel == null && peek == null && !timerPaused && !(liveAudioActive && liveAudio.playing)) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 timerEngine.resumeClock(SystemClock.elapsedRealtime())
                 var lastFlushedSec = timerEngine.seconds
@@ -1689,7 +1691,7 @@ internal fun ReaderScreen(
     }
     SideEffect {
         keyInput.handle = keyHandler@{ event ->
-            if (panel != null || lookupState.visible) return@keyHandler false
+            if (guideOpen || panel != null || lookupState.visible) return@keyHandler false
             val modifierMask = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON
             val noModifiers = (KeyEvent.normalizeMetaState(event.metaState) and modifierMask) == 0
             val customCommand = shortcuts.entries.firstOrNull { (cmd, key) ->
@@ -2771,6 +2773,7 @@ internal fun ReaderScreen(
                 }
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
+                    ActionRow("Icons & buttons", glyph = Glyph.Help) { openGuide("reader") }
                     ActionRow("Find in book", glyph = Glyph.Find) { panel = ReaderPanel.Find }
                     if (onPrepareNextChapter != null && visible.chapter < book.chapters.lastIndex) {
                         ActionRow("Prepare next chapter", glyph = Glyph.Review) {
@@ -2922,6 +2925,7 @@ internal fun ReaderScreen(
                 ReaderPanel.Selection -> {
                     SectionHeading("Selected text")
                     Text(selectedText, color = p.muted)
+                    ActionRow("Icons & buttons", glyph = Glyph.Help) { openGuide("dictionary") }
                     ActionRow("Look up selection", glyph = Glyph.Dictionary) {
                         lookupPerformance.cancel()
                         val cached = cachedLookup(selectedText)

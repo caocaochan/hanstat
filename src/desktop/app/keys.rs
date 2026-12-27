@@ -10,6 +10,23 @@ impl YeduApp {
         cx: &mut Context<Self>,
     ) {
         let key = ev.keystroke.key.as_str();
+        if self.guide.is_some() {
+            self.guide_key(ev, window, cx);
+            return;
+        }
+        let modifiers = &ev.keystroke.modifiers;
+        if key.eq_ignore_ascii_case("f1")
+            && !modifiers.control
+            && !modifiers.platform
+            && !modifiers.alt
+            && !modifiers.shift
+            && self.capturing_shortcut.is_none()
+            && self.review.controls_listen.is_none()
+            && self.guide_f1_available()
+        {
+            self.open_guide(window, cx);
+            return;
+        }
         if !matches!(
             key,
             "shift" | "control" | "alt" | "platform" | "super" | "meta"
@@ -663,6 +680,7 @@ impl YeduApp {
         cx: &mut Context<Self>,
     ) {
         if !self.is_reading()
+            || self.guide.is_some()
             || self.active_modal.is_some()
             || self.popup_resize_drag.is_some()
             || self.popup_lookup_off()

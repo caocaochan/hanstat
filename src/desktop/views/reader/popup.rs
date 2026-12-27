@@ -1376,6 +1376,7 @@ pub(super) fn render_lookup_popup(
         .child({
             let chrome_hover = with_alpha(rth.muted(), 0.20);
             let app_cfg = app_ent.clone();
+            let app_help = app_ent.clone();
             let app_close = app_ent.clone();
             let tts_active = level == 0 && app.tts.is_active();
             let tts_playing = app.tts.is_playing();
@@ -1512,6 +1513,24 @@ pub(super) fn render_lookup_popup(
                         .flex()
                         .items_center()
                         .gap(px(2.0))
+                        .child(
+                            div()
+                                .id("lookup-pop-help")
+                                .w(px(22.0))
+                                .h(px(20.0))
+                                .rounded(px(5.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(chrome_hover))
+                                .tooltip(tip("Icons & buttons", rth.dark))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, win, cx| {
+                                    app_help.update(cx, |app, cx| app.open_guide(win, cx));
+                                })
+                                .child(icon(Icon::Help, 12.0, false, rth.muted())),
+                        )
                         .when(level == 0, |d| {
                             d.child(
                                 div()

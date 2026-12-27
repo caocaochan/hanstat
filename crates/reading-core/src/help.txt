@@ -1,0 +1,651 @@
+@reader|Reading|Reader
+#Toolbar
+back|Back|Leave the Reader and return to the previous screen.|Back to review returns to the card that opened the book.|Return to Home|close-window
+D:list|Contents|Open chapters, bookmarks and saved passages.|Choose an entry to jump there.|table of contents list|contents
+A:contents|Contents|Choose a chapter to jump to.||table of contents|contents
+find|Find in book|Search inside this book.|Choose a result to jump to the matching text.|magnifier search text|filter
+D:read-aloud|Read aloud|Open the voice, speed and playback panel.|The shortcut starts or pauses narration.||tts
+A:read-aloud|Read aloud|Start narration from the current page.|Available for imported books when narration is inactive.||tts
+pause play|Reading timer|Pause or resume tracking reading time.|The play triangle resumes timing. This control is separate from audio playback.|start stop tracking|pause-timing
+session|Stats · Reading session|See live session time, reading speed and goal progress.|Select the time or speed in the bottom bar to check progress.|daily goal
+type|Reading appearance|Adjust type, layout, page colours and the bottom bar.||aa font
+more|Reading tools|Open more actions including bookmarks and reader options.||dots ellipsis
+D:settings|Settings|Open the app’s reading preferences.||gear cog|settings
+help|Icons & buttons|Explain the controls on this screen.|Examples are safe to explore. Closing Help returns to your book.|question mark
+#Navigation
+previous|Previous page|Move one page back.|||prev-page
+next|Next page|Move one page ahead.|||next-page
+prev-chapter next-chapter|Previous / next chapter|Skip to the adjacent chapter in reading order.||prev
+undo|Back to place|Return to where you were reading before a jump.|Use this after following a link, search match or bookmark.|back to where you were reading
+D:confirm|Stay here|Keep this location and clear the return history.|This removes the way back through the previous jumps.|back stack
+collapse expand|Previous / next search match|Step through matching passages without typing again.||up down chevron
+-|Keep open|Keep search visible after jumping to a match.|Turn off to dismiss the panel when you choose a result.|keep search panel open
+-|Show all results · Show more matches|Reveal more search hits for this query.
+D:copy|Copy table of contents|Copy chapter titles and character counts to the clipboard.
+D:focus|Focus mode|Auto-hide the Reader toolbar.|Exit focus mode to keep the bar visible.||focus-mode
+A:focus|Reading controls|Show or hide the reading bars.|The tracking toggle remains available in full screen.||focus-mode
+A:e-ink-refresh|Full screen refresh|Redraw the e-reader display to clear ghosting.|Available in the e-reader edition.|run full refresh now
+#Saved items
+D:bookmark|Bookmark chapter|Save your place in this chapter.|Choose Remove bookmark to undo it. Find bookmarks in Contents.|ribbon flag|bookmark
+A:bookmark|Bookmark this page|Save the current page.|Manage bookmark lets you edit or remove an existing mark.|ribbon flag|bookmark
+saved-items|Bookmarks and passages|Browse saved places and excerpts.|Go to bookmark or Open in reader jumps to the original text.|saved passages and bookmarks|saved
+save-passage|Save passage|Keep selected text with its location for later.||quote Passage saved
+notes edit|Save note|Attach your own note to the selected item.|Edit to change the note. Cancel abandons your edits.|pencil
+delete|Remove saved item|Delete the selected bookmark or passage.|A note attached to that item may be deleted with it. Keep cancels removal.|remove passage remove bookmark trash
+add-card|Make a card|Create a flashcard using the selected passage or note.
+dictionary|Look up selection|Open the popup dictionary for the selected text.
+copy|Copy selection|Copy the selected text to the clipboard.||copy text
+read-aloud|Read aloud from here|Start narration at the selected sentence.||read here
+translate|Translate passage|Request a translation of the current selection or sentence.|Download & Translate first downloads the required model. Copy translation copies the result.|translate sentence translate this sentence|translate
+export|Export quote|Turn the passage into an image with its source.|Select Horizontal, Vertical or Square, then Copy image or Save PNG.|quote card Export Quote Card Vertical 竖排|quote
+#Appearance
+page-layout|Layout|Choose one page, a two-page spread, scrolling, vertical text or Visual Novel mode.|Page layout changes how text flows. It preserves your place.|1 page 2 pages scroll vn
+type|Font|Pick a typeface and adjust size, weight and line spacing.|Add a font file imports a local font. Remove imported font drops that app copy.|ttf ttc otf
+-|Paragraph spacing|Change the gap between paragraphs.|Auto or clearing the value restores default spacing.
+-|Text rules|Adjust generated Japanese furigana, Korean line breaks or Latin hyphenation for the current language.
+theme|Page colours|Choose a reader theme or edit its colours.|Apply colours previews your changes. Save & Apply keeps the theme. Delete theme removes a saved custom theme.|custom theme RGB subtle follow app Remove saved theme
+picture|Background|Choose a page image or remove an imported background.|Delete imported background removes that image from the app.
+mark-unknown hidden|Vocabulary highlighting|Choose which word statuses to mark in the text.|A past date shows words you did not know then without changing your vocabulary.|statuses to mark unknown Anki Show current
+-|Bottom bar|Choose the reading indicators shown along the bottom edge.|Select only the counters you want visible.
+#Visual Novel
+backlog|Backlog|Read earlier lines and jump back to a line.|Replay plays the voice for that line.|history
+previous next|Previous / next slide|Move through the story one slide at a time.||Previous slide
+auto-advance|Auto-advance|Let slides advance automatically.|Turn it off for manual stepping.
+hidden|Hide card|Hide the dialogue to see the artwork.|Show the card again to read the text.
+replay sound|Replay slide|Hear the current line again.||replay voice
+settings|VN settings|Change the dialogue card width, timing and presentation.|Switch back to Pages leaves Visual Novel mode.|visual novel options
+#Session
+duration|Session time|See how long you spent reading.||clock
+-|Discard session|Throw away this reading session without saving its statistics.|Check the session before confirming Discard.
+calendar|Reading sessions|Inspect recent sessions and their dates.|View all opens the full list.
+play reader|Resume reading|Return to the book at your saved position.
+learned|Words learned|Inspect vocabulary learned from this book.||words from this book
+complete|Mark as read|Record completion and review the proposed reading dates and vocabulary changes.
+review|Prepare next chapter|Choose unknown words from the next chapter for flashcards.
+@dictionary|Reading|Popup dictionary
+#Word actions
+known-word|Mark known|Add the word to your known vocabulary.|Select again to unmark it. A studied word marked Young or Mature is read-only here.|check list tick unknown remove from known vocabulary|mark-known
+proper-name|Mark as name|Treat the word as a name or special term.|Select again to remove the name tag.|person user profile
+D:save-word|Save word|Add the word to this book’s saved list.|Select again to remove it. Export from Book → Export → Saved words CSV.|bookmark ribbon unsave
+A:save-word|Save word|Add the word to this book’s saved list.|Tap again to remove it. Export from Book analysis → Export → Saved words (.csv).|bookmark ribbon unsave
+word-history|Word history|See when you’ve looked up this word.|Available where the lookup supports vocabulary history.|clock arrow timeline recent
+D:add-card|Add card|Make a flashcard in Review or Anki.|Shift-click to edit first. A check mark opens an existing card. On an Anki duplicate, Shift-clicking the check mark adds another card.|plus make a card preview adding to anki making the card
+A:add-card|Add card|Make a flashcard in Review or AnkiDroid.|Long-press to preview or customize it. Tap an existing Review card to open it. For a blocked Anki duplicate, long-press to add anyway.|plus make a card long press
+#Playback
+replay|Replay sentence|Restart the current sentence.|Playback controls appear while Read aloud is active.|loop arrow
+pause play|Pause / play|Pause narration or resume it from the same place.|This controls audio, independently of the reading timer.|triangle bars|tts
+next|Next sentence|Move narration to the following sentence.||right arrow|tts-next-sentence
+D:-|Jump here|Move narration to the sentence you looked up.|Available when the lookup has a source paragraph.|jump audio to this sentence
+A:more|Tools|Open text actions for the looked-up word.|This appears in the playback strip when you can act on the original text.|dots ellipsis
+#Other controls
+help|Icons & buttons|Open this explanation without losing the lookup.|Close the guide to return to the same entry.|question mark
+D:settings|Popup settings|Change how dictionary entries look and behave.|The gear is in the main lookup window.|dictionary popup settings cog gear
+D:close|Close popup|Dismiss the active dictionary window.|Escape steps out of a nested lookup first.|cross x|close-window
+D:resize|Resize popup|Drag an edge or the lower-right corner to resize.|Drag sideways for width and vertically for height.|handle grip diagonal
+A:-|Popup size|Drag the handle to resize the dictionary.|Double-tap to reset the size. Swipe the panel away to dismiss it.|grip double tap handle larger smaller
+A:back|Back to word|Return to the previous entry after a nested lookup.|The depth indicator shows how far you have followed definitions.
+expand collapse|Definitions|Expand or collapse entries under a dictionary heading.|Other written forms show alternative spellings of the same entry.|chevron
+grammar|Explain grammar|See how a Korean form is built.|Available for supported conjugations. Select again to hide the explanation.|close grammar explanation conjugation
+-|Related words|Follow a linked form to its full dictionary entry.|Looking up a word inside a definition opens a nested lookup.
+-|Level and frequency badges|Identify a source list, level or frequency rank.|An approximate level is an estimate. These labels do not change your vocabulary.|JLPT NIKL HSK CEFR curriculum frequency
+copy|Copy|Copy selected dictionary text.|Select all first to include the entire entry.
+confirm|Existing card|Indicates the word already has a card.|Open it to inspect it. Anki duplicate behavior depends on the selected destination and duplicate settings.|tick check
+@read-aloud|Reading|Read aloud
+#Playback
+previous|Previous sentence|Move back one sentence.|||tts-prev-sentence
+replay|Restart sentence|Replay this sentence from the start.||restart current sentence
+play pause|Play / pause|Start or pause narration.|Resume keeps your position.||tts
+next|Next sentence|Skip forward one sentence.|||tts-next-sentence
+stop|Stop read aloud|End the current playback session.|Use Pause if you want to resume from this point.
+time|Sleep timer|Set when playback should stop.|Set applies the duration. Turn it off to keep listening.|clock
+settings|Read aloud controls|Change voice, speed, playback scope and audio source.|Select the voice settings to manage speech engines.|gear
+#Voices
+sound|Preview voice|Play a short sample before choosing a voice.|Stop preview ends the sample. Retry sample playback tries again after an error.|play preview resume preview sample playback
+-|Playback speed|Adjust narration speed using the percentage or multiplier controls.|1.0× is normal speed.|0.75× 1.25× 1.5× 1.75× +5% −5%
+D:-|System TTS|Use an installed system voice for the language.|Refresh OS voices after installing one.|os default for language
+A:-|System TTS|Use an installed system voice for the language.|Open Android TTS settings to manage system voices.
+website|Azure Neural|Choose a cloud speech region and voice.|Save key stores the credential. Apply region selects the service location. Fetch all voices refreshes the list. Generating audio can incur charges.|set up Azure neural voices
+D:models|Local Qwen3-TTS|Generate speech locally with a downloaded model.|Batch + and − change the processing batch size. Unload GPU releases model memory.
+D:add|Design a voice|Create a custom voice from a style description.|Save style prompt keeps the instructions. Save Voice stores the result.|voice designer
+D:import export|Import / export voices|Load or share a designed voice as a .voice file.|Remove deletes a saved voice from the list.|Import voices
+-|Read aloud source|Choose the engine or saved narration used for playback.
+-|Book language profile|Choose voices independently for books in each language.
+-|Pause while popup dictionary is open|Pause speech for a lookup so you can read the definition.
+#Book audio
+audiobook|Book audio|Check saved narration and which chapters have audio.|Use for book selects the voice for this title. With audio filters the list.|Audio dashboard
+download|Generate|Create audio ahead of time for the selected chapters.|All and None change the selection. Cancel generation stops further work.|pre-generate full book with Azure
+import|Import audio|Load an audio package for a book.|Select a compatible .hbook file.|choose audio
+export|Export audio|Save a reusable .hbook package or an audiobook.|Choose MP3 or Opus and optional SRT or VTT subtitles. A ZIP can hold audio and subtitles together.|export .mp3 .opus .hbook export .opus Subtitles .srt Subtitles .vtt
+delete|Clear audio|Delete generated audio for the indicated book or cache.|Check the scope. Regenerating cloud audio may incur charges.
+@comics|Reading|Comics & web
+#Comics
+add-books|Add comics|Import archives, a folder of comics or a folder of pages.|Choose files to pick supported archives.|cbz cbr cb7 cbt zip rar 7z tar
+folder|Choose a folder|Select a folder containing comics or images.|Show in folder reveals the local copy. Find it again reconnects a moved file.
+text-file|Add a text file|Associate a .mokuro file with the pages.|A matching file beside the comic can supply text for lookups.
+copy|Keep a copy|Copy the comic into app storage.|The app copy remains usable if you move the original.
+find|Search comics|Find a series or volume by title.
+more edit|Details|Open comic options and change metadata.|Save keeps the changes. Use it anyway confirms a proposed match.
+library|Volumes|See all volumes of a series.|All comics returns to the shelf.
+reader|Read / continue|Open the selected volume at the saved position.|For a title on another device, add the same file here to resume.
+complete undo|Mark as finished / not started|Change the reading status for the selected comic.||Mark as not started
+delete|Remove from Comics|Remove the chosen entries from the comics collection.|Review the list before confirming.
+#Comic reader
+languages|Language|Choose the language to use for lookups and recognition.|Select the language printed in the comic.
+mark-unknown hidden|Mark unknown words|Highlight words you don’t know.|Toggle again to hide the marks.|mark words you don’t know
+text-file|Text on this page|Open the recognized text beside the comic.|Copy it all places the text on the clipboard.
+edit undo|Correct this text|Edit recognition errors in a text region.|Save keeps your correction. Use the text that was read restores the original recognition.
+page-layout|Pages, direction and size|Choose reading direction, page arrangement and scale.|First page alone keeps a cover separate. + and − change zoom.|How pages are shown
+previous next|Turn left / right|Turn a page in the indicated direction.|Which way advances depends on the reading direction.|arrow
+prev-chapter next-chapter|Previous / next chapter|Move between chapters or on to the next volume.||Previous chapter
+full-screen exit-full-screen|Full screen|Hide or restore the surrounding app controls.|On desktop use F11.
+settings|Text recognition settings|Configure how text is extracted from images.|Download installs required recognition files. Not now skips the prompt.|OCR
+#Web reader
+website|Website|Open a supported address for reading.|Choose a recent address to go on reading there.
+home|Start page|Return to website bookmarks and recently visited sites.
+previous next|Back / forward|Move through pages in browsing history.|The arrow becomes available after another page has been visited.
+refresh close|Reload / stop|Load the page again or interrupt loading.|Try again retries a failed page.|load again
+bookmark|Keep the address|Bookmark this page on the start page.|Remove the bookmark drops the saved address.|ribbon
+safe-site warning|Site status|Check the site’s trust indicator before continuing.|A warning calls attention to a site outside the expected set.
+more|Page menu|Open language, display and site controls.|Close the website leaves the web reader.
+languages mark-unknown|Page language and highlights|Set the language and show or hide unknown words on a website.
+delete|Clear web data|Remove cookies, visited pages and recognized text for this site.|You will be signed out there.
+#Bilibili Manga
+account sign-out|Account|Sign in to Bilibili, check the account or sign out.|Back to Bilibili’s form returns to sign-in.
+library|My shelf|View saved manga and reading history.|See all expands a section. Remove from reading history drops the selected title there.
+find|Search Bilibili Manga|Search titles or find a chapter within a title.|End the search restores the full list.
+contents sort|All chapters|Choose a chapter or reverse the listing order.|Back to chapters exits the reading view.
+locked region-lock|Locked / restricted|Identify chapters that require access or are unavailable in your region.
+go-to-source|Open the original page|Open this item at its source.|Reload the chapter retries loading the current pages.
+@home|Books & study|Home
+#Dashboard
+play|Continue reading|Open the current book at the last saved position.|Select a different recent book to resume that one.|triangle resume
+book-analysis|Overview|Check vocabulary coverage, word frequency and character breakdown for this book.|Open Book analysis for details.
+more|Book options|Manage reading status, dates and linked services.|Remove from recently read hides the tile while leaving the book in your Library.|ellipsis dots hide
+library next|Library|View the full book collection.|An arrow at a section heading opens its full list.||library
+streak|Streak|See how many consecutive days meet the reading target.|The flame indicates your current run.|fire
+goal complete|Daily goal|Check today’s progress or change the targets.|A check indicates a completed target.
+review|Decks|Go to your flashcards and review what is due.|Start review begins a study round.||review
+import|Add books from files|Choose local books to import.|||open
+flashcard|Connect Anki|Set up the Anki connection and vocabulary tracking.
+vocabulary|Vocabulary levels|Choose the vocabulary lists and levels you already know.
+@library|Books & study|Library
+#Books
+add-books|Add books|Choose files, an audio package or an online catalogue.|From files opens the EPUB or TXT picker.|Add a book Add book from files|open
+find filter|Filter & sort|Narrow the list by language, title, difficulty or status.|Apply filter keeps the choices. Clear filters or All languages broadens the list.|search
+sort|Sort by|Choose which value orders the books.|Direction reverses the order. On desktop select a column heading.
+reader|Open in Reader|Read the chosen book from its saved position.||Open Reader Back to library|reader
+book-analysis|Book analysis|Inspect vocabulary, readability and reading history for this title.||overview details|book
+more|Book options|Open actions for the selected book.|Includes reading dates, series, analysis and deletion.|dots ellipsis
+refresh|Reanalyse|Recompute statistics using the current settings and dictionaries.|Reanalyse all processes the tab. Stop analysis cancels remaining work.
+selected|Select shown|Select the books matching the current filters for bulk actions.|Clear selection leaves the books unchanged.
+delete|Delete from Library|Remove the selected books after confirmation.|Remove from this device keeps remote copies. Delete on all devices propagates the deletion. Read the confirmation before choosing.|remove from library trash
+#Import
+import|From files|Import EPUB or TXT files into the Library.|For an image-based EPUB choose Open as comic or Add as book.
+audiobook|Import audio package|Bring in a book and narration from an .hbook package.||Import audio package (.hbook)
+A:-|Quick read|Open shared text without first adding a permanent book.|Save to Library & Read keeps it for later.|shared text
+-|Replace / keep both / skip|Resolve an import that matches an existing book.|Replace overwrites the matched entry. Keep both adds a separate copy. Skip ignores the incoming one.
+browse|Browse online catalogues|Browse available reading services and choose material to import.|Sign in only where required. Sign out disconnects that session.
+-|DuChinese|Choose a course or readings to download.|Filter by level, hide imported items or require audio. Resume continues an interrupted import.|All levels
+-|Slow Chinese|Choose episodes and transcripts to import.|Sentence sync aligns the text with available audio.
+-|두루책방|Choose Korean books by level and edition.|Select shown chooses matching books. Download selected imports them.|duru.or.kr Korean Publisher 두루책방 (Korean)
+-|JJWXC · 晋江文学城|Open a novel page and select chapters to import.|Select free or VIP chooses a chapter group. Include the author’s notes adds 作者有话说. Cancel import stops remaining work.|Select VIP 晋江文学城 (JJWXC) cancel sign-in
+D:-|Open WebView login|Open the site’s sign-in form.|Use cookie applies the supplied session. Cancel sign-in leaves it unchanged.
+A:-|Finish signing in|Return from the login page to the importer.|Open JJWXC page visits the source novel.
+#Status & series
+complete|Mark as read or started|Record when you began or finished one or more books.|Save start date records a start only. Edit dates and words lets you check which words are counted as known.|mark read reading dates
+learned|Words from this book|Review the words a completed book contributes to known vocabulary.|Choose Don’t add words to my vocabulary to skip that contribution.|view learned words
+undo|Unmark read|Remove the book’s read status.|Check the associated word changes before saving.
+-|Reset reading data|Clear the selected book’s recorded progress and statistics.|Check the scope in the confirmation. Reset stats is separate from deleting the book.
+edit|Edit series|Assign a series title and volume number.|Save series keeps the assignment. Clear series removes it.
+refresh|Auto-detect series|Infer series and volume numbers from titles.|Manual assignments are preserved.|detect auto-detect series & volumes
+#Columns
+columns|Columns|Choose which fields appear in the book list.|Reset columns restores the default layout while retaining custom values.
+add|Add custom column|Create a field to store your own book data.|Choose a unique name and a data type.
+edit|Rename column|Change a custom field’s heading.|Cancel edit keeps the previous value.
+previous next|Move left / right|Change the display order of fields.|Move earlier or later changes their relative priority.
+resize|Column width|Drag a divider to resize a column.|Double-click to reset it. Reset widths restores all widths.
+delete|Delete column|Remove the custom column and its stored values.
+#Reading Path
+reading-path|Reading Path|Plan a book sequence using vocabulary coverage.||go to reading path Library tools|path
+settings|Options|Choose coverage targets, ordering and learning assumptions.|Use the step buttons to adjust the target and word count.|+50 0.5×
+-|Auto order|Arrange the books according to the selected objective.|Fewest total reduces the total words needed. Smallest jump limits the hardest step.|fewest total words smallest hardest step
+-|Keep series together|Keep related volumes together when ordering the path.
+-|Learn while reading|Let each book contribute words as you read.|Study before each book instead plans the words to learn in advance.
+hidden undo|Leave out / include|Exclude a book from the path or add it back.|Restore all brings back every excluded book without reimporting it.
+previous next|Move up / down|Reposition a book in the planned sequence.|The arrows change the plan, not the book files.|▲ ▼ ↑ ↓ Move down
+learned|Prepare|Plan the words needed before reading this book.|Mark known removes words you already know from the study need.
+save-file export|TSV / TXT|Export study words for the planned book.|TSV includes counts, ranks, levels and context for study tools.
+-|Default planning mode|Choose the initial study approach for new reading paths.
+-|Optimise order for|Choose the smallest hardest step or the fewest total words to study.
+D:-|DuChinese imports on Reading Path|Choose whether imported lessons enter the plan by default.
+-|Leave out single-occurrence words|Exclude words that occur just once from coverage and the reading path.
+-|All time|Show the entire recorded period without a date limit.
+#Statistics
+reading-log|Reading activity|Explore reading and listening history by day or period.|Select a year, month or calendar day to drill down. Today returns to the current period.|go to stats|stats
+library|Collection|Explore coverage, difficulty bands and how widely words are shared across books.
+vocabulary|Vocabulary|See combined vocabulary across the collection.|Select a word to inspect it or mark it known.
+export|Export PNG|Save the current statistics view as an image.
+@book-analysis|Books & study|Book analysis
+#Overview
+reader|Read|Open this book in the Reader.
+settings|Analysis options|Set language, text encoding, segmentation and included chapters.|Save & Reanalyse updates the report. Auto chooses the engine. Jieba and LTP are Chinese segmenters.|re-analyse this book
+confirm|Include section|Count this section in statistics and vocabulary.|Include all, Leave out all and Skip articles adjust the selection in bulk. Tick best guesses proposes sections. Untick all clears them.
+goal|Set a reading goal|Plan a target for the book.|The speed controls adjust estimated reading time. Reset restores the default.
+rating|Rating|Set a book rating using the stars.|Stop rating ends the rating action.|star
+reread|Compare rereads|Compare separate readings of this title.
+review|Prepare chapter|Make study cards for words in a chosen chapter.|Prepare to read opens the preparation choices.
+D:-|Rate writing style with local AI|Estimate the prose difficulty of books with the local model.|Stop rating cancels the remaining work.
+D:-|Writing-style weight in difficulty|Adjust how much prose style affects the vocabulary-based difficulty band.
+D:-|Review names with local LLM|Use a local model to check proposed names.
+#Words & characters
+words|Words|Inspect counts, frequency and cumulative word coverage.|Find and filter narrow the running words, word lengths and coverage milestones.
+hanzi|Characters|Inspect individual character counts in the text.
+grammar|Korean grammar|Inspect the grammar breakdown for a Korean book.
+known-word mark-unknown|+ Known / − Unknown|Change the selected words’ known status.|Select shown applies to visible matches. Clear selection deselects them.
+proper-name|+ Name|Treat the term as a proper name and exclude it from unknown words.|Add name can merge a name split into separate pieces by the segmenter.|Add to names and terms
+word-history|Vocabulary history|Inspect changes and lookups for a word.|Review tracked words opens the relevant word list.
+add-card|Make a card|Create a flashcard from a selected word.
+#Export
+export|Export|Choose which part of the analysis to save.|Some formats require the full analysis to finish.
+picture|Report PNG|Save the book overview as an image.|Preview the layout and theme before Save PNG.|book overview card Book overview card (.png)
+words|Words CSV|Export word ranks, counts, coverage and knowledge status.
+save-word|Saved words CSV|Export words saved from this book’s dictionary popup.||bookmark
+word-list|Master word list CSV|Export saved words across all books in your Library.
+hanzi|Characters CSV|Save the individual character counts and identifiers.
+export|Full JSON|Export the structured analysis report.|Use this for machine-readable data.|full report Full report (.json)
+mark-unknown|Unknown words TXT|Save unknown words in frequency order.
+word-list|Study list TSV|Export unknown words with counts, ranks and first occurrences.|Use Save study list to choose the destination.|Unknown study list (.tsv)
+copy|Copy unique words / characters|Put the selected distinct list on the clipboard.||Copy unique characters
+save-file|Save book copy|Export the book itself as an EPUB or TXT file.||Save book copy (.epub/.txt) EPUB file (.epub)
+audiobook|Audio package / audiobook|Export .hbook or generate audio files and subtitles.||Audio package (.hbook) & audiobook Audiobook (.mp3 / .opus + .srt/.vtt)
+@vocabulary|Books & study|Vocabulary
+#Known words
+vocabulary|Vocabulary|Manage known words, curriculum levels, names, lists and lookups.
+-|Up to level|Count the selected curriculum levels as known.|Choose the list version for the language you are studying.|HSK 2.0 3.0 TOCFL
+known-word|Add word / + Known|Mark an individual word as known manually.|Unmark removes your mark. Clear all manual marks removes all of those overrides.|mark known
+mark-unknown|Mark unknown|Exclude a word from the known list.|Restore removes the override.|exclude
+proper-name|Add name|Register a name or term so it is treated as a unit.|Remove deletes that name. Remove all affects the entire displayed list.
+import|Import lists|Load a vocabulary list from a text or TSV file.|Remove drops the selected list’s contribution.|import word lists
+export|Export CSV / TXT|Save the selected vocabulary or the combined known list for this language.||Export .txt
+settings|Edit learning rule|Change how words from reading contribute to vocabulary.|Check the word list before applying it.
+-|Marking a book read: share learned|Set the share of words treated as learned when you mark a book read.
+-|Learned from reading list|Inspect which words have been added by marking books read.
+#Lookups & saved words
+word-history|Lookups|Review words looked up and how often.|1×+, 2×+, 3×+ and 5×+ set the minimum lookup count.
+-|Forget|Remove the selected lookup history.|Check which history is selected before using Clear all.
+save-word|Saved words|Browse words saved from the dictionary by book or language.|Save note keeps your comment. Make a card sends a word to the configured destination.
+selected|Select shown / select all|Select matching words for a bulk action.|Clear selection removes the selection only.
+delete|Delete word / delete selected|Remove the chosen entries from the saved list.|Check the selected count before confirming.
+export|Export filtered CSV|Export only the entries matching the current filters.
+@review|Books & study|Review
+#Decks
+review|Turn on Review|Enable built-in flashcards.|Not now postpones setup. Import Anki decks brings existing cards into Review.
+play|Start review|Study cards due in the chosen deck.|Back to decks ends this screen. Keep going continues the round.|triangle
+add decks|New deck|Create a deck for a group of cards.|Use for new cards (+) selects the destination for a language.
+add-card|New card|Open the card editor to create a flashcard.|Choose the deck before saving.|plus add card
+both-targets flashcard|Card destination|Choose Review, Anki, or both for new cards.|Change the destination by language in Review settings.
+more settings|Options|Edit limits, deck preferences and scheduling.|Customize overrides inherited defaults. A paused deck can be resumed.|dots
+edit move|Rename / move deck|Change a deck’s name or parent.|No other deck moves it to the top level.
+delete|Delete deck|Remove the selected deck.|Read the confirmation for what will happen to its cards.
+export|Export deck|Save a copy of the selected deck and cards.
+-|New cards per day|Limit how many new cards enter study each day.
+-|Order of new cards|Choose which new cards appear first.
+-|Sibling cards on different days|Separate cards made from the same note so they do not give each other away.
+-|Counts as known words|Include studied cards from this deck in known vocabulary.
+export|Pictures and audio|Include card media when transferring a deck.
+-|For Anki older than 2.1.50|Export an older, larger package format for compatibility.
+-|Replace the whole collection in Anki|Create a collection package for a full replacement.|Importing that package in Anki replaces the collection. Use a deck export for a partial transfer.
+#Study
+reveal conceal|Show answer|Reveal the answer and rating controls.|The shortcut can rate Good after the answer appears. The eye shows or hides concealed content.|eye|review-answer
+-|Again|Record that you forgot the answer.|The card will need more practice.||review-again
+-|Hard|Record a correct answer that took effort.|Available with four rating buttons.||review-hard
+-|Good|Record a successful recall.|The next interval appears with the rating when enabled.|got it|review-good
+-|Easy|Record an answer you recalled effortlessly.|Available with four rating buttons.||review-easy
+undo|Undo|Reverse the last available study action.|||review-undo
+draw|Write on this card|Open or hide the writing pad.
+type|Card fonts & sizes|Adjust the typography of questions and answers.|Select a part in the live preview to edit it.
+sound|Play the sound|Play the card’s audio.||speaker pronunciation|review-audio
+previous next|Previous / next example|Browse example sentences without rating the card.||Previous example
+more info|About this card|Open More to inspect card history and learning state.||chance you remember it
+reader|Open in the book|Jump to the source passage when available.|Back to review returns to the card.||review-book
+full-screen exit-full-screen|Full screen|Enter or leave an expanded study view.
+pause play|Pause / resume card|Stop scheduling the card until you resume it.|Use Pause until tomorrow for a one-day break.||review-pause
+until-tomorrow|Pause until tomorrow|Set the card aside for the rest of the study day.
+warning|This one won’t stick|See suggestions for a card you have forgotten repeatedly.|Edit, pause or keep going as appropriate.
+#Cards
+find filter|Filter cards|Search cards and restrict the results by deck, language, status or tag.|Clear filters restores the full list.|Clear all filters
+sort|Sort cards|Choose the order of cards in the browser.
+edit|Edit card|Change the card’s fields or media.|Save keeps edits. Discard abandons them. Go on writing returns to editing.||review-edit
+list|Check fields|Inspect what is stored in each field.
+card-type|Change card type|Choose another question and answer format for the selection.|Check how fields will map before confirming.
+flag|Flag|Assign a coloured flag to find cards later.|Clear the flag to remove it.
+tags|Tags|Add or remove labels on selected cards.|Choose a tag to remove it.
+move|Move|Move selected cards to a different deck.
+reset-card|Start over|Reset the selected cards’ learning progress.|Check the selection before resetting their schedules.
+export|Export cards|Write the selection to a file.
+delete|Delete card|Delete the selected cards.|Check the count in the confirmation first. Pause keeps the cards.
+#Editor & images
+autofill|Fill in from your dictionaries|Look up the word and populate fields from its entries.|Check the result before saving.|magic wand
+make-cloze|Make a cloze|Hide the selected text so you can recall it.|Same card as the last cloze groups blanks on one card.|Ctrl+Shift+C Ctrl+Shift+Alt+C
+picture paste|Add picture / paste|Choose an image or insert clipboard content.|Another picture replaces the image. Remove the picture detaches it.
+sound play|Add sound|Attach or preview audio for the card.|Remove the sound detaches the recording.
+select-mask|Select part|Select an existing cover on the picture to change it.
+rectangle ellipse|Rectangle / ellipse|Draw a rectangular or oval cover over part of the image.
+polygon close-shape|Polygon|Mark the corners of a custom cover.|Close the shape connects the last point to the first.
+controls|Cover options|Choose what stays hidden on the question.|Cover everything hides all marked parts. Cover only the asked part leaves the others visible.
+delete|Remove selected part|Delete just the selected cover from the picture.||Remove the selected part
+undo redo|Undo / redo|Undo a drawing change or reapply it.
+#Writing
+eraser|Erase / clear|Remove strokes from the writing pad.|Clear removes the whole attempt. Close writing pad returns to the card.
+undo|Undo stroke|Remove your last stroke.
+hint|Show next stroke|Reveal the next stroke in the character.|Next advances to the next character.
+sound|Play pronunciation|Hear how the written word sounds.
+#Custom study
+-|Count these answers|Apply practice ratings to the schedule.|Off keeps dates unchanged. New cards always count.
+schedule|Spread them over several days|Distribute overdue cards after a break.|Do them all now includes the entire backlog. Only today’s most urgent limits the batch.
+tags reader|Choose cards|Build a round from a book, tag or other selection.|How many limits its size. Practice without changing when they come back leaves the schedule alone.
+time|Get ahead|Study upcoming cards early.|10 more new cards adds another small batch.
+undo|Bring them back|Return temporarily set-aside cards to study.
+learned sort|Prepare chapter|Choose and order unfamiliar words before reading.|Check the chosen book and chapter before creating cards.|Choose a book
+pending|Catch up|Start a smaller round after a break.|New cards can wait until the overdue queue is smaller.
+#Import
+import folder|Import Anki decks|Open a collection or package for import.|Choose decks and fields, then Look at examples before importing.|Import cards
+table|Field mapping|Choose how source fields populate Review cards.|Use the guess again restores the suggested mapping. Check the result with Previous note and Next note.
+undo|Use Anki’s|Resolve an import conflict by using the incoming Anki version.|Use Anki’s for all applies the choice to every conflict in the list. Check for local edits first.
+export|Report field names|Copy field names for troubleshooting.|The report excludes the contents of cards.|Report field names (copies names only, no card content)
+pending complete|Import progress|Check which decks are waiting or finished.|Undo import rolls back the imported batch when available.
+-|First row is a heading|Use the first row as column names instead of importing it as a card.
+-|Kind of card|Select the card format generated from the mapped fields.
+-|Keep schedule and history|Retain review dates and past answers during import.|Turn off to treat imported cards as new.
+#Study options
+-|Review (Experimental)|Show the built-in deck and study tools.
+-|Card types to create|Choose which directions and exercises a new note generates.
+-|Most repeats per day|Limit repeat reviews. Excess cards wait until tomorrow.
+-|Move dates by a few days|Spread due dates to avoid large batches of cards falling together.
+-|Fit to your memory|Use your review history to fit the scheduling model.
+-|Dates of the cards you have|Inspect how revised settings would affect existing cards.|Move dates applies the revised schedule.
+-|A new day starts at|Change the hour when the daily study counts reset.
+-|Show cards by book first|Prioritize words coming up soon in your book.
+-|Show the next date on buttons|Display the predicted next review alongside each rating.
+-|Tell me when I take long|Flag answers beyond the selected time threshold.|Long is sets the threshold in seconds.
+-|Fresh sentences|Occasionally show a different example from your books.
+-|Play audio by itself|Automatically play available card audio.
+-|Snap strokes to guide|Align practice strokes with the handwriting guide.
+-|Writing cards count as known|Allow studied writing cards to contribute to vocabulary coverage.
+-|Larger on question side|Increase question text size relative to the answer.
+-|Confetti when done|Play a celebration at the end of a study round.
+medal|Medals|Show milestones for streaks, reviews and words learned.
+A:-|Daily reminder|Schedule a daily prompt to study.
+A:-|Answer with the volume keys|Use the device volume buttons for study ratings.
+A:-|Swipe to answer|Use a swipe to rate a card instead of the buttons.
+#Settings & statistics
+languages|Add language|Choose settings and a default deck for a language.
+game-controller|Controller and keys|Map buttons to study actions.|Buttons opens the binding editor. Reset restores default bindings.
+A:-|Answer with a swipe|Enable gesture ratings or select Buttons only.
+reminder|Reminder|Set when to be reminded about reviews.
+calendar|Move dates|Shift the affected review schedule.|Check the affected dates before confirming.
+type|Typography scope|Edit the question, answer or individual text parts for a language or deck.|Copy sizes to all languages preserves fonts. Clear deck overrides restores inherited values.|weight question side boost All settings Back to menu
+table|Statistics|See retention, workload and activity by deck or language.|Show fewer collapses the breakdown. Try again retries a failed report.|All decks
+accuracy learned|Accuracy / learned|Check correct answers and learning progress for this round.
+duration streak|Time and streak|See how long you studied and your run of active days.
+@progress|Books & study|Progress
+#Reports
+find|Find a report|Search the report directory.|Choose a match to open it.|magnifier /
+list expand|Report list|Browse categories and expand a section.|On compact screens the list replaces the side rail.
+languages filter|Language and filters|Restrict reports to a language, book or selected group.|Show all books removes the book restriction.
+calendar previous next|Period|Choose a date range or move to the previous or next period.|Today returns to the current date.
+reading-log|Reading history|Explore sessions by year, month and day.|Select a point in a chart to inspect its detail.|open this point
+pace listening|Reading and listening|Compare pace and time spent reading or listening.|Choose a period to change the chart.
+frequency timeline|Frequency and history|Inspect word counts or changes over time.|Select a word or point for more detail.
+forecast|Forecast|See an estimate based on recorded activity.|Actual progress may differ.
+reading-path reader|Book progress|Inspect a title or jump to it in the Reader.
+private|Data & privacy|Manage your activity data and privacy choices.|Check the scope before clearing or exporting history.|lock
+#Goals
+schedule|Schedules|Choose active weekdays, pauses and breaks for a goal.|Try a schedule estimates how changing your plan affects completion.
+combine-goals|Combined goals|Group multiple goals and adjust their relative weights.
+recap|Reading recap|Review a period’s reading highlights and prepare a picture to share.
+goal|Your goals|View active goals and progress.|New goal opens the editor. View goal opens an existing target.
+edit|Edit goal|Set targets, dates and scope.|Save goal applies them. Cancel keeps previous values.
+pending complete|Goal status|Distinguish targets still in progress from completed ones.
+record milestone|Record / milestone|Inspect a personal best or a reached threshold.
+medal celebrate|Achievement|View the accomplishment and its emblem.|Dismiss achievement closes the notice without removing the record.
+streak|Streak|See consecutive days meeting the target.||fire
+#Vocabulary
+word-history|Word history|Follow a word’s activity and changes in knowledge.
+find|Find a word|Search vocabulary records in the current language.
+edit|Edit word|Change a word’s knowledge status or note.
+pause|Pause card|Stop reviews for this card until resumed.
+word-list|Word lists|Check coverage by curriculum.|Each level isolates a band. Up to each level includes earlier bands.
+hanzi|Hanzi / Kanji|Explore individual characters in Chinese and Japanese.
+progress|Word growth|Inspect additions to known vocabulary over time.
+complete|Retention|Compare groups of words by how long they stay known.
+frequency|Common words|Inspect vocabulary by frequency rank.|Import a file adds rankings. Separate bands splits the ranges. Remove this list drops that data source.
+-|Change dates|Set the reporting interval.|Calendar periods align with calendar boundaries. Rolling periods count back from the chosen date.
+table|Show table|Inspect exact values behind the chart.|Back to chart switches to the graphical view.
+reading-log|Open reading activity|Inspect sessions and activity patterns.|All activity removes the activity restriction.
+reader|Find books in range|List titles matching the selected comfort range.
+words|View difficult words|Open repeatedly checked terms for the current selection.
+progress|View growth|Inspect changes in known vocabulary over the period.
+#Reading activity
+progress|Overview|Check reading this week, listening, lookups and progress toward goals.|All sections opens the report directory.
+filter|Apply filters|Limit a report by date, language or book.|Custom range uses your own dates. Reset filters removes the restrictions.
+calendar|Reading by date|Inspect daily totals for the selected period.|Every date includes inactive days. Days with reading hides them. Group by week combines daily rows.
+previous next|Day before / day after|Move to the adjacent date.|Back to today returns to the current day. View days opens the date list.
+time|Time breakdown|See where your time went by activity.|Include listening and Show reviews include extra activities. Whole day restores the full day.|view whole day show the days
+reading-log|View session|Open a session to inspect its recorded times.|See all sessions returns to the list. Open day or View day shows the full date.
+pace|Reading speed|Compare words or characters per minute for selected sessions.|This week and Up to today change the period.
+dictionary|Dictionary use|See how often you opened lookups while reading.
+words|Difficult words|Find words you repeatedly checked.|See all examples shows their contexts. All words removes the difficulty filter.
+learned|Words learned|Inspect words gained through reading.|Change its status corrects the selected word’s knowledge state.
+reader|Comfort range|Examine the difficulty of books you read comfortably.|Accessible books lists titles in range.
+reread|Rereads|Compare repeat readings of a book.|Only this book restricts the report to that title.
+#Books & planning
+library|My Library|Inspect the collection, reading coverage and books you can read now.|Every book widens the selection. Whole book uses the full text.
+goal|Prepare to read|Estimate the words needed for a selected book.|Choose another book changes the target. View ranking factors explains the order.
+learned|Transfer|Check what one book taught you for another.|Compare two books or Compare with another book chooses a pair. Stop comparing returns to one book.
+frequency|Learning by book|Compare the value of books for vocabulary growth.|What the first gave and What the second gave switch direction. See its words lists the transfer.
+reread|Read again|Find books that reinforce recent words.|Words responsible shows which words affect the suggestion.
+library|Book sets|Inspect a group of books used for planning.|All books in the set includes every member. Remove set removes the grouping.
+reader|Preparatory books|See books that prepare for this one.|Other book changes the comparison. Hide preparatory books closes those suggestions.
+#Goal editor
+goal|Open goals|Browse targets by metric, status or source.|Show all goals, All goal statuses, All sources and Every measure reset those filters. Pinned goal identifies the featured target.
+add|Create a goal|Use Common goals or Start with a blank goal.|Reading volume, Silent reading, Finish a series and Words and reviews set what counts. Use this goal applies the choice.
+edit|Change goal|Adjust a target or deadline.|No end date keeps it ongoing. On a date sets an end. View change history lists revisions.
+schedule|Change the schedule|Choose your schedule and preview eligible days.|Set different daily targets or Adjust daily weights redistributes the work. View weekly goal shows the result.
+calendar|Plan a break|Exclude dates from the schedule.|Set a rest date skips one date. Add break creates a period. Edit planned breaks revises them.|plan breaks schedule and breaks
+controls|Preview schedule|Estimate outcomes without committing changes.|Try a different schedule and See required pace compare plans. Use these applies the choices.|try a schedule
+undo|Carry forward|Include unfinished work in later targets.|How recovery works and How this is worked out explain the calculation.
+milestone|Edit milestones|Set intermediate targets.|Add step or Add another milestone creates one. Change milestone edits the selected step.|change milestones
+combine-goals|New combined goal|Combine several goals into one plan.|Annual template proposes a plan. Choose your own goals or Edit members sets its components.
+add-card|Create Anki cards|Set a target for how many cards to make.|This creates a goal. It does not add cards.
+goal|Set a goal|Start a new target or choose Change existing goal.|Change pinned goal selects the target featured on the dashboard.
+more|More options|Show additional controls for the goal or estimate.
+schedule|Schedules and breaks|Inspect active days and planned rests.|Try another schedule compares the result with a different plan.
+#Review data
+review|Reviews today|Inspect review activity for selected decks and collections.|All decks and All collections remove scope restrictions. Include suspended cards adds them to the report.
+add-card|Card creation|Follow the path from a lookup to a card and later reviews.
+import|Import reviews|Read review history for Progress.|Refresh review data scans again. Confirm import saves the selected records. Undo batch reverses that import.
+refresh|Resume / discard scan|Continue reading a paused import or discard its saved position.|Discard paused scan clears the scan cursor. Re-link to selected changes the linked source.
+folder|Open Progress file|Choose a saved Progress export.|Read Progress file loads it. Export file saves a portable copy.
+controls|Try a study plan|Estimate the effect of review limits and new cards.|Try other values or change Deck limits. Reset to current habits restores the starting assumptions.|try an Anki plan
+reader|Follow a book|Include a book in a study forecast.|Its cards first prioritizes its words. Without the book removes the book assumption.
+forecast|Forecast assumptions|Choose whether to keep adding cards or release suspended cards in the projection.|These controls change the estimate, not your actual deck.
+refresh|Update Anki history|Refresh imported review data.|Scan again restarts a scan. View import history lists earlier batches.
+forecast|See the forecast|Open the projection using the selected data.
+#Journal & privacy
+timeline|Timeline|Browse activity in time order.|Earlier events, Newer and Newest move through the history.
+recap|Open recap|Switch to monthly recap or switch to yearly recap.|All months broadens the period. Fewer books shortens the list. Create picture prepares an image.
+medal|Turn achievements off|Review the option to disable and clear achievement tiers across devices.|Turn off and reset confirms it. Keep them cancels. History and goals stay.
+private|How recording works|Check which events are recorded.|Review sync settings opens the controls for sharing across devices.
+delete|Remove history|Choose the language and date scope of history to erase.|Keep from a date retains newer records. Remove everything includes all dates in that scope. Check the preview before confirming.
+medal|Count earlier reading|Include existing history when calculating achievements.|Start from today only counts new activity.
+private|Review privacy settings|Inspect recording and synchronization preferences.|Return to privacy exits the removal view.
+export|Export history|Save activity records to a file.|Export a copy first lets you keep a backup before removal.
+delete|Keep 30 days / keep 90 days / keep one year|Choose the recent history to retain.|Older records in scope are selected for deletion. Review the preview before confirming.
+@settings|App|Settings & help
+#Navigation
+home|Home|Return to the reading dashboard.|||home
+library|Library|Browse books, paths and reading statistics.|||library
+review|Review|Open decks and study flashcards.|||review
+progress|Progress|Browse reading reports, goals and vocabulary history.|On desktop Ctrl+Shift+P opens Progress. F6 provides a text summary.
+D:book-analysis|Book|Inspect the open book’s vocabulary analysis.|||book
+D:reader|Reader|Resume the current book.|||reader
+comics|Comics|Open the comics shelf and web reader.|||comics
+vocabulary|Vocabulary|Manage words, lists and names.
+sync|Sync|Connect another device or Dropbox.
+settings|Settings|Change app and study preferences.||gear cog|settings
+D:help|Help|Find the control guide, analysis method, shortcuts and version information.||question mark
+help|Icons & buttons|Find controls by screen, name, shape, gesture or shortcut.|Select an example icon or a row to see the effect. Back returns to results. Close returns to the app.|question mark Back to results Close help Search all categories
+D:-|Guide shortcuts|Use Ctrl+F to search. Use ↑ and ↓ to select a result and Enter to open it.|Tab and Shift+Tab change categories. Left and right change groups outside search. F1 opens contextual help unless already assigned.
+shortcuts|Keyboard shortcuts|View, change or remove key bindings.|Choose an action, press the replacement combination and save. Restore defaults resets the bindings.|remove shortcut save shortcut restore default shortcuts
+info|How analysis works|Learn how segmentation, coverage and difficulty are calculated.
+#Common controls
+back close|Back / close|Return to the previous view or dismiss the current panel.|Cancel abandons a pending change. Done closes a finished step.|escape x cross dismiss|close-window
+confirm|Confirm / OK|Accept the displayed choice.|Save and Apply commit changes. Check the target before confirming a permanent action.|tick check yes set
+add remove|Add / remove|Add a listed item or remove the indicated item.|Next to a number, + increases it and − decreases it by one step.|plus minus decrease increase
+expand collapse|Expand / collapse|Show or hide the details of a section.|In a picker the chevron opens or closes its choices.|arrow down up
+selected confirm|Select all / none|Check all items or clear the current selection.|Select shown only checks matching rows. Clear search removes the query.|clear all
+controls|Switches and sliders|Turn the named preference on or off, or drag to adjust its value.|Reset to default restores the original value for the indicated setting.
+more|More|Open actions for the current item or screen.||ellipsis three dots
+find|Search|Find matching items in the current list.|The cross clears the search text.|magnifying glass
+folder|Browse / open folder|Choose a file or view the indicated storage location.
+drag resize|Drag / resize|Drag a handle to reorder an item or change the panel size.|Use the arrow buttons for precise moves where available.|grip
+refresh|Refresh / retry|Reload the current list or retry a failed operation.|Check again repeats the last check.
+hidden reveal|Hide / show|Conceal or reveal the indicated content.||eye
+pending error warning|Status indicators|Check for a pending operation, failure or warning.|Read the adjacent message before retrying. A status alone does not run a command.
+D:minimise maximise|Minimize / maximize|Hide the window on the taskbar or enlarge it to the desktop.
+D:restore|Restore window|Return the maximized window to its previous size.
+#Appearance & setup
+theme|Theme|Choose an app palette or follow the system.|Reader page themes can be set separately.|dark light night look
+app-icon|App icon|Choose the launcher artwork for 夜读.
+type|Interface scale|Adjust the size of app text and controls.|Choose Chinese UI font to change the typeface used for Chinese labels.
+reduced-motion|Reduced motion|Limit transitions and seasonal animation.
+seasonal|Seasonal effects|Enable or disable seasonal decoration.
+mascot|Reading companion|Choose the mascot, position and reactions.|Reset Home position moves it back. Preview cheer or Play tests the celebration. Use built-in cheer restores the original.|preview sound
+medal|Achievement emblems|Choose the appearance of achievement symbols.
+languages|Studied languages|Choose languages to prioritize in setup, fonts and resources.
+setup|Run setup wizard|Revisit languages, reading preferences, dictionaries, models and sync.|Get started and Continue advance. Back revisits a step. Start reading exits setup.
+models download|Select models|Choose optional language resources and fonts to install.|Review the download queue. Retry failed downloads repeats failures. Continue in background leaves the queue running.|curated fonts Retry download
+A:e-ink-refresh|E-ink refresh|Change screen refresh behavior on an e-reader.|Run full refresh now redraws the display.
+-|Interface scale (75%–150%)|Enlarge or shrink app text and controls together.
+mascot|Floating mascot|Show the reading companion on top of the interface.|Keep mascot visible in Reader includes it while reading.
+-|Auto-shuffle mascot design|Choose a different mascot design automatically.
+-|Mascot size|Adjust the size of the floating companion.
+-|Mascot night hours (囊萤夜读)|Choose when the companion uses its night appearance.
+#Reading & analysis
+reader|Reader defaults|Choose initial page mode, appearance, reading controls and highlighting.||Reading options
+goal time|Goals and tracking|Set daily targets, automatic tracking, idle timeout and the reading day boundary.|When book opens starts the timer automatically. Manually waits for the play control.|new reading day starts at pause after no input ±15m Manually (P)
+reminder|Break reminders|Set reminder frequency and breaks.|Try it previews a reminder. Adjust the interval with + and −.
+book-analysis|Analysis|Choose segmentation, difficulty and vocabulary rules.|Changes affecting analysis may trigger recalculation.
+comics|Comics|Manage recognition models and comic reading preferences.
+read-aloud|Read aloud|Select speech engines, voices and audio generation options.
+-|Start counting reading time|Start with the book or wait for manual activation.
+-|Pause timer after idle|Set how long the timer waits after your last interaction.
+-|New day starts at|Set the local hour when daily reading totals roll over.
+-|Daily reading goal|Adjust the target for minutes, characters and listening.
+-|Count listening toward reading speed|Include narrated text and listening time in the speed calculation.
+-|Reading session summary popup|Show a summary when a reading session ends.
+-|Goal met celebration|Show or play the selected celebration on reaching your target.
+-|Say reminders aloud|Speak break reminders through the configured voice.
+-|Default page layout|Set the initial layout for books.
+D:-|Auto-hide Reader top bar (Focus mode)|Hide the toolbar until you move to the edge.
+D:-|Click margins to turn pages|Allow clicks in the page margins to navigate.
+D:-|Mouse wheel turns pages|Use wheel steps for page navigation.
+-|Word-status underlines|Mark words by their vocabulary state.
+-|Optical margin alignment|Let punctuation hang at the edge for visually aligned lines.
+-|Squeeze adjacent punctuation|Reduce excess space between neighboring punctuation marks.
+-|Space around Latin letters & digits|Adjust spacing where Latin and East Asian text meet.
+-|Korean paragraph indent|Set the first-line indentation for Korean paragraphs.
+#Dictionaries
+dictionary|Popup & display|Choose the lookup trigger, language and which information appears in each entry.|On desktop No key, Alt, Ctrl or Shift selects the lookup modifier.
+import|Import dictionary|Install a Yomitan .zip or import a collection definition.|Import collection uses the selected JSON file.|Import .zip Import collection (.json) Import Yomitan dictionary
+drag|Dictionary priority|Drag to reorder dictionaries or change language category.|Move earlier / later or enter the exact rank. Position 1 appears first.|up down ▲ ▼
+confirm|Enable dictionary|Include the dictionary in matching lookups.|Choose whether its definitions start expanded or collapsed.
+download refresh|Check for updates|Check dictionaries that publish an update index.|Update all installs available revisions. Reload refreshes the list.
+delete|Remove dictionary|Delete the selected dictionary from storage.|Check whether removal is local or applies to synced devices before confirming.
+theme|Popup theme|Follow reader colours or choose a custom theme.|Change badge, headword, reading or tone colours. Reset to auto restores automatic choices.|pinyin line characters same as pages Badge colour Headword colour Reading colour Theme default
+resize|Popup size and text|Change the panel size and text scale.|A+ and A− resize text. Reset size restores the default panel dimensions.
+D:-|Lookup modifier key|Choose the key to hold for a hover lookup.
+D:-|Scan delay|Set how long the pointer must rest before lookup.
+D:-|Auto-hide popup when pointer leaves text|Dismiss hover lookups after you move away.
+-|Popup font & window size|Set text and panel dimensions independently of the page.
+-|Show dictionary names|Label entries with their source dictionaries.
+-|Show frequency ranks|Display available frequency rankings by source.
+-|Use harmonic mean|Combine positive frequency ranks into a single rank.
+-|Show how often the word occurs|Include its occurrence count for this book.
+-|Show how often you looked it up|Include the word’s lookup count.
+-|Show vocabulary levels|Display available curriculum and level labels.
+-|Show kanji / character info cards|Include individual character details when available.
+-|Show words your dictionaries don’t have|Keep unmatched terms visible for manual notes or cards.
+-|Tone-coloured pinyin & headword|Colour Chinese readings and words by tone.
+-|Pitch accent (Japanese)|Show available pitch information for Japanese entries.
+-|Noun gender colours (German / French / Spanish)|Indicate grammatical gender on supported nouns.|Noun gender colour palette assigns colours to gender categories.
+#Anki
+anki-logo|Anki|Open connection, vocabulary tracking and card creation settings for Anki.|In the Review setup prompt, the star identifies the Anki option.|star logo
+flashcard|Vocabulary tracking|Choose which decks, note types and word fields count toward known vocabulary.|Day presets set the interval threshold. Clear cache discards cached results so they can be reloaded.|14d 21d 30d 60d 90d Open Vocabulary tracking
+D:folder|Collection|Browse to the local Anki collection used for tracking.|Reload reads the collection again.
+D:refresh|Test AnkiConnect|Check whether the desktop connector responds.|Refresh retrieves decks and note types.
+A:-|Grant AnkiDroid access|Authorize communication with AnkiDroid.|Open AnkiDroid if needed. Check again or Reload collection refreshes the connection.
+add-card|Card creation|Show the add-card action and choose a destination deck and note type.|Preview lets you check fields before adding a card.|add to Anki
+-|Field templates|Choose how dictionary data fills card fields.|+ Marker inserts a Yomitan placeholder. Reset defaults restores the template. Anki uses the first field for duplicate detection.
+-|Duplicate scope|Check for existing cards across the collection or only in a deck and its subdecks.|Allow duplicates permits another copy. Check the word and destination before adding it.
+A:-|Add now|Retry a waiting card in AnkiDroid.|Delete removes that pending item.
+-|Judge maturity by FSRS stability|Use the card’s stability value for the maturity threshold.
+#Storage & updates
+storage|Storage|Inspect space used by books, dictionaries, audio and cached analysis.|Open cache shows files. Clear analysis cache forces recalculation. Clear audio cache removes generated audio.
+-|Reset all to defaults|Restore all preferences in the indicated settings page.|Check the scope before confirming the reset.
+delete|Remove unused resources|Delete selected models or fonts that are no longer needed.|Review the list first. Future use may require downloading them again.
+-|Reset all reading stats|Clear recorded reading statistics after confirmation.|Check whether the action applies to one book or the full profile.
+-|Delete all review data|Erase flashcard and review records in the indicated scope.|Check backups before continuing.
+-|Delete everything|Erase the app data listed in the confirmation.|Verify the scope and keep a backup before proceeding.
+copy|Copy system info / report|Copy diagnostics for troubleshooting.|Check the contents before sharing. Clear crash log removes saved crash details.|Copy report
+whats-new|What’s new|Read recent release notes.|Full changelog opens the longer history. Got it dismisses the notice.|What’s new / Changelog
+info|About & updates|View version, licence and acknowledgements.|Check for updates compares available releases with the installed version.
+download|Download update|Fetch the offered build.|Install update applies it. Later dismisses the offer.
+D:refresh|Restart 夜读|Restart to finish updating.|Install without restarting defers the restart.
+go-to-source website|Open Releases page|Visit the project’s release page or website.||github releases external link
+-|Reset all reading statistics|Clear reading totals after confirmation.|This affects more than the open book. Check the scope before accepting.
+D:-|Check for updates automatically on launch|Look for a newer release at startup.
+D:-|Enable DuChinese integration|Show the DuChinese catalogue and import actions.
+-|Comics (Experimental)|Enable the comics workspace and related settings.
+-|Keep copies of added comics|Store imported comic files in the app’s own storage.
+@sync|App|Sync
+#Local network
+local-link|Sync on Wi-Fi|Pair a computer and phone for local transfer.|Start pairing on the computer and enter its code or scan the QR code on the phone.|phones on wi-fi sync with a computer Sync with a phone on Wi-Fi Back to Sync
+D:refresh copy|New code / copy|Generate a fresh pairing code or copy the displayed words.|Use a new code if the old one expired.
+A:-|Scan QR code|Open the camera to read a pairing code.|Close camera returns to manual entry. Connect starts pairing.|return to scanner
+A:-|Remember this computer|Save this pairing to reconnect without entering a fresh code.
+-|What to sync|Choose the types of data and books to exchange.|Select books and Select uploads set the direction. All and None adjust the selection.
+download upload|From computer / phone|Choose which files to receive or send.|Review both lists before Sync selected.
+sync|Sync now|Start the selected transfer.|Cancel sync stops further work. Retry resumes after a failure.|cancel transfer cancel download
+-|Sync by itself|Allow automatic synchronization.|Turn on enables it. Leave off keeps transfers manual.
+-|Unpair|Forget the device pairing.|A new code will be needed to pair again.
+copy|Copy sync report|Copy versions, choices, counts and errors for troubleshooting.|Show all reveals the complete list of problems.
+#Dropbox
+cloud|Connect Dropbox|Sign in and link your Dropbox account.|Sign in again renews authorization. Disconnect or Sign out removes the link.|Sign in with Dropbox Sync with Dropbox
+sync|Sync now|Exchange changes with Dropbox using your current settings.|Sync by itself allows automatic checks.
+refresh|Show the list|Refresh the list of books in Dropbox.
+download|Download|Fetch a book present only in Dropbox.|In Library indicates a local copy already exists.
+upload|Upload|Send a local book to Dropbox.|Upload them approves the proposed dictionary transfer. Don’t sync them excludes those files.|Don’t sync dictionaries
+-|Resolve conflict|Select which device’s version of a conflicting record to keep.|Check the values before choosing This phone, This computer or Other device.
+#Backup
+save-file|Create backup|Save a copy of the selected profile data to a file.
+folder|Inspect backup|Check a backup’s contents before restoring.|Inspecting alone leaves your profile unchanged.
+-|Merge into current profile|Combine incoming backup data with the current profile.|Check the summary before confirming.
+A:-|Replace local profile|Replace local data with a backup.|Back up the current profile before continuing.
+A:-|Restore backup|Recover the chosen automatic Review backup.|Check its date and scope first.
+#Practice screens
+A:-|Preview unavailable voice|See the sample playback error for a missing voice.|Retry sample playback returns to the example.
+A:-|Preview missing model|Simulate a missing translation model.|Retry sample translation tries the example again.
+A:-|Try sample sync|Explore pairing and transfers with a sample desktop.|Download sample book simulates a transfer. Back to sync settings leaves the example.|sync another device
+A:-|Preview expired authorization|See how the scanner handles an expired QR code or camera access denied.|Return to scanner goes back to the example.
+A:-|Preview an interrupted book download|See the interrupted transfer screen and retry the sample download.
+A:-|Review a sample position conflict|Compare conflicting reading positions and choose a side in the example.
+#LastingTales
+lastingtales-logo|Connect LastingTales|Link the account used to track reading journeys.|The speech bubble opens LastingTales for a book. Connected apps & usage opens account controls. Confirm disconnect removes the connection.|Open Settings → LastingTales Disconnect LastingTales LastingTales settings logo bookmark
+find|Search Catalogue|Find the title to link to your book.|Back to Search returns to results. Suggest Title submits missing title details after confirmation.|Title not listed? Suggest it… Web novel
+library|Link Open Journey|Associate a local book with an existing reading journey.|Link confirms the match. Unlink book removes the association.|Confirm unlink
+edit|Edit chapter counts|Map local chapters to the service’s chapter numbers.|Fill from book analysis proposes counts. Use current selects the mapped chapter. Reset undoes manual edits.|Edit counts
+settings|Manage|Choose how and when progress is sent.|Manual only waits for you. On chapter change or On reader close updates automatically. Use server default follows the account setting.|Back to Journey
+picture|Choose image|Select cover art for the proposed title.|Clear removes the current selection.
+rating celebrate|Finish Journey|Set an optional rating, comment or review before marking a journey finished.|Finish sends the completion to LastingTales.

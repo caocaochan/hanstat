@@ -933,8 +933,9 @@ private fun YeduApp(
             detail == DetailScreen.ComicWeb ||
             detail == DetailScreen.Bilibili,
     )
+    var guide by rememberSaveable { mutableStateOf<String?>(null) }
     val reminderExtraBlocked by rememberUpdatedState(
-        offlineLibrary.achievement != null ||
+        guide != null || offlineLibrary.achievement != null ||
             activeSessionSummary != null ||
             offlineLibrary.working != null ||
             offlineLibrary.pendingImport != null ||
@@ -961,7 +962,10 @@ private fun YeduApp(
             }
         }
     }
+    guide?.let { ControlGuideDialog(it, shortcuts) { guide = null } }
     CompositionLocalProvider(
+        LocalOpenGuide provides remember { { topic: String -> guide = topic } },
+        LocalGuideVisible provides (guide != null),
         LocalYeduSnackbar provides snackbarHostState,
         LocalSeason provides rememberSeason(seasonal),
         LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
