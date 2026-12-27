@@ -221,6 +221,88 @@ fn progress_chars_books_count_as_one_support() -> Result<()> {
     Ok(())
 }
 #[test]
+fn progress_chars_tiles_stay_anchored_when_selecting_later_character() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    // 130 distinct canonical simplified CJK characters with strictly descending counts so ordering is deterministic.
+    let chars: Vec<String> = (0x4E00u32..0x9FFF)
+        .filter_map(char::from_u32)
+        .filter(|&c| {
+            hanstat_reading_core::chars::is_han(c)
+                && hanstat_reading_core::knowledge::fold_char(c, true) == c
+        })
+        .take(130)
+        .map(|c| c.to_string())
+        .collect();
+    let entries: Vec<(&str, u32)> = chars
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), (1000 - i) as u32))
+        .collect();
+    let s = shelf(Lang::Zh, &[("a", &entries)]);
+    // Make character at index 40 inferred (past the initial 32-tile phone preview)
+    // to verify default selection stays within the first 32 tiles.
+    let w1 = format!("{}{}", chars[40], chars[0]);
+    let w2 = format!("{}{}", chars[40], chars[1]);
+    words(&mut db, DAY, "manual", "Listed", &[&w1, &w2])?;
+
+    let tiles_of = |v: &Value| -> Vec<(String, bool)> {
+        v["board"]["main"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["t"] == "tiles")
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["mark"].as_str().unwrap().to_owned(),
+                    t["on"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect()
+    };
+
+    let initial = ask(&mut db, &s, "zh", "Characters", json!({}))?;
+    let base_tiles = tiles_of(&initial);
+    assert_eq!(base_tiles.len(), 120);
+    let base_marks: Vec<&str> = base_tiles.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(base_marks[0], chars[0]);
+    let default_on = base_tiles.iter().position(|(_, on)| *on).unwrap();
+    assert!(default_on < 32, "default selection {default_on} should be within first 32 tiles");
+
+    // Selecting tiles at index >= 36 must never drop earlier rows or shift positions.
+    for idx in [36usize, 40, 80, 119] {
+        let picked = &chars[idx];
+        let v = ask(&mut db, &s, "zh", "Characters", json!({"sel": picked}))?;
+        let tiles = tiles_of(&v);
+        let marks: Vec<&str> = tiles.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(marks, base_marks, "tiles shifted when selecting index {idx}");
+        let selected: Vec<usize> = tiles
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, on))| *on)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(selected, vec![idx]);
+        assert!(
+            v["board"]["side"]["title"]
+                .as_str()
+                .unwrap()
+                .starts_with(picked.as_str())
+        );
+    }
+
+    // A stale selection past the 120-tile preview falls back onto the visible grid.
+    let stale = ask(&mut db, &s, "zh", "Characters", json!({"sel": &chars[125]}))?;
+    let stale_tiles = tiles_of(&stale);
+    let stale_marks: Vec<&str> = stale_tiles.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(stale_marks, base_marks);
+    assert_eq!(stale_tiles.iter().filter(|(_, on)| *on).count(), 1);
+    Ok(())
+}
+#[test]
 fn progress_levels_never_prove_themselves() -> Result<()> {
     let mut db = Store::open(Path::new(":memory:"))?;
     let all = entries(Lang::Zh, Curriculum::Hsk2025);

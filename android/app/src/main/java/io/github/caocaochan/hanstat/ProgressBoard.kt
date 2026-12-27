@@ -504,8 +504,10 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
         }
         "tiles" -> Column(Modifier.fillMaxWidth()) {
             // A phone starts with a few rows, so that what is known of a character stays near it.
-            var whole by rememberSaveable(v.str("key"), x.language.dictCode) { mutableStateOf(false) }
             val all = v.parts("items")
+            val expanded = all.indexOfFirst { it.yes("on") } >= 32
+            var whole by rememberSaveable(v.str("key"), x.language.dictCode) { mutableStateOf(expanded) }
+            LaunchedEffect(expanded) { if (expanded) whole = true }
             val shown = if (wide || whole || all.size <= 40) all else all.take(32)
             Grid(shown, if (wide) 12 else 8, 5.dp) { t ->
             val tone = p.tone(t.str("tone"))

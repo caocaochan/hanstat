@@ -392,14 +392,16 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
             format!("{} · {} · {}",r.shown,STATES[r.state as usize].1,times(r))])).collect::<Vec<_>>(),
             "opens":"char:","label":plural(list.len(),"character")}));
     }
-    // The first inferred one explains the page best.
+    // The first inferred one in the initial rows explains the page best.
+    // Keep selection within the tiles preview so a filter change cannot leave an off-grid character selected.
     let sel = x.text("sel", "");
     let chosen = list
         .iter()
+        .take(words::TILES)
         .position(|r| r.shown.to_string() == sel || r.c.to_string() == sel)
         .or_else(|| {
             list.iter()
-                .take(48)
+                .take(32)
                 .position(|r| r.state == State::Inferred)
         })
         .unwrap_or(0);

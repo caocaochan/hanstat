@@ -728,6 +728,8 @@ pub(super) struct Glyph {
 /// The words behind the chosen character.
 /// Examples worth looking up for one character.
 pub(super) const ENOUGH: usize = LONG;
+/// Characters shown in the board's tile preview.
+pub(super) const TILES: usize = 120;
 pub(super) struct Behind<'a> {
     pub words: Vec<&'a str>,
     pub known: usize,
@@ -794,10 +796,8 @@ pub(super) fn characters(
         State::Met => "Met",
         State::New => "Not met",
     };
-    // The chosen one stays in view.
-    let shown = 120;
-    let start = if chosen < 36 { 0 } else { chosen / 12 * 12 };
-    b.put("tiles", json!({"items":list[start..].iter().take(shown).map(|g| json!({"mark":g.shown.to_string(),"tone":tone(g.state),"on":g.c==list[chosen].c,
+    // Always start at the first character so tapping a tile never shifts earlier rows out of reach.
+    b.put("tiles", json!({"items":list.iter().take(TILES).map(|g| json!({"mark":g.shown.to_string(),"tone":tone(g.state),"on":g.c==list[chosen].c,
         "say":format!("{} · {} · {}",g.shown,named(g.state).to_lowercase(),if g.n>0 {plural(g.n as usize,"time")} else {"not in your Library".into()}),
         "patch":{"sel":g.c.to_string()}})).collect::<Vec<_>>()}));
     b.put("legend", json!({"items":[{"label":"Studied","tone":"green"},{"label":"Inferred","tone":"lavender"},
