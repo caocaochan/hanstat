@@ -42,6 +42,9 @@ pub struct Collection {
     pub day_zero: i32,
     /// The scheduler until 2018 numbered the answers to new cards differently.
     pub old_answers: bool,
+    /// Minutes after midnight when Anki starts a new day (`rollover` hour * 60),
+    /// if configured in `config` or `col.conf`.
+    pub rollover: Option<u16>,
 }
 
 /// Text, also if it isn't quite valid.
@@ -79,8 +82,9 @@ impl Collection {
             })?;
         let tables = has_table(db, "notetypes")?;
         let config: Map<String, Value> = if has_table(db, "config")? {
-            let mut q = db
-                .prepare("SELECT KEY,val FROM config WHERE KEY IN ('creationOffset','schedVer')")?;
+            let mut q = db.prepare(
+                "SELECT KEY,val FROM config WHERE KEY IN ('creationOffset','schedVer','rollover')",
+            )?;
             let rows = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?)))?;
             rows.filter_map(|r| match r {
                 Ok((k, v)) => serde_json::from_str(&v).ok().map(|v| Ok((k, v))),
@@ -108,6 +112,11 @@ impl Collection {
                 .saturating_add(i64::from(ahead) * 60_000)
                 .div_euclid(DAY)) as i32,
             old_answers: config.get("schedVer").and_then(Value::as_i64) == Some(1),
+            rollover: config
+                .get("rollover")
+                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+                .filter(|h| (0..=23).contains(h))
+                .map(|h| (h * 60) as u16),
         })
     }
 

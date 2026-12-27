@@ -525,9 +525,36 @@ pub fn import(
     }
     let mut langs = languages(&package.db, &c)?;
     langs.extend(options.langs.iter().map(|(&d, &l)| (d, l)));
-    let starts = Rules::read(store)?.day_starts;
+    let mut rules = Rules::read(store)?;
+    let user_set_day_starts = Rules::read_times(store)?.contains_key("day_starts")
+        || rules.day_starts != Rules::default().day_starts;
+    let has_revlog = options.schedule
+        && package
+            .db
+            .prepare("SELECT 1 FROM revlog LIMIT 1")?
+            .exists([])?;
+    let adopted_rollover = if has_revlog
+        && !user_set_day_starts
+        && let Some(rollover) = c.rollover
+        && rollover != rules.day_starts
+    {
+        rules.day_starts = rollover;
+        true
+    } else {
+        false
+    };
+    let starts = rules.day_starts;
+    let effective_today = if adopted_rollover {
+        Today::new(today.now, starts, offset)
+    } else {
+        *today
+    };
     store.roomy(|s| {
         s.act("Import from Anki", |act| {
+            if adopted_rollover {
+                rules.save(act)?;
+                crate::today::rebucket_reviews(act, starts, offset)?;
+            }
             let log = if options.schedule {
                 log(&package.db, &c, starts, offset)?
             } else {
@@ -547,7 +574,7 @@ pub fn import(
                 act,
                 c: &c,
                 options,
-                today,
+                today: &effective_today,
                 starts,
                 offset,
                 now: now_ms(),

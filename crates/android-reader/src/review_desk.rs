@@ -189,7 +189,7 @@ impl ReviewDesk {
     /// The rules as `start_page` gives them, changed.
     pub fn set_rules(&self, rules: String) -> Result<(), ReaderError> {
         let rules: hanstat_review::rules::Rules = serde_json::from_str(&rules).map_err(error)?;
-        self.quietly(move |act| rules.save(act))
+        self.desk.set_rules(rules).map_err(error)
     }
 
     /// What was undone, or None: there was nothing.

@@ -474,7 +474,9 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
         val text = rules.toString()
         ruleTurn++
         ruleWrites++
-        change { try { it.setRules(text) } finally { scope.launch { ruleWrites-- } } }
+        change(if (name == "day_starts") ({ stats.reset() }) else null) {
+            try { it.setRules(text) } finally { scope.launch { ruleWrites-- } }
+        }
     }
 
     fun setPlusDeck(langCode: String, deckId: Long?, toast: String? = null) {

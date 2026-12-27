@@ -925,6 +925,68 @@ fn schema_fourteen_and_the_old_scheduler() -> Result<()> {
 }
 
 #[test]
+fn import_adopts_anki_rollover_and_preserves_streak() -> Result<()> {
+    let place = Place::new();
+    // Day 20_000..20_002 in UTC+1 (offset = +60 min).
+    // Review 1: Day 20_000 at 12:00 local.
+    // Review 2: Day 20_002 at 05:00 local (Day 20_001 under 06:00 rollover, Day 20_002 under 04:00).
+    // Review 3: Day 20_002 at 12:00 local.
+    let local_ms = |day: i64, hour: i64| day * crate::day::DAY + (hour - 1) * 3_600_000;
+    let r1 = local_ms(20_000, 12);
+    let r2 = local_ms(20_002, 5);
+    let r3 = local_ms(20_002, 12);
+    let sql = format!(
+        "UPDATE col SET ver=14, conf='';
+         CREATE TABLE config(KEY text NOT NULL PRIMARY KEY, usn integer, mtime_secs integer, val blob) without rowid;
+         INSERT INTO config VALUES('creationOffset',0,0,CAST('-60' AS BLOB)),('rollover',0,0,CAST('6' AS BLOB));
+         DELETE FROM revlog;
+         INSERT INTO revlog VALUES
+           ({r1}, 1700000101000, 0, 3, 1, 0, 2500, 1000, 0),
+           ({r2}, 1700000101000, 0, 3, 2, 1, 2500, 1000, 1),
+           ({r3}, 1700000101000, 0, 3, 5, 2, 2500, 1000, 1);"
+    );
+    let file = changed(&place, "rollover6.apkg", &sql)?;
+    let mut s = Store::in_memory()?;
+    place.import(&mut s, &file, &Options::default(), 0)?;
+    assert_eq!(crate::rules::Rules::read(&s)?.day_starts, 360);
+    let days: Vec<i32> = s
+        .prepare("SELECT day FROM reviews ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(days, [20_000, 20_001, 20_002]);
+    assert_eq!(crate::today::streaks(&s, 20_002)?, (3, 3));
+
+    // Legacy `col.conf` rollover also works, and an explicit user `day_starts` is respected.
+    let conf_sql = format!(
+        "UPDATE col SET conf=json_set(conf,'$.rollover',6);
+         DELETE FROM revlog;
+         INSERT INTO revlog VALUES
+           ({r1}, 1700000101000, 0, 3, 1, 0, 2500, 1000, 0),
+           ({r2}, 1700000101000, 0, 3, 2, 1, 2500, 1000, 1);"
+    );
+    let legacy = changed(&place, "legacy6.apkg", &conf_sql)?;
+    let mut s2 = Store::in_memory()?;
+    s2.quietly(|act| {
+        let mut r = crate::rules::Rules::read(act)?;
+        r.day_starts = 180; // 03:00 explicitly chosen by user
+        r.save(act)
+    })?;
+    place.import(&mut s2, &legacy, &Options::default(), 0)?;
+    assert_eq!(crate::rules::Rules::read(&s2)?.day_starts, 180);
+
+    // A shared deck with no review log must not overwrite default `day_starts`.
+    let empty_log = changed(
+        &place,
+        "shared6.apkg",
+        "UPDATE col SET conf=json_set(conf,'$.rollover',6); DELETE FROM revlog;",
+    )?;
+    let mut s3 = Store::in_memory()?;
+    place.import(&mut s3, &empty_log, &Options::default(), 0)?;
+    assert_eq!(crate::rules::Rules::read(&s3)?.day_starts, 240);
+    Ok(())
+}
+
+#[test]
 fn names_in_fields() {
     let names = |f: &str| media::names(f);
     assert_eq!(

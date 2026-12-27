@@ -152,8 +152,53 @@ impl Desk {
         Today::new(now, rules.day_starts, move |ms| offset(ms))
     }
 
+    /// Saves the rules. When `day_starts` changed, re-buckets `reviews.day`
+    /// using the desk's timezone offset and clears cached daily counts.
+    pub fn set_rules(&self, rules: Rules) -> Result<()> {
+        let offset = self.offset();
+        self.write(move |s| {
+            s.quietly(|act| {
+                let prev = Rules::read(act)?.day_starts;
+                rules.save(act)?;
+                if rules.day_starts != prev {
+                    today::rebucket_reviews(act, rules.day_starts, |ms| offset(ms))?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// Re-buckets `reviews.day` for the current `day_starts` if flagged by sync.
+    pub(crate) fn rebucket_now(&self) -> Result<()> {
+        let offset = self.offset();
+        self.write(move |s| {
+            s.quietly(|act| {
+                if today::needs_rebucket(act)? {
+                    let starts = Rules::read(act)?.day_starts;
+                    today::rebucket_reviews(act, starts, |ms| offset(ms))?;
+                }
+                Ok(())
+            })
+        })
+    }
+
     /// The start page, and when the day it shows ends.
     pub fn start_page(self: &Arc<Self>) -> Result<(Summary, i64)> {
+        let desk = self.clone();
+        let (summary, end, needs) = self.read(move |db| {
+            if today::needs_rebucket(db)? {
+                return Ok((None, 0, true));
+            }
+            let decks = Decks::read(db)?;
+            let today = desk.today(&decks.rules);
+            Ok((Some(today::read(db, &decks, &today)?), today.end, false))
+        })?;
+        if let Some(summary) = summary
+            && !needs
+        {
+            return Ok((summary, end));
+        }
+        self.rebucket_now()?;
         let desk = self.clone();
         self.read(move |db| {
             let decks = Decks::read(db)?;
@@ -472,6 +517,9 @@ fn tend(desk: &Weak<Desk>, cards: &Path, backups: &Path) -> Result<()> {
     let Some(open) = quiet(desk) else {
         return Ok(());
     };
+    if today::needs_rebucket(&db)? {
+        open.rebucket_now()?;
+    }
     let today = open.today(&Rules::read(&db)?);
     open.write(move |s| s.write(|act| crate::today::keep_count(act, &today)))?;
     drop(open);

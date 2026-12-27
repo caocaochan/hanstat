@@ -6,7 +6,7 @@ use crate::day::{Today, weekday};
 use crate::queue::{self, Counts};
 use crate::rules::{Decks, Rules};
 use crate::search;
-use crate::store::{Act, Deck, Kind, Note, Role, get};
+use crate::store::{Act, Deck, Kind, Note, Role, get, made_at};
 use crate::{Result, catchup};
 use hanstat_reading_core::lang::Lang;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,6 +22,9 @@ const OPEN: &str = "open decks";
 /// The answers of each day before today, as `<last day> <JSON>`: counting a
 /// million rows takes longer than opening the page may.
 const COUNTED: &str = "counted days";
+/// Set when sync changed `day_starts` without a timezone offset available, so
+/// the next `Desk` open/read re-buckets `reviews.day`.
+const NEEDS_REBUCKET: &str = "rebucket reviews";
 
 /// A deck with everything inside it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -202,6 +205,47 @@ pub(crate) fn recount(db: &Connection, day: i32) -> Result<()> {
     db.prepare_cached("DELETE FROM meta WHERE key=?1 AND CAST(value AS INTEGER)>=?2")?
         .execute(params![COUNTED, day])?;
     Ok(())
+}
+
+/// Marks `reviews.day` as needing re-bucketing on the next `Desk` read/tend
+/// (used by sync when `day_starts` changed without a timezone offset in scope).
+pub(crate) fn mark_rebucket(act: &Act) -> Result<()> {
+    act.execute("DELETE FROM meta WHERE key=?1", [COUNTED])?;
+    act.set(NEEDS_REBUCKET, "1")
+}
+
+pub(crate) fn needs_rebucket(db: &Connection) -> Result<bool> {
+    Ok(get(db, NEEDS_REBUCKET)?.is_some())
+}
+
+/// Recomputes `reviews.day` from each review's timestamp using `day_starts`
+/// and `offset`, updating only rows whose day changed, and clears cached daily
+/// counts.
+pub fn rebucket_reviews(act: &Act, day_starts: u16, offset: impl Fn(i64) -> i32) -> Result<usize> {
+    let mut changed: Vec<(i64, i32)> = Vec::new();
+    {
+        let mut q = act.prepare_cached("SELECT id,day FROM reviews")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let day: i32 = r.get(1)?;
+            let want = Today::day_at(made_at(id), day_starts, &offset);
+            if want != day {
+                changed.push((id, want));
+            }
+        }
+    }
+    if !changed.is_empty() {
+        let mut upd = act.prepare_cached("UPDATE reviews SET day=?2 WHERE id=?1")?;
+        for &(id, day) in &changed {
+            upd.execute(params![id, day])?;
+        }
+    }
+    act.execute(
+        "DELETE FROM meta WHERE key IN (?1,?2)",
+        params![COUNTED, NEEDS_REBUCKET],
+    )?;
+    Ok(changed.len())
 }
 
 fn count_days(db: &Connection, from: i32, to: i32) -> Result<BTreeMap<i32, u32>> {

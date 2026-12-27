@@ -735,9 +735,32 @@ impl YeduApp {
             return;
         };
         let summary = Arc::make_mut(summary);
+        let prev_day_starts = summary.rules.day_starts;
         f(&mut summary.rules);
+        let day_starts_changed = summary.rules.day_starts != prev_day_starts;
         let rules = summary.rules.clone();
-        self.write_review(move |s| s.quietly(|act| rules.save(act)), cx);
+        let Some(desk) = self.review.desk.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { desk.set_rules(rules) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Err(e) = done {
+                    app.push_toast(e.to_string(), cx);
+                }
+                if day_starts_changed {
+                    app.review.stats.stats = None;
+                    if app.review.page == Page::Statistics {
+                        app.refresh_stats(cx);
+                    }
+                }
+                app.refresh_review(cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 

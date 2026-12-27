@@ -441,7 +441,12 @@ impl Desk {
     /// wait for the log.
     pub fn statistics(self: &Arc<Self>, scope: Scope) -> Result<Statistics> {
         self.flush();
-        let db = Store::reader(&self.places.cards)?;
+        let mut db = Store::reader(&self.places.cards)?;
+        if crate::today::needs_rebucket(&db)? {
+            drop(db);
+            self.rebucket_now()?;
+            db = Store::reader(&self.places.cards)?;
+        }
         let today = self.today(&Rules::read(&db)?);
         let offset = self.offset();
         read(&db, scope, &today, &|ms| offset(ms))

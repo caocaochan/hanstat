@@ -911,7 +911,9 @@ fn merge_in_act(
     };
 
     // 2. Merge Rules per-field with deterministic tie-breaking.
-    let mut rules_val = serde_json::to_value(Rules::read(act)?)?;
+    let prev_rules = Rules::read(act)?;
+    let prev_day_starts = prev_rules.day_starts;
+    let mut rules_val = serde_json::to_value(prev_rules)?;
     let mut rules_times = Rules::read_times(act)?;
     let mut rules_changed = false;
     for state in states {
@@ -1003,10 +1005,20 @@ fn merge_in_act(
             }
         }
     }
+    let mut day_starts_after = prev_day_starts;
     if rules_changed {
         let merged_rules: Rules = serde_json::from_value(rules_val)?;
+        day_starts_after = merged_rules.day_starts;
         merged_rules.save_raw(act, &rules_times)?;
+        if day_starts_after != prev_day_starts {
+            today::mark_rebucket(act)?;
+        }
     }
+    let peer_had_other_day_starts = states.iter().any(|s| {
+        s.rules
+            .as_ref()
+            .is_some_and(|r| r.day_starts != day_starts_after)
+    });
 
     // 3. Merge FSRS-7 Params (newest fit wins).
     for state in states {
@@ -1459,6 +1471,9 @@ fn merge_in_act(
                 params![name, pack.device, pack.reviews.len() as i64, now_ms()],
             )?;
         }
+    }
+    if stats.reviews > 0 && peer_had_other_day_starts {
+        today::mark_rebucket(act)?;
     }
     if let Some(day) = min_recount_day {
         today::recount(act, day)?;

@@ -360,6 +360,101 @@ fn counted_days_stay_right() -> Result<()> {
 }
 
 #[test]
+fn changing_day_starts_rebuckets_reviews_and_restores_streak() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let desk = Desk::open(Places::within(dir.path()), Arc::new(|_| 0))?;
+    // Seed a card and three reviews around today:
+    //   day-2 at 12:00 UTC, day at 05:00 UTC (missed day-1 under 04:00!), day at 12:00 UTC.
+    let today_day = desk.today(&Rules::default()).day;
+    let at_utc = |d: i32, hour: i64| i64::from(d) * crate::day::DAY + hour * 3_600_000;
+    let t0 = at_utc(today_day - 2, 12);
+    let t1 = at_utc(today_day, 5);
+    let t2 = at_utc(today_day, 12);
+    desk.write(move |s| {
+        s.quietly(|act| {
+            let deck = act.add_deck("中文", None, None)?;
+            let kind = crate::own::Own::Word.ready(act)?;
+            let note = Note::new(kind.id, None, vec!["学".into(), "".into(), "study".into()]);
+            let note_id = note.id;
+            act.put_note(note)?;
+            let card = Card::new(note_id, 0, deck.id);
+            act.put_card(&card)?;
+            for (ms, day) in [
+                (t0, today_day - 2),
+                (t1, today_day), // Stamped with default 04:00 rollover
+                (t2, today_day),
+            ] {
+                act.put_review(&Review {
+                    id: id_at(ms),
+                    card: card.id,
+                    day,
+                    how: How::Review,
+                    rating: 3,
+                    took_ms: 1000,
+                    days_before: 1.0,
+                    days_after: 2.0,
+                    due_day: None,
+                })?;
+            }
+            let today = crate::day::Today::new(t2, 240, |_| 0);
+            today::keep_count(act, &today)
+        })
+    })?;
+
+    // Under 04:00 rollover, day-1 is empty and streak is broken at 1.
+    let (before, _) = desk.start_page()?;
+    assert_eq!(before.streak, 1);
+    assert_eq!(
+        before
+            .calendar
+            .iter()
+            .find(|q| q.day == today_day - 1)
+            .unwrap()
+            .count,
+        0
+    );
+
+    // Changing day_starts to 06:00 re-buckets the 05:00 review onto day-1 and restores the 3-day streak.
+    desk.set_rules(Rules {
+        day_starts: 360,
+        ..Rules::default()
+    })?;
+    let (after, _) = desk.start_page()?;
+    assert_eq!(after.streak, 3);
+    assert_eq!(
+        after
+            .calendar
+            .iter()
+            .find(|q| q.day == today_day - 1)
+            .unwrap()
+            .count,
+        1
+    );
+
+    // Syncing a day_starts change from another device marks rebucket; start_page applies it.
+    desk.write(|s| {
+        s.quietly(|act| {
+            let mut r = Rules::read(act)?;
+            r.day_starts = 240;
+            r.save(act)?;
+            today::mark_rebucket(act)
+        })
+    })?;
+    let (reverted, _) = desk.start_page()?;
+    assert_eq!(reverted.streak, 1);
+    assert_eq!(
+        reverted
+            .calendar
+            .iter()
+            .find(|q| q.day == today_day - 1)
+            .unwrap()
+            .count,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn times_for_people() {
     use crate::schedule::span;
     let said = [0.0069, 0.2, 1.0, 12.0, 45.0, 60.8, 365.0, 500.0].map(span);

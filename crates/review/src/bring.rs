@@ -784,6 +784,7 @@ impl Run {
             let report = import::import(store, &package, &options, &today, &offset, &mut watch)?;
             let after = store.undoable()?.map(|a| a.step);
             run.acted(store, before != after)?;
+            let today = Today::new(today.now, Rules::read(store)?.day_starts, offset);
             store.write(|act| crate::today::keep_count(act, &today))?;
             if media && !again {
                 import::begin_media(store, &opened.origin)?;
