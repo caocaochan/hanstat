@@ -279,9 +279,15 @@ fn deck_menu(
                 i.render_with_theme(th, window, cx).into_any_element()
             }))
             .into_any_element(),
-        None => row("edit-deck-new".into(), 0, Some(Icon::Add), "New deck…".into(), false)
-            .on_click(cx.listener(|e, _, window, cx| e.name_deck(window, cx)))
-            .into_any_element(),
+        None => row(
+            "edit-deck-new".into(),
+            0,
+            Some(Icon::Add),
+            "New deck…".into(),
+            false,
+        )
+        .on_click(cx.listener(|e, _, window, cx| e.name_deck(window, cx)))
+        .into_any_element(),
     };
     div()
         .id("edit-deck-menu")

@@ -204,7 +204,11 @@ fn table(
             Some(false) => Some(crate::icons::Icon::ArrowUp),
             None => None,
         };
-        let fg = if sort_icon.is_none() { th.muted } else { th.text };
+        let fg = if sort_icon.is_none() {
+            th.muted
+        } else {
+            th.text
+        };
         head = head.child(
             place(div(), k)
                 .id(SharedString::from(format!("v-th-{i}-{k}")))
@@ -216,7 +220,9 @@ fn table(
                 .text_color(fg)
                 .when(chosen == Some(k), |d| d.border_1().border_color(th.text))
                 .child(label)
-                .when_some(sort_icon, |d, ic| d.child(crate::icons::icon(ic, 12., false, fg)))
+                .when_some(sort_icon, |d, ic| {
+                    d.child(crate::icons::icon(ic, 12., false, fg))
+                })
                 .when_some(c["tip"].as_str(), |d, s| {
                     d.tooltip(tip(s.to_owned(), th.dark))
                 })

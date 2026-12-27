@@ -610,15 +610,13 @@ pub(super) fn render_tts_popover(
                                 })),
                         )
                         .when(active, |d| {
-                            d.child(
-                                r_btn_icon("rtts-stop", Icon::Stop, "Stop", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.tts.stop();
-                                        this.reader_tts_playing = false;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
+                            d.child(r_btn_icon("rtts-stop", Icon::Stop, "Stop", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.tts.stop();
+                                    this.reader_tts_playing = false;
+                                    cx.notify();
+                                }),
+                            ))
                         }),
                 )
         })
@@ -916,10 +914,11 @@ pub(super) fn render_tts_popover(
                             ),
                         )
                         .child(
-                            r_btn_icon("rtts-exp-mp3", Icon::Export, "Audiobook…", false)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            r_btn_icon("rtts-exp-mp3", Icon::Export, "Audiobook…", false).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.export_book_audiobook_mp3(cx);
-                                })),
+                                }),
+                            ),
                         ),
                 )
                 .child(

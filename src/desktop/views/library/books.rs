@@ -1464,13 +1464,13 @@ pub(super) fn render_books_tab(
                                 false,
                                 th,
                             )
-                                .h(th.sz(26.0))
-                                .px(th.sz(8.0))
-                                .text_size(gpui::rems(11.5 / 16.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.lib_selected_ids.clear();
-                                    cx.notify();
-                                })),
+                            .h(th.sz(26.0))
+                            .px(th.sz(8.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.lib_selected_ids.clear();
+                                cx.notify();
+                            })),
                         ),
                 ),
         )

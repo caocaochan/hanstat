@@ -135,7 +135,10 @@ fn load_zh(cedict_gz: &Path, mmh_path: &Path) -> Vec<(char, ZhChar)> {
         }
         let raw_py = rest[lb + 1..rb].trim();
         let defs_raw = rest[rb + 1..].trim();
-        let proper = raw_py.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+        let proper = raw_py
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase());
         let pinyin = numbered_to_marked(raw_py);
         if pinyin.is_empty() {
             continue;
@@ -267,9 +270,9 @@ fn merge_zh_readings(mmh: Option<&MmhEntry>, cedict: &[CedictRaw]) -> Vec<ZhRead
     }
 
     let mmh_key = mmh_primary.to_lowercase();
-    let any_normal = by_py
-        .values()
-        .any(|b| !b.normal_senses.is_empty() || (!mmh_def.is_empty() && b.pinyin.to_lowercase() == mmh_key));
+    let any_normal = by_py.values().any(|b| {
+        !b.normal_senses.is_empty() || (!mmh_def.is_empty() && b.pinyin.to_lowercase() == mmh_key)
+    });
 
     let mut ranked: Vec<(u8, usize, String, ZhReading)> = Vec::new();
     for (key, b) in by_py {
@@ -360,7 +363,10 @@ fn push_gloss_part(dst: &mut Vec<String>, raw: &str) {
     }
     for existing in dst.iter() {
         let ex = norm_sense(existing);
-        if ex == norm || ex.contains(&norm) || (norm.len() > 3 && norm.contains(&ex) && ex.len() > 3) {
+        if ex == norm
+            || ex.contains(&norm)
+            || (norm.len() > 3 && norm.contains(&ex) && ex.len() > 3)
+        {
             return;
         }
     }
@@ -405,7 +411,8 @@ fn compact_gloss(senses: &[String], max_chars: usize) -> String {
 
 fn is_proper_sense(s: &str) -> bool {
     let low = s.to_lowercase();
-    low.starts_with("surname ") || low.starts_with("abbr. for ") && s.chars().any(|c| c.is_uppercase())
+    low.starts_with("surname ")
+        || low.starts_with("abbr. for ") && s.chars().any(|c| c.is_uppercase())
 }
 
 fn is_variant_or_crossref(s: &str) -> bool {
@@ -431,7 +438,11 @@ fn clean_cedict_senses(defs_raw: &str, trad: bool) -> Vec<String> {
     let mut out = Vec::new();
     for piece in defs_raw.split('/') {
         let mut s = piece.trim().to_owned();
-        if s.is_empty() || s.starts_with("CL:") || s.starts_with("Taiwan pr.") || s.starts_with("also pr.") {
+        if s.is_empty()
+            || s.starts_with("CL:")
+            || s.starts_with("Taiwan pr.")
+            || s.starts_with("also pr.")
+        {
             continue;
         }
         // Strip leading "(bound form) " which clutters single-char learner summaries.
@@ -550,7 +561,19 @@ fn format_components(ch: char, decomp: &str) -> String {
         .filter(|&c| {
             !matches!(
                 c,
-                '⿰' | '⿱' | '⿲' | '⿳' | '⿴' | '⿵' | '⿶' | '⿷' | '⿸' | '⿹' | '⿺' | '⿻' | '？' | '?'
+                '⿰' | '⿱'
+                    | '⿲'
+                    | '⿳'
+                    | '⿴'
+                    | '⿵'
+                    | '⿶'
+                    | '⿷'
+                    | '⿸'
+                    | '⿹'
+                    | '⿺'
+                    | '⿻'
+                    | '？'
+                    | '?'
             ) && !c.is_whitespace()
         })
         .collect();
@@ -619,11 +642,7 @@ fn numbered_to_marked(raw: &str) -> String {
     let target = lower
         .iter()
         .position(|&c| c == 'a' || c == 'e')
-        .or_else(|| {
-            lower
-                .windows(2)
-                .position(|w| w == ['o', 'u'])
-        })
+        .or_else(|| lower.windows(2).position(|w| w == ['o', 'u']))
         .or_else(|| {
             lower
                 .iter()

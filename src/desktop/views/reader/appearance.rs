@@ -1094,9 +1094,9 @@ pub(super) fn render_aa_popover(
                             .child("Background for this book")
                             .child(
                                 r_step_with_icon("vn-import", Icon::Picture, "Import image…")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.import_vn_background(cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.import_vn_background(cx)),
+                                    ),
                             ),
                     )
                     .child(
@@ -1418,17 +1418,15 @@ pub(super) fn render_aa_popover(
                                     .items_center()
                                     .gap(px(5.0))
                                     .when(vn.typewriter, |r| {
-                                        r.child(
-                                            r_step_icon("vn-cps-dec", Icon::Remove).on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.reader_prefs.vn.reveal_cps =
-                                                        (this.reader_prefs.vn.reveal_cps - 5.0)
-                                                            .max(15.0);
-                                                    this.save_reader_prefs();
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
+                                        r.child(r_step_icon("vn-cps-dec", Icon::Remove).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.reveal_cps =
+                                                    (this.reader_prefs.vn.reveal_cps - 5.0)
+                                                        .max(15.0);
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            }),
+                                        ))
                                         .child(
                                             r_step_icon("vn-cps-inc", Icon::Add).on_click(
                                                 cx.listener(|this, _, _, cx| {
@@ -1581,11 +1579,11 @@ pub(super) fn render_aa_popover(
                                     .map(|(id, ic, delta)| {
                                         r_step_icon(id, ic).on_click(cx.listener(
                                             move |this, _, _, cx| {
-                                                this.reader_prefs.vn.auto_seconds = (i16::from(
-                                                    this.reader_prefs.vn.auto_seconds,
-                                                ) + delta)
-                                                    .clamp(1, 30)
-                                                    as u8;
+                                                this.reader_prefs.vn.auto_seconds =
+                                                    (i16::from(this.reader_prefs.vn.auto_seconds)
+                                                        + delta)
+                                                        .clamp(1, 30)
+                                                        as u8;
                                                 this.save_reader_prefs();
                                                 cx.notify();
                                             },

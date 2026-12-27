@@ -696,7 +696,11 @@ mod tests {
 
     #[test]
     fn bundled_zh_lookup_works_and_is_rich() {
-        assert!(count_zh() > 14_000, "expected >14k zh chars, got {}", count_zh());
+        assert!(
+            count_zh() > 14_000,
+            "expected >14k zh chars, got {}",
+            count_zh()
+        );
 
         let cheng = lookup_zh('丞').expect("丞 should exist");
         assert_eq!(cheng.strokes, 6);
@@ -726,7 +730,11 @@ mod tests {
 
     #[test]
     fn bundled_ja_lookup_works_and_is_rich() {
-        assert!(count_ja() > 12_000, "expected >12k ja kanji, got {}", count_ja());
+        assert!(
+            count_ja() > 12_000,
+            "expected >12k ja kanji, got {}",
+            count_ja()
+        );
 
         let gaku = lookup_ja('学').expect("学 should exist");
         assert_eq!(gaku.strokes, 8);

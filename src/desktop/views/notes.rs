@@ -289,7 +289,10 @@ pub fn render(
                 "Right-click a passage in the Reader to save it or add a note.",
             )
         } else {
-            ("No matching notes", "No notes or passages match your filter.")
+            (
+                "No matching notes",
+                "No notes or passages match your filter.",
+            )
         };
         return page.child(
             div()

@@ -439,28 +439,28 @@ fn scale_and_front_card(
                                     );
                                 })),
                         )
-                        .child(step_btn("typo-scale-inc", Icon::Add, can_inc).when(
-                            can_inc,
-                            |b| {
-                            b.on_click(cx.listener(move |app, _, _, cx| {
-                                let cur = app
-                                    .review
-                                    .typography
-                                    .resolve(script, &app.deck_chain(deck_scope))
-                                    .scale;
-                                let next = clamp_scale(cur + 0.05);
-                                app.mutate_card_typography(
-                                    |p| match deck_scope {
-                                        Some(id) => p.deck_scope_mut(id).scale = Some(next),
-                                        None => {
-                                            p.script_scope_mut(script).scale =
-                                                ((next - 1.0).abs() >= 0.001).then_some(next)
-                                        }
-                                    },
-                                    cx,
-                                );
-                            }))
-                        })),
+                        .child(
+                            step_btn("typo-scale-inc", Icon::Add, can_inc).when(can_inc, |b| {
+                                b.on_click(cx.listener(move |app, _, _, cx| {
+                                    let cur = app
+                                        .review
+                                        .typography
+                                        .resolve(script, &app.deck_chain(deck_scope))
+                                        .scale;
+                                    let next = clamp_scale(cur + 0.05);
+                                    app.mutate_card_typography(
+                                        |p| match deck_scope {
+                                            Some(id) => p.deck_scope_mut(id).scale = Some(next),
+                                            None => {
+                                                p.script_scope_mut(script).scale =
+                                                    ((next - 1.0).abs() >= 0.001).then_some(next)
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }))
+                            }),
+                        ),
                 ),
         )
         .child(divider_h(th))
@@ -843,9 +843,8 @@ fn part_editor_controls(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(sz_btn("typo-sz-dec", Icon::Remove, can_dec).when(
-                            can_dec,
-                            |b| {
+                        .child(
+                            sz_btn("typo-sz-dec", Icon::Remove, can_dec).when(can_dec, |b| {
                                 b.on_click(cx.listener(move |app, _, _, cx| {
                                     let cur = app
                                         .review
@@ -870,8 +869,8 @@ fn part_editor_controls(
                                         cx,
                                     );
                                 }))
-                            },
-                        ))
+                            }),
+                        )
                         .child(
                             div()
                                 .min_w(th.sz(48.0))
@@ -881,33 +880,34 @@ fn part_editor_controls(
                                 .text_color(th.text)
                                 .child(size_text),
                         )
-                        .child(sz_btn("typo-sz-inc", Icon::Add, can_inc).when(
-                            can_inc,
-                            |b| {
-                            b.on_click(cx.listener(move |app, _, _, cx| {
-                                let cur = app
-                                    .review
-                                    .typography
-                                    .resolve(script, &app.deck_chain(deck_scope))
-                                    .part(part)
-                                    .size;
-                                let next =
-                                    part.clamp_size(((cur + step_sz) / step_sz).round() * step_sz);
-                                app.mutate_card_typography(
-                                    |p| match deck_scope {
-                                        Some(id) => {
-                                            p.deck_scope_mut(id).part_mut(part).size = Some(next)
-                                        }
-                                        None => {
-                                            p.script_scope_mut(script).part_mut(part).size =
-                                                ((next - part.default_size()).abs() >= 0.05)
-                                                    .then_some(next)
-                                        }
-                                    },
-                                    cx,
-                                );
-                            }))
-                        })),
+                        .child(
+                            sz_btn("typo-sz-inc", Icon::Add, can_inc).when(can_inc, |b| {
+                                b.on_click(cx.listener(move |app, _, _, cx| {
+                                    let cur = app
+                                        .review
+                                        .typography
+                                        .resolve(script, &app.deck_chain(deck_scope))
+                                        .part(part)
+                                        .size;
+                                    let next = part
+                                        .clamp_size(((cur + step_sz) / step_sz).round() * step_sz);
+                                    app.mutate_card_typography(
+                                        |p| match deck_scope {
+                                            Some(id) => {
+                                                p.deck_scope_mut(id).part_mut(part).size =
+                                                    Some(next)
+                                            }
+                                            None => {
+                                                p.script_scope_mut(script).part_mut(part).size =
+                                                    ((next - part.default_size()).abs() >= 0.05)
+                                                        .then_some(next)
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }))
+                            }),
+                        ),
                 ),
         )
         .child(slider_el);

@@ -1609,23 +1609,15 @@ pub(super) fn render_popup_row(
             };
 
             if is_summary {
-                row_div = row_div.child(
-                    div()
-                        .h(px(row_lh))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .child(icon(
-                            if open_now {
-                                Icon::Expand
-                            } else {
-                                Icon::Next
-                            },
+                row_div =
+                    row_div.child(div().h(px(row_lh)).flex_none().flex().items_center().child(
+                        icon(
+                            if open_now { Icon::Expand } else { Icon::Next },
                             11.5,
                             false,
                             rth.accent(),
-                        )),
-                );
+                        ),
+                    ));
             }
 
             row_div = row_div.child(content_el);

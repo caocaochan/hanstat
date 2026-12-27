@@ -114,11 +114,11 @@ pub fn render_prepare_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<
                                                 cx.notify();
                                             }))
                                             .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(format!("{}. {}", idx + 1, lbl)),
+                                                div().flex_1().min_w_0().truncate().child(format!(
+                                                    "{}. {}",
+                                                    idx + 1,
+                                                    lbl
+                                                )),
                                             )
                                             .when(active, |d| {
                                                 d.child(icon(

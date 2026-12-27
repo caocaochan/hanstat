@@ -658,7 +658,14 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
     if x.l == Lang::Ja {
         if let Some(info) = lookup_ja(show).or_else(|| lookup_ja(c)) {
             if !info.meanings.is_empty() {
-                top["sub"] = json!(info.meanings.iter().take(6).cloned().collect::<Vec<_>>().join("; "));
+                top["sub"] = json!(
+                    info.meanings
+                        .iter()
+                        .take(6)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
             }
             if !info.onyomi.is_empty() {
                 char_facts.push(fact("On'yomi", info.onyomi.join("・")));
@@ -760,9 +767,7 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
     }
 
     // Status & action side card (mirrors reading::status without raw fallback clutter).
-    let mark = |label: &str, to: &str, patch: Value| {
-        json!({"label": label, "action": "mark", "word": show_s, "to": to, "patch": patch})
-    };
+    let mark = |label: &str, to: &str, patch: Value| json!({"label": label, "action": "mark", "word": show_s, "to": to, "patch": patch});
     let undo = x.text("undo", "");
     let by_hand: Option<String> =
         x.c.query_row(
@@ -793,8 +798,11 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
         match full_k.now(&own) {
             Some(0 | 1) => (status_sub.clone(), Value::Null, Value::Null),
             Some(_) if sure => {
-                let mut btn_unknown =
-                    mark("Mark unknown", "unknown", json!({"undo": before, "confirm": null}));
+                let mut btn_unknown = mark(
+                    "Mark unknown",
+                    "unknown",
+                    json!({"undo": before, "confirm": null}),
+                );
                 btn_unknown["danger"] = json!(true);
                 (
                     format!(
