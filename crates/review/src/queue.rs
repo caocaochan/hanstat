@@ -400,11 +400,12 @@ pub fn overview(db: &Connection, decks: &Decks, today: &Today) -> Result<Overvie
         false,
         &HashMap::new(),
     )?;
-    // What comes back later today doesn't wait: there would be nothing to
-    // study yet.
+    // What comes back later today (beyond any learn-ahead window) doesn't
+    // wait: there would be nothing to study yet.
+    let horizon = today.now.saturating_add(decks.rules.learn_ahead_ms());
     waiting
         .learning
-        .retain(|r| r.due_at.unwrap_or(0) <= today.now);
+        .retain(|r| r.due_at.unwrap_or(0) <= horizon);
     let behind = waiting.due.len() > limits.all.repeats as usize;
     let mut own: HashMap<i64, Counts> = HashMap::new();
     for row in &waiting.learning {
@@ -468,6 +469,8 @@ enum Kind {
 pub struct Session {
     main: VecDeque<Item>,
     learning: Vec<Item>,
+    /// Optional learn-ahead window in milliseconds (`0`: off, standard FSRS-7).
+    learn_ahead_ms: i64,
     /// Brought back by undo: comes before all others.
     pub(crate) first: Option<i64>,
 }
@@ -576,6 +579,7 @@ impl Session {
         Ok(Self {
             main: mix(due, new),
             learning,
+            learn_ahead_ms: decks.rules.learn_ahead_ms(),
             first: None,
         })
     }
@@ -599,6 +603,12 @@ impl Session {
         })
     }
 
+    /// Applies an optional learn-ahead window (in milliseconds) to this session.
+    pub fn with_learn_ahead(mut self, learn_ahead_ms: i64) -> Self {
+        self.learn_ahead_ms = learn_ahead_ms.max(0);
+        self
+    }
+
     /// The card to show now.
     pub fn next(&self, now: i64) -> Option<i64> {
         self.upcoming(now, 1).first().copied()
@@ -615,8 +625,25 @@ impl Session {
             })
             .collect();
         ready.sort_unstable();
+        let mut ahead: Vec<(i64, i64)> = if self.learn_ahead_ms > 0 {
+            let horizon = now.saturating_add(self.learn_ahead_ms);
+            self.learning
+                .iter()
+                .filter_map(|i| match i.kind {
+                    Kind::Learning { at } if at > now && at <= horizon => Some((at, i.id)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        ahead.sort_unstable();
         let main = self.main.iter().map(|i| i.id);
-        let all = ready.iter().map(|s| s.1).chain(main);
+        let all = ready
+            .iter()
+            .map(|s| s.1)
+            .chain(main)
+            .chain(ahead.iter().map(|s| s.1));
         let others = all.filter(|&id| Some(id) != self.first);
         self.first.into_iter().chain(others).take(most).collect()
     }
@@ -627,14 +654,15 @@ impl Session {
             Kind::Learning { at } => at,
             _ => 0,
         });
-        at.min()
+        at.min().map(|t| t.saturating_sub(self.learn_ahead_ms))
     }
 
     /// [`Self::left`] without what comes back later than this round.
     pub fn free(&self, now: i64) -> Counts {
-        let now = |i: &&Item| matches!(i.kind, Kind::Learning { at } if at <= now);
+        let horizon = now.saturating_add(self.learn_ahead_ms);
+        let ready = |i: &&Item| matches!(i.kind, Kind::Learning { at } if at <= horizon);
         Counts {
-            learning: self.learning.iter().filter(now).count() as u32,
+            learning: self.learning.iter().filter(ready).count() as u32,
             ..self.left()
         }
     }

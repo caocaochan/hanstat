@@ -340,15 +340,18 @@ fn next(
     today: &Today,
     coming: &BTreeMap<i32, u32>,
 ) -> Result<Option<Next>> {
+    let ahead_ms = decks.rules.learn_ahead_ms();
+    let horizon = today.now.saturating_add(ahead_ms);
     let mut q = db.prepare_cached(
         "SELECT due_at,deck FROM cards WHERE paused=0 AND due_day=?1 AND due_at>?2
          AND (hidden IS NULL OR hidden<=?1) ORDER BY due_at",
     )?;
     let active = decks.active(None);
-    let mut rows = q.query(params![today.day, today.now])?;
+    let mut rows = q.query(params![today.day, horizon])?;
     while let Some(r) = rows.next()? {
         if active.contains(&r.get(1)?) {
-            return Ok(Some(Next::At(r.get(0)?)));
+            let due_at: i64 = r.get(0)?;
+            return Ok(Some(Next::At(due_at.saturating_sub(ahead_ms))));
         }
     }
     Ok(coming.keys().next().map(|day| Next::In(day - today.day)))

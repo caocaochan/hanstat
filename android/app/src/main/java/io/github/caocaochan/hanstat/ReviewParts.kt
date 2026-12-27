@@ -310,6 +310,30 @@ internal fun InfoBox(glyph: Glyph, text: String, bad: Boolean = false) {
     }
 }
 
+/** A caution banner with a warning icon, title, and explanation. */
+@Composable
+internal fun WarningBox(title: String, body: String, modifier: Modifier = Modifier) {
+    val p = LocalYedu.current
+    val shape = RoundedCornerShape(14.dp)
+    val tint = p.yellow
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (p.isEInk) p.base else tint.copy(alpha = 0.12f))
+            .border(1.dp, if (p.isEInk) p.border else tint.copy(alpha = 0.4f), shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.Top,
+    ) {
+        Symbol(Glyph.Warning, if (p.isEInk) p.text else tint, 20)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+            Text(title, color = p.text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(body, color = if (p.isEInk) p.text else p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 /** What a field or a column is called, what is in it, and what it is used for. */
 @Composable
 internal fun FieldChoice(name: String, example: String, all: List<String>, at: Int?, none: String, pick: (Int) -> Unit) {

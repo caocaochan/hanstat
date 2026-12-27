@@ -784,3 +784,41 @@ fn plus_decks_merges_per_language_offline() {
     assert_eq!(rb.plus_deck(Lang::Zh), Some(dzh));
     assert_eq!(rb.plus_deck(Lang::Ja), Some(dja));
 }
+
+#[test]
+fn learn_ahead_rule_syncs_enable_change_and_disable() {
+    let mut a = Store::in_memory().unwrap();
+    let mut b = Store::in_memory().unwrap();
+    assert_eq!(Rules::read(&a).unwrap().learn_ahead, None);
+    assert_eq!(Rules::read(&b).unwrap().learn_ahead, None);
+
+    // Enable on A -> syncs to B.
+    a.act("Enable learn ahead", |act| {
+        let mut r = Rules::read(act)?;
+        r.learn_ahead = Some(20);
+        r.save(act)
+    })
+    .unwrap();
+    sync_one_way(&a, &mut b, "dev-a");
+    assert_eq!(Rules::read(&b).unwrap().learn_ahead, Some(20));
+
+    // Adjust on B -> syncs back to A.
+    b.act("Change learn ahead", |act| {
+        let mut r = Rules::read(act)?;
+        r.learn_ahead = Some(35);
+        r.save(act)
+    })
+    .unwrap();
+    sync_one_way(&b, &mut a, "dev-b");
+    assert_eq!(Rules::read(&a).unwrap().learn_ahead, Some(35));
+
+    // Disable on A -> syncs to B.
+    a.act("Disable learn ahead", |act| {
+        let mut r = Rules::read(act)?;
+        r.learn_ahead = None;
+        r.save(act)
+    })
+    .unwrap();
+    sync_one_way(&a, &mut b, "dev-a");
+    assert_eq!(Rules::read(&b).unwrap().learn_ahead, None);
+}

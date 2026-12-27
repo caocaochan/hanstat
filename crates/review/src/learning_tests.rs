@@ -813,3 +813,163 @@ fn repeats_have_no_limit_unless_set() -> Result<()> {
     assert_eq!(agree(&s, &t)?.all.repeats, 50);
     Ok(())
 }
+
+#[test]
+fn learn_ahead_off_by_default_and_pulls_only_within_window() -> Result<()> {
+    assert_eq!(Rules::default().learn_ahead, None);
+    assert_eq!(Rules::default().learn_ahead_ms(), 0);
+    assert_eq!(
+        Rules {
+            learn_ahead: Some(0),
+            ..Rules::default()
+        }
+        .learn_ahead_ms(),
+        0
+    );
+    assert_eq!(
+        Rules {
+            learn_ahead: Some(999),
+            ..Rules::default()
+        }
+        .learn_ahead_ms(),
+        60 * 60_000
+    );
+
+    let (mut s, _, cards) = setup(6, 1)?;
+    let t = at(0, 9);
+    let min = 60_000;
+    let mem = Some(Model::new(None)?.guess(5.0)?);
+    let updates = [
+        // Due-now learning card
+        Card {
+            due_day: Some(t.day),
+            due_at: Some(t.now - 30_000),
+            phase: Phase::Learning(1),
+            last_at: Some(t.now - 10 * min),
+            days: 10.0 / 1440.0,
+            memory: mem,
+            reps: 1,
+            ..cards[0].clone()
+        },
+        // Regular due repeat
+        Card {
+            due_day: Some(t.day - 1),
+            due_at: None,
+            phase: Phase::Review,
+            last_at: Some(t.now - 6 * DAY),
+            days: 5.0,
+            memory: mem,
+            reps: 3,
+            ..cards[1].clone()
+        },
+        // Early learning inside 20-min window (5 min)
+        Card {
+            due_day: Some(t.day),
+            due_at: Some(t.now + 5 * min),
+            phase: Phase::Learning(1),
+            last_at: Some(t.now - 5 * min),
+            days: 10.0 / 1440.0,
+            memory: mem,
+            reps: 1,
+            ..cards[2].clone()
+        },
+        // Early learning inside 20-min window (15 min)
+        Card {
+            due_day: Some(t.day),
+            due_at: Some(t.now + 15 * min),
+            phase: Phase::Relearning(0),
+            last_at: Some(t.now - min),
+            days: 10.0 / 1440.0,
+            memory: mem,
+            reps: 2,
+            ..cards[3].clone()
+        },
+        // Learning outside 20-min window (45 min)
+        Card {
+            due_day: Some(t.day),
+            due_at: Some(t.now + 45 * min),
+            phase: Phase::Learning(1),
+            last_at: Some(t.now),
+            days: 45.0 / 1440.0,
+            memory: mem,
+            reps: 1,
+            ..cards[4].clone()
+        },
+        // Tomorrow's card (must never be pulled by learn-ahead)
+        Card {
+            due_day: Some(t.day + 1),
+            due_at: None,
+            phase: Phase::Review,
+            last_at: Some(t.now - 4 * DAY),
+            days: 5.0,
+            memory: mem,
+            reps: 3,
+            ..cards[5].clone()
+        },
+    ];
+    s.quietly(|act| updates.iter().try_for_each(|c| act.put_card(c)))?;
+
+    // Default (off): only due-now learning and due repeat.
+    let decks = Decks::read(&s)?;
+    let models = Models::read(&s)?;
+    let o = agree(&s, &t)?;
+    assert_eq!(
+        o.all,
+        Counts {
+            new: 0,
+            learning: 1,
+            repeats: 1
+        }
+    );
+    let session = Session::start(&s, &decks, &models, None, &t)?;
+    assert_eq!(session.upcoming(t.now, 10), vec![cards[0].id, cards[1].id]);
+    assert_eq!(
+        crate::today::read(&s, &decks, &t)?.next,
+        Some(crate::today::Next::At(t.now + 5 * min))
+    );
+
+    // Enabled (20 min): due-now learning -> main -> learn-ahead learning (earliest first).
+    rules(
+        &mut s,
+        Rules {
+            learn_ahead: Some(20),
+            ..Rules::default()
+        },
+    )?;
+    let decks = Decks::read(&s)?;
+    let o = agree(&s, &t)?;
+    assert_eq!(
+        o.all,
+        Counts {
+            new: 0,
+            learning: 3,
+            repeats: 1
+        }
+    );
+    let mut session = Session::start(&s, &decks, &models, None, &t)?;
+    assert_eq!(session.free(t.now), o.all);
+    assert_eq!(
+        session.upcoming(t.now, 10),
+        vec![cards[0].id, cards[1].id, cards[2].id, cards[3].id]
+    );
+    // Next waiting card (cards[4], due at +45m) enters the 20m window at +25m.
+    assert_eq!(
+        crate::today::read(&s, &decks, &t)?.next,
+        Some(crate::today::Next::At(t.now + 25 * min))
+    );
+
+    // Once due-now, main, and within-window cards are cleared, Session::later matches +25m.
+    for c in &cards[..4] {
+        session.remove(c.id);
+    }
+    assert_eq!(session.next(t.now), None);
+    assert_eq!(session.later(), Some(t.now + 25 * min));
+
+    // At +25m, cards[4] becomes ready; tomorrow's cards[5] still stays out.
+    let t_later = utc(t.now + 25 * min);
+    assert_eq!(session.next(t_later.now), Some(cards[4].id));
+    let o_later = agree(&s, &t_later)?;
+    assert_eq!(o_later.all.learning, 4);
+    assert_eq!(o_later.all.repeats, 1);
+    Ok(())
+}

@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const LEAST_RETENTION: f64 = 0.70;
 pub const MOST_RETENTION: f64 = 0.97;
+pub const DEFAULT_LEARN_AHEAD: u16 = 20;
+pub const MIN_LEARN_AHEAD: u16 = 5;
+pub const MAX_LEARN_AHEAD: u16 = 60;
+pub const LEARN_AHEAD_STEP: u16 = 5;
 const KEY: &str = "rules";
 pub(crate) const TIMES_KEY: &str = "rules.times";
 
@@ -42,6 +46,10 @@ pub struct Rules {
     /// Dates may move by a few days, so that cards that were learned together
     /// don't always come together: the "fuzz" of FSRS, off as there.
     pub fuzz: bool,
+    /// Minutes ahead of schedule to pull same-day learning/relearning cards
+    /// when no other cards are ready ("learn ahead"). `None` (off) by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learn_ahead: Option<u16>,
     /// Of the cards of one note only one a day.
     pub apart: bool,
     pub order: Order,
@@ -93,6 +101,7 @@ impl Default for Rules {
             retention: 0.9,
             day_starts: 240,
             fuzz: false,
+            learn_ahead: None,
             apart: true,
             order: Order::Book,
             four: false,
@@ -174,6 +183,10 @@ impl Rules {
     /// New cards the user wants on `day` beyond the limits.
     pub fn more_on(&self, day: i32) -> u32 {
         self.more.map_or(0, |(on, n)| if on == day { n } else { 0 })
+    }
+    /// Learn-ahead window in milliseconds (`0` when off, clamped to [`MAX_LEARN_AHEAD`]).
+    pub fn learn_ahead_ms(&self) -> i64 {
+        i64::from(self.learn_ahead.unwrap_or(0).min(MAX_LEARN_AHEAD)) * 60_000
     }
     /// Deduplicated, valid card types created by `+` in the reader popup (always at least one).
     pub fn effective_plus_kinds(&self) -> Vec<Own> {

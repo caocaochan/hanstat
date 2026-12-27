@@ -153,6 +153,26 @@ private fun Memory(review: ReviewTab, rules: JSONObject) {
             ReviewButton(if (review.fitting) "Working…" else "Update", enabled = m?.canFit == true && !review.fitting) { review.fit() }
         }
         OptionSwitch("Move dates by a few days", "so that cards learned together don't pile up", rules.optBoolean("fuzz")) { review.rule("fuzz", it) }
+        val learnAhead = (rules.opt("learn_ahead") as? Number)?.toInt()?.takeIf { it > 0 }
+        OptionSwitch(
+            "Study learning cards early",
+            if (learnAhead == null) "learn ahead: show same-day learning cards early when no other cards are ready"
+            else "learn ahead: up to $learnAhead min early when no other cards are ready",
+            learnAhead != null,
+        ) { review.rule("learn_ahead", if (it) 20 else JSONObject.NULL) }
+        if (learnAhead != null) OptionRow("Learn ahead limit") {
+            NumberStepper("Learn ahead limit", "$learnAhead min", learnAhead > 5, learnAhead < 60) { by ->
+                (review.rules?.opt("learn_ahead") as? Number)?.let {
+                    review.rule("learn_ahead", (it.toInt() + by * 5).coerceIn(5, 60))
+                }
+            }
+        }
+        WarningBox(
+            "Not standard FSRS-7",
+            "Showing learning cards before their step has elapsed deviates from official FSRS-7. Answering from short-term working memory weakens spacing and can lead to more lapses the next day. Because FSRS-7 records real elapsed time for same-day reviews, early answers can also skew stability estimates and \"Fit to your memory\" optimization.",
+            Modifier.padding(vertical = 10.dp),
+        )
+        ThinLine()
         if (m != null) OptionRow(
             "Dates of the cards you have",
             if (m.moved == 0) "They all fit these settings." else "With these settings, ${m.movedCards} would come back on another day. Without this, each changes with its next answer.",

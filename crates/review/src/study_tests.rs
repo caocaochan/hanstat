@@ -540,3 +540,78 @@ fn a_card_that_wont_stick_is_pointed_out_once() -> Result<()> {
     assert_eq!(state(&room)?, start);
     Ok(())
 }
+
+#[test]
+fn learn_ahead_finishes_learning_card_without_waiting() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let desk = Desk::open(Places::within(dir.path()), Arc::new(|_| 0))?;
+    let card_id = desk.write(|s| {
+        s.quietly(|act| {
+            act.put_kind(&Kind {
+                id: 1,
+                name: "K".into(),
+                cloze: false,
+                fields: vec!["Word".into()],
+                roles: vec![Role::Word],
+                templates: vec![],
+                css: String::new(),
+                look: Default::default(),
+                original: serde_json::Value::Null,
+                changed: 0,
+            })?;
+            let deck = act.add_deck("D", None, Some(hanstat_reading_core::lang::Lang::Zh))?;
+            let note = Note::new(
+                1,
+                Some(hanstat_reading_core::lang::Lang::Zh),
+                vec!["水".into()],
+            );
+            act.put_note(note.clone())?;
+            let card = Card::new(note.id, 0, deck.id);
+            act.put_card(&card)?;
+            Rules {
+                learn_ahead: Some(20),
+                ..Rules::default()
+            }
+            .save(act)?;
+            Ok(card.id)
+        })
+    })?;
+    let room = Room { desk, _dir: dir };
+    let round = Round::of(&room, What::All);
+    let first = round.card().unwrap();
+    assert_eq!(first.card.id, card_id);
+
+    // Again on a new card schedules the 1-min step; learn-ahead (20 min) returns it immediately.
+    round.study.answer(1);
+    let second = round.card().expect("1-min learning card pulled early");
+    assert_eq!(second.card.id, card_id);
+    assert!(second.card.due_at.is_some());
+
+    // Good advances to the 10-min step (still within 20-min learn-ahead) or graduates.
+    let mut answers = 1usize;
+    while let Some(shown) = round.card() {
+        assert_eq!(shown.card.id, card_id);
+        round.study.answer(3);
+        answers += 1;
+        assert!(answers <= 4, "learning card should graduate promptly");
+    }
+    assert!(answers >= 2);
+    let Step::Done { later } = round.study.view().step else {
+        panic!("expected Step::Done");
+    };
+    assert_eq!(later, None);
+
+    // Undo from Done brings the card back cleanly.
+    assert_eq!(round.study.undo(), Some("Answer"));
+    assert_eq!(round.card().unwrap().card.id, card_id);
+    round.study.answer(3);
+    assert!(round.card().is_none());
+    drop(round);
+
+    // Real wall-clock timestamps are stored in the review log (never fabricated).
+    let reviews = room.desk.read(move |db| Review::of_card(db, card_id))?;
+    assert_eq!(reviews.len(), answers);
+    let delta_ms = made_at(reviews[1].id) - made_at(reviews[0].id);
+    assert!((0..60_000).contains(&delta_ms), "{delta_ms}");
+    Ok(())
+}

@@ -8,7 +8,7 @@ use crate::components::{
     popover_surface, segmented_item, segmented_track, toggle_switch,
 };
 use crate::icons::{Icon, icon};
-use crate::theme::YeduTheme;
+use crate::theme::{YeduTheme, with_alpha};
 use crate::views::modals::setting_row;
 use gpui::{
     Context, CursorStyle, Div, FontWeight, MouseButton, SharedString, Stateful, Window, deferred,
@@ -19,7 +19,9 @@ use hanstat_review::bring::count;
 use hanstat_review::make::{Goes, words_deck_name};
 use hanstat_review::options::other_limit;
 use hanstat_review::own::{Own, TEXT_KINDS};
-use hanstat_review::rules::{Order, Rules};
+use hanstat_review::rules::{
+    DEFAULT_LEARN_AHEAD, LEARN_AHEAD_STEP, MAX_LEARN_AHEAD, MIN_LEARN_AHEAD, Order, Rules,
+};
 use hanstat_review::today::Row as DeckRow;
 
 impl Lists for YeduApp {
@@ -221,6 +223,64 @@ fn memory(app: &YeduApp, rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {
     .when(moved > 0 && !busy, |b| {
         b.on_click(cx.listener(|app, _, _, cx| app.move_dates(cx)))
     });
+    let learn_ahead = rules.learn_ahead.filter(|&m| m > 0);
+    let learn_ahead_minutes = learn_ahead.map(|n| {
+        stepper(
+            "set-review-learn-ahead-min",
+            format!("{n} min"),
+            (n > MIN_LEARN_AHEAD, n < MAX_LEARN_AHEAD),
+            th,
+            cx,
+            |app: &mut YeduApp, by, cx| {
+                app.change_rules(
+                    |r| {
+                        r.learn_ahead = r.learn_ahead.map(|m| {
+                            m.saturating_add_signed(by as i16 * LEARN_AHEAD_STEP as i16)
+                                .clamp(MIN_LEARN_AHEAD, MAX_LEARN_AHEAD)
+                        });
+                    },
+                    cx,
+                );
+            },
+        )
+    });
+    let learn_ahead_control = div()
+        .flex()
+        .items_center()
+        .gap(th.sz(12.0))
+        .children(learn_ahead_minutes)
+        .child(switch(
+            "set-review-learn-ahead",
+            learn_ahead.is_some(),
+            th,
+            cx,
+            |app: &mut YeduApp, cx| {
+                app.change_rules(
+                    |r| {
+                        r.learn_ahead = if r.learn_ahead.is_some_and(|m| m > 0) {
+                            None
+                        } else {
+                            Some(DEFAULT_LEARN_AHEAD)
+                        };
+                    },
+                    cx,
+                );
+            },
+        ));
+    let learn_ahead_warning = div()
+        .px(px(16.0))
+        .pb(px(12.0))
+        .border_b_1()
+        .border_color(with_alpha(th.hairline, 0.55))
+        .child(inline_banner(
+            Icon::Warning,
+            th.yellow,
+            th.yellow_ink,
+            "Not standard FSRS-7",
+            "Showing learning cards before their step has elapsed deviates from official FSRS-7. Answering from short-term working memory weakens spacing and can lead to more lapses the next day. Because FSRS-7 records real elapsed time for same-day reviews, early answers can also skew stability estimates and \"Fit to your memory\" optimization.",
+            None,
+            th,
+        ));
     part("MEMORY", th)
         .child(setting_row(
             format!("Remember {}% of cards", (rules.retention * 100.0).round()),
@@ -238,6 +298,16 @@ fn memory(app: &YeduApp, rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {
             }),
             th,
         ))
+        .child(
+            setting_row(
+                "Study learning cards early",
+                "Learn ahead: show same-day learning cards early when no other cards are ready.",
+                learn_ahead_control,
+                th,
+            )
+            .border_b_0(),
+        )
+        .child(learn_ahead_warning)
         .child(setting_row(
             "Dates of the cards you have",
             match (known.is_some(), moved) {
@@ -429,12 +499,7 @@ fn card_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Cx) -> Div {
     .on_click(cx.listener(|app, _, _, cx| {
         app.open_card_typography_modal(None, None, cx);
     }));
-    part("CARD APPEARANCE", th).child(setting_row(
-        "Card fonts & sizes",
-        summary,
-        open_btn,
-        th,
-    ))
+    part("CARD APPEARANCE", th).child(setting_row("Card fonts & sizes", summary, open_btn, th))
 }
 
 fn fun(rules: &Rules, th: &YeduTheme, cx: &mut Cx) -> Div {

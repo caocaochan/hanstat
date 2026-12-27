@@ -477,8 +477,12 @@ impl Study {
             What::All | What::Deck(_) => {
                 Session::start_with_book(db, &decks, &models, deck, &today, &book_orders)?
             }
-            What::Ahead => Session::of(db, &ahead(db, &decks, &today)?)?,
-            What::Cards(cards) | What::Practice(cards) => Session::of(db, cards)?,
+            What::Ahead => Session::of(db, &ahead(db, &decks, &today)?)?
+                .with_learn_ahead(decks.rules.learn_ahead_ms()),
+            What::Cards(cards) => {
+                Session::of(db, cards)?.with_learn_ahead(decks.rules.learn_ahead_ms())
+            }
+            What::Practice(cards) => Session::of(db, cards)?,
         };
         round.pace = queue::pace(db)?;
         (round.decks, round.models, round.today) = (Some(decks), Some(models), Some(today));
