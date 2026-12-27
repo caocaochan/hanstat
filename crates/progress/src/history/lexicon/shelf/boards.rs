@@ -131,7 +131,11 @@ pub(in super::super) fn collection(x: &Ctx, rows: &mut Vec<Value>) -> Value {
     b.set("period", json!({"label":label,"menu":menu}));
     b.set(
         "filters",
-        button("Filters", json!({"more":true}), !only.is_empty() || by != "Length"),
+        button(
+            "Filters",
+            json!({"more":true}),
+            !only.is_empty() || by != "Length",
+        ),
     );
     let of = |k: &str| all.iter().filter(|b| b.state == k).count();
     let counts = STATES.map(|(k, l)| fact(l, plural(of(k), "book")));

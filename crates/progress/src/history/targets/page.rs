@@ -62,8 +62,7 @@ pub(super) fn by(day: i32, today: i32) -> String {
 fn left(d: &GoalDefinition, s: &State, e: &Evidence, today: i32) -> Option<usize> {
     let end = d.deadline?;
     let did_today = e.daily.get(&today).is_some_and(|n| *n > 0);
-    let used = did_today
-        && (d.metric == MetricId::ActiveDays || !d.metric.stock() && today < end);
+    let used = did_today && (d.metric == MetricId::ActiveDays || !d.metric.stock() && today < end);
     let from = today.max(d.start) + i32::from(used && today >= d.start);
     // Nobody counts the days of a decade.
     (end - from < 3660).then(|| {

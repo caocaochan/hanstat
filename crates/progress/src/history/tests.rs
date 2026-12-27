@@ -558,8 +558,10 @@ fn day_clock(day: i32) -> Value {
 fn retention_prune_clears_scans_and_keeps_review_links() -> Result<()> {
     let mut s = db();
     set(&s.0, "review_link:zh:col1", "yedu")?;
-    s.apply(json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(10),
-        "groups":[{"status":"Listed","words":["灯塔"]}]}))?;
+    s.apply(
+        json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(10),
+        "groups":[{"status":"Listed","words":["灯塔"]}]}),
+    )?;
     assert_eq!(
         s.0.query_row("SELECT count(*) FROM scans", [], |r| r.get::<_, i64>(0))?,
         1
@@ -571,15 +573,19 @@ fn retention_prune_clears_scans_and_keeps_review_links() -> Result<()> {
         0
     );
     assert_eq!(
-        s.0.query_row("SELECT count(*) FROM membership", [], |r| r.get::<_, i64>(0))?,
+        s.0.query_row("SELECT count(*) FROM membership", [], |r| r
+            .get::<_, i64>(0))?,
         0
     );
     // Partial retention prune preserves active review links.
     assert_eq!(meta(&s.0, "review_link:zh:col1")?, "yedu");
     // Next scan with the same revision re-emits baseline cleanly.
-    s.apply(json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(26),
-        "groups":[{"status":"Listed","words":["灯塔"]}]}))?;
-    let view = s.apply(json!({"op":"lexicon","lang":"zh","tab":"Vocabulary","word":"灯塔","today":26}))?;
+    s.apply(
+        json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(26),
+        "groups":[{"status":"Listed","words":["灯塔"]}]}),
+    )?;
+    let view =
+        s.apply(json!({"op":"lexicon","lang":"zh","tab":"Vocabulary","word":"灯塔","today":26}))?;
     assert_eq!(view["board"]["side"]["value"], "Known");
     Ok(())
 }
@@ -588,14 +594,19 @@ fn retention_prune_clears_scans_and_keeps_review_links() -> Result<()> {
 fn word_history_emits_status_controls_and_respects_manual_unknown() -> Result<()> {
     let mut s = db();
     // Day 10: book credits 见; Day 11: user marks 见 Unknown; Day 12: another book credits 见.
-    s.apply(json!({"op":"scan","lang":"zh","source":"books","clock":day_clock(10),
-        "groups":[{"id":"b1","status":"Listed","words":["见"]}]}))?;
-    let v1 = s.apply(json!({"op":"lexicon","lang":"zh","tab":"Vocabulary","word":"见","today":10}))?;
+    s.apply(
+        json!({"op":"scan","lang":"zh","source":"books","clock":day_clock(10),
+        "groups":[{"id":"b1","status":"Listed","words":["见"]}]}),
+    )?;
+    let v1 =
+        s.apply(json!({"op":"lexicon","lang":"zh","tab":"Vocabulary","word":"见","today":10}))?;
     assert_eq!(v1["board"]["side"]["value"], "Known");
     // Books count includes the crediting book (1, not 0).
     let facts = v1["board"]["side"]["facts"].as_array().unwrap();
     assert!(
-        facts.iter().any(|f| f["label"] == "Books" && f["value"] == "1"),
+        facts
+            .iter()
+            .any(|f| f["label"] == "Books" && f["value"] == "1"),
         "expected Books=1 in {facts:?}"
     );
     // Status buttons are present in rows so "Change its status" is functional.
@@ -610,11 +621,14 @@ fn word_history_emits_status_controls_and_respects_manual_unknown() -> Result<()
         "expected status controls in Word history rows"
     );
     // Marking Unknown overrides subsequent book credit in Story::turns too.
-    s.apply(json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(11),
-        "groups":[{"status":"Unknown","words":["见"]}]}))?;
+    s.apply(
+        json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(11),
+        "groups":[{"status":"Unknown","words":["见"]}]}),
+    )?;
     s.apply(json!({"op":"scan","lang":"zh","source":"books","clock":day_clock(12),
         "groups":[{"id":"b1","status":"Listed","words":["见"]},{"id":"b2","status":"Listed","words":["见"]}]}))?;
-    let v2 = s.apply(json!({"op":"lexicon","lang":"zh","tab":"Vocabulary","word":"见","today":12}))?;
+    let v2 =
+        s.apply(json!({"op":"lexicon","lang":"zh","tab":"Vocabulary","word":"见","today":12}))?;
     assert_eq!(v2["board"]["side"]["value"], "Not known");
     Ok(())
 }
@@ -623,16 +637,21 @@ fn word_history_emits_status_controls_and_respects_manual_unknown() -> Result<()
 fn japanese_known_does_not_fold_chinese_t2s_and_aside_banner_shows_on_board() -> Result<()> {
     let mut s = db();
     // In Japanese, 里 and 裏 are distinct words and must not collide under Chinese T2S.
-    s.apply(json!({"op":"scan","lang":"ja","source":"manual","clock":day_clock(10),
-        "groups":[{"status":"Listed","words":["里"]}]}))?;
-    let known = s.apply(json!({"op":"lexicon","lang":"ja","tab":"Vocabulary","word":"里","today":10}))?;
+    s.apply(
+        json!({"op":"scan","lang":"ja","source":"manual","clock":day_clock(10),
+        "groups":[{"status":"Listed","words":["里"]}]}),
+    )?;
+    let known =
+        s.apply(json!({"op":"lexicon","lang":"ja","tab":"Vocabulary","word":"里","today":10}))?;
     assert_eq!(known["board"]["side"]["value"], "Known");
-    let other = s.apply(json!({"op":"lexicon","lang":"ja","tab":"Vocabulary","word":"裏","today":10}))?;
+    let other =
+        s.apply(json!({"op":"lexicon","lang":"ja","tab":"Vocabulary","word":"裏","today":10}))?;
     assert_eq!(other["board"]["side"]["value"], "Not known");
 
     // Corrupted-history aside banner appears in board["main"] as well as rows.
     set(&s.0, "aside", "progress.damaged.sqlite")?;
-    let view = s.apply(json!({"op":"lexicon","lang":"ja","tab":"Overview","today":10,"compact":true}))?;
+    let view =
+        s.apply(json!({"op":"lexicon","lang":"ja","tab":"Overview","today":10,"compact":true}))?;
     let main = view["board"]["main"].as_array().unwrap();
     assert_eq!(main[0]["t"], "note");
     assert_eq!(main[0]["button"]["send"]["do"], "aside");
@@ -643,18 +662,27 @@ fn japanese_known_does_not_fold_chinese_t2s_and_aside_banner_shows_on_board() ->
 fn negative_net_growth_formats_signed_without_u64_wrap() -> Result<()> {
     let mut s = db();
     // Day 10: 5 words known; Day 12: 3 words lost -> NetGrowth = -3.
-    s.apply(json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(10),
-        "groups":[{"status":"Listed","words":["一","二","三","四","五"]}]}))?;
-    s.apply(json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(12),
-        "groups":[{"status":"Listed","words":["一","二"]}]}))?;
+    s.apply(
+        json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(10),
+        "groups":[{"status":"Listed","words":["一","二","三","四","五"]}]}),
+    )?;
+    s.apply(
+        json!({"op":"scan","lang":"zh","source":"manual","clock":day_clock(12),
+        "groups":[{"status":"Listed","words":["一","二"]}]}),
+    )?;
     let res = s.apply(json!({
         "op":"goals","action":"create","lang":"zh","today":12,"clock":day_clock(12),"catalog":[],
         "draft":{"metric":"NetGrowth","scope":"language","books":[],"label":"","start":"1970-01-12","deadline":"1970-01-20","lifetime":false,"target":10,"options":{}}
     }))?;
     let card_val = res["rows"][0]["card"]["value"].as_str().unwrap();
-    assert!(card_val.starts_with('-'), "expected signed negative value, got {card_val}");
+    assert!(
+        card_val.starts_with('-'),
+        "expected signed negative value, got {card_val}"
+    );
     assert!(!card_val.contains("18,446,744"), "u64 wrap in {card_val}");
-    let label_cur = res["rows"][0]["labels"]["current"].as_str().unwrap_or_default();
+    let label_cur = res["rows"][0]["labels"]["current"]
+        .as_str()
+        .unwrap_or_default();
     assert!(!label_cur.contains("18,446,744"), "u64 wrap in {label_cur}");
     Ok(())
 }

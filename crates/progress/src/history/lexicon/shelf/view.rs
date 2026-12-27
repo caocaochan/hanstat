@@ -801,8 +801,15 @@ pub(in super::super) fn unlocked(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
         }
         btns.push(open(id));
         btns.push(read(id));
-        btns.push(if pins.contains_key(id){send("Remove from later",json!({"do":"later","id":id,"on":false}))}else{send("Keep for later",json!({"do":"later","id":id,"on":true}))});
-        items.push(book(id,label,btns))
+        btns.push(if pins.contains_key(id) {
+            send(
+                "Remove from later",
+                json!({"do":"later","id":id,"on":false}),
+            )
+        } else {
+            send("Keep for later", json!({"do":"later","id":id,"on":true}))
+        });
+        items.push(book(id, label, btns))
     }
     paginate(rows, x.v, items);
     Ok(board)

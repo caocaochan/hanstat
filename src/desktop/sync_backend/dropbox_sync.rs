@@ -234,7 +234,9 @@ pub(super) fn sync_progress_pages(
             .as_i64()
             .unwrap_or_default();
         loop {
-            let page = request(json!({"op":"page","cursor":cursor,"category":category,"skip_origins":skip_origins}))?;
+            let page = request(
+                json!({"op":"page","cursor":cursor,"category":category,"skip_origins":skip_origins}),
+            )?;
             if page["done"] == true {
                 break;
             }

@@ -273,10 +273,7 @@ pub(super) fn active(c: &Connection, lang: &str) -> Result<BTreeMap<String, Acti
         if whole.query_row(range, |r| r.get::<_, u32>(0))? < f.extra.units {
             continue;
         }
-        let (at, ref_off, ref_hr) = refresh
-            .get(&key)
-            .copied()
-            .unwrap_or((0, f.offset, f.hour));
+        let (at, ref_off, ref_hr) = refresh.get(&key).copied().unwrap_or((0, f.offset, f.hour));
         if let Some(batch) = decode(&f.extra.after, at, lang, &id, || {
             let mut body = String::new();
             for row in pages.query_map(range, |r| r.get::<_, String>(0))? {

@@ -962,8 +962,14 @@ fn event(x: &Ctx, s: &Shelf, f: &Facts, e: &Event, b: &mut Board) {
             if mature {
                 q["basis"] = json!("Anki mature");
             }
-            b.side(title(if mature { "learned" } else { "known-word" }), plural(w.len(), "word"), when, facts, view_day("View day", e.day),
-                show("See all words", q));
+            b.side(
+                title(if mature { "learned" } else { "known-word" }),
+                plural(w.len(), "word"),
+                when,
+                facts,
+                view_day("View day", e.day),
+                show("See all words", q),
+            );
         }
         What::Finished(i) => {
             let info = &s.books[*i].info;

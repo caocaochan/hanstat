@@ -76,9 +76,7 @@ pub(super) fn chart(
                     continue;
                 }
                 let (x, y) = pos(&dot[1]);
-                window.paint_quad(
-                    fill(rect(x - 5., y - 5., 10., 10.), color).corner_radii(px(5.)),
-                );
+                window.paint_quad(fill(rect(x - 5., y - 5., 10., 10.), color).corner_radii(px(5.)));
                 if k == 8 {
                     window
                         .paint_quad(fill(rect(x - 3., y - 3., 6., 6.), base).corner_radii(px(3.)));

@@ -683,10 +683,7 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
         q["library"] = library(app, lang)
     }
     if q["day"].is_number()
-        || matches!(
-            q["tab"].as_str(),
-            Some("Explore" | "Calendar" | "Timeline")
-        )
+        || matches!(q["tab"].as_str(), Some("Explore" | "Calendar" | "Timeline"))
     {
         q["catalog"] = catalog(app, lang)
     }
@@ -1594,9 +1591,7 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
             } else if let Some(patch) = b["patch"].as_object() {
                 if (patch.contains_key("tab")
                     || patch.get("day").is_some_and(Value::is_number) && h.query["day"].is_null()
-                    || patch
-                        .get("open")
-                        .is_some_and(|v| !v.is_null() && *v != ""))
+                    || patch.get("open").is_some_and(|v| !v.is_null() && *v != ""))
                     && b["nav"] != true
                 {
                     h.leave()
@@ -1611,13 +1606,9 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
                     h.query["more"] = Value::Null;
                     h.stop = None;
                     h.coming = Some(Default::default())
-                } else if patch
-                    .get("open")
-                    .is_some_and(|v| v.is_null() || *v == "")
-                {
-                    h.back.pop_if(|b| {
-                        b.0["tab"] == h.query["tab"] && b.0["open"] != h.query["open"]
-                    });
+                } else if patch.get("open").is_some_and(|v| v.is_null() || *v == "") {
+                    h.back
+                        .pop_if(|b| b.0["tab"] == h.query["tab"] && b.0["open"] != h.query["open"]);
                     h.stop = None;
                 }
                 h.reveal = patch.get("more").is_some_and(|m| *m == true);

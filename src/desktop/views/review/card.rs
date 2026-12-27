@@ -107,20 +107,26 @@ impl CardLookParts {
         } else {
             ui.clone()
         };
-        let make = |part: CardPart, font: SharedString, w: FontWeight, reader_opts: bool| PartLook {
-            font,
-            weight: w,
-            size: part.default_size(),
-            custom_font: false,
-            reader_opts,
-            from_deck: false,
-        };
+        let make =
+            |part: CardPart, font: SharedString, w: FontWeight, reader_opts: bool| PartLook {
+                font,
+                weight: w,
+                size: part.default_size(),
+                custom_font: false,
+                reader_opts,
+                from_deck: false,
+            };
         Self {
             scale: 1.0,
             larger_question: true,
             parts: [
                 make(CardPart::Word, reader_font.clone(), weight, true),
-                make(CardPart::Reading, reading_font, FontWeight::MEDIUM, lang_val == Lang::Ja),
+                make(
+                    CardPart::Reading,
+                    reading_font,
+                    FontWeight::MEDIUM,
+                    lang_val == Lang::Ja,
+                ),
                 make(CardPart::Meaning, ui.clone(), FontWeight::NORMAL, false),
                 make(CardPart::Sentence, reader_font, weight, true),
                 make(CardPart::Dictionary, gloss, FontWeight::NORMAL, false),
@@ -386,13 +392,7 @@ impl CardView {
         base * self.look.typo.scale * self.look.th.ui_scale
     }
 
-    fn wrap_part_zone(
-        &self,
-        part: CardPart,
-        key: &str,
-        inner: Div,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn wrap_part_zone(&self, part: CardPart, key: &str, inner: Div, cx: &mut Context<Self>) -> Div {
         let Some(active_part) = self.look.typo.interactive_part else {
             return inner;
         };
@@ -945,12 +945,8 @@ impl CardView {
             let read_part = self.look.typo.part(CardPart::Reading);
             let read_fs = self.card_sz(read_part.size);
             let read_el = self.reading(reading, read_fs);
-            col = col.child(self.wrap_part_zone(
-                CardPart::Reading,
-                &format!("{key}.r"),
-                read_el,
-                cx,
-            ));
+            col =
+                col.child(self.wrap_part_zone(CardPart::Reading, &format!("{key}.r"), read_el, cx));
         }
         let mut word_lines_col = div().min_w_0().flex().flex_col().items_center();
         if center {
@@ -963,12 +959,8 @@ impl CardView {
             };
             word_lines_col = word_lines_col.child(self.line(&line, &hand, window, cx));
         }
-        col = col.child(self.wrap_part_zone(
-            CardPart::Word,
-            &format!("{key}.w"),
-            word_lines_col,
-            cx,
-        ));
+        col =
+            col.child(self.wrap_part_zone(CardPart::Word, &format!("{key}.w"), word_lines_col, cx));
         let mut side = div()
             .flex()
             .flex_none()

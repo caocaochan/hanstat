@@ -201,7 +201,12 @@ pub(super) fn report(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, p: Period) -> R
          WHERE p.word=? AND e.lang=? AND e.kind='encounter' AND e.day BETWEEN ? AND ?
          AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)",
     )?;
-    let met_words: Vec<&String> = f.known.range(p.from..=p.until).flat_map(|d| d.1).take(5000).collect();
+    let met_words: Vec<&String> = f
+        .known
+        .range(p.from..=p.until)
+        .flat_map(|d| d.1)
+        .take(5000)
+        .collect();
     let zh_keys: Set<String> = if x.lang == "zh" {
         met_words
             .iter()

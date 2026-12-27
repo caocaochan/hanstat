@@ -1202,9 +1202,7 @@ pub fn prune_book_sessions_before(book_id: &str, cutoff_ms: u64) -> bool {
     let mut erased: Vec<String> = Vec::new();
     book.sessions.retain(|sess| {
         let keep = sess.end.max(sess.start).saturating_mul(1000) > cutoff_ms;
-        if !keep
-            && let Some(sid) = sess.id.as_ref().filter(|x| !x.trim().is_empty())
-        {
+        if !keep && let Some(sid) = sess.id.as_ref().filter(|x| !x.trim().is_empty()) {
             erased.push(sid.clone());
         }
         keep

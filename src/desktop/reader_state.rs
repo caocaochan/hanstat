@@ -1274,7 +1274,8 @@ impl ReaderSessionTimer {
     /// (`{session_id}-d{day}` once a session crosses a day boundary).
     pub fn active_session_id(&self) -> String {
         let now = hanstat::reading_stats::now() as u64;
-        let day = hanstat::reading_stats::with(|st| hanstat::reading_stats::day_of(now, &st.settings));
+        let day =
+            hanstat::reading_stats::with(|st| hanstat::reading_stats::day_of(now, &st.settings));
         match self.flushed_by_day.keys().next().copied() {
             Some(fd) if fd != day => format!("{}-d{day}", self.session_id),
             _ => self.session_id.clone(),

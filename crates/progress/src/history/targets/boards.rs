@@ -1885,9 +1885,18 @@ impl Page<'_> {
                     .map_or((gap as f64 / left as f64).ceil(), f64::ceil);
                 facts.push(fact("Minimum pace", format!("{work:.0} per day")));
             }
-            b.side(("target", "Next milestone"), qty(s.1, unit), format!("Due {}", on_date(s.0, self.today)), facts,
+            b.side(
+                ("target", "Next milestone"),
+                qty(s.1, unit),
+                format!("Due {}", on_date(s.0, self.today)),
+                facts,
                 button("Change milestone", change, false),
-                button("Add another milestone", json!({"g_open":"step","g_step_i":null,"g_step_n":null,"g_step_day":null}), false));
+                button(
+                    "Add another milestone",
+                    json!({"g_open":"step","g_step_i":null,"g_step_n":null,"g_step_day":null}),
+                    false,
+                ),
+            );
         }
         let mut past = reached(self.c, self.lang, self.today)?
             .into_iter()

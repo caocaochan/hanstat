@@ -529,11 +529,7 @@ fn signed(ms: i64) -> String {
     if mins == 0 {
         return "0 min".into();
     }
-    format!(
-        "{}{}",
-        if ms < 0 { "−" } else { "+" },
-        hm(mins * 60_000)
-    )
+    format!("{}{}", if ms < 0 { "−" } else { "+" }, hm(mins * 60_000))
 }
 fn tone(n: i64) -> &'static str {
     match n / 60_000 {

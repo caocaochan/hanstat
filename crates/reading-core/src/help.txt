@@ -362,6 +362,7 @@ pending complete|Import progress|Check which decks are waiting or finished.|Undo
 -|Card types to create|Choose which directions and exercises a new note generates.
 -|Most repeats per day|Limit repeat reviews. Excess cards wait until tomorrow.
 -|Move dates by a few days|Spread due dates to avoid large batches of cards falling together.
+-|Study learning cards early|Show same-day learning and relearning cards before their step has elapsed when no other cards are ready (not standard FSRS-7).|Learn ahead limit sets how many minutes early (5–60 min).
 -|Fit to your memory|Use your review history to fit the scheduling model.
 -|Dates of the cards you have|Inspect how revised settings would affect existing cards.|Move dates applies the revised schedule.
 -|A new day starts at|Change the hour when the daily study counts reset.

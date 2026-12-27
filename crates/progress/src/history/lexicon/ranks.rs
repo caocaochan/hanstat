@@ -641,7 +641,10 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         &k,
         &ids,
         by.0 != "all" || steps || custom.is_some() || since.is_some(),
-        since.or(k.first.map(|f| f.0.max(x.today - 30)).filter(|d| *d < x.today)),
+        since.or(k
+            .first
+            .map(|f| f.0.max(x.today - 30))
+            .filter(|d| *d < x.today)),
         custom,
         steps,
     );
@@ -763,12 +766,11 @@ fn common(
             then: since.map(|_| 0),
         })
         .collect::<Vec<_>>();
-    let asked_pair = x
-        .v
-        .get("rk")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.split_once('-'))
-        .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)));
+    let asked_pair =
+        x.v.get("rk")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.split_once('-'))
+            .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)));
     let asked_num = x.num("rk", 0);
     let at = asked_pair
         .and_then(|r| parts.iter().position(|p| p.range == r))

@@ -162,7 +162,9 @@ fn word(
     let mut spellings = looks.iter().map(|l| l.word.clone()).collect::<Set<_>>();
     spellings.insert(key.to_owned());
     let zh_keys = Set::from([hanstat_reading_core::knowledge::fold(key, true)]);
-    if let Some(extra) = known::zh_posting_forms(x.c, x.lang, &zh_keys)?.remove(&hanstat_reading_core::knowledge::fold(key, true)) {
+    if let Some(extra) = known::zh_posting_forms(x.c, x.lang, &zh_keys)?
+        .remove(&hanstat_reading_core::knowledge::fold(key, true))
+    {
         spellings.extend(extra);
     }
     for w in spellings {

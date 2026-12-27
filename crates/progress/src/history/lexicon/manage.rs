@@ -314,8 +314,11 @@ fn removal(x: &Ctx) -> Result<Board> {
     } else {
         day.map_or("All dates".into(), |d| format!("Before {}", full(d)))
     };
-    b.put("head", json!({"icon":"warning","tone":"yellow","title":title,
-        "sub":format!("{when_sub} · {} · All books",x.l.name())}));
+    b.put(
+        "head",
+        json!({"icon":"warning","tone":"yellow","title":title,
+        "sub":format!("{when_sub} · {} · All books",x.l.name())}),
+    );
     if typed {
         b.put("fields", json!({"fields":[{"key":"rm_from","label":"Keep everything from this day on","value":x.text("rm_from",""),"kind":"date"}]}));
         if first.is_err() {

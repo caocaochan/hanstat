@@ -907,7 +907,7 @@ fn timeline(
     if seen_books == 0 && !credited_books.is_empty() {
         seen_books = credited_books.len();
     } else if !credited_books.is_empty() {
-        let seen_hashes: Set<String> = books.iter().map(|id| digest(id)).collect();
+        let seen_hashes: Set<String> = books.iter().map(digest).collect();
         seen_books += credited_books
             .iter()
             .filter(|h| !seen_hashes.contains(h.as_str()))

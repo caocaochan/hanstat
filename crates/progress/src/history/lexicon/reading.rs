@@ -117,7 +117,7 @@ impl Session {
     /// of non-popup time remained (avoids dividing by near-zero).
     pub fn closed_pace(&self) -> Option<f64> {
         let ms = self.closed();
-        (ms >= 10_000 && self.units > 0).then(|| self.units as f64 * 60_000. / ms as f64)
+        (ms >= 10_000 && self.units > 0).then_some(self.units as f64 * 60_000. / ms as f64)
     }
 }
 pub(super) struct Data {

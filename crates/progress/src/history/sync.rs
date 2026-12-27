@@ -349,7 +349,9 @@ pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {
             }
             download.sort_unstable();
             let download: Vec<&str> = download.into_iter().map(|d| d.4).collect();
-            return Ok(json!({"cursor":cursor,"download":download,"device":device,"skip_origins":remote_writers}));
+            return Ok(
+                json!({"cursor":cursor,"download":download,"device":device,"skip_origins":remote_writers}),
+            );
         }
         "erase" => erase(c, v)?,
         "settings" => {

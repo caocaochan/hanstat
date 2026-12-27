@@ -270,7 +270,10 @@ fn progress_chars_tiles_stay_anchored_when_selecting_later_character() -> Result
     let base_marks: Vec<&str> = base_tiles.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(base_marks[0], chars[0]);
     let default_on = base_tiles.iter().position(|(_, on)| *on).unwrap();
-    assert!(default_on < 32, "default selection {default_on} should be within first 32 tiles");
+    assert!(
+        default_on < 32,
+        "default selection {default_on} should be within first 32 tiles"
+    );
 
     // Selecting tiles at index >= 36 must never drop earlier rows or shift positions.
     for idx in [36usize, 40, 80, 119] {
@@ -278,7 +281,10 @@ fn progress_chars_tiles_stay_anchored_when_selecting_later_character() -> Result
         let v = ask(&mut db, &s, "zh", "Characters", json!({"sel": picked}))?;
         let tiles = tiles_of(&v);
         let marks: Vec<&str> = tiles.iter().map(|(m, _)| m.as_str()).collect();
-        assert_eq!(marks, base_marks, "tiles shifted when selecting index {idx}");
+        assert_eq!(
+            marks, base_marks,
+            "tiles shifted when selecting index {idx}"
+        );
         let selected: Vec<usize> = tiles
             .iter()
             .enumerate()

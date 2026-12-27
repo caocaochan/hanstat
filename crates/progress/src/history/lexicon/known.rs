@@ -185,8 +185,8 @@ impl Known {
                 v.pop();
             }
             if x.source.starts_with("anki:") || x.source.starts_with("review:") {
-                let is_learning = x.status == "Learning"
-                    || (basis == Basis::Mature && x.status == "Young");
+                let is_learning =
+                    x.status == "Learning" || (basis == Basis::Mature && x.status == "Young");
                 state
                     .entry(&x.word)
                     .or_default()
@@ -335,7 +335,10 @@ impl Known {
             Some(3) => "credited by a book you read",
             Some(4) => "on a word list",
             Some(_) => "in a chosen level",
-            None if self.find(&self.steps, w).is_some_and(|v| v.last().is_some()) => {
+            None if self
+                .find(&self.steps, w)
+                .is_some_and(|v| v.last().is_some()) =>
+            {
                 "no longer known"
             }
             None if self.has_learning(w) => "learning in Anki",

@@ -157,13 +157,7 @@ pub enum ScriptKey {
 }
 
 impl ScriptKey {
-    pub const ALL: [Self; 5] = [
-        Self::ZhHans,
-        Self::ZhHant,
-        Self::Ja,
-        Self::Ko,
-        Self::Latin,
-    ];
+    pub const ALL: [Self; 5] = [Self::ZhHans, Self::ZhHant, Self::Ja, Self::Ko, Self::Latin];
 
     pub const fn of(lang: Option<Lang>, traditional: bool) -> Self {
         match lang {
@@ -455,9 +449,7 @@ impl CardTypographyPrefs {
     pub fn resolve(&self, script: ScriptKey, deck_chain: &[i64]) -> ResolvedCardTypography {
         let lang_scope = self.by_script.get(&script);
 
-        let deck_scale = deck_chain
-            .iter()
-            .find_map(|id| self.by_deck.get(id)?.scale);
+        let deck_scale = deck_chain.iter().find_map(|id| self.by_deck.get(id)?.scale);
         let scale = clamp_scale(
             deck_scale
                 .or_else(|| lang_scope.and_then(|s| s.scale))
@@ -670,10 +662,7 @@ pub fn sample_card(script: ScriptKey) -> Drawn {
                 Block::Text {
                     style: Style::Sentence,
                     lines: vec![Line {
-                        spans: vec![
-                            accent_span("黄昏"),
-                            text_span("の空が赤く染まった。"),
-                        ],
+                        spans: vec![accent_span("黄昏"), text_span("の空が赤く染まった。")],
                         center: true,
                         ..Line::default()
                     }],
@@ -780,9 +769,18 @@ pub fn sample_card(script: ScriptKey) -> Drawn {
                         ..Line::default()
                     }],
                     reading: vec![
-                        Toned { text: "páng".to_owned(), tone: 2 },
-                        Toned { text: " ".to_owned(), tone: 0 },
-                        Toned { text: "huáng".to_owned(), tone: 2 },
+                        Toned {
+                            text: "páng".to_owned(),
+                            tone: 2,
+                        },
+                        Toned {
+                            text: " ".to_owned(),
+                            tone: 0,
+                        },
+                        Toned {
+                            text: "huáng".to_owned(),
+                            tone: 2,
+                        },
                     ],
                     pitch: vec![],
                     sounds: vec![],
@@ -810,7 +808,9 @@ pub fn sample_card(script: ScriptKey) -> Drawn {
                     style: Style::Quiet,
                     lines: vec![
                         Line {
-                            spans: vec![text_span("He hesitated at the crossroads for a long time.")],
+                            spans: vec![text_span(
+                                "He hesitated at the crossroads for a long time.",
+                            )],
                             ..Line::default()
                         },
                         Line {
@@ -865,9 +865,18 @@ pub fn sample_card(script: ScriptKey) -> Drawn {
                         ..Line::default()
                     }],
                     reading: vec![
-                        Toned { text: "páng".to_owned(), tone: 2 },
-                        Toned { text: " ".to_owned(), tone: 0 },
-                        Toned { text: "huáng".to_owned(), tone: 2 },
+                        Toned {
+                            text: "páng".to_owned(),
+                            tone: 2,
+                        },
+                        Toned {
+                            text: " ".to_owned(),
+                            tone: 0,
+                        },
+                        Toned {
+                            text: "huáng".to_owned(),
+                            tone: 2,
+                        },
                     ],
                     pitch: vec![],
                     sounds: vec![],
@@ -895,7 +904,9 @@ pub fn sample_card(script: ScriptKey) -> Drawn {
                     style: Style::Quiet,
                     lines: vec![
                         Line {
-                            spans: vec![text_span("He hesitated at the crossroads for a long time.")],
+                            spans: vec![text_span(
+                                "He hesitated at the crossroads for a long time.",
+                            )],
                             ..Line::default()
                         },
                         Line {
@@ -979,7 +990,9 @@ pub fn sample_card(script: ScriptKey) -> Drawn {
                     style: Style::Quiet,
                     lines: vec![
                         Line {
-                            spans: vec![text_span("A crimson sunset glow spread across the calm sea.")],
+                            spans: vec![text_span(
+                                "A crimson sunset glow spread across the calm sea.",
+                            )],
                             ..Line::default()
                         },
                         Line {
@@ -1107,9 +1120,14 @@ mod tests {
     fn cascade_subdeck_parent_language_default() {
         let mut prefs = CardTypographyPrefs::default();
         // Language default: Sentence = 24, Word = Noto Sans JP
-        prefs.script_scope_mut(ScriptKey::Ja).part_mut(CardPart::Sentence).size = Some(24.0);
-        prefs.script_scope_mut(ScriptKey::Ja).part_mut(CardPart::Word).font =
-            Some(CardFontChoice::Family("Noto Sans JP".into()));
+        prefs
+            .script_scope_mut(ScriptKey::Ja)
+            .part_mut(CardPart::Sentence)
+            .size = Some(24.0);
+        prefs
+            .script_scope_mut(ScriptKey::Ja)
+            .part_mut(CardPart::Word)
+            .font = Some(CardFontChoice::Family("Noto Sans JP".into()));
         // Parent deck (10): scale = 1.15, Reading size = 22
         prefs.deck_scope_mut(10).scale = Some(1.15);
         prefs.deck_scope_mut(10).part_mut(CardPart::Reading).size = Some(22.0);
@@ -1139,12 +1157,19 @@ mod tests {
         let mut prefs = CardTypographyPrefs::default();
         prefs.script_scope_mut(ScriptKey::Ja).scale = Some(1.10);
         prefs.script_scope_mut(ScriptKey::Ja).larger_question = Some(false);
-        prefs.script_scope_mut(ScriptKey::Ja).part_mut(CardPart::Sentence).size = Some(26.0);
-        prefs.script_scope_mut(ScriptKey::Ja).part_mut(CardPart::Sentence).font =
-            Some(CardFontChoice::Family("Klee One".into()));
+        prefs
+            .script_scope_mut(ScriptKey::Ja)
+            .part_mut(CardPart::Sentence)
+            .size = Some(26.0);
+        prefs
+            .script_scope_mut(ScriptKey::Ja)
+            .part_mut(CardPart::Sentence)
+            .font = Some(CardFontChoice::Family("Klee One".into()));
 
-        prefs.script_scope_mut(ScriptKey::ZhHans).part_mut(CardPart::Sentence).font =
-            Some(CardFontChoice::Family("LXGW WenKai".into()));
+        prefs
+            .script_scope_mut(ScriptKey::ZhHans)
+            .part_mut(CardPart::Sentence)
+            .font = Some(CardFontChoice::Family("LXGW WenKai".into()));
         prefs.deck_scope_mut(99).part_mut(CardPart::Word).size = Some(80.0);
 
         prefs.copy_sizes_to_all_languages(ScriptKey::Ja);
@@ -1159,16 +1184,27 @@ mod tests {
             CardFontChoice::Family("LXGW WenKai".into())
         );
         // Deck override preserved!
-        assert_eq!(prefs.resolve(ScriptKey::Ja, &[99]).part(CardPart::Word).size, 80.0);
+        assert_eq!(
+            prefs
+                .resolve(ScriptKey::Ja, &[99])
+                .part(CardPart::Word)
+                .size,
+            80.0
+        );
     }
 
     #[test]
     fn json_round_trip_and_sanitization() {
         let mut prefs = CardTypographyPrefs::default();
         prefs.script_scope_mut(ScriptKey::ZhHant).scale = Some(2.5); // clamped to 1.50
-        prefs.script_scope_mut(ScriptKey::ZhHant).part_mut(CardPart::Word).size = Some(999.0);
-        prefs.script_scope_mut(ScriptKey::ZhHant).part_mut(CardPart::Meaning).font =
-            Some(CardFontChoice::Reader);
+        prefs
+            .script_scope_mut(ScriptKey::ZhHant)
+            .part_mut(CardPart::Word)
+            .size = Some(999.0);
+        prefs
+            .script_scope_mut(ScriptKey::ZhHant)
+            .part_mut(CardPart::Meaning)
+            .font = Some(CardFontChoice::Reader);
         let json = prefs.to_json_pretty();
         let back = CardTypographyPrefs::from_json(&json);
         let r = back.resolve(ScriptKey::ZhHant, &[]);
@@ -1185,19 +1221,33 @@ mod tests {
             assert!(!drawn.answer.is_empty());
             assert!(!drawn.glosses.is_empty());
             assert!(drawn.answer.iter().any(|b| matches!(b, Block::Word { .. })));
-            assert!(drawn.answer.iter().any(|b| matches!(b, Block::Gloss { .. })));
-            assert!(drawn
-                .answer
-                .iter()
-                .any(|b| matches!(b, Block::Text { style: Style::Lead, .. })));
-            assert!(drawn
-                .answer
-                .iter()
-                .any(|b| matches!(b, Block::Text { style: Style::Sentence, .. })));
-            assert!(drawn
-                .answer
-                .iter()
-                .any(|b| matches!(b, Block::Text { style: Style::Quiet, .. })));
+            assert!(
+                drawn
+                    .answer
+                    .iter()
+                    .any(|b| matches!(b, Block::Gloss { .. }))
+            );
+            assert!(drawn.answer.iter().any(|b| matches!(
+                b,
+                Block::Text {
+                    style: Style::Lead,
+                    ..
+                }
+            )));
+            assert!(drawn.answer.iter().any(|b| matches!(
+                b,
+                Block::Text {
+                    style: Style::Sentence,
+                    ..
+                }
+            )));
+            assert!(drawn.answer.iter().any(|b| matches!(
+                b,
+                Block::Text {
+                    style: Style::Quiet,
+                    ..
+                }
+            )));
         }
     }
 }

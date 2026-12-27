@@ -279,12 +279,11 @@ pub(crate) fn snapshot(id: &str, b: &rs::BookStats, hour: u32) -> Value {
         let sid =
             s.id.clone()
                 .unwrap_or_else(|| format!("legacy-{id}-{}-{i}", s.start));
-        let mut day = s
-            .id
-            .as_deref()
-            .and_then(|id| id.rsplit_once("-d"))
-            .and_then(|(_, d)| d.parse::<i32>().ok())
-            .unwrap_or_else(|| rs::local_day(s.start as f64, hour));
+        let mut day =
+            s.id.as_deref()
+                .and_then(|id| id.rsplit_once("-d"))
+                .and_then(|(_, d)| d.parse::<i32>().ok())
+                .unwrap_or_else(|| rs::local_day(s.start as f64, hour));
         if !b.days.contains_key(&day) {
             let end_day = rs::local_day(s.end.max(s.start) as f64, hour);
             if b.days.contains_key(&end_day) {

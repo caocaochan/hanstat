@@ -479,7 +479,10 @@ fn board(x: &Ctx, first: i32, all: &[Book], least: i64) -> Value {
                 plural(short.max(1), "book is").replace("book iss", "books are")
             )
         };
-        b.put("note", json!({"text":note_text,"button":below("Change the limit",json!({}))}));
+        b.put(
+            "note",
+            json!({"text":note_text,"button":below("Change the limit",json!({}))}),
+        );
         links(&mut b);
         return b.0;
     };

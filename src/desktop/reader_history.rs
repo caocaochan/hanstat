@@ -24,14 +24,7 @@ impl Capture<'_> {
         if self.active() && seconds > 0.0 {
             let sid = self.timer.active_session_id();
             history_span(
-                self.book,
-                self.lang,
-                &sid,
-                self.index,
-                para,
-                offset,
-                text,
-                seconds,
+                self.book, self.lang, &sid, self.index, para, offset, text, seconds,
             );
         }
     }
@@ -45,14 +38,7 @@ impl Capture<'_> {
         let sid = self.timer.active_session_id();
         let span = |para, start, text: &str| {
             history_span(
-                self.book,
-                self.lang,
-                &sid,
-                self.index,
-                para,
-                start,
-                text,
-                0.,
+                self.book, self.lang, &sid, self.index, para, start, text, 0.,
             )
         };
         for page in range {

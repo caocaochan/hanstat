@@ -240,8 +240,10 @@ pub fn render(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>)
         );
     if app.review.typo_ui.study_open {
         root = root.child(
-            deferred(super::typography::render_study_popover(app, window, &th, cx))
-                .with_priority(3),
+            deferred(super::typography::render_study_popover(
+                app, window, &th, cx,
+            ))
+            .with_priority(3),
         );
     }
     if app.active_lookup.is_some() {

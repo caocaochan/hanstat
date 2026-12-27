@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026.12.27.00] - 2026-12-27
+
+### Added
+
+- **Review: optional *Study learning cards early* (learn-ahead limit)** on desktop and Android. Off by default under *Settings → Review → Memory*, with an adjustable 5–60 minute window (20 minutes when enabled) and an always-visible warning explaining that pulling learning cards early deviates from standard FSRS-7.
+- **Review: customizable per-part card fonts and sizes** on desktop and Android. Independently configure Word, Reading, Meaning, Sentence, Dictionary, and Notes typography per device, with per-language defaults, copy-sizes-to-all-languages, and per-deck overrides (accessible from Study's `Aa` / `…` menu, Settings, and Deck options).
+- **Searchable *Icons & buttons* help** on desktop and Android to find controls, shortcuts, and buttons across the app and see what each does.
+
+### Changed
+
+- **Desktop Settings and Card fonts & sizes modals** can now be moved by dragging their header and resized from any edge.
+- **Review: Anki day rollover** is now imported automatically, and changing *A new day starts at* re-buckets existing reviews to match.
+
+### Fixed
+
+- **Progress: Hanzi/Kanji tile grid** stays anchored at the start when selecting a character past row 4 instead of shifting earlier rows out of reach.
+- **Progress fixes across core, desktop, and Android:** improved Word lists and Word history evidence/status controls, retention pruning and sync/backup consistency, Japanese and Traditional Chinese character folding, goal/forecast/recap calculations, and Read Aloud and comic lookup wiring.
+
 ## [2026.12.26.01] - 2026-12-26
 
 ### Changed

@@ -302,11 +302,13 @@ impl Story {
                 None => (
                     "alert",
                     "No longer known",
-                    note(if hidden || parts.get("manual").is_some_and(|m| m.status == "Unknown") {
-                        "Marked unknown by you"
-                    } else {
-                        "The evidence was withdrawn"
-                    }),
+                    note(
+                        if hidden || parts.get("manual").is_some_and(|m| m.status == "Unknown") {
+                            "Marked unknown by you"
+                        } else {
+                            "The evidence was withdrawn"
+                        },
+                    ),
                     "red",
                 ),
                 Some(i) if old.is_none() => (

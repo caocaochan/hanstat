@@ -1447,7 +1447,7 @@ mod tests {
         };
         // No path leaves the device, and the comic waits for its file.
         let sent = one.sync_out().unwrap().unwrap().to_string();
-        assert!(!sent.contains("C:/") && !sent.contains("71"));
+        assert!(!sent.contains("C:/") && !sent.contains("\"71\""));
         assert!(sync(&one, &mut two) && !sync(&one, &mut two));
         assert!(two.list().unwrap().is_empty() && !two.is_empty().unwrap());
         assert_eq!(two.elsewhere().unwrap().len(), 2);

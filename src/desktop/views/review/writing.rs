@@ -20,8 +20,8 @@ use gpui::{
     div, fill, point, prelude::*, px, rems, size,
 };
 use hanstat_review::card::{PromptPiece, WritingPrompt};
-use hanstat_review::typography::CardPart;
 use hanstat_review::strokes::{GRID, Stroke, StrokeLibrary, StrokeOutcome, WritingPad};
+use hanstat_review::typography::CardPart;
 use std::cell::Cell;
 use std::rc::Rc;
 

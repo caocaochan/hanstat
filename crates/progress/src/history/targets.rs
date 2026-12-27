@@ -539,10 +539,7 @@ fn link(d: &GoalDefinition) -> Value {
         }
         MetricId::Curriculum => {
             let p = d.rule.split('/').collect::<Vec<_>>();
-            let (from, to) = p
-                .get(2)
-                .and_then(|s| s.split_once('-'))
-                .unwrap_or_default();
+            let (from, to) = p.get(2).and_then(|s| s.split_once('-')).unwrap_or_default();
             let cumulative = from == "1" && to != "1";
             json!({"label":"Remaining words","query":{"tab":"Levels","edition":p.get(1),"edition_by":p.get(3),
                 "cumulative":cumulative,"open":format!("level:{to}"),"level_part":"Remaining"}})

@@ -9,7 +9,9 @@ use crate::text_input::TextInput;
 use crate::views::review::art::Art;
 use crate::views::review::card::{CardEvent, CardLookParts, CardView, Look, Over, PartLook};
 use crate::views::review::typography::CardTypographyUiState;
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window, prelude::*, px,
+};
 use hanstat_reading_core::lang::Lang;
 use hanstat_review::about::{self, About};
 use hanstat_review::card::Picture;
@@ -1149,7 +1151,8 @@ impl YeduApp {
         let script = ScriptKey::of(lang, traditional);
         let reader_font: SharedString =
             active_reader_font_for_script(prefs, fonts, lang_val, traditional).into();
-        let reader_weight_u16 = active_reader_weight_for_script(prefs, fonts, lang_val, traditional);
+        let reader_weight_u16 =
+            active_reader_weight_for_script(prefs, fonts, lang_val, traditional);
         let reader_weight = FontWeight(f32::from(reader_weight_u16));
 
         let chain = self.deck_chain(deck_id);

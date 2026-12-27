@@ -293,7 +293,8 @@ pub(super) fn scan(c: &Connection, v: &Value) -> Result<()> {
         return Ok(());
     }
     if source == "anki" && v["failed"] != true {
-        let mut old = c.prepare("SELECT source FROM scans WHERE lang=?1 AND source LIKE 'anki:%'")?;
+        let mut old =
+            c.prepare("SELECT source FROM scans WHERE lang=?1 AND source LIKE 'anki:%'")?;
         let keys = old
             .query_map([lang], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

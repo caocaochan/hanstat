@@ -345,8 +345,7 @@ impl YeduApp {
                             "file": raw,
                             "clock": clock,
                         })) && let Some(token) = preview["token"].as_str()
-                        {
-                            if hanstat::progress_history::request(json!({
+                            && hanstat::progress_history::request(json!({
                                 "op": "reviews",
                                 "action": "commit",
                                 "lang": lang.tag(),
@@ -354,10 +353,9 @@ impl YeduApp {
                                 "clock": clock,
                             }))
                             .is_ok()
-                            {
-                                hanstat::progress_history::GOAL_VERSION
-                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            }
+                        {
+                            hanstat::progress_history::GOAL_VERSION
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
                 })

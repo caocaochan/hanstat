@@ -244,8 +244,7 @@ fn again(x: &Ctx, f: &Facts, since: i32) -> Result<Map<i32, i64>> {
     for (&from, words) in &f.mature {
         for w in words {
             let mut first: Option<i32> = None;
-            let folded = (x.lang == "zh")
-                .then(|| hanstat_reading_core::knowledge::fold(w, true));
+            let folded = (x.lang == "zh").then(|| hanstat_reading_core::knowledge::fold(w, true));
             let mut all_forms: Set<&str> = f.k.forms(w).map(String::as_str).collect();
             all_forms.insert(w.as_str());
             if let Some(ref fk) = folded

@@ -123,14 +123,11 @@ fn with_modal_resize_handles(
         .child(move_strip)
         // Edge handles
         .child(
-            handle(
-                "modal-resize-w",
-                ModalResizeEdges { left: true, ..none },
-            )
-            .top(px(14.0))
-            .bottom(px(14.0))
-            .left(px(0.0))
-            .w(px(7.0)),
+            handle("modal-resize-w", ModalResizeEdges { left: true, ..none })
+                .top(px(14.0))
+                .bottom(px(14.0))
+                .left(px(0.0))
+                .w(px(7.0)),
         )
         .child(
             handle(

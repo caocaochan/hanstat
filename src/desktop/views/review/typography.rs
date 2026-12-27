@@ -122,18 +122,21 @@ fn font_choice_full_label(
     match choice {
         CardFontChoice::Auto => {
             if part == CardPart::Dictionary {
-                format!(
-                    "Default ({})",
-                    crate::icons::popup_body_font(script.lang())
-                )
+                format!("Default ({})", crate::icons::popup_body_font(script.lang()))
             } else if part.auto_uses_reader_font(script) {
-                format!("Default · Reader ({})", active_reader_font_label(app, script))
+                format!(
+                    "Default · Reader ({})",
+                    active_reader_font_label(app, script)
+                )
             } else {
                 "Default · App UI".to_owned()
             }
         }
         CardFontChoice::Reader => {
-            format!("Follow reader font ({})", active_reader_font_label(app, script))
+            format!(
+                "Follow reader font ({})",
+                active_reader_font_label(app, script)
+            )
         }
         CardFontChoice::Ui => "Follow app UI font".to_owned(),
         CardFontChoice::Family(name) => app
@@ -216,9 +219,7 @@ impl YeduApp {
             s.menu = false;
             s.kind_menu = false;
         }
-        if next
-            && let Some(shown) = self.review.study.as_ref().and_then(|s| s.shown()).cloned()
-        {
+        if next && let Some(shown) = self.review.study.as_ref().and_then(|s| s.shown()).cloned() {
             let script = ScriptKey::of(shown.drawn.lang, shown.drawn.traditional);
             self.review.typo_ui.script = script;
             let deck_id = shown.card.deck;
@@ -553,18 +554,17 @@ fn part_editor_controls(
 
     let font_open = app.review.typo_ui.font_menu_open;
     let weights = available_weights_for(app, &r_part.font, part, script);
-    let effective_weight = r_part
-        .weight
-        .unwrap_or(if part == CardPart::Reading { 500 } else { 400 });
+    let effective_weight =
+        r_part
+            .weight
+            .unwrap_or(if part == CardPart::Reading { 500 } else { 400 });
     let (min_sz, max_sz, step_sz) = part.size_bounds();
     let cur_sz = r_part.size;
     let norm = ((cur_sz - min_sz) / (max_sz - min_sz)).clamp(0.0, 1.0);
 
     let mut box_ = div().flex().flex_col().gap(px(9.0)).pt(px(8.0));
 
-    if study_deck_overrides_this
-        && let Some(did) = study_deck_id
-    {
+    if study_deck_overrides_this && let Some(did) = study_deck_id {
         let deck_name = app.deck_name(did);
         box_ = box_.child(
             div()
@@ -580,7 +580,11 @@ fn part_editor_controls(
                 .gap(px(6.0))
                 .text_size(rems(11.0 / 16.0))
                 .text_color(th.teal_ink)
-                .child(div().truncate().child(format!("{deck_name} overrides this")))
+                .child(
+                    div()
+                        .truncate()
+                        .child(format!("{deck_name} overrides this")),
+                )
                 .child(
                     div()
                         .id("typo-jump-deck")
@@ -608,11 +612,13 @@ fn part_editor_controls(
                 div()
                     .text_size(rems(11.5 / 16.0))
                     .text_color(th.muted)
-                    .child(if is_deck && deck_po.and_then(|p| p.font.as_ref()).is_some() {
-                        "Font · deck override"
-                    } else {
-                        "Font"
-                    }),
+                    .child(
+                        if is_deck && deck_po.and_then(|p| p.font.as_ref()).is_some() {
+                            "Font · deck override"
+                        } else {
+                            "Font"
+                        },
+                    ),
             )
             .when(can_reset, |d| {
                 let lbl = if is_deck {
@@ -689,17 +695,7 @@ fn part_editor_controls(
 
     if font_open {
         font_wrap = font_wrap.child(font_picker_list(
-            app,
-            part,
-            script,
-            deck_scope,
-            r_part,
-            lang_part,
-            accent,
-            accent_ink,
-            soft_bg,
-            th,
-            cx,
+            app, part, script, deck_scope, r_part, lang_part, accent, accent_ink, soft_bg, th, cx,
         ));
     }
 
@@ -757,7 +753,10 @@ fn part_editor_controls(
                         .text_size(rems(11.5 / 16.0))
                         .text_color(th.muted)
                         .child("Weight")
-                        .child(format!("{effective_weight} · {}", weight_name(effective_weight))),
+                        .child(format!(
+                            "{effective_weight} · {}",
+                            weight_name(effective_weight)
+                        )),
                 )
                 .child(pills),
         );
@@ -851,10 +850,13 @@ fn part_editor_controls(
                                     .resolve(script, &app.deck_chain(deck_scope))
                                     .part(part)
                                     .size;
-                                let next = part.clamp_size(((cur - step_sz) / step_sz).round() * step_sz);
+                                let next =
+                                    part.clamp_size(((cur - step_sz) / step_sz).round() * step_sz);
                                 app.mutate_card_typography(
                                     |p| match deck_scope {
-                                        Some(id) => p.deck_scope_mut(id).part_mut(part).size = Some(next),
+                                        Some(id) => {
+                                            p.deck_scope_mut(id).part_mut(part).size = Some(next)
+                                        }
                                         None => {
                                             p.script_scope_mut(script).part_mut(part).size =
                                                 ((next - part.default_size()).abs() >= 0.05)
@@ -882,10 +884,13 @@ fn part_editor_controls(
                                     .resolve(script, &app.deck_chain(deck_scope))
                                     .part(part)
                                     .size;
-                                let next = part.clamp_size(((cur + step_sz) / step_sz).round() * step_sz);
+                                let next =
+                                    part.clamp_size(((cur + step_sz) / step_sz).round() * step_sz);
                                 app.mutate_card_typography(
                                     |p| match deck_scope {
-                                        Some(id) => p.deck_scope_mut(id).part_mut(part).size = Some(next),
+                                        Some(id) => {
+                                            p.deck_scope_mut(id).part_mut(part).size = Some(next)
+                                        }
                                         None => {
                                             p.script_scope_mut(script).part_mut(part).size =
                                                 ((next - part.default_size()).abs() >= 0.05)
@@ -901,7 +906,9 @@ fn part_editor_controls(
         .child(slider_el);
 
     if part == CardPart::Word && resolved.larger_question {
-        let q_max = (cur_sz * resolved.scale * (112.0 / 62.0)).clamp(22.0, 180.0).round() as i32;
+        let q_max = (cur_sz * resolved.scale * (112.0 / 62.0))
+            .clamp(22.0, 180.0)
+            .round() as i32;
         sz_wrap = sz_wrap.child(
             div()
                 .text_size(rems(10.5 / 16.0))
@@ -936,29 +943,28 @@ fn font_picker_list(
         .and_then(|p| p.font.as_ref());
     let hover_bg = th.hover_fill;
 
-    let apply_choice = move |app: &mut YeduApp,
-                             choice: Option<CardFontChoice>,
-                             cx: &mut Context<YeduApp>| {
-        app.review.typo_ui.font_menu_open = false;
-        app.mutate_card_typography(
-            |p| match deck_scope {
-                Some(id) => {
-                    let po = p.deck_scope_mut(id).part_mut(part);
-                    po.font = choice;
-                    po.weight = None;
-                }
-                None => {
-                    let po = p.script_scope_mut(script).part_mut(part);
-                    po.font = match choice {
-                        Some(CardFontChoice::Auto) | None => None,
-                        other => other,
-                    };
-                    po.weight = None;
-                }
-            },
-            cx,
-        );
-    };
+    let apply_choice =
+        move |app: &mut YeduApp, choice: Option<CardFontChoice>, cx: &mut Context<YeduApp>| {
+            app.review.typo_ui.font_menu_open = false;
+            app.mutate_card_typography(
+                |p| match deck_scope {
+                    Some(id) => {
+                        let po = p.deck_scope_mut(id).part_mut(part);
+                        po.font = choice;
+                        po.weight = None;
+                    }
+                    None => {
+                        let po = p.script_scope_mut(script).part_mut(part);
+                        po.font = match choice {
+                            Some(CardFontChoice::Auto) | None => None,
+                            other => other,
+                        };
+                        po.weight = None;
+                    }
+                },
+                cx,
+            );
+        };
 
     let opt_row = |id: SharedString,
                    label: String,
@@ -969,7 +975,11 @@ fn font_picker_list(
             .px(px(8.0))
             .py(px(5.0))
             .rounded(px(6.0))
-            .bg(if active { soft_bg } else { gpui::transparent_black() })
+            .bg(if active {
+                soft_bg
+            } else {
+                gpui::transparent_black()
+            })
             .cursor(CursorStyle::PointingHand)
             .hover(move |s| s.bg(hover_bg))
             .flex()
@@ -1006,7 +1016,9 @@ fn font_picker_list(
                         )
                     }),
             )
-            .when(active, |d| d.child(icon(Icon::Confirm, 11.0, false, accent_ink)))
+            .when(active, |d| {
+                d.child(icon(Icon::Confirm, 11.0, false, accent_ink))
+            })
     };
 
     let mut list = div()
@@ -1049,9 +1061,9 @@ fn font_picker_list(
                 None,
                 is_auto,
             )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                apply_choice(app, Some(CardFontChoice::Auto), cx)
-            })),
+            .on_click(
+                cx.listener(move |app, _, _, cx| apply_choice(app, Some(CardFontChoice::Auto), cx)),
+            ),
         )
         .child(
             opt_row(
@@ -1064,9 +1076,11 @@ fn font_picker_list(
                     r_part.font == CardFontChoice::Reader
                 },
             )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                apply_choice(app, Some(CardFontChoice::Reader), cx)
-            })),
+            .on_click(
+                cx.listener(move |app, _, _, cx| {
+                    apply_choice(app, Some(CardFontChoice::Reader), cx)
+                }),
+            ),
         )
         .child(
             opt_row(
@@ -1079,9 +1093,9 @@ fn font_picker_list(
                     r_part.font == CardFontChoice::Ui
                 },
             )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                apply_choice(app, Some(CardFontChoice::Ui), cx)
-            })),
+            .on_click(
+                cx.listener(move |app, _, _, cx| apply_choice(app, Some(CardFontChoice::Ui), cx)),
+            ),
         );
 
     let want_lang = script.lang();
@@ -1102,9 +1116,14 @@ fn font_picker_list(
         for (i, fam) in matching.iter().enumerate() {
             let name = fam.name.clone();
             let active = if is_deck {
-                deck_font.and_then(CardFontChoice::custom_family).is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                deck_font
+                    .and_then(CardFontChoice::custom_family)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&name))
             } else {
-                r_part.font.custom_family().is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                r_part
+                    .font
+                    .custom_family()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&name))
             };
             list = list.child(
                 opt_row(
@@ -1139,9 +1158,14 @@ fn font_picker_list(
             for (i, fam) in latin_fams.iter().enumerate() {
                 let name = fam.name.clone();
                 let active = if is_deck {
-                    deck_font.and_then(CardFontChoice::custom_family).is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                    deck_font
+                        .and_then(CardFontChoice::custom_family)
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&name))
                 } else {
-                    r_part.font.custom_family().is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                    r_part
+                        .font
+                        .custom_family()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&name))
                 };
                 list = list.child(
                     opt_row(
@@ -1289,7 +1313,11 @@ pub fn render_study_popover(
 
         let mut item = div()
             .rounded(px(10.0))
-            .bg(if active { th.base } else { gpui::transparent_black() })
+            .bg(if active {
+                th.base
+            } else {
+                gpui::transparent_black()
+            })
             .border_1()
             .border_color(if active {
                 with_alpha(accent, 0.55)
@@ -1728,7 +1756,12 @@ pub fn render_modal(
                     app.review.typo_ui.deck_menu_open = !app.review.typo_ui.deck_menu_open;
                     cx.notify();
                 }))
-                .child(icon(Icon::Decks, 13.0, false, if is_deck { th.teal_ink } else { th.muted }))
+                .child(icon(
+                    Icon::Decks,
+                    13.0,
+                    false,
+                    if is_deck { th.teal_ink } else { th.muted },
+                ))
                 .child(div().max_w(th.sz(240.0)).truncate().child(scope_label))
                 .child(icon(Icon::Expand, 10.0, false, th.muted)),
         )
@@ -1927,7 +1960,13 @@ pub fn render_modal(
                                     .gap(px(5.0))
                                     .min_w_0()
                                     .when(dot_on, |d| {
-                                        d.child(div().size(px(5.0)).rounded_full().flex_none().bg(accent))
+                                        d.child(
+                                            div()
+                                                .size(px(5.0))
+                                                .rounded_full()
+                                                .flex_none()
+                                                .bg(accent),
+                                        )
                                     })
                                     .child(
                                         div()
@@ -2031,13 +2070,7 @@ pub fn render_modal(
                         }),
                 )
                 .child(part_editor_controls(
-                    app,
-                    selected,
-                    script,
-                    deck_scope,
-                    None,
-                    th,
-                    cx,
+                    app, selected, script, deck_scope, None, th, cx,
                 )),
         );
 
@@ -2120,10 +2153,7 @@ pub fn render_modal(
                         b.on_click(cx.listener(move |app, _, _, cx| {
                             app.review.typo_ui.font_menu_open = false;
                             app.mutate_card_typography(|p| p.reset_script(script), cx);
-                            app.push_toast(
-                                format!("Reset {} card typography", script.label()),
-                                cx,
-                            );
+                            app.push_toast(format!("Reset {} card typography", script.label()), cx);
                         }))
                     }),
                 )
@@ -2174,8 +2204,11 @@ pub fn render_modal(
         .child("Per device")
         .into_any_element();
 
-    let [modal_w, modal_h] =
-        app.modal_size(crate::app::ResizableModal::CardTypography, window, th.ui_scale);
+    let [modal_w, modal_h] = app.modal_size(
+        crate::app::ResizableModal::CardTypography,
+        window,
+        th.ui_scale,
+    );
     modal_frame(
         modal_w,
         Some(modal_h),

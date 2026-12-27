@@ -245,14 +245,13 @@ fn all(x: &Ctx, s: &Shelf, k: &Known) -> Result<Vec<Row>> {
             c,
             shown: shown(u, c),
             n: u.chars.get(&c).map_or(0, |e| e.count),
-            state: by
-                .get(&c)
-                .and_then(|sup| sup.state(x.l.is_zh()))
-                .unwrap_or(if met.contains(&c) {
+            state: by.get(&c).and_then(|sup| sup.state(x.l.is_zh())).unwrap_or(
+                if met.contains(&c) {
                     State::Met
                 } else {
                     State::New
-                }),
+                },
+            ),
         })
         .collect::<Vec<_>>();
     out.sort_by_key(|r| (std::cmp::Reverse(r.n), r.c));
