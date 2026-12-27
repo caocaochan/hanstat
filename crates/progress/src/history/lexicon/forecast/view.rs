@@ -741,8 +741,8 @@ pub(in super::super) fn forecast(x: &Ctx, rows: &mut Vec<Value>) -> Result<Value
             usual,
             offer: goal::offer(
                 "Set as goal",
-                json!({"metric":p.metric,"scope":"language","books":[],"label":"","rule":"","by":date(s.day+p.ahead)}),
-                run.stock[p.ahead as usize].round() as i64,
+                json!({"metric":p.metric,"scope":"language","books":[],"label":"","rule":"","by":date((s.day+p.ahead).max(x.today+1))}),
+                (run.stock[p.ahead as usize].round() as i64).max(1),
                 "Forecast",
             ),
         },
@@ -776,8 +776,8 @@ fn goals(p: &Page, rows: &mut Vec<Value>) -> Result<()> {
     if open.is_empty() {
         rows.push(buttons(vec![goal::offer(
             "Set as goal",
-            json!({"metric":p.metric,"scope":"language","books":[],"label":"","rule":"","by":date(p.g.s.day+p.ahead)}),
-            (p.g.s.run(&p.g.habits(p.ahead)).stock[p.ahead as usize]).round() as i64,
+            json!({"metric":p.metric,"scope":"language","books":[],"label":"","rule":"","by":date((p.g.s.day+p.ahead).max(p.x.today+1))}),
+            ((p.g.s.run(&p.g.habits(p.ahead)).stock[p.ahead as usize]).round() as i64).max(1),
             p.x.text("tab", "Forecast"),
         )]));
         return Ok(());
@@ -1222,7 +1222,7 @@ fn keep(p: &Page, wish: &Scenario, then: &Run, rows: &mut Vec<Value>) -> Result<
         .map(|n| n as i64)
         .unwrap_or(then.stock[p.ahead as usize].round() as i64)
         .max(1);
-    let by = wish.by.unwrap_or(p.g.s.day + p.ahead);
+    let by = wish.by.unwrap_or(p.g.s.day + p.ahead).max(x.today + 1);
     let open = targets::open(x.c, x.l, x.today, p.metric)?;
     let asked = open.iter().find(|o| o.id == x.text("change", ""));
     if let Some(o) = open.first() {

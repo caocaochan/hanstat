@@ -159,11 +159,13 @@ pub(super) fn cohort(x: &Ctx) -> Result<Cohort> {
     // Common words were met hundreds of thousands of times, so each time is not looked up alone.
     let whens = x
         .c
-        .prepare("SELECT seq,day,at_ms FROM events WHERE lang=? AND kind='encounter' AND day<=?")?
+        .prepare("SELECT e.seq,e.day,e.at_ms FROM events e WHERE e.lang=? AND e.kind='encounter' AND e.day<=? AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)")?
         .query_map(params![x.lang, x.today], |r| {
             Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?)))
         })?
         .collect::<rusqlite::Result<HashMap<i64, Moment>>>()?;
+    let wanted_keys: Set<String> = events.keys().cloned().collect();
+    let zh_forms = known::zh_posting_forms(x.c, x.lang, &wanted_keys)?;
     let mut met = x.c.prepare("SELECT event FROM postings WHERE word=?")?;
     for (key, v) in &events {
         let start = v[0].at;
@@ -212,6 +214,9 @@ pub(super) fn cohort(x: &Ctx) -> Result<Cohort> {
         let mut forms = k.forms(key).cloned().collect::<Set<_>>();
         forms.insert(key.clone());
         forms.extend(v.iter().map(|e| e.word.clone()));
+        if let Some(extra) = zh_forms.get(key) {
+            forms.extend(extra.iter().cloned());
+        }
         for f in forms {
             for r in met.query_map([f], |r| r.get::<_, i64>(0))? {
                 let Some(&r) = whens.get(&r?) else { continue };
@@ -616,7 +621,12 @@ fn list(
         ("waiting", _) => "Still waiting",
         _ => "No card yet",
     };
-    let board = anki::stage(title, v.len(), from.len());
+    let denom = if stage == "waiting" {
+        done.len() + waiting.len()
+    } else {
+        from.len()
+    };
+    let board = anki::stage(title, v.len(), denom);
     rows.push(head(title));
     rows.push(line(format!(
         "{}{}. Open one to see every step.",

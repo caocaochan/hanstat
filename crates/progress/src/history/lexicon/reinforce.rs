@@ -185,7 +185,13 @@ fn nothing(mut b: Board, value: &str, sub: &str) -> Value {
 }
 pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     let plan = &x.v["plan"];
-    let or = |key: &str, saved: &str, usual: i32| x.num(key, num(plan, saved, usual).max(0));
+    let or = |key: &str, saved: &str, usual: i32| {
+        if x.v.get(key).is_some_and(Value::is_null) {
+            usual
+        } else {
+            x.num(key, num(plan, saved, usual).max(0))
+        }
+    };
     let days = match or("again_days", "days", USUAL.0) {
         0 => USUAL.0,
         n => n.clamp(1, 3650),

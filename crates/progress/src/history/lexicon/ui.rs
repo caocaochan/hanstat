@@ -137,7 +137,8 @@ pub(super) struct Plot<'a> {
 }
 fn short(n: f64) -> String {
     let s = if n.abs() >= 1000. {
-        return hanstat_stats::stats::format_int_commas(n.round().max(0.) as u64);
+        let abs = hanstat_stats::stats::format_int_commas(n.abs().round() as u64);
+        return if n < 0. { format!("-{abs}") } else { abs };
     } else if n.fract().abs() < 0.05 {
         format!("{n:.0}")
     } else {
@@ -248,7 +249,10 @@ impl Plot<'_> {
 }
 /// Sample days for a chart, always including the last one.
 pub(super) fn days(from: i32, to: i32) -> Vec<i32> {
-    let step = ((to - from) / 180 + 1) as usize;
+    if from > to {
+        return vec![];
+    }
+    let step = ((to - from) / 180 + 1).max(1) as usize;
     let mut out = (from..=to).rev().step_by(step).collect::<Vec<_>>();
     out.reverse();
     out

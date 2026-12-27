@@ -682,6 +682,7 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
             w?.let { runCatching { withContext(it.asCoroutineDispatcher()) {} } }
             val anyChanged = withContext(Dispatchers.IO) {
                 runCatching { d.flush() }
+                runCatching { model.history.drain() }
                 var changed = false
                 for (lang in ALL_VOCAB_LANGS) {
                     val ok = runCatching {
@@ -702,6 +703,8 @@ internal class ReviewTab(private val context: Context, val model: OfflineLibrary
             if (anyChanged && enabled) {
                 model.history.invalidateGoals()
                 model.notifyStatsChanged()
+                model.lan.notifyLocalChange()
+                model.dropbox.notifyLocalChange()
             }
         }
     }

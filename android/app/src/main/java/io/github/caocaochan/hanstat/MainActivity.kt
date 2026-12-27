@@ -806,8 +806,14 @@ private fun YeduApp(
     /** What a page of Progress asks of the rest of the app. */
     val fromProgress: (String, org.json.JSONObject) -> Unit = { action, b ->
         val over = offlineLibrary.vocabularyHistory
-        val lang = over?.first ?: statsLang
-        offlineLibrary.vocabularyHistory = null
+        val askedLang = b.optString("language").takeIf { it.isNotEmpty() }?.let { code ->
+            BookLanguage.languageGroups.firstOrNull { it.dictCode == code }
+        }
+        val lang = askedLang ?: over?.first ?: statsLang
+        if (over != null) {
+            offlineLibrary.progressPanels.closeOver()
+            offlineLibrary.vocabularyHistory = null
+        }
         val book = visibleLibrary.books.firstOrNull { it.id == b.optString("book") }
         fun settings(group: SettingsGroup) { settingsGroup = group; tab = Destination.Settings; detail = DetailScreen.SettingsDetail }
         fun page(page: StatsPage) { statsLangName = lang.name; statsPage = page; tab = Destination.Stats; detail = null }

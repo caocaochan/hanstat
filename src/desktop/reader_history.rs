@@ -22,10 +22,11 @@ impl Capture<'_> {
 
     pub fn completed(&self, para: usize, offset: usize, text: &str, seconds: f64) {
         if self.active() && seconds > 0.0 {
+            let sid = self.timer.active_session_id();
             history_span(
                 self.book,
                 self.lang,
-                &self.timer.session_id,
+                &sid,
                 self.index,
                 para,
                 offset,
@@ -41,11 +42,12 @@ impl Capture<'_> {
         {
             return;
         }
+        let sid = self.timer.active_session_id();
         let span = |para, start, text: &str| {
             history_span(
                 self.book,
                 self.lang,
-                &self.timer.session_id,
+                &sid,
                 self.index,
                 para,
                 start,

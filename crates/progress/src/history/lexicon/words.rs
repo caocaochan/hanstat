@@ -86,11 +86,8 @@ pub(super) fn growth(x: &Ctx, r: &Roll) -> Value {
             .next_back()
             .map_or(0, |(_, a)| a.iter().sum::<i64>())
     };
-    let base = if basis.0 == "Since baseline" {
-        total(start)
-    } else {
-        0
-    };
+    let since_base = basis.0 == "Since baseline";
+    let base = if since_base { total(start) } else { 0 };
     let (opening, closing) = (total(from - 1), total(end));
     let net = closing - opening;
     let moves = r.moves.iter().filter(|m| m.day >= from).collect::<Vec<_>>();
@@ -100,13 +97,17 @@ pub(super) fn growth(x: &Ctx, r: &Roll) -> Value {
     } else {
         "known "
     };
-    b.put("top", json!({"value":if base > 0 {format!("{} since {}",change((closing-base) as f64,0,&format!(" {unit}s")),dm(start))}
+    let delta_base = closing - base;
+    b.put("top", json!({"value":if since_base {format!("{} since {}",change(delta_base as f64,0,&format!(" {unit}{}",if delta_base.abs()==1 {""} else {"s"})),dm(start))}
             else {format!("{} {known}{unit}{}",count(closing.max(0) as u64),if closing==1 {""} else {"s"})},
         "sub":if from <= start {format!("Recorded since {}",between(start,start,x.today))} else {format!("{} on {}",count(opening.max(0) as u64),between(from-1,from-1,x.today))},
         "right":change(net as f64,0,""),"tone":mood(net as f64,true)}));
     // The day before shows where the period began.
     let days = ui::days((from - 1).max(start), end);
-    let values = days.iter().map(|d| total(*d) as f64).collect::<Vec<_>>();
+    let values = days
+        .iter()
+        .map(|d| (total(*d) - base) as f64)
+        .collect::<Vec<_>>();
     let (low, high) = values
         .iter()
         .fold((f64::MAX, f64::MIN), |a, v| (a.0.min(*v), a.1.max(*v)));
@@ -237,33 +238,58 @@ pub(super) struct Story {
     pub met: Map<String, Met>,
     /// The same for lookups.
     pub asked: Map<String, Met>,
+    /// Distinct books where the word was met, looked up, saved, carded, or credited.
+    pub books_seen: usize,
     pub lookups: usize,
+    /// Undated aggregate lookup total from the reading tracker.
+    pub aggregate: usize,
+    /// Whether detailed encounter recording is currently enabled.
+    pub detail_on: bool,
     pub saved: bool,
     pub note: i64,
 }
 impl Story {
     /// Walks the evidence of one word and notes when it became known or stopped.
+    /// Mirrors `replay()`'s coalescing and `manual = Unknown` / `taken_back` rules.
     pub fn turns<'a>(&mut self, all: impl Iterator<Item = &'a Change>) -> (Option<usize>, i32) {
-        let mut state = Map::<&str, usize>::new();
+        let list: Vec<&'a Change> = all.collect();
+        let mut parts = Map::<&str, &'a Change>::new();
         let (mut ever, mut mature, mut since) = (false, false, 0);
-        for x in all {
-            let old = state.values().min().copied();
-            let hidden = x.status == "Unknown";
-            match x.segment() {
-                Some(i) => {
-                    state.insert(&x.source, i);
+        let best_of = |parts: &Map<&str, &'a Change>| -> Option<usize> {
+            parts
+                .values()
+                .filter_map(|s| {
+                    let i = s.segment()?;
+                    if i >= 2 && parts.get("manual").is_some_and(|x| x.status == "Unknown") {
+                        return None;
+                    }
+                    if i == 3 && parts.contains_key("taken_back") {
+                        return None;
+                    }
+                    Some(i)
+                })
+                .min()
+        };
+        for group in list.chunk_by(|a, b| (a.day, a.at) == (b.day, b.at)) {
+            let old = best_of(&parts);
+            let mut hidden = false;
+            let mut last = group[0];
+            for &x in group {
+                last = x;
+                if x.status == "Unknown" {
+                    hidden = true;
                 }
-                None => {
-                    state.remove(x.source.as_str());
+                if x.status.is_empty() {
+                    parts.remove(x.source.as_str());
+                } else {
+                    parts.insert(&x.source, x);
                 }
             }
-            if hidden || x.source == "taken_back" && !x.status.is_empty() {
-                state.retain(|_, i| *i < 2)
-            }
-            let new = state.values().min().copied();
+            let new = best_of(&parts);
             if old == new {
                 continue;
             }
+            let x = last;
             since = x.day;
             let note = |s: &str| {
                 if x.reason.is_empty() {
@@ -276,7 +302,7 @@ impl Story {
                 None => (
                     "alert",
                     "No longer known",
-                    note(if hidden {
+                    note(if hidden || parts.get("manual").is_some_and(|m| m.status == "Unknown") {
                         "Marked unknown by you"
                     } else {
                         "The evidence was withdrawn"
@@ -305,7 +331,7 @@ impl Story {
                 button: Value::Null,
             });
         }
-        (state.values().min().copied(), since)
+        (best_of(&parts), since)
     }
 }
 /// The life of one word, newest first.
@@ -429,28 +455,34 @@ pub(super) fn history(
     } else {
         (find, Value::Null)
     };
-    b.put("foot", json!({"narrow":true,"title":"","sub":format!("{name}{}",if now.1>0 {format!(" · {}",dm(now.1))} else {String::new()}),"button":main}));
+    if !from.is_empty() {
+        b.put("foot", json!({"narrow":true,"title":"","sub":format!("{name}{}",if now.1>0 {format!(" · {}",dm(now.1))} else {String::new()}),"button":main}));
+    }
+    let enc_total: u64 = s.met.values().map(|m| m.n as u64).sum();
+    let enc_text = if enc_total == 0 && !s.detail_on {
+        "Not recorded".into()
+    } else {
+        count(enc_total)
+    };
+    let book_total = s
+        .books_seen
+        .max(s.met.keys().chain(s.asked.keys()).collect::<Set<_>>().len());
     b.side(
         ("check", "Current evidence"),
         name,
         sub,
         vec![
-            fact(
-                "Encounters",
-                count(s.met.values().map(|m| m.n as u64).sum()),
-            ),
-            fact("Lookups", count(s.lookups as u64)),
-            fact(
-                "Books",
-                s.met.keys().chain(s.asked.keys()).collect::<Set<_>>().len(),
-            ),
+            fact("Encounters", enc_text),
+            fact("Lookups", count(s.lookups.max(s.aggregate) as u64)),
+            fact("Books", book_total),
         ],
         main,
         other,
     );
     let mut books = from.iter().collect::<Vec<_>>();
     books.sort_by_key(|b| std::cmp::Reverse((b.1.n, b.1.at)));
-    b.shelf("Where you met it", below("See all", json!({"evidence":KINDS[3]})), books.iter().take(LONG).map(|(id, m)|
+    let see_kind = if s.met.is_empty() { KINDS[2] } else { KINDS[3] };
+    b.shelf("Where you met it", below("See all", json!({"evidence":see_kind})), books.iter().take(LONG).map(|(id, m)|
         json!({"cover":id,"plain":true,"title":shelf.and_then(|s| s.find(id).map(|i| s.books[i].info.title.as_str())).unwrap_or("Removed book"),
             "sub":format!("Chapter {} · {}",m.place.0+1,between(m.day,m.day,x.today)),"value":plural(m.n,unit),"tone":"lavender","button":passage(id,m.place)})).collect(), 3);
     let mut more = vec![];
@@ -489,7 +521,7 @@ pub(super) fn retention(x: &Ctx, s: &Study) -> Value {
     };
     b.set("period", json!({"label":outcome,"menu":OUTCOMES.map(|o| button(o,json!({"outcome":o,"page":0}),o==*outcome))}));
     filters(
-        !x.text("deck", "").is_empty() || !x.text("source", "").is_empty(),
+        cards || !x.text("deck", "").is_empty() || !x.text("source", "").is_empty(),
         &mut b,
     );
     b.0["filters"]["groups"] = json!([s.collections(x.v), s.deck_choice(x.v)]);
@@ -498,6 +530,7 @@ pub(super) fn retention(x: &Ctx, s: &Study) -> Value {
         let m = months.entry(date(t.points[0].0)[..7].into()).or_default();
         if t.partial { m.1 += 1 } else { m.0.push(t) }
     }
+    months.retain(|_, (full, _)| !full.is_empty());
     let unit = if cards { "card" } else { "word" };
     let units = json!([
         button("Words", json!({"scope":"Words","page":0}), !cards),
@@ -787,6 +820,7 @@ pub(super) fn characters(
     );
     let value = match behind.known {
         0 if g.state == State::Alone => "Studied alone".into(),
+        1 if g.state == State::Inferred => "1 word + standalone credit".into(),
         n => plural(n, "known word"),
     };
     b.put(
@@ -1101,7 +1135,7 @@ pub(super) fn common(x: &Ctx, d: Common) -> Value {
     b.put("top", json!({"value":format!("{} of entries",percent(has(&p.n))),
         "sub":if p.range.0==1 {format!("Known in the top {} words",count(p.range.1.into()))} else {format!("Known in ranks {name}")}}));
     b.put("legend", json!({"items":[{"label":"Entries known","tone":"accent"},{"label":"Text covered","tone":"blue"}]}));
-    b.put("twin", json!({"rows":d.parts.iter().enumerate().map(|(i,p)| json!({"label":ranks_of(p.range),"on":i==d.at,"patch":{"rk":p.range.0},
+    b.put("twin", json!({"rows":d.parts.iter().enumerate().map(|(i,p)| json!({"label":ranks_of(p.range),"on":i==d.at,"patch":{"rk":format!("{}-{}",p.range.0,p.range.1)},
         "bars":[{"n":has(&p.n),"value":percent(has(&p.n)),"tone":"accent"},{"n":text(p).unwrap_or(0.),"value":text(p).map_or("–".into(),percent),"tone":"blue"}],
         "say":format!("Ranks {} · {} of {} known · {}",ranks_of(p.range),p.n[0],plural(p.n.iter().sum(),"word"),text(p).map_or("not used in your Library".into(),|n| format!("{} of their uses",percent(n))))})).collect::<Vec<_>>()}));
     let sort = if d.ranked {

@@ -82,29 +82,38 @@ const STATES: [(&str, &str); 5] = [
 #[derive(Default)]
 struct Support<'a> {
     words: Set<(usize, &'a str)>,
-    /// The strongest source of the character as an entry of its own.
-    itself: Option<usize>,
+    /// Standalone single-character entries keyed by raw spelling so folded
+    /// variants (`发` / `髮`) do not overwrite or clear each other.
+    itself_map: Map<&'a str, usize>,
 }
 impl<'a> Support<'a> {
-    /// Words that do not contain an earlier one. Stops at `enough`.
-    fn independent(&self, enough: usize) -> Vec<&'a str> {
+    fn itself(&self) -> Option<usize> {
+        self.itself_map.values().copied().min()
+    }
+    /// Words that do not contain an earlier one (folded for zh so Trad+Simp
+    /// duplicates don't double-count). Stops at `enough`.
+    fn independent(&self, enough: usize, zh: bool) -> Vec<&'a str> {
         let mut out: Vec<&str> = vec![];
+        let mut folded_out: Vec<String> = vec![];
         for (_, w) in &self.words {
             if out.len() >= enough {
                 break;
             }
-            if !out.iter().any(|o| w.contains(o)) {
-                out.push(w)
+            let fw = hanstat_reading_core::knowledge::fold(w, zh);
+            if !folded_out.iter().any(|o| fw.contains(o.as_str())) {
+                out.push(w);
+                folded_out.push(fw);
             }
         }
         out
     }
-    fn state(&self) -> Option<State> {
-        if self.itself.is_some_and(|i| i <= 2) {
+    fn state(&self, zh: bool) -> Option<State> {
+        let own = self.itself();
+        if own.is_some_and(|i| i <= 2) {
             return Some(State::Alone);
         }
         // Credited by a book or a list, the entry itself is one more support.
-        match self.independent(2).len() + usize::from(self.itself.is_some()) {
+        match self.independent(2, zh).len() + usize::from(own.is_some()) {
             0 => None,
             1 => Some(State::Weak),
             _ => Some(State::Inferred),
@@ -113,7 +122,14 @@ impl<'a> Support<'a> {
     fn set(&mut self, w: &'a str, best: Option<usize>) {
         let n = w.chars().count();
         if n == 1 {
-            self.itself = best
+            match best {
+                Some(b) => {
+                    self.itself_map.insert(w, b);
+                }
+                None => {
+                    self.itself_map.remove(w);
+                }
+            }
         } else if best.is_some() {
             self.words.insert((n, w));
         } else {
@@ -153,9 +169,10 @@ fn met(x: &Ctx, s: &Shelf) -> Result<Set<char>> {
     {
         s.words(i, |w| out.extend(letters(x.l, w)))?
     }
-    let mut stmt =
-        x.c.prepare("SELECT word FROM words WHERE lang=? AND kind IN ('lookup','save','card')")?;
-    let mut rows = stmt.query([x.lang])?;
+    let mut stmt = x.c.prepare(
+        "SELECT DISTINCT word FROM events WHERE lang=?1 AND day<=?2 AND kind IN ('lookup','save','card') AND word!=''",
+    )?;
+    let mut rows = stmt.query(params![x.lang, x.today])?;
     while let Some(r) = rows.next()? {
         out.extend(letters(x.l, r.get_ref(0)?.as_str()?))
     }
@@ -163,7 +180,7 @@ fn met(x: &Ctx, s: &Shelf) -> Result<Set<char>> {
     // in the event, far away on disk, so only a word with a new character is worth asking.
     let mut next = x.c.prepare("SELECT min(word) FROM postings WHERE word>?")?;
     let mut ours = x.c.prepare(
-        "SELECT 1 FROM postings p JOIN events e ON e.seq=p.event WHERE p.word=? AND e.lang=?",
+        "SELECT 1 FROM postings p JOIN events e ON e.seq=p.event WHERE p.word=?1 AND e.lang=?2 AND e.day<=?3 AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)",
     )?;
     let mut word = String::new();
     while let Some(w) = next.query_row([&word], |r| r.get::<_, Option<String>>(0))? {
@@ -171,7 +188,7 @@ fn met(x: &Ctx, s: &Shelf) -> Result<Set<char>> {
             .into_iter()
             .filter(|c| !out.contains(c))
             .collect::<Vec<_>>();
-        if !new.is_empty() && ours.exists(params![w, x.lang])? {
+        if !new.is_empty() && ours.exists(params![w, x.lang, x.today])? {
             out.extend(new)
         }
         word = w
@@ -203,7 +220,7 @@ pub(in super::super) fn series(
             }
         }
         for c in dirty {
-            if all[&c].state().is_some_and(|s| rule.meets(s)) {
+            if all[&c].state(l.is_zh()).is_some_and(|s| rule.meets(s)) {
                 good.insert(c);
             } else {
                 good.remove(&c);
@@ -230,7 +247,7 @@ fn all(x: &Ctx, s: &Shelf, k: &Known) -> Result<Vec<Row>> {
             n: u.chars.get(&c).map_or(0, |e| e.count),
             state: by
                 .get(&c)
-                .and_then(Support::state)
+                .and_then(|sup| sup.state(x.l.is_zh()))
                 .unwrap_or(if met.contains(&c) {
                     State::Met
                 } else {
@@ -419,7 +436,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     let behind = by.get(&c);
     let used = |w: &str| u.words.get(w).map_or(0, |e| e.count);
     let mut examples = behind
-        .map(|b| b.independent(usize::MAX))
+        .map(|b| b.independent(usize::MAX, x.l.is_zh()))
         .unwrap_or_default();
     let known = examples.len();
     examples.sort_by_key(|w| std::cmp::Reverse(used(w)));
@@ -441,7 +458,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     let behind = words::Behind {
         words: examples,
         known,
-        alone: behind.is_some_and(|b| b.itself.is_some_and(|i| i <= 1)),
+        alone: behind.is_some_and(|b| b.itself().is_some_and(|i| i <= 1)),
     };
     words::characters(x, s, &k, rule, kind.1, good, &list, chosen, behind, goal)
 }
@@ -476,8 +493,8 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
     } else {
         format!("{show} · also written {}", other.join(" "))
     }));
-    let independent = support.independent(usize::MAX);
-    let itself = usize::from(support.itself.is_some());
+    let independent = support.independent(usize::MAX, x.l.is_zh());
+    let itself = usize::from(support.itself().is_some());
     rows.push(line(match state {
         State::Alone => format!(
             "Studied alone · {}. {} it.",
@@ -533,8 +550,9 @@ fn one(x: &Ctx, s: &Shelf, k: &Known, c: char, rows: &mut Vec<Value>) -> Result<
         )))
     }
     let own = c.to_string();
-    rows.push(if state == State::Alone || k.now(&own).is_none() {
-        reading::status(x, k, &own, &show.to_string())?
+    let full_k = Known::load(x.c, x.lang, x.today)?;
+    rows.push(if state == State::Alone || full_k.now(&own).is_none() {
+        reading::status(x, &full_k, &own, &show.to_string())?
     } else {
         // Credited by a book or a list. Your own mark says more.
         buttons(vec![
@@ -626,9 +644,10 @@ pub(super) fn passage(
     forms.insert(w);
     forms.extend(u.words.get(w).map(|e| &*e.shown));
     let mut stmt = x.c.prepare(
-        "SELECT e.book,f.payload,e.offsets FROM encounters e JOIN events f ON f.origin=e.origin AND f.id=e.id
+        "SELECT e.book,f.payload,e.offsets,e.at_ms FROM encounters e JOIN events f ON f.origin=e.origin AND f.id=e.id
          WHERE e.lang=?1 AND e.word=?2 AND e.day<=?3 ORDER BY e.at_ms DESC LIMIT 1",
     )?;
+    let mut best: Option<(i64, String, reading::Place)> = None;
     for form in forms {
         let found = stmt
             .query_row(params![x.lang, form, x.end], |r| {
@@ -636,18 +655,21 @@ pub(super) fn passage(
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
                 ))
             })
             .optional()?;
-        if let Some((book, raw, offsets)) = found {
+        if let Some((book, raw, offsets, at_ms)) = found
+            && best.as_ref().is_none_or(|b| at_ms > b.0)
+        {
             let f: events::Fact = serde_json::from_str(&raw)?;
             let offsets: Vec<u32> = serde_json::from_str(&offsets)?;
             let at = f
                 .extra
                 .start
                 .saturating_add(offsets.first().copied().unwrap_or_default());
-            return Ok(Some((book, (f.extra.chapter, f.extra.paragraph, at))));
+            best = Some((at_ms, book, (f.extra.chapter, f.extra.paragraph, at)));
         }
     }
-    Ok(None)
+    Ok(best.map(|(_, book, place)| (book, place)))
 }

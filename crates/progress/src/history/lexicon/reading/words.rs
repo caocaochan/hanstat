@@ -154,12 +154,17 @@ fn word(
             at.insert((l.book.clone(), p), (l.day, true));
         }
     }
+    let aliases = x.aliases()?;
     let mut stmt = x.c.prepare(
         "SELECT p.day,p.book,p.offsets,json_extract(e.payload,'$.extra.chapter'),json_extract(e.payload,'$.extra.paragraph'),json_extract(e.payload,'$.extra.start')
          FROM encounters p JOIN events e ON e.origin=p.origin AND e.id=p.id WHERE p.lang=?1 AND p.word=?2 AND p.day<=?3 ORDER BY p.at_ms DESC LIMIT 200",
     )?;
-    let mut spellings = looks.iter().map(|l| l.word.as_str()).collect::<Set<_>>();
-    spellings.insert(key);
+    let mut spellings = looks.iter().map(|l| l.word.clone()).collect::<Set<_>>();
+    spellings.insert(key.to_owned());
+    let zh_keys = Set::from([hanstat_reading_core::knowledge::fold(key, true)]);
+    if let Some(extra) = known::zh_posting_forms(x.c, x.lang, &zh_keys)?.remove(&hanstat_reading_core::knowledge::fold(key, true)) {
+        spellings.extend(extra);
+    }
     for w in spellings {
         for row in stmt.query_map(params![x.lang, w, x.end], |r| {
             Ok((
@@ -170,6 +175,7 @@ fn word(
             ))
         })? {
             let (day, id, offsets, [c, p, start]) = row?;
+            let id = aliases.get(&id).cloned().unwrap_or(id);
             for o in serde_json::from_str::<Vec<u32>>(&offsets)? {
                 at.entry((id.clone(), (c, p, start + o)))
                     .or_insert((day, false));

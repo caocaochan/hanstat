@@ -40,6 +40,8 @@ struct Revision {
     lang: Lang,
     stats: u64,
     books: u64,
+    known_rev: u64,
+    goal_ver: u64,
     vocab: Option<usize>,
     day: i32,
 }
@@ -49,6 +51,8 @@ fn revision(app: &YeduApp) -> Revision {
         lang,
         stats: hanstat::reading_stats::revision(),
         books: app.store.books_rev,
+        known_rev: app.known_rev,
+        goal_ver: hanstat::progress_history::GOAL_VERSION.load(Ordering::Relaxed),
         vocab: app
             .lib_vocab_stats
             .as_ref()
@@ -139,7 +143,7 @@ fn set_language(app: &mut YeduApp, lang: Lang, cx: &mut Context<YeduApp>) {
 fn go(app: &mut YeduApp, tab: &str, cx: &mut Context<YeduApp>) {
     vocabulary::activate(
         app,
-        &json!({"patch":{"tab":tab,"page":0,"day":null,"open":null,"at":null}}),
+        &json!({"patch":{"tab":tab,"page":0,"day":null,"open":null,"at":null,"card":null}}),
         cx,
     )
 }
@@ -225,7 +229,7 @@ pub fn key(app: &mut YeduApp, key: &str, window: &mut Window, cx: &mut Context<Y
         }
         "d" if overview => json!({"patch":{"tab":"Filters","draft_range":"custom"}}),
         "r" if overview => {
-            json!({"patch":{"ov_range":null,"ov_back":null,"ov_from":null,"ov_to":null,"ov_book":null,"ov_weekly":null,"ov_listening":null,"ov_at":null,"ov_active":null}})
+            json!({"patch":{"ov_range":null,"ov_back":null,"ov_from":null,"ov_to":null,"ov_book":null,"ov_weekly":null,"ov_listening":null,"ov_at":null,"ov_active":null,"ov_table":null}})
         }
         _ => {
             if b.is_object() && vocabulary::board_key(app, key, window, cx) {
@@ -521,7 +525,10 @@ fn compact(p: &ProgressState, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
             .hover(|s| s.bg(th.hover_fill))
             .tooltip(tip("Find a report ( / )", th.dark))
             .child(icon(Icon::Find, 17., false, th.subtext1))
-            .on_click(cx.listener(|a, _, _, cx| go(a, "Explore", cx))),
+            .on_click(cx.listener(|a, _, _, cx| {
+                a.progress.vocab.type_in = Some("find");
+                go(a, "Explore", cx);
+            })),
     );
     bar
 }

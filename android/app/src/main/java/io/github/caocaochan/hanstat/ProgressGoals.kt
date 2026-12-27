@@ -68,7 +68,10 @@ private fun HomeGoal(model: OfflineLibraryModel, language: BookLanguage) {
                 }
                 Say(banner.getString("celebration"), 14.5f, p.green)
                 TextButton({ scope.launch {
-                    try { data = model.progressGoals(code, action(banner, "ack")) }
+                    try {
+                        data = model.progressGoals(code, action(banner, "ack"))
+                        model.history.invalidateGoals()
+                    }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.told }
                 } }) { Text("Dismiss achievement") }

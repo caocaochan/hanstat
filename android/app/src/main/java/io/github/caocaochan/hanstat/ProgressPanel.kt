@@ -46,7 +46,7 @@ internal fun JSONObject.acts(): Boolean = opt("off") != true && (obj("patch") !=
 /** A book as the pages of Progress show it. */
 internal class ShownBook(
     val id: String, val title: String, val progress: Int, val read: Boolean,
-    val lastRead: Long?, val cover: File?,
+    val lastRead: Long?, val cover: File?, val lang: String = "",
 )
 
 internal class ProgressAnswer(val data: JSONObject, val note: String = "")
@@ -203,7 +203,14 @@ internal class ProgressPanel(
     }
 
     fun load(action: String = "", uri: Uri? = null, top: Boolean = false, to: Pair<Int, Int>? = null) {
-        if (busy) { again = again || action.isEmpty(); return }
+        if (busy) {
+            if (action.isNotEmpty() && reading) {
+                cancel()
+            } else {
+                again = again || action.isEmpty()
+                return
+            }
+        }
         busy = true
         reading = action.isEmpty() && !query.has("command")
         val id = ++ticket
@@ -321,11 +328,11 @@ internal class ProgressPanel(
     private fun refreshGoals() {
         val now = host.revision
         if (goals != null && goalsMade == now) return
-        goalsMade = now
         val lang = language
         scope.launch {
             val g = try { host.goals(lang) } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("Progress", e); null }
             if (g == null || lang != language) return@launch
+            goalsMade = now
             goals = g
             page?.takeIf { it.tab == "Overview" }?.let { old -> set(old.data) { page === old } }
         }
@@ -336,7 +343,8 @@ internal class ProgressPanel(
         after?.cancel()
         val lang = language
         val card = data.parts("rows").firstNotNullOfOrNull { it.obj("image") }
-        if (card == null) picture = null
+        // Clear any stale recap picture before re-rendering so Save/Share never exports an older image.
+        picture = null
         val places = data.parts("rows").mapNotNull { it.obj("excerpt") }
         if (card == null && places.isEmpty()) return
         after = scope.launch {
@@ -401,10 +409,39 @@ internal class ProgressPanel(
     /** Opens one of the pages of the rail or the tabs. */
     fun go(tab: String) {
         if (tab == this.tab && query.num("day") == null && query.str("find_in").isEmpty()) return
-        activate(json("patch" to json("tab" to tab, "page" to 0, "day" to null, "open" to null, "at" to null, "find_in" to null, "find" to null)))
+        if (tab in LOCAL_TABS) back.clear()
+        activate(json("nav" to true, "patch" to json("tab" to tab, "page" to 0, "day" to null, "open" to null, "at" to null, "find_in" to null, "find" to null, "card" to null)))
     }
 
     private fun leave() { back.addLast(Left(query, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)) }
+
+    private fun applyPendingToDraft(cmd: JSONObject, flushed: Map<String, String>): JSONObject {
+        val draft = cmd.optJSONObject("draft") ?: return cmd
+        val out = cmd.copy()
+        val d = out.getJSONObject("draft")
+        val opts = d.optJSONObject("options") ?: JSONObject().also { d.put("options", it) }
+        for ((k, raw) in flushed) {
+            val trimmed = raw.trim()
+            when (k) {
+                "g_target" -> trimmed.replace(",", "").replace(" ", "").toLongOrNull()?.let { d.put("target", it) }
+                "g_start" -> d.put("start", trimmed)
+                "g_end" -> d.put("deadline", trimmed.ifEmpty { JSONObject.NULL })
+                "g_min" -> opts.put("minimum", trimmed)
+                "g_stretch" -> opts.put("stretch", trimmed)
+                "g_carry" -> opts.put("carry", trimmed)
+                "g_weights" -> opts.put("weights", trimmed)
+                "g_rest" -> opts.put("rest", trimmed)
+                "g_speed" -> opts.put("speed", trimmed)
+                "g_length" -> opts.put("length", trimmed)
+                "g_steps" -> opts.put("steps", trimmed)
+                "g_count" -> opts.put("count", trimmed)
+                "g_stride" -> opts.put("stride", trimmed)
+                "g_name" -> opts.put("name", trimmed)
+                "g_from" -> if (trimmed.isNotEmpty() && out.has("effective")) out.put("effective", trimmed)
+            }
+        }
+        return out
+    }
 
     fun activate(b: JSONObject) {
         (b.opt("open") as? String)?.let { menu = it; return }
@@ -415,13 +452,21 @@ internal class ProgressPanel(
         val patch = b.obj("patch")
         val action = b.str("action")
         // A button pressed right after typing goes by what was typed.
-        if (pending.isNotEmpty()) { query = query.copy { pending.forEach { (k, v) -> put(k, v) } }; pending.clear() }
+        val flushed = if (pending.isNotEmpty()) pending.toMap().also { map ->
+            query = query.copy { map.forEach { (k, v) -> put(k, v) } }
+            pending.clear()
+        } else emptyMap()
         // Everything typed below the page goes with the action, except to another section.
         if ((patch != null || b.obj("send") != null) && patch?.has("tab") != true && typed.isNotEmpty())
             query = query.copy { typed.forEach { (k, v) -> put(k, v) } }
-        b.obj("send")?.let { query = query.copy { put("command", it) }; return load() }
+        b.obj("send")?.let { cmd ->
+            val ready = if (flushed.isNotEmpty()) applyPendingToDraft(cmd, flushed) else cmd
+            query = query.copy { put("command", ready) }
+            return load()
+        }
         // An action on a collection names the collection.
         if (action.isNotEmpty() && patch != null && patch.has("source")) query = query.copy { merge(patch) }
+        val tagged = { obj: JSONObject -> obj.copy { put("language", language.dictCode) } }
         when (action) {
             "" -> {}
             "back" -> { goBack(); return }
@@ -429,15 +474,15 @@ internal class ProgressPanel(
             "history" -> return manage(b)
             "open", "book", "overlay" -> {
                 if (host.books.none { it.id == b.str("book") }) { toast = "This book is not in the Library"; return }
-                return outside(action, b)
+                return outside(action, tagged(b))
             }
             "mark", "example", "path_order" -> {
                 scope.launch {
                     try {
                         val said = host.act(action, b, language)
                         if (said.isNotEmpty()) toast = said
-                        if (action == "path_order") return@launch outside("path", b)
-                        if (action == "mark") { if (patch != null) query = query.copy { merge(patch) }; load() }
+                        if (action == "path_order") return@launch outside("path", tagged(b))
+                        if (action == "mark" || action == "example") { if (patch != null) query = query.copy { merge(patch) }; load() }
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { toast = e.told ?: "That did not work" }
                 }
@@ -445,23 +490,24 @@ internal class ProgressPanel(
             }
             // These answer with the page again.
             "commit", "link", "undo", "discard", "drop_cursor" -> return load(action)
-            "saved" -> return outside(action, b.copy { if (str("word").isEmpty()) put("word", query.str("word")) })
-            else -> return outside(action, b)
+            "saved" -> return outside(action, tagged(b.copy { if (str("word").isEmpty()) put("word", query.str("word")) }))
+            else -> return outside(action, tagged(b))
         }
         val word = b.str("word")
         var top = false
         if (word.isNotEmpty()) {
             leave()
             // The word takes the place of an opened day. Back returns to it.
-            query = query.copy { put("word", word); put("tab", "Vocabulary"); put("page", 0); put("day", JSONObject.NULL) }
+            query = query.copy { put("word", word); put("tab", "Vocabulary"); put("page", 0); put("day", JSONObject.NULL); remove("more") }
             top = true
         } else if (patch != null) {
             val opensDay = patch.num("day") != null && query.num("day") == null
-            if (!b.yes("nav") && (listOf("end", "book", "tab").any(patch::has) || opensDay || patch.str("open").isNotEmpty())) leave()
+            if (!b.yes("nav") && (patch.has("tab") || opensDay || patch.str("open").isNotEmpty())) leave()
             if (patch.has("tab")) {
                 note = ""
                 top = true
-                query = query.copy { remove("word"); remove("more") }
+                if (b.yes("nav") && back.lastOrNull()?.query?.str("tab") == patch.str("tab")) back.removeLast()
+                query = query.copy { remove("word"); remove("more"); remove("evidence") }
             }
             if (patch.has("day") && (query.num("day") == null) != (patch.num("day") == null)) top = true
             if (patch.has("page") && query.str("tab") == "Timeline" || patch.has("find_in") || patch.has("rm_keep") || patch.has("rm_from")) top = true
@@ -534,7 +580,7 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
         if (prev != null && prev.first === b && prev.second === p) return
         val list = b.map { book ->
             val at = p[book.id]
-            ShownBook(book.id, book.title, at?.progress ?: 0, book.read, at?.openedAt?.takeIf { it > 0 }, book.coverFile)
+            ShownBook(book.id, book.title, at?.progress ?: 0, book.read, at?.openedAt?.takeIf { it > 0 }, book.coverFile, book.language.dictCode)
         }
         cachedBooksList = list
         cachedBooksMap = list.associateBy { it.id }
@@ -608,7 +654,7 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
             if (tab == "Forecast") q.put("saved", JSONArray(model.savedWordsStore.list()
                 .filter { (it.fields["language"] ?: lang) == lang }.map { it.word }))
             q.str("word").takeIf(String::isNotEmpty)?.let {
-                q.put("aggregate", model.savedWordLookupCount(it, language)).put("is_saved", model.savedWordsStore.isSaved(it))
+                q.put("aggregate", model.savedWordLookupCount(it, language)).put("is_saved", model.savedWordsStore.isSaved(it, lang))
             }
             if (tab == "Frequency") {
                 q.put("rank_dicts", JSONArray(model.dictStore.rankLists(lang).map { json("id" to it.id, "title" to it.title) }))
@@ -624,11 +670,14 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
             }
             val cmd = json("op" to "reviews", "lang" to lang, "clock" to history.clock(), "identity" to q.str("source"),
                 "action" to action, "token" to q.opt("token"), "batch" to q.opt("batch"))
+            var staged = false
             val note = when (action) {
                 "read" -> {
                     val raw = checkNotNull(ctx.contentResolver.openInputStream(checkNotNull(uri))).bufferedReader().use { it.readText() }
                     currentCoroutineContext().ensureActive()
                     history.request(cmd.put("action", "stage").put("file", raw))
+                    staged = true
+                    if (q.str("tab") != "Import") q.put("tab", "Import")
                     ""
                 }
                 "export" -> {
@@ -639,6 +688,10 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
                 "commit", "link", "undo", "discard", "drop_cursor" -> {
                     if (action == "link") cmd.put("action", "commit").put("link", q.str("source"))
                     val done = JSONObject(history.request(cmd))
+                    if (action in setOf("commit", "link", "undo")) withContext(Dispatchers.Main) {
+                        model.lan.notifyLocalChange()
+                        model.dropbox.notifyLocalChange()
+                    }
                     when {
                         done.optBoolean("duplicate") -> "Already imported"
                         action == "drop_cursor" -> "Paused scan discarded"
@@ -648,7 +701,14 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
                 }
                 else -> ""
             }
-            try { ProgressAnswer(model.progressView(q, language), note) } finally { picked?.delete() }
+            try {
+                val res = model.progressView(q, language)
+                if (staged) {
+                    val p = res.optJSONObject("patch") ?: JSONObject().also { res.put("patch", it) }
+                    p.put("tab", "Import")
+                }
+                ProgressAnswer(res, note)
+            } finally { picked?.delete() }
         }
     }
 

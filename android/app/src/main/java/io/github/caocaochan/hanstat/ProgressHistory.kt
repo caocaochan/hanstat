@@ -87,17 +87,20 @@ internal class ProgressHistory(
             // One row per paragraph, batched into one FFI call and one SQLite transaction.
             val parts = if (audio != null) listOf(start to audio) else slices(text, entry.source?.starts, start, end)
             val total = parts.sumOf { it.second.length }.coerceAtLeast(1)
+            // Guarantee every non-blank slice gets at least 1 unit so short paragraphs aren't dropped by Store::spans.
+            val extra = (units - parts.size).coerceAtLeast(0)
             var done = 0
             val requests = ArrayList<String>(parts.size)
             val texts = ArrayList<String>(parts.size)
             for ((at, slice) in parts) {
-                val before = units * done / total
+                val before = extra * done / total
                 done += slice.length
+                val sliceUnits = 1 + (extra * done / total - before)
                 val (paragraph, offset) = place(entry, at)
                 val input = JSONObject().put("op", "event").put("kind", "span").put("clock", stamp)
                     .put("lang", language).put("session", session).put("book", book.id)
                     .put("extra", JSONObject().put("chapter", chapter).put("paragraph", paragraph)
-                        .put("start", offset).put("units", units * done / total - before).put("duration", duration)
+                        .put("start", offset).put("units", sliceUnits).put("duration", duration)
                         .put("reason", if (audio == null) "read" else "audio"))
                 requests.add(input.toString())
                 texts.add(slice)
@@ -126,7 +129,16 @@ internal class ProgressHistory(
         return paragraph to text.substring(from.coerceIn(0, at), at).toByteArray().size
     }
 
-    fun request(input: JSONObject): String = progressHistory(dir.absolutePath, input.toString())
+    fun request(input: JSONObject): String {
+        val result = progressHistory(dir.absolutePath, input.toString())
+        val op = input.optString("op")
+        if (op == "settings" || op == "backup_read" || op == "erase" ||
+            input.optJSONObject("command")?.optString("do") == "record"
+        ) {
+            runCatching { status() }
+        }
+        return result
+    }
 
     /** IO only. */
     fun writeBackup(file: java.io.File) {
@@ -152,8 +164,17 @@ internal class ProgressHistory(
         return result
     }
 
-    fun page(category: Int, cursor: Long, lang: String = "") = JSONObject(request(JSONObject()
-        .put("op", "page").put("category", category).put("cursor", cursor).put("lang", lang)))
+    fun page(
+        category: Int,
+        cursor: Long,
+        lang: String = "",
+        skipOrigin: String = "",
+        skipOrigins: JSONArray? = null,
+    ) = JSONObject(request(JSONObject()
+        .put("op", "page").put("category", category).put("cursor", cursor).put("lang", lang).apply {
+            if (skipOrigin.isNotEmpty()) put("skip_origin", skipOrigin)
+            if (skipOrigins != null && skipOrigins.length() > 0) put("skip_origins", skipOrigins)
+        }))
 
     fun syncCloud(dropbox: io.github.caocaochan.hanstat.readerbridge.Dropbox, mask: Int) {
         drain()
@@ -177,10 +198,11 @@ internal class ProgressHistory(
             receive(name.substringBefore('-').toInt(), chunk)
         }
         val device = manifest.getString("device")
+        val skipOrigins = manifest.optJSONArray("skip_origins")
         for (category in listOf(1, 2, 4, 8).filter { (mask and it) != 0 }) {
             var cursor = manifest.getJSONObject("cursor").optLong(category.toString(), 0)
             while (true) {
-                val chunk = page(category, cursor)
+                val chunk = page(category, cursor, skipOrigins = skipOrigins)
                 if (chunk.optBoolean("done")) break
                 cursor = chunk.getLong("cursor")
                 val hash = chunk.getString("checksum")
@@ -221,7 +243,8 @@ internal class ProgressHistory(
                     ALL_VOCAB_LANGS.forEach { put(it, "${config.source(it)}/${config.includeSuspended}") }
                 })
             val availability = when {
-                !active -> "off"
+                !active -> "clear"
+                refreshed && state.snapshot.totalCount == 0 && state.error == null -> "clear"
                 !refreshed && state.snapshot.totalCount == 0 -> "off"
                 state.error != null -> "failed"
                 // The statuses last read still count while AnkiDroid isn't answering.
@@ -229,6 +252,7 @@ internal class ProgressHistory(
                 else -> "ready"
             }
             val full = v.toSnapshotInput(if (active) state.snapshot else AnkiCardSnapshot())
+            val pendingStamps = mutableMapOf<String, Int>()
             val changed = full.perLang.filter { bucket ->
                 val code = bucket.lang
                 val credits = v.readBooks.filter { it.lang == code && !it.noWords }
@@ -238,12 +262,12 @@ internal class ProgressHistory(
                     bucket, full.matchScriptVariants, availability,
                     if (code == "zh") listOf(full.hsk2025Levels, full.hsk2021Levels, full.hsk2Levels, full.tocflLevels) else emptyList<Any>(),
                     config.source(code), config.includeSuspended, config.matureByStability, config.matureStabilityDays,
-                    credits.map { it.bookId to it.words.size },
-                    lists.map { Triple(it.id, it.name, it.words.size) },
-                    across.size, across.hashCode(),
+                    credits.map { it.bookId to it.words },
+                    lists.map { Triple(it.id, it.name, it.words) },
+                    across,
                 ).hashCode()
                 if (lastVocabStamp[code] == sig) return@filter false
-                lastVocabStamp[code] = sig
+                pendingStamps[code] = sig
                 val creditJson = credits.map {
                     JSONObject().put("id", it.bookId).put("status", "Listed").put("words", JSONArray(it.words))
                 }
@@ -255,8 +279,10 @@ internal class ProgressHistory(
                 true
             }
             if (changed.isEmpty()) return@queue
+            val pausedNow = runCatching { status().optBoolean("paused") }.getOrDefault(false)
             val filtered = full.copy(perLang = changed)
             io.github.caocaochan.hanstat.readerbridge.progressVocabulary(dir.absolutePath, filtered, stamp.toString(), availability, books.toString())
+            if (!pausedNow) lastVocabStamp.putAll(pendingStamps)
         }
     }
 

@@ -75,16 +75,19 @@ fn rolling(days: &Map<i32, i64>, n: i32) -> Vec<(i32, i32, i64)> {
         }
         all.push((d - n + 1, d, sum))
     }
-    let top = |before: i32| {
-        all.iter()
-            .filter(|p| p.1 < before)
-            .max_by_key(|p| (p.2, std::cmp::Reverse(p.1)))
-            .copied()
-    };
-    let Some(best) = top(i32::MAX) else {
+    let Some(best) = all
+        .iter()
+        .max_by_key(|p| (p.2, std::cmp::Reverse(p.1)))
+        .copied()
+    else {
         return vec![];
     };
-    top(best.0).into_iter().chain([best]).collect()
+    let second = all
+        .iter()
+        .filter(|p| p.1 < best.0 || p.0 > best.1)
+        .max_by_key(|p| (p.2, std::cmp::Reverse(p.1)))
+        .copied();
+    second.into_iter().chain([best]).collect()
 }
 fn runs(days: impl Iterator<Item = i32>) -> Vec<(i32, i32)> {
     let mut out: Vec<(i32, i32)> = vec![];

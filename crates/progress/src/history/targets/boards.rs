@@ -8,7 +8,7 @@ use hanstat_stats::stats::format_int_commas as count;
 use lexicon::board::{Board, between, dm, dow, fact, hm};
 use lexicon::ui::plural;
 
-const DRAFT: [&str; 34] = [
+const DRAFT: [&str; 35] = [
     "g_metric",
     "g_scope",
     "g_books",
@@ -36,6 +36,7 @@ const DRAFT: [&str; 34] = [
     "g_new",
     "g_break_a",
     "g_break_b",
+    "g_step_i",
     "g_step_n",
     "g_step_day",
     "g_open",
@@ -89,12 +90,13 @@ fn timing(day: i32, due: Option<i32>) -> String {
 }
 /// `135 min`, `5,002 words`, `91%`
 fn qty(n: i64, unit: &str) -> String {
-    let n = n.max(0) as u64;
+    let sign = if n < 0 { "−" } else { "" };
+    let n = n.unsigned_abs();
     match unit {
-        "%" => format!("{}%", count(n)),
-        "book" => format!("{} book{}", count(n), if n == 1 { "" } else { "s" }),
-        u if n == 1 => format!("1 {}", short(u).trim_end_matches('s')),
-        u => format!("{} {}", count(n), short(u)),
+        "%" => format!("{sign}{}%", count(n)),
+        "book" => format!("{sign}{} book{}", count(n), if n == 1 { "" } else { "s" }),
+        u if n == 1 => format!("{sign}1 {}", short(u).trim_end_matches('s')),
+        u => format!("{sign}{} {}", count(n), short(u)),
     }
 }
 /// `30 min/day`, or `1 book every 9 days` where a day is too short a measure.
@@ -325,7 +327,14 @@ impl Page<'_> {
         }
         let start = v["start"].as_str().unwrap_or_default().to_owned();
         let from = if self.s("g_from").is_empty() {
-            start.clone().max(format_ymd(self.today))
+            let mut day = start.clone().max(format_ymd(self.today));
+            if cycle == Cycle::Once
+                && let Some(end) = v["deadline"].as_str().filter(|s| !s.is_empty())
+                && day.as_str() > end
+            {
+                day = end.to_owned().max(start.clone());
+            }
+            day
         } else {
             self.s("g_from").to_owned()
         };
@@ -370,10 +379,9 @@ impl Page<'_> {
     fn head(&self, title: &str, back: (&str, &str)) -> Board {
         let mut b = Board::new(title);
         let goal = self.q["goal"].clone();
-        b.set(
-            "back",
-            button(back.0, fresh(json!({"tab":back.1,"goal":goal})), false),
-        );
+        let mut back_btn = button(back.0, fresh(json!({"tab":back.1,"goal":goal})), false);
+        back_btn["nav"] = json!(true);
+        b.set("back", back_btn);
         b
     }
 
@@ -618,14 +626,20 @@ impl Page<'_> {
         let per = |n: f64| a_day(n, unit);
         if let Some(n) = e["today_work"]
             .as_f64()
-            .or(e["required"].as_f64())
-            .filter(|n| *n > 0. && !matches!(d.metric, MetricId::Book))
+            .filter(|n| *n > 0.)
+            .or_else(|| e["required"].as_f64().filter(|n| *n > 0.))
+            .filter(|_| !matches!(d.metric, MetricId::Book))
         {
             facts.push(fact("Required pace", per(n)))
         }
         if let Some(n) = e["rate"].as_f64() {
             let mut f = fact("Recent pace", per(n));
-            f["tone"] = json!(if e["required"].as_f64().is_none_or(|need| n >= need) {
+            let cal_need = deadline
+                .zip(e["remaining"].as_f64())
+                .filter(|(_, rem)| *rem > 0.)
+                .map(|(end, rem)| rem / (end - self.today.max(d.start) + 1).max(1) as f64)
+                .or_else(|| e["required"].as_f64());
+            f["tone"] = json!(if cal_need.is_none_or(|need| n >= need) {
                 "green"
             } else {
                 "yellow"
@@ -902,11 +916,13 @@ impl Page<'_> {
         .unwrap()
         .max(first + 1);
         let open = e["outcome"]["crossed"].is_null();
-        let low = points.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+        let low = points.iter().map(|p| p.1).fold(target, f64::min);
         let high = points.iter().map(|p| p.1).fold(target, f64::max);
-        // A level far above zero shows its own range.
+        // A level far above zero shows its own range; negative metrics keep their floor.
         let low = if d.metric.stock() && low > high * 0.4 {
             low - (high - low) * 0.1
+        } else if low < 0. {
+            low
         } else {
             0.
         };
@@ -1505,7 +1521,12 @@ impl Page<'_> {
     }
 
     fn schedules(&self) -> Result<Value> {
-        let fits = |d: &GoalDefinition| d.metric != MetricId::Combined && !d.metric.stock();
+        let fits = |d: &GoalDefinition| {
+            !matches!(
+                d.metric,
+                MetricId::Combined | MetricId::Book | MetricId::Series
+            ) && !d.metric.stock()
+        };
         let base = self
             .row(self.s("goal"))
             .filter(|r| self.def(r).is_some_and(|d| fits(&d)))
@@ -1554,10 +1575,16 @@ impl Page<'_> {
             g("stretch"),
             "number",
         )];
-        last.push(if d.cycle == Cycle::Week { self.week_starts(o) } else {
-            json!({"label":"Repeats","value":format!("Every {}",cycle_word(d.cycle)),"menu":([("Every day","Day"),("Every week","Week"),("Every month","Month"),("Every quarter","Quarter"),("Every year","Year")].map(|(l,c)| button(l,json!({"g_cycle":c}),json!(d.cycle)==c)))})
-        });
+        let repeats = if d.cycle == Cycle::Once {
+            "One-time".to_owned()
+        } else {
+            format!("Every {}", cycle_word(d.cycle))
+        };
+        last.push(json!({"label":"Repeats","value":repeats,"menu":([("Every day","Day"),("Every week","Week"),("Every month","Month"),("Every quarter","Quarter"),("Every year","Year")].map(|(l,c)| button(l,json!({"g_cycle":c}),json!(d.cycle)==c)))}));
         b.put("fields", json!({"fields":last}));
+        if d.cycle == Cycle::Week {
+            b.put("fields", json!({"fields":[self.week_starts(o)]}));
+        }
         let carries = !matches!(d.cycle, Cycle::Once | Cycle::Rolling)
             && matches!(
                 d.metric,
@@ -1730,16 +1757,19 @@ impl Page<'_> {
                 .find(|x| x.0 == s.0 && x.1 == s.1)
                 .and_then(|x| x.2)
         };
-        let next = steps.iter().find(|s| found(s).is_none()).copied();
+        let next = steps
+            .iter()
+            .enumerate()
+            .find(|(_, s)| found(s).is_none())
+            .map(|(i, s)| (i, *s));
         let value = now.map_or("–".into(), |n| qty(n, unit));
-        b.put("top", json!({"value":value,"sub":match (next,now) {(Some(s),Some(n)) if s.1>n=>format!("Next target in {}",qty(s.1-n,unit)),(None,_)=>"Every milestone is reached".into(),_=>String::new()},
-            "button":button("+ Add step",json!({"g_open":"step"}),false)}));
-        let order = self.q["g_open"] == "order";
+        b.put("top", json!({"value":value,"sub":match (next,now) {(Some((_,s)),Some(n)) if s.1>n=>format!("Next target in {}",qty(s.1-n,unit)),(None,_)=>"Every milestone is reached".into(),_=>String::new()},
+            "button":button("+ Add step",json!({"g_open":"step","g_step_i":null,"g_step_n":null,"g_step_day":null}),false)}));
         let mut before = None;
         let mut rows = vec![];
         for (i, s) in steps.iter().enumerate() {
             let hit = found(s);
-            let is_next = next == Some(*s);
+            let is_next = next.is_some_and(|(ni, _)| ni == i);
             let sub = match hit {
                 Some(day) => format!(
                     "Reached {}",
@@ -1760,27 +1790,20 @@ impl Page<'_> {
             let free = hit.is_none() && s.0 >= self.today;
             let mut menu = vec![];
             if free {
-                let swap = |j: usize| {
-                    let mut all = steps.clone();
-                    // The dates stay in order. The quantities trade places.
-                    let n = all[i].1;
-                    all[i].1 = all[j].1;
-                    all[j].1 = n;
-                    json!({"g_steps":write(&all)})
-                };
-                let mut less = steps.clone();
-                less.remove(i);
-                menu.push(button("Change…", json!({"g_steps":write(&less),"g_open":"step","g_step_n":s.1.to_string(),"g_step_day":format_ymd(s.0)}), false));
-                if order {
-                    if i > 0 && found(&steps[i - 1]).is_none() {
-                        menu.push(button("Trade with the one before", swap(i - 1), false))
-                    }
-                    if i + 1 < steps.len() {
-                        menu.push(button("Trade with the next", swap(i + 1), false))
-                    }
-                }
+                menu.push(button(
+                    "Change…",
+                    json!({"g_open":"step","g_step_i":i,"g_step_n":s.1.to_string(),"g_step_day":format_ymd(s.0)}),
+                    false,
+                ));
                 if steps.len() > 1 {
-                    menu.push(button("Remove", json!({"g_steps":write(&less)}), false))
+                    let mut less = steps.clone();
+                    less.remove(i);
+                    let mut rm = json!({"g_steps":write(&less)});
+                    if let Some(&(end_day, end_n)) = less.last() {
+                        rm["g_target"] = json!(end_n.to_string());
+                        rm["g_end"] = json!(format_ymd(end_day));
+                    }
+                    menu.push(button("Remove", rm, false))
                 }
             }
             rows.push(json!({"icon":if hit.is_some() {"check"} else {"target"},"tone":if hit.is_some() {"green"} else if is_next {"accent"} else {"lavender"},"title":qty(s.1,unit),"sub":sub,
@@ -1788,22 +1811,39 @@ impl Page<'_> {
         }
         b.put("rows", json!({"chain":true,"rows":rows}));
         if self.q["g_open"] == "step" {
+            let editing = self.q["g_step_i"]
+                .as_u64()
+                .map(|i| i as usize)
+                .filter(|&i| i < steps.len());
             let (n, day) = (
                 self.s("g_step_n").replace(',', ""),
                 self.s("g_step_day").to_owned(),
             );
             b.put("fields", json!({"fields":[self.field("g_step_n",format!("Milestone · {}",short(unit)),&n,"number"),self.field("g_step_day","By",&day,"date")]}));
-            let mut add = button("Add milestone", json!({}), false);
+            let mut add = button(
+                if editing.is_some() {
+                    "Update milestone"
+                } else {
+                    "Add milestone"
+                },
+                json!({}),
+                false,
+            );
             if let (Ok(n), Some(day)) = (n.parse::<i64>(), parse_ymd(&day)) {
                 let mut all = steps.clone();
+                if let Some(idx) = editing {
+                    all.remove(idx);
+                }
                 all.push((day, n));
                 all.sort();
-                add["patch"] = json!({"g_steps":write(&all),"g_step_n":null,"g_step_day":null,"g_open":null,"g_target":all.last().unwrap().1.to_string(),"g_end":format_ymd(all.last().unwrap().0)})
+                add["patch"] = json!({"g_steps":write(&all),"g_step_i":null,"g_step_n":null,"g_step_day":null,"g_open":null,"g_target":all.last().unwrap().1.to_string(),"g_end":format_ymd(all.last().unwrap().0)})
             } else {
                 add["off"] = json!(true)
             }
-            b.put("buttons", json!({"buttons":[button("Not now",json!({"g_open":null,"g_step_n":null,"g_step_day":null}),false),add]}));
-            b.put("fields", json!({"fields":[self.field("g_count","Or split the way into",d.v["options"]["count"].as_str().unwrap_or_default(),"number"),self.field("g_stride",format!("Or one every · {}",short(unit)),d.v["options"]["stride"].as_str().unwrap_or_default(),"number")]}));
+            b.put("buttons", json!({"buttons":[button("Not now",json!({"g_open":null,"g_step_i":null,"g_step_n":null,"g_step_day":null}),false),add]}));
+            if editing.is_none() {
+                b.put("fields", json!({"fields":[self.field("g_count","Or split the way into",d.v["options"]["count"].as_str().unwrap_or_default(),"number"),self.field("g_stride",format!("Or one every · {}",short(unit)),d.v["options"]["stride"].as_str().unwrap_or_default(),"number")]}));
+            }
         }
         let split = !self.s("g_count").is_empty() || !self.s("g_stride").is_empty();
         if !self.q["g_steps"].is_null() || split {
@@ -1823,14 +1863,10 @@ impl Page<'_> {
         if self.q["g_open"] == "history" {
             b.put("text", json!({"title":"Changes","lines":list(r,"versions").iter().map(|v| format!("From {} · {} by {}",on_date(v["effective"].as_i64().unwrap_or(0) as i32,self.today),qty(v["definition"]["target"].as_i64().unwrap_or(0),unit),v["definition"]["deadline"].as_i64().map_or("no date".into(),|x| on_date(x as i32,self.today)))).collect::<Vec<_>>()}));
         }
-        b.put("foot", json!({"narrow":true,"title":"","sub":next.map_or(String::new(),|s| qty(s.1,unit)),"button":button("Change milestone",json!({"g_open":"order"}),false)}));
-        if let Some(s) = next {
+        if let Some((ni, s)) = next {
+            let change = json!({"g_open":"step","g_step_i":ni,"g_step_n":s.1.to_string(),"g_step_day":format_ymd(s.0)});
+            b.put("foot", json!({"narrow":true,"title":"","sub":qty(s.1,unit),"button":button("Change milestone",change.clone(),false)}));
             let left = (s.0 - self.today + 1).max(1);
-            let less = steps
-                .iter()
-                .filter(|x| **x != s)
-                .copied()
-                .collect::<Vec<_>>();
             let mut facts = vec![];
             if let Some(n) = now {
                 facts.push(fact(
@@ -1844,12 +1880,14 @@ impl Page<'_> {
                 ));
                 let work = r["evaluation"]["today_work"]
                     .as_f64()
+                    .filter(|n| *n > 0.)
+                    .or_else(|| r["evaluation"]["required"].as_f64().filter(|n| *n > 0.))
                     .map_or((gap as f64 / left as f64).ceil(), f64::ceil);
                 facts.push(fact("Minimum pace", format!("{work:.0} per day")));
             }
             b.side(("target", "Next milestone"), qty(s.1, unit), format!("Due {}", on_date(s.0, self.today)), facts,
-                button("Change milestone", json!({"g_steps":write(&less),"g_open":"step","g_step_n":s.1.to_string(),"g_step_day":format_ymd(s.0)}), false),
-                button("Reorder future steps", json!({"g_open":if order {Value::Null} else {json!("order")}}), order));
+                button("Change milestone", change, false),
+                button("Add another milestone", json!({"g_open":"step","g_step_i":null,"g_step_n":null,"g_step_day":null}), false));
         }
         let mut past = reached(self.c, self.lang, self.today)?
             .into_iter()
@@ -2175,7 +2213,7 @@ impl Page<'_> {
                 })
                 .map(|i| self.today + i as i32)
         };
-        let now = measured
+        let now = (measured && want > 0.)
             .then(|| finish(if time { ms / 60_000. } else { units } / 28., 7))
             .flatten();
         let then = (m > 0 && n > 0 && want > 0.)
@@ -2466,18 +2504,21 @@ pub(super) fn hero(
             &view,
         ))
     } else if let Some(day) = e["eta"].as_i64().map(|n| n as i32) {
-        let gap = deadline.map_or(0, |end| end - day);
-        let when = match gap {
-            0 => "On the last day".to_owned(),
-            n => format!(
-                "{} {} the deadline",
-                plural(n.unsigned_abs() as usize, "day"),
-                if n > 0 { "ahead of" } else { "after" }
+        let (tone, when) = match deadline.map(|end| end - day) {
+            None => ("accent", String::new()),
+            Some(0) => ("green", "On the last day".to_owned()),
+            Some(n) => (
+                if n > 0 { "green" } else { "yellow" },
+                format!(
+                    "{} {} the deadline",
+                    plural(n.unsigned_abs() as usize, "day"),
+                    if n > 0 { "ahead of" } else { "after" }
+                ),
             ),
         };
         rows.push(row(
             "target",
-            if gap >= 0 { "green" } else { "yellow" },
+            tone,
             format!("Expected {}", on_date(day, today)),
             when,
             format!("{} left", count(left as u64)),

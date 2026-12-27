@@ -200,7 +200,7 @@ fn sources(x: &Ctx, b: &mut Board, sync: &Value) -> Result<()> {
     b.put("head", json!({"title":"Where it comes from","sub":format!("{} · when each source was last read",x.l.name())}));
     let mut seen = Map::<(u8, &str, &str), (i32, usize)>::new();
     let mut stmt = x.c.prepare(
-        "SELECT s.source,s.day,(SELECT count(*) FROM membership m WHERE m.lang=s.lang AND m.source=s.source AND m.status!='Excluded')
+        "SELECT s.source,s.day,(SELECT count(*) FROM membership m WHERE m.lang=s.lang AND m.source=s.source AND m.status NOT IN ('Excluded','Unknown','New','Learning'))
          FROM scans s WHERE s.lang=?",
     )?;
     let rows = stmt.query_map([x.lang], |r| {
@@ -291,13 +291,17 @@ fn removal(x: &Ctx) -> Result<Board> {
     b.set("back", action("Back", "back"));
     b.set("plain", json!(format!("{} · All books", x.l.name())));
     let first = kept(x);
-    let day = first.unwrap_or(Some(x.today));
     let typed = x.v["rm_from"].is_string();
-    let mut ask = json!({"op":"preview","lang":x.lang});
-    if let Some(d) = day {
-        ask["before_day"] = json!(d)
-    }
-    let p = queries::preview(x.c, &ask)?;
+    let (day, p) = match first {
+        Ok(day) => {
+            let mut ask = json!({"op":"preview","lang":x.lang});
+            if let Some(d) = day {
+                ask["before_day"] = json!(d)
+            }
+            (day, queries::preview(x.c, &ask)?)
+        }
+        Err(()) => (None, json!({})),
+    };
     let n = |k: &str| p[k].as_i64().unwrap_or(0).max(0) as usize;
     let events = plural(n("count"), "event");
     let title = match (first, n("count")) {
@@ -305,8 +309,13 @@ fn removal(x: &Ctx) -> Result<Board> {
         (_, 0) => "Nothing to delete".into(),
         _ => format!("Delete {events}?"),
     };
+    let when_sub = if first.is_err() {
+        "Invalid date".into()
+    } else {
+        day.map_or("All dates".into(), |d| format!("Before {}", full(d)))
+    };
     b.put("head", json!({"icon":"warning","tone":"yellow","title":title,
-        "sub":format!("{} · {} · All books",day.map_or("All dates".into(),|d|format!("Before {}",full(d))),x.l.name())}));
+        "sub":format!("{when_sub} · {} · All books",x.l.name())}));
     if typed {
         b.put("fields", json!({"fields":[{"key":"rm_from","label":"Keep everything from this day on","value":x.text("rm_from",""),"kind":"date"}]}));
         if first.is_err() {

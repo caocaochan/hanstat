@@ -145,9 +145,10 @@ impl Study {
                 continue;
             }
             let b = &a.batch;
-            s.refreshed = s.refreshed.max((b.scanned / 86400000) as i32);
+            let sday = a.scanned_day;
+            s.refreshed = s.refreshed.max(sday);
             s.scanned = s.scanned.max(b.scanned);
-            until.insert(id, (b.scanned / 86400000) as i32);
+            until.insert(id, sday);
             let mut cards = Map::new();
             for card in &b.cards {
                 s.decks.insert(card.deck.clone());
@@ -162,9 +163,8 @@ impl Study {
                         s.waiting += usize::from(card.status == "New" && !card.suspended);
                         s.mature += usize::from(card.status == "Mature");
                         if let Some(d) = card.due.filter(|_| !card.suspended) {
-                            *s.due.get_or_insert(0) += usize::from(
-                                card.status != "New" && i64::from(d) <= b.scanned / 86400000,
-                            )
+                            *s.due.get_or_insert(0) +=
+                                usize::from(card.status != "New" && d <= sday)
                         }
                     }
                 }
@@ -178,22 +178,29 @@ impl Study {
                     {
                         continue;
                     }
-                    events.push((r.id, id, card, Some(r)));
+                    events.push((r.id, id, card, Some(r), r.day));
                 }
             }
-            if b.scanned / 86400000 <= today as i64 {
+            if sday <= today {
                 for card in cards.values() {
-                    events.push((b.scanned, id, *card, None));
+                    events.push((b.scanned, id, *card, None, sday));
                 }
             }
         }
         events.sort_by_key(|e| e.0);
-        let mut states = Map::<&str, Map<(&str, i64), u8>>::new();
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum CardKey<'a> {
+            Guid(&'a str),
+            Local(&'a str, i64),
+        }
+        let mut states = Map::<&str, Map<CardKey<'_>, u8>>::new();
         let mut success = Set::new();
-        let mut begun = Map::<(&str, i64), bool>::new();
-        for (at, id, card, review) in events {
-            let key = (id.as_str(), card.id);
-            let day = review.map_or((at / 86400000) as i32, |r| r.day);
+        let mut begun = Map::<CardKey<'_>, bool>::new();
+        for (at, id, card, review, day) in events {
+            let key = match card.guid.as_deref().filter(|g| !g.is_empty()) {
+                Some(g) => CardKey::Guid(g),
+                None => CardKey::Local(id.as_str(), card.id),
+            };
             let mut partial = false;
             let n = if let Some(r) = review {
                 let manual = r.rating == 0 || r.kind >= 4;
@@ -242,12 +249,16 @@ impl Study {
                 let n = next(r);
                 partial = *begun.entry(key).or_insert(r.previous > 0 || r.kind != 0);
                 if tracking {
-                    let t = s.cards.entry(format!("{id}:{}", card.id)).or_default();
+                    let track_id = match key {
+                        CardKey::Guid(g) => format!("guid:{g}"),
+                        CardKey::Local(src, cid) => format!("{src}:{cid}"),
+                    };
+                    let t = s.cards.entry(track_id).or_default();
                     if t.points.is_empty() {
                         t.partial = partial;
                         t.word = card.words.keys().next().cloned().unwrap_or_default();
                     }
-                    t.until = until[id.as_str()];
+                    t.until = t.until.max(until[id.as_str()]);
                     t.points.push((day, n));
                 }
                 n

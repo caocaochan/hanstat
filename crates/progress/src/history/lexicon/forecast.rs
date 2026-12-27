@@ -5,7 +5,7 @@
 //! All dates count from the scan, not from the day a page is opened: nothing is
 //! known about the days in between.
 use super::*;
-use reviews::{Batch, Card, Limit};
+use reviews::{Card, Limit};
 mod boards;
 mod check;
 mod curve;
@@ -240,7 +240,7 @@ impl<'a> Intake<'a> {
                     }
                 }
             }
-            if waiting == 0 && pool > 0. {
+            if pool > 0. && credit > 0. && (waiting == 0 || out.limited) {
                 let free = every.map_or(f64::INFINITY, |c| (f64::from(c) - used).max(0.));
                 let want = pool.min(credit);
                 let take = want.min(free);
@@ -270,7 +270,7 @@ impl Snapshot {
             ..Default::default()
         };
         let picked = || {
-            let mut list: Vec<(&String, &Batch)> = study
+            let mut list: Vec<(&String, &reviews::Active)> = study
                 .sources
                 .iter()
                 .filter(|(id, _)| {
@@ -278,23 +278,20 @@ impl Snapshot {
                         .as_str()
                         .is_none_or(|x| x.is_empty() || x == id.as_str())
                 })
-                .map(|(id, a)| (id, a.batch.as_ref()))
                 .collect();
             list.sort_by(|(id_a, a), (id_b, b)| {
-                b.scanned
-                    .cmp(&a.scanned)
+                b.batch
+                    .scanned
+                    .cmp(&a.batch.scanned)
                     .then_with(|| {
-                        (b.source_name.as_deref() == Some("夜读 Review"))
-                            .cmp(&(a.source_name.as_deref() == Some("夜读 Review")))
+                        (b.batch.source_name.as_deref() == Some("夜读 Review"))
+                            .cmp(&(a.batch.source_name.as_deref() == Some("夜读 Review")))
                     })
                     .then_with(|| id_a.cmp(id_b))
             });
-            list.into_iter().map(|(_, b)| b)
+            list.into_iter().map(|(_, a)| a)
         };
-        s.day = picked()
-            .map(|b| (b.scanned / 86400000) as i32)
-            .max()
-            .unwrap_or_default();
+        s.day = picked().map(|a| a.scanned_day).max().unwrap_or_default();
         #[derive(Default)]
         struct Seen {
             intro: Option<i32>,
@@ -319,7 +316,8 @@ impl Snapshot {
         // Deduplicate cards present in both Anki and 夜读 (same `guid`) so
         // forecasts and totals count each card once.
         let mut seen_guids = Set::<&str>::new();
-        for (collection, b) in picked().enumerate() {
+        for (collection, active) in picked().enumerate() {
+            let b = active.batch.as_ref();
             // Deck names identify a limit only inside their own collection.
             // Keep the hierarchy intact for parent limits and queue ordering.
             let scoped = |deck: &str| format!("{collection}/{deck}");

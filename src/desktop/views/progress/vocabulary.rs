@@ -282,16 +282,26 @@ pub(super) fn request_with(
     // What the first pass decided is part of the question now, and its
     // command has been carried out.
     let mut again = query;
-    again["command"] = Value::Null;
-    if again["op"] == "goals" {
-        again["action"] = json!("list")
-    }
-    for (k, v) in first["patch"].as_object().into_iter().flatten() {
-        again[k] = v.clone()
+    if again["op"] == "goals" && again["page"].is_object() {
+        again["page"]["command"] = Value::Null;
+        for (k, v) in first["patch"].as_object().into_iter().flatten() {
+            again["page"][k] = v.clone();
+        }
+    } else {
+        again["command"] = Value::Null;
+        if again["op"] == "goals" {
+            again["action"] = json!("list");
+        }
+        for (k, v) in first["patch"].as_object().into_iter().flatten() {
+            again[k] = v.clone();
+        }
     }
     let mut out = db::view(again, Some(&made))?;
     if first["patch"].is_object() {
         out["patch"] = first["patch"].clone()
+    }
+    if first["changed"] == true {
+        out["changed"] = json!(true)
     }
     if !first["created"].is_null() {
         out["created"] = first["created"].clone()
@@ -356,12 +366,18 @@ pub fn show(app: &mut YeduApp, lang: Lang, query: Value, cx: &mut Context<YeduAp
     if app.library_lang != lang {
         app.library_lang = lang;
         app.library_all_langs = false;
+        app.lib_selected_ids.clear();
+        app.store.settings.set_library_lang(lang);
+        let _ = app.store.settings.save();
         app.trigger_library_recompute(cx);
     }
+    let already = app.route == Route::Progress;
     app.progress.lang = lang;
     app.progress.vocab = Panel::at(query);
     app.navigate(Route::Progress, cx);
-    load(app, "", cx)
+    if already {
+        load(app, "", cx)
+    }
 }
 /// Save text the core prepared, such as a study list.
 fn export(b: Value, cx: &mut Context<YeduApp>) {
@@ -398,11 +414,7 @@ fn execute(
     let mut query = query;
     if let Some(word) = query["word"].as_str().map(str::to_owned) {
         query["aggregate"] = json!(hanstat::reading_stats::lookup_of(&word, lang).map(|l| l.count));
-        query["is_saved"] = json!(
-            crate::saved_words::words()
-                .ok()
-                .map(|all| all.contains(&word))
-        );
+        query["is_saved"] = json!(crate::saved_words::has_for_lang(&word, tag).ok());
     }
     if query["tab"] == "Forecast"
         && let Ok(all) = crate::saved_words::list()
@@ -441,6 +453,7 @@ fn execute(
     }
     let mut cmd = json!({"op":"reviews","lang":tag,"action":action,"identity":query["source"],"clock":db::stamp(),"batch":query["batch"],"token":query["token"]});
     let mut msg = String::new();
+    let mut staged = false;
     match action {
         "scan" | "read" => {
             let file = if let Some(seg) = config {
@@ -466,6 +479,10 @@ fn execute(
             cmd["scan"] = json!(action == "scan");
             cmd["file"] = json!(file);
             db::request(cmd)?;
+            staged = true;
+            if query["tab"] != "Import" {
+                query["tab"] = json!("Import");
+            }
         }
         "export" => {
             let name = format!("hanstat-progress-{tag}.json");
@@ -497,7 +514,14 @@ fn execute(
         }
         _ => {}
     }
-    Ok((request_with(query, source, shelf)?, msg))
+    let mut res = request_with(query, source, shelf)?;
+    if staged {
+        if !res["patch"].is_object() {
+            res["patch"] = json!({});
+        }
+        res["patch"]["tab"] = json!("Import");
+    }
+    Ok((res, msg))
 }
 /// The Reading Path as it is now, for the page that suggests another order.
 fn path(app: &YeduApp, lang: Lang) -> Value {
@@ -517,12 +541,59 @@ fn path(app: &YeduApp, lang: Lang) -> Value {
         "floor":used.floor,
     })
 }
-/// The Library finished working out the path.
+/// The Library finished working out the path or stats.
 pub fn path_ready(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
     let h = &app.progress.vocab;
-    if h.query["tab"] == "Reinforce" {
+    if matches!(h.query["tab"].as_str(), Some("Reinforce" | "Collection")) {
         load(app, "", cx)
     }
+}
+/// Lightweight book catalogue so journal/Explore/awards avoid a full Shelf build.
+fn catalog(app: &YeduApp, lang: Lang) -> Value {
+    use hanstat::reading_stats as rs;
+    let mut finished = rs::with(|s| {
+        let mut out = std::collections::BTreeMap::new();
+        for (id, b) in &s.books {
+            if b.lang == lang
+                && let Some(t) = b.finished
+            {
+                out.insert(id.clone(), rs::day_of(t, &s.settings));
+            }
+        }
+        for m in app.store.known.read.iter().filter(|m| m.lang() == lang) {
+            if let Some(day) = m
+                .finished
+                .or_else(|| (m.read > 0).then(|| rs::day_of(m.read, &s.settings)))
+            {
+                out.entry(m.id.clone())
+                    .and_modify(|d| *d = (*d).min(day))
+                    .or_insert(day);
+            }
+        }
+        out
+    });
+    let mut rows: Vec<Value> = app
+        .store
+        .books
+        .iter()
+        .filter(|b| b.lang == lang)
+        .map(|b| {
+            let series = app
+                .store
+                .settings
+                .book_series
+                .get(&b.id)
+                .and_then(|s| s.series.clone())
+                .unwrap_or_default();
+            json!({"id":b.id,"title":b.title,"series":series,"read":b.progress,"finished":finished.remove(&b.id)})
+        })
+        .collect();
+    rows.extend(
+        finished
+            .into_iter()
+            .map(|(id, day)| json!({"id":id,"finished":day})),
+    );
+    json!(rows)
 }
 /// The books with the figures the Library shows for them.
 fn library(app: &YeduApp, lang: Lang) -> Value {
@@ -548,7 +619,7 @@ fn tracker(app: &YeduApp) -> Value {
 /// being celebrated goes first and keeps its cheer.
 pub fn check_achievements(app: &mut YeduApp, lang: Lang, cx: &mut Context<YeduApp>) {
     let (key, source) = shelf_source(app, lang);
-    let query = json!({"op":"awards","lang":lang.tag(),"today":app.progress.today(),"tracker":tracker(app),"clock":db::stamp(),"announce":true});
+    let query = json!({"op":"awards","lang":lang.tag(),"today":app.progress.today(),"tracker":tracker(app),"catalog":catalog(app, lang),"clock":db::stamp(),"announce":true});
     cx.spawn(async move |this, cx| {
         let (result, shelf) = cx
             .background_executor()
@@ -610,6 +681,14 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
     }
     if q["tab"] == "Collection" {
         q["library"] = library(app, lang)
+    }
+    if q["day"].is_number()
+        || matches!(
+            q["tab"].as_str(),
+            Some("Explore" | "Calendar" | "Timeline")
+        )
+    {
+        q["catalog"] = catalog(app, lang)
     }
     q["tracker"] = tracker(app);
     if q["tab"] == "Achievements" {
@@ -767,9 +846,29 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
                         let input = match old.remove(key) {
                             Some(i) => {
                                 let new = f["value"].as_str().unwrap_or_default();
-                                if i.read(cx).value.trim() != new.trim() && !h.again {
-                                    i.update(cx, |i, _| i.set_value(new))
-                                }
+                                let unit = f["unit"].as_str().unwrap_or_default().to_owned();
+                                let find = f["t"] == "find";
+                                let hint = if find {
+                                    f["label"].as_str().unwrap_or_default().to_owned()
+                                } else if f["kind"] == "date" {
+                                    "YYYY-MM-DD".into()
+                                } else {
+                                    String::new()
+                                };
+                                let trailing = match (find, f["kind"] == "date") {
+                                    (true, _) => None,
+                                    (_, true) => Some(crate::icons::Icon::Calendar),
+                                    _ => Some(crate::icons::Icon::Edit),
+                                };
+                                let set_val = i.read(cx).value.trim() != new.trim() && !h.again;
+                                i.update(cx, |i, _| {
+                                    i.unit = unit.into();
+                                    i.placeholder = hint.into();
+                                    i.trailing = trailing;
+                                    if set_val {
+                                        i.set_value(new)
+                                    }
+                                });
                                 i
                             }
                             None => live(f, cx),
@@ -789,11 +888,13 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
                         app.push_toast(msg, cx)
                     }
                     if goals.is_object() {
-                        super::goals::took(&mut app.progress.goals, goals, changed)
+                        let key = super::goals::key_for(app);
+                        super::goals::took(&mut app.progress.goals, goals, changed, key)
                     }
                     let h = &mut app.progress.vocab;
                     if h.query["made"] == "yes" {
                         db::GOAL_VERSION.fetch_add(1, Ordering::Relaxed);
+                        h.query["made"] = Value::Null;
                     }
                 }
                 Err(e) => h.message = e.to_string(),
@@ -826,14 +927,16 @@ pub(super) fn keep_fresh(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
     if p.lang != lang {
         p.lang = lang;
         p.history = Default::default();
-        let keep = p.vocab.query["tab"].clone();
+        let keep = directory::resolve(tab(p), lang).tab;
         p.vocab = Panel::at(json!({"tab":keep,"restore":true}));
         return load(app, "", cx);
     }
     let h = &p.vocab;
-    let live =
-        matches!(tab(p), "Overview" | "Dates" | "Time") || super::goals::PAGES.contains(&tab(p));
-    if h.job.is_none() && (h.made.is_none() || live && h.made.as_ref() != Some(&now)) {
+    let editing = matches!(
+        tab(p),
+        "Filters" | "Goal" | "Schedules" | "Milestones" | "Combined goals" | "Try schedule"
+    );
+    if h.job.is_none() && (h.made.is_none() || !editing && h.made.as_ref() != Some(&now)) {
         load(app, "", cx)
     }
 }
@@ -901,6 +1004,8 @@ fn picture(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
         {"label":"Copy","action":"picture_copy"}
     ]);
     let (card, page) = (row["image"].clone(), h.page);
+    // Drop the previous image immediately so Save/Copy cannot export a stale recap while re-rendering.
+    h.picture = None;
     cx.spawn(async move |this, cx| {
         let made = cx
             .background_executor()
@@ -1204,7 +1309,8 @@ fn example(app: &mut YeduApp, b: Value, cx: &mut Context<YeduApp>) {
                         format!("“{word}” now uses this sentence")
                     },
                     cx,
-                )
+                );
+                load(app, "", cx);
             }
             Err(e) => app.push_toast(e, cx),
         });
@@ -1392,8 +1498,13 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
         "saved" => {
             let word = b["word"].as_str().map_or(word, str::to_owned);
             app.vocab_lang = lang;
+            app.saved_manager.page = 0;
+            app.saved_manager.detail = None;
             app.open_vocab(VocabPage::Saved, cx);
             app.saved_manager.inputs[0].update(cx, |i, _| i.set_value(word));
+            for i in &app.saved_manager.inputs[1..4] {
+                i.update(cx, |inp, _| inp.set_value(String::new()));
+            }
             return;
         }
         "note" => {
@@ -1476,14 +1587,16 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
                 h.query["word"] = json!(w);
                 h.query["tab"] = json!("Vocabulary");
                 h.query["page"] = json!(0);
+                h.query["more"] = Value::Null;
+                h.stop = None;
                 // The word takes the place of an opened day. Back returns to it.
                 h.query["day"] = Value::Null
             } else if let Some(patch) = b["patch"].as_object() {
-                if (["end", "book", "tab"]
-                    .iter()
-                    .any(|k| patch.contains_key(*k))
+                if (patch.contains_key("tab")
                     || patch.get("day").is_some_and(Value::is_number) && h.query["day"].is_null()
-                    || patch.get("open").is_some_and(|v| *v != ""))
+                    || patch
+                        .get("open")
+                        .is_some_and(|v| !v.is_null() && *v != ""))
                     && b["nav"] != true
                 {
                     h.leave()
@@ -1494,9 +1607,18 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
                         h.back.pop_if(|b| b.0["tab"] == patch["tab"]);
                     }
                     h.query["word"] = Value::Null;
+                    h.query["evidence"] = Value::Null;
                     h.query["more"] = Value::Null;
                     h.stop = None;
                     h.coming = Some(Default::default())
+                } else if patch
+                    .get("open")
+                    .is_some_and(|v| v.is_null() || *v == "")
+                {
+                    h.back.pop_if(|b| {
+                        b.0["tab"] == h.query["tab"] && b.0["open"] != h.query["open"]
+                    });
+                    h.stop = None;
                 }
                 h.reveal = patch.get("more").is_some_and(|m| *m == true);
                 if patch.contains_key("day") {
@@ -1544,23 +1666,27 @@ pub(super) fn board_key(
     cx: &mut Context<YeduApp>,
 ) -> bool {
     use super::board::{step, stops};
-    let h = &mut app.progress.vocab;
-    if h.job.is_some() || h.split().is_some() {
+    if app.progress.vocab.job.is_some() || app.progress.vocab.split().is_some() {
         return false;
     }
-    let b = h.data["board"].clone();
+    let b = app.progress.vocab.data["board"].clone();
     // The keys work in a list the pointer opened too.
-    if !h.menu.is_empty()
-        && h.menu != super::board::KEYS
+    if !app.progress.vocab.menu.is_empty()
+        && app.progress.vocab.menu != super::board::KEYS
         && matches!(key, "up" | "down" | "tab" | "enter" | "home" | "end")
     {
-        let Some(at) = h.opened.get() else {
+        let Some(at) = app.progress.vocab.opened.get() else {
             return true;
         };
-        let list = stops(&b, h.long.get())
+        let long = app.progress.vocab.long.get();
+        let list = stops(&b, long)
             .get(at)
-            .map(|v| items(v, "menu").to_vec())
+            .map(|v| match v["menu"].as_array() {
+                Some(m) => m.clone(),
+                None => super::board::Page::new(app, &app.theme()).books(v),
+            })
             .unwrap_or_default();
+        let h = &mut app.progress.vocab;
         h.stop = Some(at);
         h.menu = super::board::KEYS.into();
         let now = list.iter().position(|b| b["on"] == true);
@@ -1574,7 +1700,8 @@ pub(super) fn board_key(
         }
     }
     // The keyboard walks through an open list.
-    if h.menu == super::board::KEYS {
+    if app.progress.vocab.menu == super::board::KEYS {
+        let h = &app.progress.vocab;
         let at = h.choice;
         let all = stops(&b, h.long.get());
         let to = h
@@ -1606,6 +1733,7 @@ pub(super) fn board_key(
         cx.notify();
         return true;
     }
+    let h = &mut app.progress.vocab;
     let slider = h.stop.and_then(|i| {
         stops(&b, h.long.get())
             .get(i)
@@ -1660,7 +1788,11 @@ pub(super) fn board_key(
             if let Some(f) = to["key"].as_str().and_then(|k| h.inputs.get(k)) {
                 f.read(cx).focus(window)
             } else if to["menu"].is_array() || to["books"].is_array() {
-                let list = items(&to, "menu");
+                let list = match to["menu"].as_array() {
+                    Some(v) => v.clone(),
+                    None => super::board::Page::new(app, &app.theme()).books(&to),
+                };
+                let h = &mut app.progress.vocab;
                 h.choice = list
                     .iter()
                     .position(|b| b["on"] == true)

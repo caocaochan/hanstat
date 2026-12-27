@@ -195,6 +195,21 @@ pub fn words() -> Result<HashSet<String>, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn has_for_lang(word: &str, lang: &str) -> Result<bool, String> {
+    let path = path();
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    let db = open(&path).map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM saved_words WHERE word=?1 AND (json_extract(fields,'$.language') IS NULL OR json_extract(fields,'$.language')='' OR json_extract(fields,'$.language')=?2))",
+        params![word, lang],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n != 0)
+    .map_err(|e| e.to_string())
+}
+
 fn keys(db: &Connection) -> rusqlite::Result<HashSet<String>> {
     db.prepare("SELECT word FROM saved_words")?
         .query_map([], |r| r.get(0))?

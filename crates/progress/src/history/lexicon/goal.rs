@@ -5,9 +5,19 @@ use crate::MetricId;
 
 /// A button that opens the form. `draft` holds metric, scope, books, label and rule.
 pub(super) fn offer(label: &str, draft: Value, target: impl ToString, from: &str) -> Value {
-    // The first keys are for the short form below, the rest for the goal pages.
+    // Clear every prior goal-editor draft key so stale values never leak into a new offer.
     let mut p = json!({"tab":"Goal","draft":draft,"goal_target":target.to_string(),"goal_by":draft["by"],"goal_from":from,"made":"","page":0,
         "g_new":true,"g_target":target.to_string(),"g_heading":label});
+    for k in [
+        "g_metric", "g_scope", "g_books", "g_label", "g_rule", "g_life",
+        "g_start", "g_end", "g_from", "g_cycle", "g_week", "g_length",
+        "g_weights", "g_rest", "g_min", "g_stretch", "g_carry", "g_speed",
+        "g_steps", "g_count", "g_stride", "g_name", "g_members",
+        "g_break_a", "g_break_b", "g_step_i", "g_step_n", "g_step_day",
+        "g_open", "g_confirm", "g_minutes", "g_days",
+    ] {
+        p[k] = Value::Null;
+    }
     for (k, to) in [
         ("metric", "g_metric"),
         ("scope", "g_scope"),
@@ -19,6 +29,9 @@ pub(super) fn offer(label: &str, draft: Value, target: impl ToString, from: &str
         if !draft[k].is_null() {
             p[to] = draft[k].clone()
         }
+    }
+    if draft["by"].as_str().is_some_and(|s| !s.is_empty()) {
+        p["g_cycle"] = json!("Once");
     }
     button(label, p, false)
 }

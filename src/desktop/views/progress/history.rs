@@ -12,6 +12,13 @@ pub(super) struct Panel {
     job: Option<Arc<AtomicBool>>,
     repairing: bool,
 }
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            job.store(true, Ordering::Relaxed);
+        }
+    }
+}
 impl Panel {
     /// What the page says about work done here.
     pub(super) fn told(&self) -> Value {

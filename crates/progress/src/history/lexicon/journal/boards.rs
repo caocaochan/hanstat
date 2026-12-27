@@ -235,7 +235,7 @@ fn began(x: &Ctx, d: &Data, s: &Session) -> Result<Option<reading::Place>> {
     let span = x.c.query_row(
         "SELECT json_extract(payload,'$.extra.chapter'),json_extract(payload,'$.extra.paragraph'),json_extract(payload,'$.extra.start')
          FROM events WHERE lang=? AND day=? AND kind='span' AND session=? ORDER BY at_ms LIMIT 1",
-        params![x.lang, s.day, s.id],
+        params![x.lang, s.day, reading::root(&s.id)],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     ).optional()?;
     Ok(span.or_else(|| s.looks.iter().find_map(|i| d.looks[*i].place)))
@@ -689,7 +689,7 @@ pub(super) fn timeline(
     let mut head = json!({"title":if zoom=="Day" {month_name(newest)} else if zoom=="Month" {year(newest).to_string()} else {"By year".into()},
         "choice":timeline::ZOOMS.map(|z| button(z,json!({"line_zoom":z,"ev":null,"page":0}),z==zoom))});
     if zoom != "Year" {
-        let (a, z) = time::period(if zoom == "Day" { "Month" } else { "Year" }, newest);
+        let (a, z) = time::period(if zoom == "Day" { "Month" } else { "Year" }, end);
         turns(x, (a, z), first, &mut head);
     }
     b.put("head", head);
@@ -958,8 +958,12 @@ fn event(x: &Ctx, s: &Shelf, f: &Facts, e: &Event, b: &mut Board) {
                 .take(3)
                 .map(|w| json!({"label":w,"value":if mature {"Mature"} else {"Known"},"word":w}))
                 .collect();
+            let mut q = json!({"tab":"Vocabulary","list":"First gains","end":e.day,"days":1,"more":true,"page":0});
+            if mature {
+                q["basis"] = json!("Anki mature");
+            }
             b.side(title(if mature { "learned" } else { "known-word" }), plural(w.len(), "word"), when, facts, view_day("View day", e.day),
-                show("See all words", json!({"tab":"Vocabulary","list":"First gains","end":e.day,"days":1,"more":true,"page":0})));
+                show("See all words", q));
         }
         What::Finished(i) => {
             let info = &s.books[*i].info;
@@ -1629,7 +1633,12 @@ pub(super) fn recap(
     }
     let find = |m: Measure| r.totals.iter().find(|t| t.0 == m);
     let ms = find(Measure::Time).map_or(r.read.ms, |t| t.1);
-    let mut top = json!({"value":if r.days>0 {hm(ms)} else {"No reading".into()},"sub":format!("{}{} · {}",p.name(),if p.running() {" so far"} else {""},plural(r.days,"active day"))});
+    let shown_ms = if ms == 0 && r.read.heard_ms > 0 {
+        r.read.heard_ms
+    } else {
+        ms
+    };
+    let mut top = json!({"value":if r.days>0 {hm(shown_ms)} else {"No reading".into()},"sub":format!("{}{} · {}",p.name(),if p.running() {" so far"} else {""},plural(r.days,"active day"))});
     if let Some(old) = find(Measure::Time).and_then(|t| t.2) {
         let (t, tone) = more_or_less(ms - old, hm);
         top["right"] = json!(t);

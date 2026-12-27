@@ -504,7 +504,7 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
         }
         "tiles" -> Column(Modifier.fillMaxWidth()) {
             // A phone starts with a few rows, so that what is known of a character stays near it.
-            var whole by rememberSaveable { mutableStateOf(false) }
+            var whole by rememberSaveable(v.str("key"), x.language.dictCode) { mutableStateOf(false) }
             val all = v.parts("items")
             val shown = if (wide || whole || all.size <= 40) all else all.take(32)
             Grid(shown, if (wide) 12 else 8, 5.dp) { t ->
@@ -758,12 +758,15 @@ private fun Grid(items: List<JSONObject>, each: Int, gap: Dp, one: @Composable (
 @Composable
 private fun SliderBlock(v: JSONObject, x: ProgressPanel) {
     val p = LocalYedu.current
+    val key = v.str("key")
     val min = (v.num("min") ?: 0.0).toFloat(); val max = (v.num("max") ?: 1.0).toFloat().coerceAtLeast(min + 1)
-    var at by remember(v.num("at"), min, max) { mutableFloatStateOf((v.num("at") ?: 0.0).toFloat().coerceIn(min, max)) }
-    var held by remember { mutableStateOf(false) }
+    val serverAt = (v.num("at") ?: 0.0).toFloat().coerceIn(min, max)
+    var at by remember(key) { mutableFloatStateOf(serverAt) }
+    var held by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(serverAt, min, max, held) { if (!held) at = serverAt }
     val send = {
         val last = v.opt("last")
-        x.adjust(v.str("key"), if (at.roundToInt() >= max.roundToInt() && last != null && last != JSONObject.NULL) last.toString() else at.roundToInt().toString())
+        x.adjust(key, if (at.roundToInt() >= max.roundToInt() && last != null && last != JSONObject.NULL) last.toString() else at.roundToInt().toString())
     }
     LaunchedEffect(at, held) { if (held) { delay(160); send() } }
     Column(Modifier.fillMaxWidth()) {
@@ -860,7 +863,8 @@ private fun Field(f: JSONObject, x: ProgressPanel, modifier: Modifier) {
 private fun Typed(key: String, shown: String, label: String, x: ProgressPanel, number: Boolean, unit: String, icon: String, with: JSONObject? = null, hint: String = "", done: (() -> Unit)? = null) {
     val p = LocalYedu.current
     val focus = LocalFocusManager.current
-    var typing by remember { mutableStateOf(false) }
+    var typing by remember(key) { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(key) { onDispose { if (x.typing == key) x.typing = null } }
     LaunchedEffect(shown, typing) { if (typing) { delay(if (number) 700 else 450); x.adjust(key, shown, with.takeIf { x.query.str(key) != shown }) } }
     val search = icon == "search"
     Row(Modifier.fillMaxWidth().height(if (search) 46.dp else 44.dp)
@@ -881,7 +885,13 @@ private fun Typed(key: String, shown: String, label: String, x: ProgressPanel, n
         }
         if (unit.isNotEmpty() && shown.isEmpty()) Say(unit, 13.5f, p.muted, lines = 1)
         if (!search) Icon(icon, p.muted, 15)
-        else if (shown.isNotEmpty()) Press(JSONObject(), x, Modifier.clip(CircleShape).clickable(role = Role.Button) { x.fields[key] = ""; x.adjust(key, "") }, "Clear") { Box(Modifier.size(36.dp), Alignment.Center) { Symbol(Glyph.Close, p.muted, 16) } }
+        else if (shown.isNotEmpty()) {
+            val clear = { x.fields[key] = ""; x.adjust(key, "") }
+            Box(Modifier.size(36.dp).clip(CircleShape).clickable(role = Role.Button, onClick = clear)
+                .clearAndSetSemantics { contentDescription = "Clear"; role = Role.Button; onClick { clear(); true } }, Alignment.Center) {
+                Symbol(Glyph.Close, p.muted, 16)
+            }
+        }
     }
 }
 
@@ -893,7 +903,9 @@ private fun Find(v: JSONObject, x: ProgressPanel) {
 
 /** The choice of one book or several. */
 internal fun bookChoices(x: ProgressPanel, key: String, chosen: List<String>, many: Boolean, first: JSONObject?): List<JSONObject> {
-    val shown = x.host.books.filter { it.id in chosen || it.lastRead != null }.sortedByDescending { it.lastRead ?: 0 }
+    val code = x.language.dictCode
+    val shown = x.host.books.filter { (it.id in chosen || it.lastRead != null) && (it.lang.isEmpty() || it.lang == code) }
+        .sortedByDescending { it.lastRead ?: 0 }
     fun patch(to: Any?) = json(key to to, "ov_at" to null)
     return listOfNotNull(first?.put("patch", patch(if (many) JSONArray() else null))) + shown.map { b ->
         val on = b.id in chosen

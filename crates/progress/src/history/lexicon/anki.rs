@@ -43,8 +43,8 @@ pub(super) fn name(b: &Batch) -> String {
     }
 }
 /// `Today at 09:00`, or the day alone.
-fn at(ms: i64, today: i32) -> String {
-    match (ms / 86_400_000) as i32 {
+fn at(ms: i64, day: i32, today: i32) -> String {
+    match day {
         d if d == today => format!("Today, {}", clock(ms)),
         d => format!("{}, {}", between(d, d, today), clock(ms)),
     }
@@ -145,7 +145,7 @@ pub(super) fn data(
                 &title,
                 format!(
                     "Last refreshed {}",
-                    at(a.batch.scanned, x.today).replacen("Today,", "today at", 1)
+                    at(a.batch.scanned, a.scanned_day, x.today).replacen("Today,", "today at", 1)
                 ),
                 button("", json!({"source":id,"deck":"","page":0}), false),
             ))
@@ -242,7 +242,7 @@ pub(super) fn data(
                 vec![
                     fact("Mapped words", count(words as u64)),
                     fact("Decks", decks),
-                    fact("Last scan", at(t.scanned, x.today)),
+                    fact("Last scan", at(t.scanned, a.scanned_day, x.today)),
                 ],
                 scan,
                 read,
@@ -393,7 +393,7 @@ pub(super) fn reviews(x: &Ctx, s: &Study) -> Value {
             "say":format!("{} · {}",named(d,x.today),if known {plural(n,"review")} else {"not known yet".into()})})
     }).collect::<Vec<_>>()).collect::<Vec<_>>();
     b.put("heat", json!({"title":"Reviews per day","right":"Last 16 weeks","cols":cols,"ends":["Fewer","More"],"big":true}));
-    let when = at(s.scanned, x.today);
+    let when = at(s.scanned, s.refreshed, x.today);
     b.put(
         "foot",
         json!({"narrow":true,"title":"","sub":when,"button":action("Refresh review data","scan")}),
@@ -406,10 +406,15 @@ pub(super) fn reviews(x: &Ctx, s: &Study) -> Value {
     } else {
         deck.rsplit("::").next().unwrap_or(deck).to_owned()
     };
+    let shown_sources = if x.text("source", "").is_empty() {
+        s.sources.len()
+    } else {
+        usize::from(s.sources.contains_key(x.text("source", "")))
+    };
     b.side(
         ("sync", "Last scan"),
         when,
-        format!("{title} · {}", plural(s.sources.len(), "collection")),
+        format!("{title} · {}", plural(shown_sources, "collection")),
         vec![
             fact("New cards waiting", count(s.waiting as u64)),
             fact("Mature cards", count(s.mature as u64)),

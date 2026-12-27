@@ -51,7 +51,8 @@ fn acts(v: &Value) -> bool {
             || v["open"].is_string()
             || v["action"].is_string()
             || v["send"].is_object()
-            || v["menu"].is_array())
+            || v["menu"].is_array()
+            || v["books"].is_array())
 }
 fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
     if acts(v) {
@@ -110,7 +111,17 @@ pub(super) fn stops(b: &Value, long: bool) -> Vec<&Value> {
             }
         } else if k == "main" {
             for block in items(b, "main") {
-                walk(block, &mut out);
+                if long && block["narrow"] == true {
+                    continue;
+                }
+                if matches!(text(block, "t"), "badges" | "covers") {
+                    items(block, "items")
+                        .iter()
+                        .take(if long { 5 } else { 3 })
+                        .for_each(|v| walk(v, &mut out));
+                } else {
+                    walk(block, &mut out);
+                }
                 walk(&block["go"], &mut out)
             }
         } else if k == "list" {

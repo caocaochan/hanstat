@@ -172,7 +172,7 @@ internal fun ComicLookupPopup(
         wordInfoVersion = model.lookupsVersion * 31 + model.wordCountsVersion,
         onKnownWord = { _, _ -> },
         history = model.history,
-        historySession = lookup.session,
+        historySession = model.comicTime.activeSessionId ?: lookup.session,
         onLookedUp = { word, lang ->
             onLookedUp()
             model.recordLookup(word, lang, id)

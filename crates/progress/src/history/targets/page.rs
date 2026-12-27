@@ -56,10 +56,14 @@ pub(super) fn by(day: i32, today: i32) -> String {
         _ => lexicon::board::between(day, day, today),
     }
 }
-/// The days a goal can still be worked on. A day already used is behind.
+/// The days a goal can still be worked on. A day already used is behind,
+/// except on the final day of the period for additive metrics (you can still
+/// log more today).
 fn left(d: &GoalDefinition, s: &State, e: &Evidence, today: i32) -> Option<usize> {
     let end = d.deadline?;
-    let used = !d.metric.stock() && e.daily.get(&today).is_some_and(|n| *n > 0);
+    let did_today = e.daily.get(&today).is_some_and(|n| *n > 0);
+    let used = did_today
+        && (d.metric == MetricId::ActiveDays || !d.metric.stock() && today < end);
     let from = today.max(d.start) + i32::from(used && today >= d.start);
     // Nobody counts the days of a decade.
     (end - from < 3660).then(|| {
@@ -110,7 +114,11 @@ pub(super) fn card(
         (Some(n), "%") => format!("{n}%"),
         (Some(n), _) => format!(
             "{} / {} {unit}",
-            count(n.max(0) as u64),
+            if n < 0 {
+                format!("-{}", count(n.unsigned_abs()))
+            } else {
+                count(n as u64)
+            },
             count(d.target as u64)
         ),
         _ => format!("– / {} {unit}", count(d.target as u64)),
@@ -169,7 +177,7 @@ pub(super) fn card(
         _ => String::new(),
     };
     json!({"need":need,"short":short,"title":name(d),"value":value,
-        "percent":share.filter(|_| eval.unit != "%" && read.is_none()).map(|n| format!("{:.0}%",(n*100.).floor())),
+        "percent":share.filter(|_| eval.unit != "%" && read.is_none() && !d.metric.decreasing()).map(|n| format!("{:.0}%",(n.max(0.)*100.).floor())),
         "n":share.unwrap_or(0.).clamp(0.,1.),"left":words,"advice":advice,
         "button":{"label":"View goal","patch":{"tab":"Goal detail","goal":id}}})
 }

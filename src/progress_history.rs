@@ -209,7 +209,14 @@ pub fn knowledge(
         scan["threshold"] = json!([settings.mature_by_stability, settings.mature_stability_days]);
         scan["selection"] = json!([json!(settings.source(l)), json!(settings.include_suspended)]);
         scan["segmentation"] = json!(format!("{:?}", a.summary.segmenter));
+        scan["clear_other_anki"] = json!(true);
         requests.push(scan);
+    } else {
+        requests.push(
+            vocabulary(l.tag(), a.fold, clock, vec![("anki", json!([]))])
+                .pop()
+                .unwrap(),
+        );
     }
     let inputs = k.clone();
     enqueue(move || {
@@ -272,7 +279,21 @@ pub(crate) fn snapshot(id: &str, b: &rs::BookStats, hour: u32) -> Value {
         let sid =
             s.id.clone()
                 .unwrap_or_else(|| format!("legacy-{id}-{}-{i}", s.start));
-        rows.push(json!({"day":rs::local_day(s.start as f64,hour),"session":sid,"started":s.start.saturating_mul(1000),"ended":s.end.max(s.start).saturating_mul(1000),"ms":(s.totals.read_secs*1000.).round() as u64,"listening":(s.totals.listen_secs*1000.).round() as u64,"units":s.totals.read_chars,"heard":s.totals.listen_chars}));
+        let mut day = s
+            .id
+            .as_deref()
+            .and_then(|id| id.rsplit_once("-d"))
+            .and_then(|(_, d)| d.parse::<i32>().ok())
+            .unwrap_or_else(|| rs::local_day(s.start as f64, hour));
+        if !b.days.contains_key(&day) {
+            let end_day = rs::local_day(s.end.max(s.start) as f64, hour);
+            if b.days.contains_key(&end_day) {
+                day = end_day;
+            } else if b.days.contains_key(&(day + 1)) {
+                day += 1;
+            }
+        }
+        rows.push(json!({"day":day,"session":sid,"started":s.start.saturating_mul(1000),"ended":s.end.max(s.start).saturating_mul(1000),"ms":(s.totals.read_secs*1000.).round() as u64,"listening":(s.totals.listen_secs*1000.).round() as u64,"units":s.totals.read_chars,"heard":s.totals.listen_chars}));
     }
     let mut out = json!({"op":"native","book":id,"lang":b.lang.tag(),"rows":rows});
     if hanstat_stats::stats::is_comic(id) {

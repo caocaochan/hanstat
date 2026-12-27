@@ -111,7 +111,13 @@ impl Session {
     }
     /// Reading time with the dictionary closed.
     pub fn closed(&self) -> i64 {
-        (self.ms - self.popup).max(1)
+        (self.ms - self.popup).max(0)
+    }
+    /// Reading pace with the dictionary closed, or `None` when fewer than 10 s
+    /// of non-popup time remained (avoids dividing by near-zero).
+    pub fn closed_pace(&self) -> Option<f64> {
+        let ms = self.closed();
+        (ms >= 10_000 && self.units > 0).then(|| self.units as f64 * 60_000. / ms as f64)
     }
 }
 pub(super) struct Data {
@@ -470,7 +476,14 @@ impl<'a> Sum<'a> {
     pub fn of(d: &'a Data, all: impl Iterator<Item = &'a Session>, closed: bool) -> Self {
         let mut o = Self::default();
         for s in all {
-            let ms = if closed { s.closed() } else { s.ms };
+            let ms = if closed {
+                if s.closed() < 10_000 {
+                    continue;
+                }
+                s.closed()
+            } else {
+                s.ms
+            };
             o.n += 1;
             o.books.insert(&s.book);
             o.ms += ms;

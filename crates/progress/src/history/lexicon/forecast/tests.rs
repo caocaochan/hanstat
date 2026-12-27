@@ -43,6 +43,7 @@ fn study(cards: Vec<Card>, mut reviews: Vec<Review>, limits: Vec<Limit>) -> Stud
         "a".to_string(),
         Active {
             key: String::new(),
+            scanned_day: DAY,
             batch: Batch {
                 version: 1,
                 lang: "zh".into(),

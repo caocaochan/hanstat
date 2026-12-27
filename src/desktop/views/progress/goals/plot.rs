@@ -31,7 +31,12 @@ pub(super) fn chart(
             let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
             window.paint_quad(fill(rect(x + width * today, y, 1., height), grid));
             for line in lines.as_array().into_iter().flatten() {
-                let k = line[0].as_u64().unwrap() as usize;
+                let Some(k) = line[0].as_u64().map(|n| n as usize) else {
+                    continue;
+                };
+                let Some(&color) = colors.get(k) else {
+                    continue;
+                };
                 if hidden & (1 << k) != 0 {
                     continue;
                 }
@@ -57,17 +62,22 @@ pub(super) fn chart(
                     s += step;
                 }
                 if let Ok(path) = stroke.build() {
-                    window.paint_path(path, colors[k]);
+                    window.paint_path(path, color);
                 }
             }
             for dot in dots.as_array().into_iter().flatten() {
-                let k = dot[0].as_u64().unwrap() as usize;
+                let Some(k) = dot[0].as_u64().map(|n| n as usize) else {
+                    continue;
+                };
+                let Some(&color) = colors.get(k) else {
+                    continue;
+                };
                 if hidden & (1 << k) != 0 {
                     continue;
                 }
                 let (x, y) = pos(&dot[1]);
                 window.paint_quad(
-                    fill(rect(x - 5., y - 5., 10., 10.), colors[k]).corner_radii(px(5.)),
+                    fill(rect(x - 5., y - 5., 10., 10.), color).corner_radii(px(5.)),
                 );
                 if k == 8 {
                     window
@@ -86,6 +96,9 @@ pub(super) fn chart(
     if expanded {
         let mut toggles = row().flex_wrap();
         for (i, s) in list(p, "labels").iter().enumerate() {
+            let Some(&color) = colors.get(i) else {
+                continue;
+            };
             let flag = 1u16 << i;
             if p["series"].as_u64().unwrap_or_default() & u64::from(flag) == 0 {
                 continue;
@@ -97,7 +110,7 @@ pub(super) fn chart(
                     hidden & flag == 0,
                     th,
                 )
-                .text_color(colors[i])
+                .text_color(color)
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.progress.goals.hidden ^= flag;
                     cx.notify();

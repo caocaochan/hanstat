@@ -224,7 +224,9 @@ pub fn progress_vocabulary(
                 ("across", json!([{"status":"Listed","words":books[l.tag()]["across"]}])),
                 ("taken_back", json!([{"status":"Excluded","words":b.taken_back}])),
             ];
-            if anki != "off" {
+            if anki == "clear" {
+                sources.push(("anki", json!([])));
+            } else if anki != "off" {
                 sources.push((
                     "anki:ankidroid",
                     anki_words

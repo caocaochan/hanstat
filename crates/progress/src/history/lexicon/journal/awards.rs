@@ -224,17 +224,36 @@ fn again(x: &Ctx, f: &Facts, since: i32) -> Result<Map<i32, i64>> {
     }
     let days =
         x.c.prepare(
-            "SELECT seq,day FROM events WHERE lang=? AND kind='encounter' AND day BETWEEN ? AND ?",
+            "SELECT e.seq,e.day FROM events e WHERE e.lang=? AND e.kind='encounter' AND e.day BETWEEN ? AND ? AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)",
         )?
         .query_map(params![x.lang, since, x.today], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?))
         })?
         .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+    let zh_keys: Set<String> = if x.lang == "zh" {
+        f.mature
+            .values()
+            .flatten()
+            .map(|w| hanstat_reading_core::knowledge::fold(w, true))
+            .collect()
+    } else {
+        Set::new()
+    };
+    let zh_forms = known::zh_posting_forms(x.c, x.lang, &zh_keys)?;
     let mut stmt = x.c.prepare("SELECT event FROM postings WHERE word=?")?;
     for (&from, words) in &f.mature {
         for w in words {
             let mut first: Option<i32> = None;
-            for form in f.k.forms(w).chain([w]).collect::<Set<_>>() {
+            let folded = (x.lang == "zh")
+                .then(|| hanstat_reading_core::knowledge::fold(w, true));
+            let mut all_forms: Set<&str> = f.k.forms(w).map(String::as_str).collect();
+            all_forms.insert(w.as_str());
+            if let Some(ref fk) = folded
+                && let Some(extra) = zh_forms.get(fk)
+            {
+                all_forms.extend(extra.iter().map(String::as_str));
+            }
+            for form in all_forms {
                 for seq in stmt.query_map([form], |r| r.get::<_, i64>(0))? {
                     if let Some(&d) = days.get(&seq?).filter(|d| **d > from) {
                         first = Some(first.map_or(d, |n| n.min(d)))

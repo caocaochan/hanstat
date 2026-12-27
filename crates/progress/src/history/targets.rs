@@ -329,10 +329,13 @@ impl Inputs {
         }
         if matches!(d.metric, MatureWords | NetGrowth) {
             e.daily = if d.metric == MatureWords {
-                self.mature.clone()
+                filled(&self.mature, self.today)
             } else {
                 self.net.clone()
             };
+            if d.metric == MatureWords {
+                e.bulk = self.bulk.clone();
+            }
             e.observed_from = self.mature.keys().next().copied();
             e.unavailable = e.observed_from.is_none();
             self.foresee(d, &mut e);
@@ -497,7 +500,13 @@ pub(super) fn reached(
                 None => key
                     .strip_prefix(&format!("{}/", r.key))
                     .and_then(|k| k.parse::<i32>().ok())
-                    .map(|from| d.plan.bounds(d.start, from).1)
+                    .map(|from| {
+                        if d.plan.cycle == crate::schedule::Cycle::Rolling {
+                            from + d.plan.length.max(1) - 1
+                        } else {
+                            d.plan.bounds(d.start, from).1
+                        }
+                    })
                     .or(d.deadline),
             };
             out.push(lexicon::journal::Reached {
@@ -530,13 +539,13 @@ fn link(d: &GoalDefinition) -> Value {
         }
         MetricId::Curriculum => {
             let p = d.rule.split('/').collect::<Vec<_>>();
-            let to = p
+            let (from, to) = p
                 .get(2)
                 .and_then(|s| s.split_once('-'))
-                .unwrap_or_default()
-                .1;
+                .unwrap_or_default();
+            let cumulative = from == "1" && to != "1";
             json!({"label":"Remaining words","query":{"tab":"Levels","edition":p.get(1),"edition_by":p.get(3),
-                "cumulative":true,"open":format!("level:{to}"),"level_part":"Remaining"}})
+                "cumulative":cumulative,"open":format!("level:{to}"),"level_part":"Remaining"}})
         }
         MetricId::Cards => json!({"label":"Mining","query":{"tab":"Mining"}}),
         _ => Value::Null,

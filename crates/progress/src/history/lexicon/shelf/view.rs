@@ -442,7 +442,7 @@ fn one_book(x: &Ctx, s: &Shelf, t: &Timeline, i: usize, rows: &mut Vec<Value>) -
 }
 pub(in super::super) fn coverage(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     let t = s.timeline(x.c, x.lang, x.today)?;
-    if let Some(i) = s.find(x.text("book", "")).filter(|_| t.observed) {
+    if let Some(i) = s.find(x.text("book", "")) {
         one_book(x, s, &t, i, rows)?;
         return Ok(boards::one(x, s, &t, i));
     }
@@ -718,6 +718,26 @@ pub(in super::super) fn unlocked(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
             &["Learning", "Other changes", "All causes"],
         ))
     }
+    if feed == "Kept for later" {
+        let have: Set<usize> = found.iter().map(|(i, _)| *i).collect();
+        for (id, rec) in &pins {
+            if let Some(i) = s.find(id)
+                && !have.contains(&i)
+            {
+                let b = &s.books[i];
+                found.push((
+                    i,
+                    Crossing {
+                        first: rec.day,
+                        last: rec.day,
+                        cause: "Kept for later",
+                        before: None,
+                        now: rule.meets(b.counted),
+                    },
+                ));
+            }
+        }
+    }
     found.retain(|(i, c)| match feed {
         "At baseline" => c.first == t.first,
         "Kept for later" => pins.contains_key(&s.books[*i].info.id),
@@ -775,12 +795,14 @@ pub(in super::super) fn unlocked(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
             }
         );
         let from = c.first - 1;
-        items.push(book(id,label,vec![
-            button("Words responsible",json!({"tab":"Coverage","book":id,"set":"","end":c.first,"days":2.max(c.first-from),"page":0}),false),
-            open(id),
-            read(id),
-            if pins.contains_key(id){send("Remove from later",json!({"do":"later","id":id,"on":false}))}else{send("Keep for later",json!({"do":"later","id":id,"on":true}))},
-        ]))
+        let mut btns = vec![];
+        if c.first > t.first {
+            btns.push(button("Words responsible",json!({"tab":"Coverage","book":id,"set":"","end":c.first,"days":2.max(c.first-from),"page":0}),false));
+        }
+        btns.push(open(id));
+        btns.push(read(id));
+        btns.push(if pins.contains_key(id){send("Remove from later",json!({"do":"later","id":id,"on":false}))}else{send("Keep for later",json!({"do":"later","id":id,"on":true}))});
+        items.push(book(id,label,btns))
     }
     paginate(rows, x.v, items);
     Ok(board)
@@ -1015,7 +1037,7 @@ pub(in super::super) fn prepare(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Re
         ordered.sort_by_key(|(_, t)| boards::first_section(t).unwrap_or(u32::MAX))
     }
     let list = ordered
-        .into_iter()
+        .iter()
         .map(|(_, t)| format!("{}\t{}", t.shown, t.count))
         .collect::<Vec<_>>()
         .join("\n");
@@ -1109,8 +1131,7 @@ pub(in super::super) fn prepare(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Re
         )]))
     }
     let mut total = b.counted;
-    let items = p
-        .words
+    let items = ordered
         .iter()
         .map(|(k, t)| {
             total.change(t, true);
@@ -1213,7 +1234,6 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
     let start = start.max(t.first);
     let after = t.at(s, i, finish.max(start)).unwrap_or(before);
     // Contact is only known with detailed encounter tracking.
-    let fold = x.l.is_zh();
     let mut met = Set::new();
     let mut stmt = x.c.prepare(
         "SELECT DISTINCT word FROM encounters WHERE lang=? AND book=? AND day BETWEEN ? AND ?",
@@ -1221,8 +1241,13 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
     for w in stmt.query_map(params![x.lang, b.info.id, first, finish], |r| {
         r.get::<_, String>(0)
     })? {
-        met.insert(hanstat_reading_core::knowledge::fold(&w?, fold));
+        let raw = w?;
+        met.insert(known::key(x.l, &raw));
+        if x.l.is_zh() {
+            met.insert(raw);
+        }
     }
+    let known_all = known::Known::load(x.c, x.lang, x.today)?;
     let terms = s.terms(i)?;
     let unknown = terms
         .iter()
@@ -1243,10 +1268,15 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
         }) else {
             continue;
         };
-        if d.day > finish {
+        if d.day > finish && d.segment != 3 {
             later.push((*k, *e, *d))
         } else if d.segment == 3 {
-            credited.push((*k, *e, *d))
+            // If later confirmed by Anki or manual mark, upgrade from credited to confirmed.
+            if known_all.now(k).is_some_and(|seg| seg <= 2) {
+                confirmed.push((*k, *e, *d))
+            } else {
+                credited.push((*k, *e, *d))
+            }
         } else {
             confirmed.push((*k, *e, *d))
         }

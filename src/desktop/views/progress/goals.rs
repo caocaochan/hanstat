@@ -1,6 +1,6 @@
 //! Native Goals controls. Only the worker touches history or evaluates a goal.
 use super::*;
-use crate::{app::Route, components::progress_bar};
+use crate::components::progress_bar;
 use hanstat::{progress_history as db, reading_stats as rs};
 use serde_json::{Value, json};
 mod plot;
@@ -20,6 +20,8 @@ pub(super) struct Panel {
     data: Value,
     requested: Option<(Revision, u64)>,
     job: bool,
+    epoch: u64,
+    pending_ack: Option<Value>,
     hidden: u16,
     expanded: bool,
     dismissed: bool,
@@ -60,22 +62,10 @@ impl Panel {
     }
 }
 
-fn key_for(app: &YeduApp) -> (Revision, u64) {
-    let lang = app.library_lang;
-    (
-        Revision {
-            lang,
-            stats: rs::revision(),
-            books: app.store.books_rev,
-            day: rs::local_day(rs::now(), rs::with(|s| s.settings.day_start_hour)),
-            vocab: app
-                .lib_vocab_stats
-                .as_ref()
-                .filter(|v| v.lang == lang && !app.lib_stats_loading)
-                .map(|v| v.knowledge_summary.total_words),
-        },
-        db::GOAL_VERSION.load(Ordering::Relaxed),
-    )
+pub(super) fn key_for(app: &YeduApp) -> (Revision, u64) {
+    let rev = super::revision(app);
+    let ver = rev.goal_ver;
+    (rev, ver)
 }
 pub(super) fn refresh(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
     let next = key_for(app);
@@ -195,7 +185,9 @@ impl Frame {
     }
 }
 /// The goals a page worked out are the ones Home and the Overview show.
-pub(super) fn took(g: &mut Panel, data: Value, changed: bool) {
+pub(super) fn took(g: &mut Panel, data: Value, changed: bool, key: (Revision, u64)) {
+    g.epoch = g.epoch.wrapping_add(1);
+    g.requested = Some(key);
     g.data = data;
     if changed {
         g.dismissed = false;
@@ -204,6 +196,9 @@ pub(super) fn took(g: &mut Panel, data: Value, changed: bool) {
 }
 fn start(app: &mut YeduApp, cmd: Value, cx: &mut Context<YeduApp>) {
     if app.progress.goals.job {
+        if cmd["action"] == "ack" {
+            app.progress.goals.pending_ack = Some(cmd);
+        }
         return;
     }
     let key = key_for(app);
@@ -211,6 +206,8 @@ fn start(app: &mut YeduApp, cmd: Value, cx: &mut Context<YeduApp>) {
     let frame = frame(app);
     let g = &mut app.progress.goals;
     g.job = true;
+    g.epoch = g.epoch.wrapping_add(1);
+    let my_epoch = g.epoch;
     g.requested = Some(key);
     let (shelf_key, source) = vocabulary::shelf_source(app, lang);
     let task = cx.background_executor().spawn(async move {
@@ -226,16 +223,18 @@ fn start(app: &mut YeduApp, cmd: Value, cx: &mut Context<YeduApp>) {
             }
             let g = &mut app.progress.goals;
             g.job = false;
-            if app.library_lang != lang {
-                cx.notify();
-                return;
-            }
-            match result {
-                Ok(data) => {
-                    g.data = data;
-                    vocabulary::lead(app)
+            let next_ack = g.pending_ack.take();
+            if app.library_lang == lang && g.epoch == my_epoch {
+                match result {
+                    Ok(data) => {
+                        g.data = data;
+                        vocabulary::lead(app)
+                    }
+                    Err(e) => eprintln!("Goals: {e}"),
                 }
-                Err(e) => eprintln!("Goals: {e}"),
+            }
+            if let Some(ack) = next_ack {
+                start(app, ack, cx);
             }
             cx.notify();
         });
@@ -443,8 +442,7 @@ fn summary(r: &Value, g: &Panel, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
 }
 fn open_button(th: &YeduTheme, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     btn("goals-open", "Your goals", false, th).on_click(cx.listener(|app, _, _, cx| {
-        super::go(app, "Goals", cx);
-        app.navigate(Route::Progress, cx);
+        super::vocabulary::show(app, app.library_lang, json!({"tab":"Goals"}), cx);
     }))
 }
 pub fn home(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Option<Div> {
@@ -497,8 +495,12 @@ pub fn home(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Opt
                             .child(open_button(th, cx))
                             .child(btn("new-home-goal", "New goal", true, th).on_click(
                                 cx.listener(|app, _, _, cx| {
-                                    super::go(app, "New goal", cx);
-                                    app.navigate(Route::Progress, cx);
+                                    super::vocabulary::show(
+                                        app,
+                                        app.library_lang,
+                                        json!({"tab":"New goal"}),
+                                        cx,
+                                    );
                                 }),
                             ))
                             .child(btn("dismiss-goal", "Dismiss", false, th).on_click(

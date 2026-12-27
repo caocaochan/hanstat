@@ -123,6 +123,7 @@ pub(super) fn project(r: &Revision, s: &State, e: &Evidence, today: i32) -> View
     let mut binding = None;
     let mut max_rate = 0.;
     let mut pending = false;
+    let mut active_pending = false;
     for &(day, n) in &p.steps {
         let k = options::step_key(day, n);
         let mut step = r.clone();
@@ -130,7 +131,12 @@ pub(super) fn project(r: &Revision, s: &State, e: &Evidence, today: i32) -> View
         step.definition.deadline = Some(day);
         let result = evaluate(&step, s, e, today, &k);
         if result.outcome.crossed.is_none() {
-            if !pending {
+            if day >= today && !active_pending {
+                shown = step;
+                key = k.clone();
+                active_pending = true;
+                pending = true;
+            } else if !pending {
                 shown = step;
                 key = k.clone();
                 pending = true;
@@ -163,8 +169,12 @@ pub(super) fn project(r: &Revision, s: &State, e: &Evidence, today: i32) -> View
     }
     if let Some(day) = binding {
         eval.required = Some(max_rate);
-        let work = max_rate * p.weight(today, &s.paused);
-        eval.today_work = Some(if today < d.start { 0. } else { work });
+        let work = if today < d.start {
+            0.
+        } else {
+            max_rate * p.weight(today, &s.paused)
+        };
+        eval.today_work = Some(work);
         eval.minutes = e
             .speed
             .filter(|v| *v > 0.)

@@ -274,15 +274,18 @@ internal class LanClient(
 
     fun exchangeProgress(mask: Int, store: ProgressHistory) {
         store.drain()
+        var peerOrigin = ""
         for (category in listOf(1, 2, 4, 8).filter { (mask and it) != 0 }) {
             while (true) {
                 val chunk = read()
                 if (chunk.optBoolean("done")) break
-                write(store.receive(category, chunk))
+                val ack = store.receive(category, chunk)
+                if (peerOrigin.isEmpty()) peerOrigin = ack.optString("origin")
+                write(ack)
             }
             var cursor = 0L
             while (true) {
-                val chunk = store.page(category, cursor)
+                val chunk = store.page(category, cursor, skipOrigin = peerOrigin)
                 write(chunk)
                 if (chunk.optBoolean("done")) break
                 require(read().getString("ack") == chunk.getString("checksum"))

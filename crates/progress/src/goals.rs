@@ -397,11 +397,18 @@ impl Occurrence<'_> {
                 return None;
             }
             if stock {
+                if paused(day) {
+                    return None;
+                }
                 return e
                     .daily
                     .get(&day)
-                    .map(|n| convert(*n))
-                    .filter(|_| !paused(day));
+                    .or_else(|| {
+                        (day < today)
+                            .then(|| e.daily.range(..=day).next_back().map(|(_, n)| n))
+                            .flatten()
+                    })
+                    .map(|n| convert(*n));
             }
             Some(convert(
                 per_day

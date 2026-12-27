@@ -339,6 +339,8 @@ fn read(
             let due: i64 = r.get(10)?;
             let due = match r.get(5)? {
                 0i64 => None,
+                // Intraday learning/relearning cards inside a filtered deck have odue == 0.
+                1i64 | 3i64 if odid != 0 && due == 0 => None,
                 _ if due > 1_000_000_000 => Some(study_day(due)),
                 // The first day starts at the rollover, whatever ours is.
                 _ => Some(study_day(r.get::<_, i64>(11)? + hour * 3600) + due),

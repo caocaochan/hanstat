@@ -198,12 +198,31 @@ pub(super) fn report(x: &Ctx, s: &Shelf, f: &Facts, data: &Data, p: Period) -> R
     // of the period for each word instead, which took 18 s for a year.
     let mut stmt = x.c.prepare(
         "SELECT coalesce(sum(json_array_length(p.offsets)),0) FROM postings p CROSS JOIN events e ON e.seq=p.event
-         WHERE p.word=? AND e.lang=? AND e.kind='encounter' AND e.day BETWEEN ? AND ?",
+         WHERE p.word=? AND e.lang=? AND e.kind='encounter' AND e.day BETWEEN ? AND ?
+         AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)",
     )?;
+    let met_words: Vec<&String> = f.known.range(p.from..=p.until).flat_map(|d| d.1).take(5000).collect();
+    let zh_keys: Set<String> = if x.lang == "zh" {
+        met_words
+            .iter()
+            .map(|w| hanstat_reading_core::knowledge::fold(w, true))
+            .collect()
+    } else {
+        Set::new()
+    };
+    let zh_forms = known::zh_posting_forms(x.c, x.lang, &zh_keys)?;
     let mut met = Map::new();
-    for w in f.known.range(p.from..=p.until).flat_map(|d| d.1).take(5000) {
+    for w in met_words {
         let mut n = 0i64;
-        for form in f.k.forms(w).chain([w]).collect::<Set<_>>() {
+        let folded = (x.lang == "zh").then(|| hanstat_reading_core::knowledge::fold(w, true));
+        let mut all_forms: Set<&str> = f.k.forms(w).map(String::as_str).collect();
+        all_forms.insert(w.as_str());
+        if let Some(ref fk) = folded
+            && let Some(extra) = zh_forms.get(fk)
+        {
+            all_forms.extend(extra.iter().map(String::as_str));
+        }
+        for form in all_forms {
             n += stmt.query_row(params![form, x.lang, p.from, p.until], |r| {
                 r.get::<_, i64>(0)
             })?
@@ -299,7 +318,7 @@ pub(super) fn show(
     }
     if r.books.is_empty() {
         rows.push(line("No book in your Library was read in this period."))
-    } else if x.v["recap_all"] == true {
+    } else if x.v["recap_all"] == true && x.v["card"] != true {
         rows.push(buttons(vec![button(
             "Fewer books",
             json!({"recap_all":null,"page":0}),

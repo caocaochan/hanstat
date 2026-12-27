@@ -931,10 +931,21 @@ pub fn update_meta<R>(f: impl FnOnce(&mut ReadingStats) -> R) -> R {
 /// Remove book `id`'s stats; [`save`] deletes them.
 pub fn remove_book(id: &str) {
     let mut s = store();
-    s.stats.books.remove(id);
+    let erased: Vec<String> = s
+        .stats
+        .books
+        .remove(id)
+        .map(|b| b.sessions.into_iter().filter_map(|x| x.id).collect())
+        .unwrap_or_default();
     s.revision += 1;
     s.dirty.remove(id);
     s.removed.insert(id.to_owned());
+    drop(s);
+    for sid in erased {
+        if !sid.trim().is_empty() {
+            crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
+        }
+    }
 }
 
 /// Remove all reading data for book `id`: its reading stats, where it was
@@ -942,7 +953,12 @@ pub fn remove_book(id: &str) {
 /// mark. [`save`] persists it.
 pub fn reset_book(id: &str) {
     let mut s = store();
-    s.stats.books.remove(id);
+    let erased: Vec<String> = s
+        .stats
+        .books
+        .remove(id)
+        .map(|b| b.sessions.into_iter().filter_map(|x| x.id).collect())
+        .unwrap_or_default();
     s.dirty.remove(id);
     s.removed.insert(id.to_owned());
     s.stats.places.remove(id);
@@ -953,6 +969,11 @@ pub fn reset_book(id: &str) {
     }
     s.revision += 1;
     drop(s);
+    for sid in erased {
+        if !sid.trim().is_empty() {
+            crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
+        }
+    }
     set_started(&[id.to_owned()], None);
 }
 
@@ -1178,8 +1199,16 @@ pub fn prune_book_sessions_before(book_id: &str, cutoff_ms: u64) -> bool {
     };
     let had_sessions = !book.sessions.is_empty();
     let before = book.sessions.len();
-    book.sessions
-        .retain(|sess| sess.end.max(sess.start).saturating_mul(1000) > cutoff_ms);
+    let mut erased: Vec<String> = Vec::new();
+    book.sessions.retain(|sess| {
+        let keep = sess.end.max(sess.start).saturating_mul(1000) > cutoff_ms;
+        if !keep
+            && let Some(sid) = sess.id.as_ref().filter(|x| !x.trim().is_empty())
+        {
+            erased.push(sid.clone());
+        }
+        keep
+    });
     let finished_kept = book
         .finished
         .is_some_and(|f| f.saturating_mul(1000) > cutoff_ms);
@@ -1216,6 +1245,10 @@ pub fn prune_book_sessions_before(book_id: &str, cutoff_ms: u64) -> bool {
         s.dirty.insert(book_id.to_owned());
     }
     s.revision += 1;
+    drop(s);
+    for sid in erased {
+        crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
+    }
     true
 }
 
@@ -1837,8 +1870,22 @@ pub fn reset_all() -> Result<Option<std::path::PathBuf>, String> {
     } else {
         Some(backup(&p)?)
     };
-    store().clear_books();
+    let erased: Vec<String> = {
+        let mut s = store();
+        let ids = s
+            .stats
+            .books
+            .values()
+            .flat_map(|b| b.sessions.iter().filter_map(|x| x.id.clone()))
+            .filter(|sid| !sid.trim().is_empty())
+            .collect();
+        s.clear_books();
+        ids
+    };
     save()?;
+    for sid in erased {
+        crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
+    }
     Ok(backup)
 }
 

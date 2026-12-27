@@ -42,7 +42,18 @@ const NUMBERS: [(&str, [i32; 4], &str); 4] = [
     ("max_looks", [5, 10, 20, 30], ""),
 ];
 /// Set elsewhere on the page, and undone with the rest.
-const OTHERS: [&str; 4] = ["chars_state", "min_pace", "by", "range"];
+const OTHERS: [&str; 10] = [
+    "chars_state",
+    "chars_top",
+    "min_pace",
+    "by",
+    "range",
+    "since",
+    "mined_by",
+    "mined_in",
+    "coll",
+    "again_floor",
+];
 
 fn list(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()

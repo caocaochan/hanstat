@@ -510,7 +510,13 @@ impl Shelf {
         let mut known = Set::<&str>::new();
         let mut all = vec![];
         for m in moves {
-            let Some((key, _)) = self.used.words.get_key_value(m.key.as_str()) else {
+            let hit = self.used.words.get_key_value(m.key.as_str()).or_else(|| {
+                let folded = hanstat_reading_core::knowledge::fold(&m.key, true);
+                (folded != m.key)
+                    .then(|| self.used.words.get_key_value(folded.as_str()))
+                    .flatten()
+            });
+            let Some((key, _)) = hit else {
                 continue;
             };
             let gain = m.sign > 0;

@@ -10,14 +10,18 @@ fn share(d: &GoalDefinition, v: i64) -> f64 {
         v as f64 / d.target as f64
     }
 }
+fn signed_count(n: i64) -> String {
+    if n < 0 {
+        format!("-{}", count(n.unsigned_abs()))
+    } else {
+        count(n as u64)
+    }
+}
 pub(super) fn labels(d: &GoalDefinition, e: &Evaluation) -> Value {
-    let value = e
-        .value
-        .map(|n| count(n as u64))
-        .unwrap_or_else(|| "—".into());
+    let value = e.value.map(signed_count).unwrap_or_else(|| "—".into());
     let percent = e
         .value
-        .map(|v| format!("{:.0}%", 100. * share(d, v)))
+        .map(|v| format!("{:.0}%", (100. * share(d, v)).max(0.)))
         .unwrap_or_else(|| "—".into());
     let target = count(d.target as u64);
     let mut detail = match e.recent {
@@ -59,7 +63,7 @@ pub(super) fn labels(d: &GoalDefinition, e: &Evaluation) -> Value {
     if let Some(value) = e.outcome.deadline_value {
         deadline += &format!(
             " · {} at close ({:+})",
-            count(value as u64),
+            signed_count(value),
             value - d.target
         )
     }
@@ -135,7 +139,9 @@ pub(super) fn plot(
         .min()
         .unwrap();
     let floor = if low == max {
-        0
+        0.min(low)
+    } else if low < 0 {
+        low - (max - low) / 10
     } else {
         (low - (max - low) / 10).max(0)
     };
@@ -173,7 +179,14 @@ pub(super) fn plot(
                 }
             }
         }
-        if let Some(n) = e.outcome.deadline_value.filter(|v| *v < d.target) {
+        let missed = |v: &i64| {
+            if d.metric.decreasing() {
+                *v > d.target
+            } else {
+                *v < d.target
+            }
+        };
+        if let Some(n) = e.outcome.deadline_value.filter(missed) {
             dots.push(json!([6, pt(day, n)]))
         }
     }

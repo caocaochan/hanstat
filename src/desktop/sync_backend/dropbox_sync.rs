@@ -228,12 +228,13 @@ pub(super) fn sync_progress_pages(
         request(json!({"op":"receive","category":category,"chunk":chunk}))?;
     }
     let id = manifest["device"].as_str().ok_or("Missing device")?;
+    let skip_origins = manifest["skip_origins"].clone();
     for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
         let mut cursor = manifest["cursor"][category.to_string()]
             .as_i64()
             .unwrap_or_default();
         loop {
-            let page = request(json!({"op":"page","cursor":cursor,"category":category}))?;
+            let page = request(json!({"op":"page","cursor":cursor,"category":category,"skip_origins":skip_origins}))?;
             if page["done"] == true {
                 break;
             }

@@ -574,10 +574,10 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         rows.push(choices(
             x.v,
             "band_sort",
-            &["By rank", "Most used in your Library"],
+            &["Most used in your Library", "By rank"],
         ));
         inside.retain(|e| PARTS[e.1] == part);
-        if x.text("band_sort", "By rank") != "By rank" {
+        if x.text("band_sort", "Most used in your Library") != "By rank" {
             inside.sort_by_key(|e| (std::cmp::Reverse(e.2), e.0.rank))
         }
         let shown = |e: &Entry| {
@@ -640,9 +640,10 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         &src,
         &k,
         &ids,
-        by.0 != "all",
-        since.or(k.first.map(|f| f.0.max(x.today - 30))),
+        by.0 != "all" || steps || custom.is_some() || since.is_some(),
+        since.or(k.first.map(|f| f.0.max(x.today - 30)).filter(|d| *d < x.today)),
         custom,
+        steps,
     );
     if ids.len() > 1 {
         rows.push(buttons(
@@ -743,14 +744,16 @@ fn common(
     custom: bool,
     since: Option<i32>,
     extra: Option<(u32, u32)>,
+    cumulative: bool,
 ) -> Value {
     let u = s.used();
     let last = src.words.last().map_or(0, |w| w.rank);
+    let since = since.filter(|d| k.first.is_some_and(|f| *d >= f.0));
     let mut parts = STEPS
         .iter()
         .copied()
         .filter(|b| b.0 <= last)
-        .take(4)
+        .map(|b| if cumulative { (1, b.1) } else { b })
         .chain(extra)
         .map(|range| words::Part {
             range,
@@ -760,10 +763,20 @@ fn common(
             then: since.map(|_| 0),
         })
         .collect::<Vec<_>>();
-    let asked = x.num("rk", 0);
-    let at = parts
-        .iter()
-        .position(|p| p.range.0 as i32 == asked)
+    let asked_pair = x
+        .v
+        .get("rk")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)));
+    let asked_num = x.num("rk", 0);
+    let at = asked_pair
+        .and_then(|r| parts.iter().position(|p| p.range == r))
+        .or_else(|| {
+            (asked_num > 0)
+                .then(|| parts.iter().position(|p| p.range.0 as i32 == asked_num))
+                .flatten()
+        })
         .unwrap_or(0);
     let mut missing = vec![];
     let mut ranked = Set::new();

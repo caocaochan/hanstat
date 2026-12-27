@@ -430,14 +430,12 @@ pub(super) fn session(x: &Ctx, d: &Data, s: &Session, title: &str, longest: Opti
     ];
     if s.watched && s.popup > 0 {
         facts.push(fact("Dictionary open", minutes_or(s.popup)));
-        if s.mode == Mode::Silent {
+        if s.mode == Mode::Silent
+            && let Some(pace) = s.closed_pace()
+        {
             facts.push(fact(
                 "Speed with it closed",
-                format!(
-                    "{} {}",
-                    whole(s.units as f64 * 60_000. / s.closed() as f64),
-                    per_minute(unit)
-                ),
+                format!("{} {}", whole(pace), per_minute(unit)),
             ))
         }
     }

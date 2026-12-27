@@ -1460,12 +1460,17 @@ internal fun ReaderScreen(
         modeLocation = null
     }
     // Completed Read Aloud sentences: always recorded so turning speed_audio on later uses them.
+    val currentSessionId by rememberUpdatedState(sessionId)
+    val currentLayout by rememberUpdatedState(layout)
+    val currentPeek by rememberUpdatedState(peek)
+    val currentTimerPaused by rememberUpdatedState(timerPaused)
     DisposableEffect(book.id) {
         val listener: (CompletedSpokenSentence) -> Unit = { done ->
             if (done.bookId == book.id) {
-                history?.span(book, sessionId, currentChapterIndexRef[0], currentEntryRef[0], done.start,
-                    done.start + done.text.length, done.chars, layout, ProgressHistory.Commit.Audio,
-                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), peek != null, timerPaused, timerEngine.idlePaused, done)
+                // Read Aloud runs while touch-idle or screen-off, so audio spans aren't gated on UI foreground/touch-idle.
+                history?.span(book, currentSessionId, currentChapterIndexRef[0], currentEntryRef[0], done.start,
+                    done.start + done.text.length, done.chars, currentLayout, ProgressHistory.Commit.Audio,
+                    true, currentPeek != null, currentTimerPaused, false, done)
                 audioChars += done.chars
                 audioSeconds += done.audioSecondsAtSpeed
                 listenChars += done.chars
@@ -3564,16 +3569,23 @@ internal fun ReaderLookupOverlay(
     // Shown for a second: counted as a lookup of the first headword (desktop `note_dwell`).
     val dwellTerm = groups?.firstOrNull()?.vocabWord?.takeIf { visible && !isSample }
     if (dwellTerm != null) {
-        LaunchedEffect(groups) {
+        LaunchedEffect(groups, state.selectionPosition, historySession) {
             val started = SystemClock.elapsedRealtime()
             delay(1000)
             onLookedUp(dwellTerm, book.language)
             val occurrence = org.json.JSONObject().put("occurrence", UUID.randomUUID().toString())
             val at = state.selectionPosition
-            if (history?.detailed == true && at != null) {
+            if (history?.detailed == true && at != null && book.imported != null) {
                 val (paragraph, offset) = history.place(currentEntry(), at.offset)
+                val primary = groups.firstOrNull()
+                val range = matchedLookupUtf16Range(selectedText, primary)
+                val matched = if (range != null && range.last + 1 <= selectedText.length) {
+                    selectedText.substring(range.first, range.last + 1)
+                } else {
+                    primary?.term ?: selectedText
+                }
                 occurrence.put("chapter", at.chapter).put("paragraph", paragraph).put("start", offset)
-                    .put("end", offset + selectedText.toByteArray().size)
+                    .put("end", offset + matched.toByteArray().size)
             }
             history?.event("lookup", book.language.dictCode, dwellTerm, book.id, historySession, occurrence)
             try {
@@ -3594,7 +3606,7 @@ internal fun ReaderLookupOverlay(
             if (state.highlightRanges.isNotEmpty() && state.selectionEnd > location.offset) {
                 onOpenTools(selectedText, location, state.selectionEnd)
             } else {
-                val primary = groups?.firstOrNull()
+                val primary = groups.firstOrNull()
                 val range = matchedLookupUtf16Range(selectedText, primary)
                 if (range != null && range.last + 1 <= selectedText.length) {
                     val matchedText = selectedText.substring(range.first, range.last + 1)

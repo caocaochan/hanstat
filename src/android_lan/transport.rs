@@ -1768,10 +1768,15 @@ fn exchange_progress(
     mut apply: impl FnMut(serde_json::Value) -> io::Result<serde_json::Value>,
 ) -> io::Result<()> {
     use serde_json::{Value, json};
+    let mut peer_origin: Option<String> = None;
     for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
         let mut cursor = 0;
         loop {
-            let page = apply(json!({"op":"page","cursor":cursor,"category":category}))?;
+            let mut req = json!({"op":"page","cursor":cursor,"category":category});
+            if let Some(o) = &peer_origin {
+                req["skip_origin"] = json!(o);
+            }
+            let page = apply(req)?;
             write_frame(stream, &page)?;
             if page["done"] == true {
                 break;
@@ -1790,6 +1795,11 @@ fn exchange_progress(
                 break;
             }
             let ack = apply(json!({"op":"receive","chunk":chunk,"category":category}))?;
+            if peer_origin.is_none()
+                && let Some(o) = ack["origin"].as_str().filter(|s| !s.is_empty())
+            {
+                peer_origin = Some(o.to_owned());
+            }
             write_frame(stream, &ack)?;
         }
     }

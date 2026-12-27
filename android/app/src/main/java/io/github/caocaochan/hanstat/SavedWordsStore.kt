@@ -52,13 +52,23 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
     @Synchronized
-    fun isSaved(word: String): Boolean {
+    fun isSaved(word: String, lang: String? = null): Boolean {
         val clean = word.trim()
         if (clean.isEmpty()) return false
+        if (lang.isNullOrBlank()) {
+            readableDatabase.rawQuery(
+                "SELECT 1 FROM saved_words WHERE word = ? LIMIT 1",
+                arrayOf(clean),
+            ).use { c -> return c.moveToFirst() }
+        }
         readableDatabase.rawQuery(
-            "SELECT 1 FROM saved_words WHERE word = ? LIMIT 1",
+            "SELECT fields_json FROM saved_words WHERE word = ? LIMIT 1",
             arrayOf(clean),
-        ).use { c -> return c.moveToFirst() }
+        ).use { c ->
+            if (!c.moveToFirst()) return false
+            val savedLang = parseFields(c.getString(0))["language"]
+            return savedLang.isNullOrBlank() || savedLang == lang
+        }
     }
 
     @Synchronized

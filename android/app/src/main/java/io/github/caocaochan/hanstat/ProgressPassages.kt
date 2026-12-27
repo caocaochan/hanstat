@@ -19,8 +19,8 @@ internal class Passages : AutoCloseable {
         val chapter = NativeBookSession(reader).chapter(book.chapterTitle(spine), spine)
         val text = chapter.source?.original ?: chapter.paragraphs.joinToString("\n")
         val para = place.getInt("paragraph")
-        val start = chapter.source?.starts?.getOrNull(para)
-            ?: text.lineSequence().take(para).sumOf { it.length + 1 }
+        val start = (chapter.source?.starts?.getOrNull(para)
+            ?: text.lineSequence().take(para).sumOf { it.length + 1 }).coerceIn(0, text.length)
         val line = text.substring(start).substringBefore('\n')
         val bytes = line.toByteArray()
         val at = bytes.decodeToString(0, place.optInt("offset").coerceIn(0, bytes.size)).length

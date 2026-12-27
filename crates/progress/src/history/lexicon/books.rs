@@ -185,7 +185,7 @@ pub(super) fn read(x: &Ctx, s: &Shelf) -> Result<All> {
     let mut shares = HashMap::<&str, Map<String, u64>>::new();
     let mut events = HashMap::<i64, (i64, i32, String)>::new();
     let mut stmt = x.c.prepare(
-        "SELECT seq,at_ms,day,book FROM events WHERE lang=? AND kind='encounter' AND day<=?",
+        "SELECT e.seq,e.at_ms,e.day,e.book FROM events e WHERE e.lang=? AND e.kind='encounter' AND e.day<=? AND EXISTS(SELECT 1 FROM native n WHERE n.session=e.session)",
     )?;
     let mut rows = stmt.query(params![x.lang, to])?;
     while let Some(r) = rows.next()? {
@@ -413,9 +413,12 @@ fn board(x: &Ctx, first: i32, all: &[Book], least: i64) -> Value {
         "filters",
         button("Filters", json!({"more":true}), least != 3_600_000),
     );
-    let by = x.text("book_sort", "3-")[..1]
-        .parse::<usize>()
-        .ok()
+    let by = x
+        .text("book_sort", "3-")
+        .chars()
+        .next()
+        .and_then(|c| c.to_digit(10))
+        .map(|d| d as usize)
         .filter(|i| matches!(i, 1..=4))
         .unwrap_or(3);
     let show = |v: Option<f64>| match (by, v) {
@@ -440,7 +443,7 @@ fn board(x: &Ctx, first: i32, all: &[Book], least: i64) -> Value {
             ("hourglass", "Reading time", "1-", 1),
             ("chart", "New words an hour", "3-", 3),
             ("known-word", "Confirmed words", "2-", 2),
-            ("add-card", "Cards made", "4-", 4),
+            ("add-card", "Cards an hour", "4-", 4),
         ];
         b.links(
             "Rank by",
@@ -457,8 +460,26 @@ fn board(x: &Ctx, first: i32, all: &[Book], least: i64) -> Value {
         );
     };
     let Some(best) = shown.first().and_then(|b| b.value(by, least)) else {
+        let short = all.iter().filter(|b| b.ms < least).count();
+        let pre_hist = all
+            .iter()
+            .filter(|b| b.ms >= least && b.value(by, least).is_none())
+            .count();
         b.put("top", json!({"value":"Not enough reading yet","sub":format!("A book needs {} of reading in this period",hm(least))}));
-        b.put("note", json!({"text":if all.is_empty() {"No reading was recorded in this period.".into()} else {format!("{} below that time.",plural(all.len(),"book is").replace("book iss","books are"))},"button":below("Change the limit",json!({}))}));
+        let note_text = if all.is_empty() {
+            "No reading was recorded in this period.".into()
+        } else if short == 0 && pre_hist > 0 {
+            format!(
+                "{} read before vocabulary or card history began.",
+                plural(pre_hist, "book was").replace("book wass", "books were")
+            )
+        } else {
+            format!(
+                "{} below that time.",
+                plural(short.max(1), "book is").replace("book iss", "books are")
+            )
+        };
+        b.put("note", json!({"text":note_text,"button":below("Change the limit",json!({}))}));
         links(&mut b);
         return b.0;
     };
@@ -678,9 +699,11 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         rows.push(line("No book has enough reading time in this period."));
     } else {
         let sort = x.text("book_sort", "3-");
-        let column = sort[..1]
-            .parse::<usize>()
-            .ok()
+        let column = sort
+            .chars()
+            .next()
+            .and_then(|c| c.to_digit(10))
+            .map(|d| d as usize)
             .filter(|i| *i < COLUMNS.len())
             .unwrap_or(3);
         let down = !sort.ends_with('+');

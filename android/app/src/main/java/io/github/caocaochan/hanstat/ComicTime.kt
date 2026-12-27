@@ -34,22 +34,37 @@ internal class ComicTime(private val model: OfflineLibraryModel) {
         private set
     var running by mutableStateOf(false)
         private set
+    @Volatile var activeSessionId: String? = null
+        private set
 
     fun tick(open: ComicOpen?) {
         val settings = model.trackerSettings
         val now = System.currentTimeMillis()
         val day = localReadingDayEpoch(settings.dayStartHour, now).toInt()
         val done = clock.tick(open, now, day, settings.idleMinutes.toUInt(), settings.autoStartTimer)
+        if (open == null) {
+            activeSessionId = null
+        } else if (done.isNotEmpty()) {
+            activeSessionId = done.last().id
+        }
         model.breakReminders.reportComicTick(clock.lastCounted(), clock.lastTakenBackMs().toLong())
-        for (s in done) model.recordSession(
-            ReadingSessionRecord(
-                id = s.id, bookId = s.book, bookTitle = s.title, korean = s.language == "ko",
-                dayEpoch = localReadingDayEpoch(settings.dayStartHour, s.started), startedMs = s.started, endedMs = s.ended,
-                seconds = (s.ms / 1000).toInt(), chars = s.chars.toInt(), pageTurns = 0, lang = s.language,
-            ),
-            // A later write replaces one that waits. Only the last of the running session may be replaced.
-            sync = open == null || done.size > 1,
-        )
+        val endedLangs = linkedSetOf<String>()
+        for (s in done) {
+            val ended = open == null || done.size > 1
+            model.recordSession(
+                ReadingSessionRecord(
+                    id = s.id, bookId = s.book, bookTitle = s.title, korean = s.language == "ko",
+                    dayEpoch = localReadingDayEpoch(settings.dayStartHour, s.started), startedMs = s.started, endedMs = s.ended,
+                    seconds = (s.ms / 1000).toInt(), chars = s.chars.toInt(), pageTurns = 0, lang = s.language,
+                ),
+                // A later write replaces one that waits. Only the last of the running session may be replaced.
+                sync = ended,
+            )
+            if (ended && s.ms > 0L) endedLangs.add(s.language)
+        }
+        for (code in endedLangs) {
+            BookLanguage.languageGroups.firstOrNull { it.dictCode == code }?.let(model::checkAchievements)
+        }
         show()
     }
 

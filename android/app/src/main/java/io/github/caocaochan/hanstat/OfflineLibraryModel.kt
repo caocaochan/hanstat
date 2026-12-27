@@ -3155,10 +3155,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun updateAnkiConfig(transform: (AnkiDroidConfig) -> AnkiDroidConfig) {
-        val next = transform(anki.config)
+        val prev = anki.config
+        val next = transform(prev)
         anki = anki.copy(config = next, error = null)
         touchSyncSettingTs("anki_config")
         viewModelScope.launch(Dispatchers.IO) { ankiStore.saveConfig(next) }
+        if (next.enabled != prev.enabled || next.includeSuspended != prev.includeSuspended ||
+            next.matureByStability != prev.matureByStability || next.matureStabilityDays != prev.matureStabilityDays ||
+            next.sources != prev.sources
+        ) {
+            history.vocabulary(vocabulary, anki, refreshed = !next.enabled)
+            if (next.enabled != prev.enabled) vocabVersion++
+        }
     }
 
     fun syncAnkiStatuses() {
@@ -3240,6 +3248,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 loadAnkiStateInternal().copy(snapshot = empty, statusMessage = "Cleared cached Anki statuses.")
             }
             anki = cleared
+            history.vocabulary(vocabulary, anki, refreshed = true)
             vocabVersion++
             refreshShelfSummariesAsync()
         }
@@ -4532,7 +4541,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val matcher = checkNotNull(matcherInstance) { "The vocabulary is still loading" }
         val shown = books.filter { it.language.dictCode == code }
         val columns = customColumns
-        val key = listOf(code, matcher, shown, columns, shelfSummaries)
+        val readBooks = vocabulary.readBooks
+        val styles = loadBookStyleRatings()
+        val key = listOf(code, matcher, shown, columns, shelfSummaries, readBooks, styles, segmenterTag(), trackerSettings.dayStartHour)
         fun kept() = progressShelf?.takeIf { old -> old.first.zip(key).all { (a, b) -> a === b || a == b } }?.second
         progressShelfLock.read { kept()?.let { return use(it) } }
         return progressShelfLock.write {
@@ -4582,12 +4593,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             return JSONObject(withShelf(code) { it.request(home, input.toString()) })
         val first = JSONObject(history.request(input))
         if (first.optString("need") != "shelf") return first
-        val again = JSONObject(input.toString()).apply { remove("command") }
-        if (again.optString("op") == "goals") again.put("action", "list")
+        val again = JSONObject(input.toString())
         val patch = first.optJSONObject("patch")
-        patch?.keys()?.forEach { again.put(it, patch.get(it)) }
+        val page = again.optJSONObject("page")
+        if (again.optString("op") == "goals" && page != null) {
+            page.remove("command")
+            patch?.keys()?.forEach { page.put(it, patch.get(it)) }
+        } else {
+            again.remove("command")
+            if (again.optString("op") == "goals") again.put("action", "list")
+            patch?.keys()?.forEach { again.put(it, patch.get(it)) }
+        }
         val out = JSONObject(withShelf(code) { it.request(home, again.toString()) })
         if (patch != null) out.put("patch", patch)
+        if (first.optBoolean("changed")) out.put("changed", true)
         if (!first.isNull("created")) out.put("created", first.get("created"))
         return out
     }
@@ -5096,6 +5115,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     read = previous.read,
                 )
                 stats.rekeyBook(previous.id, incoming.id)
+                history.send(JSONObject().put("op", "alias").put("old", previous.id).put("new", incoming.id))
+                history.reconcile(incoming.id)
                 bookStarts.rekey(previous.id, incoming.id)
                 vocabStore.rekeyReadBook(previous.id, incoming.id)
                 libraryMetaStore.rekeyBook(previous.id, incoming.id)
@@ -5320,6 +5341,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val newId = merged.synced.resolveRekeyTarget(oldId) ?: rk.newId
                 if (oldId in booksById && newId != oldId) {
                     stats.rekeyBook(oldId, newId)
+                    history.send(JSONObject().put("op", "alias").put("old", oldId).put("new", newId))
+                    history.reconcile(newId)
                     bookStarts.rekey(oldId, newId)
                     vocabStore.rekeyReadBook(oldId, newId)
                     libraryMetaStore.rekeyBook(oldId, newId)

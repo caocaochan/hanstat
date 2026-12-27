@@ -183,6 +183,8 @@ impl Batch {
 pub(super) struct Active {
     pub batch: std::sync::Arc<Batch>,
     pub key: String,
+    /// Local study day corresponding to `batch.scanned`.
+    pub scanned_day: i32,
 }
 /// Decoded batches by content hash and refresh time. A long log takes much
 /// longer to decode than to use, and every page and goal reads it.
@@ -241,14 +243,18 @@ pub(super) fn active(c: &Connection, lang: &str) -> Result<BTreeMap<String, Acti
         .query_map([lang], |r| r.get::<_, String>(0))?
         .map(|s| Ok(serde_json::from_str::<events::Fact>(&s?)?))
         .collect::<Result<Vec<_>>>()?;
-    let mut refresh = BTreeMap::new();
+    let mut refresh = BTreeMap::<String, (i64, i32, i32)>::new();
     for f in &facts {
         if f.kind == "review_refresh"
             && let Ok(at) = f.extra.after.parse::<i64>()
             && (1..=253402300799999).contains(&at)
         {
-            let time = refresh.entry(f.extra.occurrence.clone()).or_insert(0);
-            *time = (*time).max(at);
+            let entry = refresh
+                .entry(f.extra.occurrence.clone())
+                .or_insert((0, f.offset, f.hour));
+            if at >= entry.0 {
+                *entry = (at, f.offset, f.hour);
+            }
         }
         if f.kind == "review_undo" {
             undone.insert(f.extra.occurrence.clone());
@@ -267,7 +273,10 @@ pub(super) fn active(c: &Connection, lang: &str) -> Result<BTreeMap<String, Acti
         if whole.query_row(range, |r| r.get::<_, u32>(0))? < f.extra.units {
             continue;
         }
-        let at = refresh.get(&key).copied().unwrap_or(0);
+        let (at, ref_off, ref_hr) = refresh
+            .get(&key)
+            .copied()
+            .unwrap_or((0, f.offset, f.hour));
         if let Some(batch) = decode(&f.extra.after, at, lang, &id, || {
             let mut body = String::new();
             for row in pages.query_map(range, |r| r.get::<_, String>(0))? {
@@ -278,7 +287,20 @@ pub(super) fn active(c: &Connection, lang: &str) -> Result<BTreeMap<String, Acti
             }
             Ok(body)
         })? {
-            out.insert(id, Active { batch, key });
+            let (off, hr) = if at >= batch.scanned {
+                (ref_off, ref_hr)
+            } else {
+                (f.offset, f.hour)
+            };
+            let scanned_day = events::study_day(batch.scanned, off, hr);
+            out.insert(
+                id,
+                Active {
+                    batch,
+                    key,
+                    scanned_day,
+                },
+            );
         }
     }
     Ok(out)
@@ -295,7 +317,7 @@ pub(super) fn daily_counts(
     let rev = c.query_row(
         &format!(
             "SELECT count(*),coalesce(max(seq),0),coalesce(sum(seq),0) FROM events WHERE {}",
-            rare("'review_commit','review_undo','review_refresh'")
+            rare("'review_commit','review_undo','review_refresh','review_page'")
         ),
         [lang],
         |r| {
@@ -324,14 +346,42 @@ pub(super) fn daily_counts(
     }
     let mut all = BTreeMap::<i32, i64>::new();
     let mut until = 0i32;
-    for a in active(c, lang)?.values() {
-        until = until.max((a.batch.scanned / 86_400_000) as i32);
+    let sources = active(c, lang)?;
+    let mut ordered: Vec<_> = sources.iter().collect();
+    ordered.sort_by(|(id_a, a), (id_b, b)| {
+        b.batch
+            .scanned
+            .cmp(&a.batch.scanned)
+            .then_with(|| {
+                (b.batch.source_name.as_deref() == Some("夜读 Review"))
+                    .cmp(&(a.batch.source_name.as_deref() == Some("夜读 Review")))
+            })
+            .then_with(|| id_a.cmp(id_b))
+    });
+    let mut seen_reviews = BTreeSet::<(String, i64)>::new();
+    for (_, a) in ordered {
+        until = until.max(a.scanned_day);
+        let cards: BTreeMap<i64, Option<&str>> = a
+            .batch
+            .cards
+            .iter()
+            .filter(|c| a.batch.suspended || !c.suspended)
+            .map(|c| (c.id, c.guid.as_deref().filter(|g| !g.is_empty())))
+            .collect();
         for r in a
             .batch
             .reviews
             .iter()
             .filter(|r| r.rating > 0 && r.kind < 4)
         {
+            let Some(&guid) = cards.get(&r.card) else {
+                continue;
+            };
+            if let Some(g) = guid
+                && !seen_reviews.insert((g.to_owned(), r.id))
+            {
+                continue;
+            }
             *all.entry(r.day).or_default() += 1;
         }
     }
@@ -348,6 +398,10 @@ pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {
     let lang = required(v, "lang")?;
     let k = format!("review_stage:{lang}");
     let action = required(v, "action")?;
+    if action == "sources" {
+        let ids: Vec<String> = active(c, lang)?.into_keys().collect();
+        return Ok(json!({"sources": ids}));
+    }
     if action == "export" {
         let mut all = active(c, lang)?;
         let a = all

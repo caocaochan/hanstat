@@ -196,10 +196,11 @@ private fun More(x: ProgressPanel, page: ProgressPage?) {
         Choices(buildList {
             if (page != null && whole(page, x) != null) add(whole(page, x)!!)
             if (x.query.str("word").isEmpty()) beside.forEach { add(json("label" to it.str("label"), "on" to (it.str("tab") == x.tab), "danger" to it.yes("danger"),
-                "patch" to json("tab" to it.str("tab"), "page" to 0, "day" to null, "open" to null, "at" to null))) }
+                "nav" to true,
+                "patch" to json("tab" to it.str("tab"), "page" to 0, "day" to null, "open" to null, "at" to null, "card" to null))) }
             val scope = page?.board?.obj("scope")
             if (scope != null && scope.opt("menu") !is JSONArray && page.board.obj("period") != null && scope.texts("books").isEmpty()) add(json("label" to "Choose books", "open" to "scope"))
-            add(json("label" to "All reports", "patch" to json("tab" to "Explore", "page" to 0, "day" to null, "open" to null, "at" to null, "find" to null, "find_in" to null)))
+            add(json("label" to "All reports", "nav" to true, "patch" to json("tab" to "Explore", "page" to 0, "day" to null, "open" to null, "at" to null, "find" to null, "find_in" to null, "card" to null)))
         }, open, x) { open = false }
     }
 }
@@ -372,29 +373,28 @@ private fun LazyListScope.board(x: ProgressPanel, page: ProgressPage, board: JSO
     val plain = key == "Goals" && room == Room.Phone && x.query.str("g_filter").let { it.isEmpty() || it == "Active" } && x.menu != "scope"
     if (board.str("plain").isNotEmpty()) item("$key plain") { fit(6.dp) { Column(verticalArrangement = Arrangement.spacedBy(13.dp)) { Say(board.str("plain"), 14f, LocalYedu.current.muted); if (room == Room.Phone) Hairline() } } }
     else if (!plain) item("$key chips") { fit(if (month) 16.dp else 0.dp) { Chips(x, board, local, room, active) } }
-    val main = board.parts("main").let { all ->
-        if (room == Room.Wide) return@let all
-        // What a chart comes to stands below it, and a day has its own card.
-        val foot = all.indexOfFirst { it.str("t") == "foot" }
-        val rest = if (foot >= 0 && all.drop(foot + 1).any { it.str("t") == "lines" }) all.filterIndexed { i, _ -> i != foot } + all[foot] else all
-        val some = (if (month) rest.drop(1).filter { it.str("t") != "foot" } else rest).let { l ->
-            // Below its chart a phone offers what the card beside it does on a wide window.
-            val side = board.obj("side")
-            val go = side?.obj("primary")
-            if (room != Room.Phone || key !in setOf("Records", "Recap") || go == null || l.any { it.str("t") == "foot" }) l
-            else l + json("t" to "foot", "sub" to side.str(if (key == "Recap") "title" else "value"), "button" to go)
-        }
-        some.mapIndexed { i, v ->
-            if (i == 0 && key == "Filters") v.copy { board.obj("side")?.obj("secondary")?.let { put("button", it.copy { put("label", "Reset") }) } }
-            else if (v.str("t") == "foot" && some.getOrNull(i + 1)?.str("t") == "foot") v.copy { put("bare", true) } else v
-        }
-    }
     val form = board.parts("form")
     val goal = board.str("aside") == "goal"
     val card = board.obj("side")
     val milestone = board.obj("milestone")
     val links = board.obj("links")?.takeIf { it.parts("items").isNotEmpty() }
     val list = board.obj("list")?.takeIf { it.parts("items").isNotEmpty() || it.str("title").isNotEmpty() }
+    val main = board.parts("main").let { all ->
+        if (room == Room.Wide) return@let all
+        // What a chart comes to stands below it, and a day has its own card.
+        val foot = all.indexOfFirst { it.str("t") == "foot" }
+        val rest = if (foot >= 0 && all.drop(foot + 1).any { it.str("t") == "lines" }) all.filterIndexed { i, _ -> i != foot } + all[foot] else all
+        val sidePrimary = card?.obj("primary")?.str("label").orEmpty()
+        val some = (if (month) rest.drop(1).filter { it.str("t") != "foot" } else rest).filterNot { v ->
+            // Avoid stacking a narrow foot right above a SideCard with the identical primary action.
+            v.str("t") == "foot" && v.yes("narrow") && card != null && list == null &&
+                sidePrimary.isNotEmpty() && v.obj("button")?.str("label") == sidePrimary
+        }
+        some.mapIndexed { i, v ->
+            if (i == 0 && key == "Filters") v.copy { board.obj("side")?.obj("secondary")?.let { put("button", it.copy { put("label", "Reset") }) } }
+            else if (v.str("t") == "foot" && some.getOrNull(i + 1)?.str("t") == "foot") v.copy { put("bare", true) } else v
+        }
+    }
     val aside: @Composable () -> Unit = {
         if (goal) GoalCard(x)
         card?.let { SideCard(it, x) }
@@ -479,7 +479,7 @@ private fun Rail(x: ProgressPanel) {
     val p = LocalYedu.current
     val sections = remember(x.language) { directory(x.language.dictCode) }
     Column(Modifier.width(212.dp).fillMaxSize().background(p.mantle).statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        fun open(tab: String) = json("patch" to json("tab" to tab, "page" to 0, "day" to null, "open" to null, "at" to null, "find" to null, "find_in" to null))
+        fun open(tab: String) = json("nav" to true, "patch" to json("tab" to tab, "page" to 0, "day" to null, "open" to null, "at" to null, "find" to null, "find_in" to null, "card" to null))
         @Composable
         fun line(label: String, icon: String, tab: String, inner: Boolean, danger: Boolean = false) {
             val on = x.tab == tab

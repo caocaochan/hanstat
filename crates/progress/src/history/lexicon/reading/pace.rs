@@ -136,11 +136,13 @@ pub(super) fn detail(x: &Ctx, d: &Data, rows: &mut Vec<Value>) -> Result<Option<
     }
     rows.push(book(&s.book, notes.join("\n"), vec![read(&s.book)]));
     if s.watched && s.mode == Mode::Silent && s.popup > 0 {
+        let closed_text = s.closed_pace().map_or_else(
+            || "too little time with it closed".into(),
+            |p| format!("{} {} with it closed", rounded(Some(p)), unit.speed_short()),
+        );
         rows.push(line(format!(
-            "Dictionary open for {} · {} {} with it closed",
+            "Dictionary open for {} · {closed_text}",
             duration(s.popup),
-            rounded(Some(s.units as f64 * 60_000. / s.closed() as f64)),
-            unit.speed_short()
         )))
     }
     if let Some(n) = longest {
@@ -333,7 +335,8 @@ pub(super) fn pace(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     let goal = goal::offer(
         "Set a pace goal",
         json!({"metric":"Fluency","scope":"language","books":[],"label":"","rule":"silent/10h/28"}),
-        now.average().map_or(0, |v| v as i64 + 10),
+        now.average()
+            .map_or(x.l.spec().default_speed as i64, |v| (v as i64 + 10).max(1)),
         "Pace",
     );
     rows.push(buttons(vec![goal.clone()]));

@@ -79,14 +79,60 @@ pub(super) fn read(c: &Connection, v: &Value) -> Result<Value> {
         set(c, key, 1)?;
     }
     for (old, book) in &header.aliases {
-        c.execute("INSERT OR IGNORE INTO aliases VALUES(?,?)", [old, book])?;
+        if old == book {
+            continue;
+        }
+        c.execute("INSERT OR REPLACE INTO aliases VALUES(?,?)", [old, book])?;
+        c.execute("UPDATE aliases SET book=? WHERE book=?", [book, old])?;
     }
     while next(&mut line)? {
         let page: Value = serde_json::from_str(&line)?;
         let category = page["category"].as_u64().unwrap_or_default().try_into()?;
         sync::receive(c, &json!({ "chunk": page }), category)?;
     }
+    if v["replace"] == true {
+        rebuild_membership(c)?;
+    }
     Ok(Value::Null)
+}
+
+/// Reconstruct `membership` and `scans` from restored vocabulary events so
+/// `Sources and sync` works immediately and subsequent local scans do not emit
+/// duplicate baselines.
+fn rebuild_membership(c: &Connection) -> Result<()> {
+    use std::collections::BTreeMap;
+    let mut stmt = c.prepare(
+        "SELECT payload FROM events WHERE kind IN ('baseline','change','normalize') ORDER BY day,at_ms,origin,id",
+    )?;
+    let mut members: BTreeMap<(String, String), BTreeMap<String, (String, String)>> =
+        BTreeMap::new();
+    let mut scans: BTreeMap<(String, String), (String, i32)> = BTreeMap::new();
+    for raw in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let f: events::Fact = serde_json::from_str(&raw?)?;
+        let key = (f.lang, f.source);
+        if !f.extra.revision.is_empty() {
+            scans.insert(key.clone(), (f.extra.revision, f.day));
+        }
+        if !f.word.is_empty() {
+            let map = members.entry(key).or_default();
+            if f.extra.after.is_empty() {
+                map.remove(&f.word);
+            } else {
+                map.insert(f.word, (f.extra.after, f.extra.display));
+            }
+        }
+    }
+    let mut ins_m = c.prepare("INSERT OR REPLACE INTO membership VALUES(?,?,?,?,?)")?;
+    for ((lang, source), words) in members {
+        for (word, (status, display)) in words {
+            ins_m.execute(params![lang, source, word, status, display])?;
+        }
+    }
+    let mut ins_s = c.prepare("INSERT OR REPLACE INTO scans VALUES(?,?,?,?)")?;
+    for ((lang, source), (rev, day)) in scans {
+        ins_s.execute(params![lang, source, rev, day])?;
+    }
+    Ok(())
 }
 
 /// The tracker owns `native` and what `meta` says about it. The word lists in `ranks`
@@ -95,6 +141,7 @@ fn clear(c: &Connection) -> Result<()> {
     c.execute_batch(
         "DELETE FROM feed; DELETE FROM events;
  DELETE FROM sources; DELETE FROM receipts; DELETE FROM erasures; DELETE FROM goals;
+ DELETE FROM aliases;
  DELETE FROM membership; DELETE FROM scans; DELETE FROM checkpoints; DELETE FROM daily; DELETE FROM words;
  DELETE FROM staging_days; DELETE FROM staging_words; DELETE FROM vocab_daily; DELETE FROM review_days;
  DELETE FROM meta WHERE key NOT GLOB 'native:*' AND key NOT GLOB 'title:*';

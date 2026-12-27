@@ -74,6 +74,15 @@ fn now() -> i64 {
         .unwrap_or_default()
         .as_millis() as i64
 }
+pub(super) fn study_day(at: i64, offset: i32, hour: i32) -> i32 {
+    (at / 1000 + offset as i64 - hour as i64 * 3600).div_euclid(86400) as i32
+}
+pub(super) fn norm_word(lang: &str, word: &str) -> String {
+    match hanstat_reading_core::lang::Lang::from_code(lang) {
+        Some(l) if l.is_latin() => vocab::normalize_european_list_entry(l, word),
+        _ => fold(word, lang == "zh"),
+    }
+}
 fn day(at: i64, offset: i32, hour: i32) -> Result<i32> {
     if !(0..=253402300799999).contains(&at)
         || !(-86400..=86400).contains(&offset)
@@ -81,7 +90,7 @@ fn day(at: i64, offset: i32, hour: i32) -> Result<i32> {
     {
         return Err("Invalid study clock".into());
     }
-    Ok((at / 1000 + offset as i64 - hour as i64 * 3600).div_euclid(86400) as i32)
+    Ok(study_day(at, offset, hour))
 }
 impl Fact {
     pub(super) fn local(c: &Connection, v: &Value, source: &str, kind: &str) -> Result<Self> {
@@ -117,7 +126,7 @@ impl Fact {
         if matches!(self.kind.as_str(), "lookup" | "close") {
             keys.push(digest(format!(
                 "lookup:{}",
-                fold(&self.word, self.lang == "zh")
+                norm_word(&self.lang, &self.word)
             )));
         }
         if matches!(self.kind.as_str(), "span" | "encounter") {
@@ -282,6 +291,33 @@ pub(super) fn scan(c: &Connection, v: &Value) -> Result<()> {
             )?;
         }
         return Ok(());
+    }
+    if source == "anki" && v["failed"] != true {
+        let mut old = c.prepare("SELECT source FROM scans WHERE lang=?1 AND source LIKE 'anki:%'")?;
+        let keys = old
+            .query_map([lang], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in keys {
+            scan_one(
+                c,
+                &json!({"source":key,"lang":lang,"clock":v["clock"],"fold":v["fold"],"groups":[]}),
+            )?;
+        }
+        return Ok(());
+    }
+    if source.starts_with("anki:") && v["clear_other_anki"] == true && v["failed"] != true {
+        let mut old = c.prepare(
+            "SELECT source FROM scans WHERE lang=?1 AND source LIKE 'anki:%' AND source!=?2",
+        )?;
+        let keys = old
+            .query_map([lang, source], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in keys {
+            scan_one(
+                c,
+                &json!({"source":key,"lang":lang,"clock":v["clock"],"fold":v["fold"],"groups":[]}),
+            )?;
+        }
     }
     scan_one(c, v)
 }

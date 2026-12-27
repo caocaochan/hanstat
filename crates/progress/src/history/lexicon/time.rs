@@ -141,9 +141,10 @@ pub(super) fn mining(
             r.get::<_, String>(4)?,
         ))
     })?;
+    let mut untimed_cards: Vec<(i32, i64)> = vec![];
     for row in rows {
         let (day, at, kind, word, raw) = row?;
-        let key = hanstat_reading_core::knowledge::fold(&word, lang == "zh");
+        let key = events::norm_word(lang, &word);
         match kind.as_str() {
             "lookup" => {
                 opened.insert(key, at);
@@ -156,7 +157,10 @@ pub(super) fn mining(
                     reason: "card".into(),
                 }),
                 // Sent from Saved words, where the visit itself is timed.
-                None => *untimed.entry(day).or_default() += 1,
+                None => {
+                    *untimed.entry(day).or_default() += 1;
+                    untimed_cards.push((day, at));
+                }
             },
             _ => {
                 let f: events::Fact = serde_json::from_str(&raw)?;
@@ -176,13 +180,7 @@ pub(super) fn mining(
             .collect(),
     );
     if !visits.is_empty() {
-        let mut cards = c.prepare(
-            "SELECT day,at_ms FROM events WHERE lang=? AND day BETWEEN ? AND ? AND kind='card'",
-        )?;
-        for row in cards.query_map(params![lang, from, to], |r| {
-            Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?))
-        })? {
-            let (day, at) = row?;
+        for (day, at) in untimed_cards {
             if shared(&visits, at - 1000, at + 1) > 0
                 && let Some(n) = untimed.get_mut(&day)
             {
@@ -204,7 +202,7 @@ fn reviews(
     let (mut blank, mut scan) = (0, 0);
     let mut seen_reviews = Set::<(String, i64)>::new();
     for a in reviews::active(c, lang)?.values() {
-        scan = scan.max((a.batch.scanned / 86400000) as i32);
+        scan = scan.max(a.scanned_day);
         let guids: Map<i64, &str> = a
             .batch
             .cards
@@ -331,6 +329,9 @@ pub(super) fn split(
         ))
     })? {
         let (day, a, b, active) = row?;
+        if active <= 0 {
+            continue;
+        }
         let Some(d) = out.get_mut(&day) else { continue };
         if a >= through {
             counted = 0;
@@ -339,7 +340,6 @@ pub(super) fn split(
         let end = through.clamp(a, b);
         let overlap = end - a - shared(&claimed, a, end);
         let study = shared(&claimed, a, b);
-        let active = if active > 0 { active } else { b - a };
         let pause = (b - a - active).max(0);
         // Never subtract a review twice, or more reading than the earlier
         // sessions actually contributed. Preserve the existing priority order.
@@ -584,7 +584,7 @@ fn board(
     let mut out = Board::new("Where my time went");
     let go = |label: &str, end: i32| button(label, json!({"end":end,"at":null,"page":0}), false);
     out.set("period", json!({"label":if kind=="Day" {format!("{} {}",ymd(a).2,journal::month_name(a).split(' ').next().unwrap_or_default())} else {name(a,b)},
-        "prev":go("",a-1),"next":if b<x.today {go("",(b+(b-a)+1).min(x.today))} else {Value::Null},
+        "prev":go("",a-1),"next":if b<x.today {go("",period(kind,b+1).1.min(x.today))} else {Value::Null},
         "menu":(["Day","Week","Month"].iter().map(|k| button(k,json!({"span":k,"at":null,"page":0}),*k==kind)).chain((b<x.today).then(|| go("Today",x.today))).collect::<Vec<_>>())}));
     out.put("top", json!({"value":format!("{} total",if total>0{minutes(total)}else{"0 min".into()}),"right":when,"tone":"accent",
         "sub":format!("{} active · {} listening only",if total>d.ms[2]{minutes(total-d.ms[2])}else{"0 min".into()},if d.ms[2]>0{minutes(d.ms[2])}else{"0 min".into()})}));
@@ -665,11 +665,14 @@ fn board(
         .iter()
         .filter_map(|&(a, b)| {
             let d = sum(a, b);
+            if d.total() < 60_000 {
+                return None;
+            }
             let read = d.ms[0] + d.ms[1];
             let words = [(read, "reading"), (d.ms[2], "listening"), (d.ms[3], "reviews"), (d.ms[4], "cards")];
             let some = words.iter().filter(|w| w.0 >= 60_000).collect::<Vec<_>>();
             let sub = match some[..] {
-                [] => return None,
+                [] => "Mixed study".to_owned(),
                 [(_, "reviews")] => "Reviews only".to_owned(),
                 [(_, "reading")] => "Reading only".into(),
                 _ => some.iter().take(3).map(|w| format!("{} {}", minutes(w.0), w.1)).collect::<Vec<_>>().join(" · "),

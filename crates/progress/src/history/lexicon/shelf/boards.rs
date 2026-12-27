@@ -127,10 +127,11 @@ pub(in super::super) fn collection(x: &Ctx, rows: &mut Vec<Value>) -> Value {
         .iter()
         .find(|s| s.0 == only)
         .map_or("All books", |s| s.1);
+    let by = x.text("coll_sort", "Length");
     b.set("period", json!({"label":label,"menu":menu}));
     b.set(
         "filters",
-        button("Filters", json!({"more":true}), !only.is_empty()),
+        button("Filters", json!({"more":true}), !only.is_empty() || by != "Length"),
     );
     let of = |k: &str| all.iter().filter(|b| b.state == k).count();
     let counts = STATES.map(|(k, l)| fact(l, plural(of(k), "book")));
@@ -138,7 +139,6 @@ pub(in super::super) fn collection(x: &Ctx, rows: &mut Vec<Value>) -> Value {
         .iter()
         .filter(|b| only.is_empty() || b.state == only)
         .collect::<Vec<_>>();
-    let by = x.text("coll_sort", "Length");
     some.sort_by_key(|b| {
         (
             std::cmp::Reverse(if by == "Reading time" { b.ms } else { b.units }),
@@ -183,11 +183,10 @@ pub(in super::super) fn collection(x: &Ctx, rows: &mut Vec<Value>) -> Value {
     } else {
         json!({"label":"Create collection picture","action":"collection_picture"})
     };
-    let hour = (ms + 1_800_000) / 3_600_000;
     b.side(
         ("books", "Collection"),
-        if hour > 0 {
-            plural(hour as usize, "hour")
+        if ms >= 3_600_000 {
+            plural(((ms + 1_800_000) / 3_600_000) as usize, "hour")
         } else {
             hm(ms)
         },

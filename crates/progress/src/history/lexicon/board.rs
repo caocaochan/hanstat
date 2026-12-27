@@ -373,15 +373,15 @@ impl Log {
             let (book, day, [read, heard, units, spoken, sessions]) = row?;
             let book = aliases.get(&book).cloned().unwrap_or(book);
             let ms = read + if s.listening { heard } else { 0 };
+            if !s.books.is_empty() && !s.books.contains(&book) || ms + units == 0 {
+                continue;
+            }
             if ms > 0 {
                 *out.books
                     .entry(book.clone())
                     .or_default()
                     .entry(day)
                     .or_default() += ms
-            }
-            if !s.books.is_empty() && !s.books.contains(&book) || ms + units == 0 {
-                continue;
             }
             let units = units + if s.listening { spoken } else { 0 };
             let comic = hanstat_stats::stats::is_comic(&book);
@@ -525,14 +525,18 @@ fn change(x: &Ctx, s: &Scope, log: &Log, now: i64) -> Option<(i64, String)> {
     Some((now - log.sum(a, b).ms, what))
 }
 fn signed(ms: i64) -> String {
+    let mins = ms.abs() / 60_000;
+    if mins == 0 {
+        return "0 min".into();
+    }
     format!(
         "{}{}",
         if ms < 0 { "−" } else { "+" },
-        hm(ms.abs() / 60_000 * 60_000)
+        hm(mins * 60_000)
     )
 }
 fn tone(n: i64) -> &'static str {
-    match n {
+    match n / 60_000 {
         1.. => "green",
         0 => "muted",
         _ => "red",
@@ -891,7 +895,9 @@ pub(super) fn activity(x: &Ctx) -> Result<Value> {
     }
     b.side(
         ("calendar", &label),
-        if r.ms < 7_200_000 {
+        if r.ms < 60_000 {
+            hm(r.ms)
+        } else if r.ms < 7_200_000 {
             plural((r.ms / 60_000) as usize, "minute")
         } else {
             hm(r.ms)
@@ -1057,7 +1063,8 @@ pub(super) fn filters(x: &Ctx) -> Result<Value> {
         }
         p
     };
-    let leave = button("Cancel", with(json!({"tab":"Overview"})), false);
+    let mut leave = button("Cancel", with(json!({"tab":"Overview"})), false);
+    leave["nav"] = json!(true);
     b.set("back", leave.clone());
     // A date being typed stays as typed until it is one.
     let typed = |k: &str, n: i32| {
@@ -1070,7 +1077,7 @@ pub(super) fn filters(x: &Ctx) -> Result<Value> {
             hanstat_stats::stats::parse_ymd(a.trim()),
             hanstat_stats::stats::parse_ymd(z.trim()),
         ) {
-            (Some(a), Some(z)) => a > z || z > x.today || a < 0,
+            (Some(a), Some(z)) => a > z || z > x.today || a < 0 || z - a >= crate::MAX_DAYS,
             _ => true,
         };
     b.put("head", json!({"title":"Filter reading activity"}));

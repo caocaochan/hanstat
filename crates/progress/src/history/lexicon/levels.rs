@@ -319,7 +319,16 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         }
         n
     };
-    let pct = |n: [usize; 3]| 100. * n[0] as f64 / n.iter().sum::<usize>().max(1) as f64;
+    let pct = |n: [usize; 3]| {
+        let total = n.iter().sum::<usize>();
+        if total == 0 {
+            0.0
+        } else if n[0] == total {
+            100.0
+        } else {
+            ((100. * n[0] as f64 / total as f64) * 10.0).floor() / 10.0
+        }
+    };
     let bar = |level: u8, n: [usize; 3], label: String| {
         let pick =
             |i: usize| json!({"open":format!("level:{level}"),"level_part":PARTS[i],"page":0});
@@ -330,7 +339,16 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
     if let Some(level) = picked {
         let from = if up { 1 } else { level };
         let n = tally(from, level);
+        let all_known = if by.0 != "all" {
+            Some(Known::by(x.c, x.lang, x.today, Basis::All)?)
+        } else {
+            None
+        };
         rows.push(head(format!("{} · {}", e.2, name(level))));
+        rows.push(buttons(
+            BY.map(|b| button(b.1, json!({"edition_by":b.0,"page":0}), b == *by))
+                .to_vec(),
+        ));
         rows.push(line(format!(
             "{} of {} known, {:.1}% · {} · {}",
             count(n[0] as u64),
@@ -390,28 +408,47 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
         let items = items
             .into_iter()
             .map(|(w, n)| {
+                let status = if let Some(hit) = w.keys.iter().find(|w| k.now(w).is_some()) {
+                    k.label(hit).to_owned()
+                } else if part == PARTS[1] {
+                    if by.0 == "mature"
+                        && w.keys
+                            .iter()
+                            .any(|w| all_known.as_ref().is_some_and(|ak| ak.now(w) == Some(1)))
+                    {
+                        "young in Anki".into()
+                    } else {
+                        "learning in Anki".into()
+                    }
+                } else if let Some(ak) = all_known.as_ref()
+                    && let Some(hit) = w.keys.iter().find(|w| ak.now(w).is_some())
+                {
+                    format!("{} (not in {})", ak.label(hit), by.1.to_lowercase())
+                } else {
+                    "not known".into()
+                };
+                let target_key = w
+                    .keys
+                    .iter()
+                    .find(|w| k.now(w).is_some())
+                    .or_else(|| w.keys.iter().find(|w| k.learning(w)))
+                    .or_else(|| {
+                        all_known
+                            .as_ref()
+                            .and_then(|ak| w.keys.iter().find(|w| ak.now(w).is_some()))
+                    })
+                    .unwrap_or(&w.keys[0]);
                 item(
                     format!(
-                        "{} · {}{}",
+                        "{} · {status}{}",
                         w.shown,
-                        w.keys.iter().find(|w| k.now(w).is_some()).map_or(
-                            if part == PARTS[1] {
-                                "learning in Anki"
-                            } else {
-                                "not known"
-                            },
-                            |w| k.label(w)
-                        ),
                         if n > 0 {
                             format!(" · {} in your Library", plural(n as usize, "time"))
                         } else {
                             " · not in your Library".into()
                         }
                     ),
-                    w.keys
-                        .iter()
-                        .find(|w| k.now(w).is_some())
-                        .unwrap_or(&w.keys[0]),
+                    target_key,
                 )
             })
             .collect();
@@ -450,9 +487,9 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
             l.level,
             n,
             format!(
-                "{} · {}% of {}",
+                "{} · {:.1}% of {}",
                 name(l.level),
-                (pct(n) * 10.0).floor() / 10.0,
+                pct(n),
                 plural(n.iter().sum(), "word")
             ),
         ))
@@ -499,7 +536,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
             .map(|a| button(a.2, json!({"edition":a.0,"lv":null,"page":0}), a.0 == e.0))
             .collect(),
         up,
-        custom: by.0 != "own",
+        custom: by.0 != "own" || !up,
         goal: goal::offer(
             "Set a level goal",
             json!({"metric":"Curriculum","scope":"language","books":[],"rule":Rule::of(x.l,e,from,level,by.0).text(),

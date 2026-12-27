@@ -22,14 +22,11 @@ impl Sim {
             .map(|_| ())
     }
     fn meet(&mut self, day: i32, word: &str, book: &str) -> Result<()> {
-        self.event(
-            "encounter",
-            day,
-            12,
-            "",
-            book,
-            json!({"start":0,"end":9,"postings":{(word):[0]}}),
-        )
+        let session = format!("s-{book}-{day}");
+        self.0.apply(json!({"op":"native","book":book,"lang":"zh","rows":[{"day":day,"session":session,"started":ms(day,11),"ended":ms(day,12),"ms":300000,"units":500}]}))?;
+        self.0
+            .apply(json!({"op":"event","kind":"encounter","lang":"zh","word":"","book":book,"session":session,"clock":{"at":ms(day,12)},"extra":{"start":0,"end":9,"postings":{(word):[0]}}}))
+            .map(|_| ())
     }
     fn anki(&mut self, day: i32, status: &str, words: &[&str]) -> Result<()> {
         self.0

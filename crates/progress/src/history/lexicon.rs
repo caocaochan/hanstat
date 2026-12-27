@@ -292,7 +292,7 @@ pub(super) fn trim_memory() {
 fn revision(c: &Connection, lang: &str, today: i32) -> Result<String> {
     Ok(c.query_row(
         &format!("SELECT count(*),coalesce(max(seq),0),coalesce(sum(seq),0) FROM events WHERE {}",
-            rare("'baseline','change','normalize','failed','review_commit','review_undo','review_refresh'")),
+            rare("'baseline','change','normalize','failed','review_commit','review_undo','review_refresh','review_page'")),
         [lang],
         |r| Ok(format!("{lang}/{today}/{}/{}/{}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
     )?)
@@ -661,7 +661,7 @@ fn timeline(
         .chain(s.changes.iter().rev())
         .find(|x| x.form == word)
         .map_or(word, |x| x.word.as_str());
-    let mut variants = Set::from([word, canonical]);
+    let mut variants = Set::from([word.to_owned(), canonical.to_owned()]);
     let word = canonical;
     let mut events = vec![];
     let mut books = Set::new();
@@ -672,15 +672,36 @@ fn timeline(
     let mut encounters = 0;
     let mut later = 0;
     let mut saved = 0;
+    let mut anchor: Option<(i32, i64)> = None;
+    for x in all {
+        if x.source.starts_with("anki:") {
+            let pt = (x.day, x.at);
+            anchor = Some(anchor.map_or(pt, |a| a.min(pt)));
+        }
+    }
     let now = story.turns(all.iter().filter(|x| x.word == word));
+    let mut credited_books = Set::<String>::new();
     for x in all
         .iter()
         .filter(|x| !x.source.starts_with("review:"))
-        .chain(&s.changes)
+        .chain(
+            s.changes
+                .iter()
+                .filter(|x| anchor.is_none_or(|a| (x.day, x.at) < a)),
+        )
         .filter(|x| x.word == word)
     {
         forms.insert(x.form.as_str());
-        variants.insert(x.form.as_str());
+        if !x.form.is_empty() {
+            variants.insert(x.form.clone());
+        }
+        if let Some(book_hash) = x.source.strip_prefix("books/") {
+            if !x.status.is_empty() {
+                credited_books.insert(book_hash.to_owned());
+            } else {
+                credited_books.remove(book_hash);
+            }
+        }
         if x.status == "Mature" {
             mature = Some(mature.map_or(x.at, |t: i64| t.min(x.at)))
         }
@@ -700,6 +721,20 @@ fn timeline(
                 x.reason
             )),
         ));
+    }
+    if let Some(sh) = shelf {
+        let key = known::key(ask.l, word);
+        if let Some(used) = sh.used().words.get(key.as_str()) {
+            variants.insert(used.shown.to_string());
+        }
+    }
+    if lang == "zh" {
+        let folded = hanstat_reading_core::knowledge::fold(word, true);
+        let keys = Set::from([folded.clone()]);
+        variants.insert(folded.clone());
+        if let Some(extra) = known::zh_posting_forms(c, lang, &keys)?.remove(&folded) {
+            variants.extend(extra);
+        }
     }
     for (d, label, w) in &s.entries {
         if w == word {
@@ -865,11 +900,26 @@ fn timeline(
         .collect();
     story.shown = field(v, "word", word).to_owned();
     story.lookups = dated;
+    let aggregate = num(v, "aggregate", 0);
+    story.aggregate = aggregate.max(0) as usize;
+    story.detail_on = meta(c, "detail")? == "1";
+    let mut seen_books = books.len();
+    if seen_books == 0 && !credited_books.is_empty() {
+        seen_books = credited_books.len();
+    } else if !credited_books.is_empty() {
+        let seen_hashes: Set<String> = books.iter().map(|id| digest(id)).collect();
+        seen_books += credited_books
+            .iter()
+            .filter(|h| !seen_hashes.contains(h.as_str()))
+            .count();
+    }
+    story.books_seen = seen_books;
     // The journal misses what was saved before it began. The client knows.
     if let Some(kept) = v["is_saved"].as_bool() {
         story.saved = kept
     }
     let known = known::Known::load(c, lang, ask.today)?;
+    let shown_for_status = story.shown.clone();
     let board = words::history(ask, story, now, &known, shelf);
     let display = forms
         .into_iter()
@@ -888,12 +938,12 @@ fn timeline(
         count(encounters, "encounter"),
         count(dated, "dated lookup")
     )));
-    let aggregate = num(v, "aggregate", 0);
     if aggregate > 0 {
         rows.push(line(format!(
             "Tracker total · {aggregate} lookups, including undated history. Counted separately."
         )))
     }
+    rows.push(reading::status(ask, &known, word, &shown_for_status)?);
     rows.push(json!({"buttons":[action("Saved word","saved")]}));
     paginate(rows, v, events.into_iter().rev().map(|x| x.2).collect());
     Ok(board)
@@ -1132,17 +1182,33 @@ pub(super) fn command(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>) -
     let compact = v["compact"] == true && v["more"] != true;
     let mut out = render(c, &q, shelf, &mut need)?;
     let aside = meta(c, "aside")?;
-    if let Some(rows) = out["rows"].as_array_mut()
-        && !aside.is_empty()
-    {
-        let at = rows.iter().take_while(|r| r["nav"] == true).count();
-        rows.insert(at, line(format!("The Progress history was damaged, so a new one was started. The old file is kept as {aside}. Your reading sessions and known words are added again when 夜读 starts. Goals and achievements return with the next sync or from a backup.")));
-        rows.insert(
-            at + 1,
-            ui::buttons(vec![ui::send("Got it", json!({"do":"aside"}))]),
+    if !aside.is_empty() {
+        let msg = format!(
+            "The Progress history was damaged, so a new one was started. The old file is kept as {aside}. Your reading sessions and known words are added again when 夜读 starts. Goals and achievements return with the next sync or from a backup."
         );
-        if let Some(panel) = out["panel"].as_u64() {
-            out["panel"] = json!(panel + 2)
+        if let Some(main) = out["board"]["main"].as_array_mut() {
+            main.insert(
+                0,
+                json!({
+                    "t": "note",
+                    "tone": "yellow",
+                    "icon": "warning",
+                    "title": "Progress history restarted",
+                    "text": msg,
+                    "button": ui::send("Got it", json!({"do": "aside"})),
+                }),
+            );
+        }
+        if let Some(rows) = out["rows"].as_array_mut() {
+            let at = rows.iter().take_while(|r| r["nav"] == true).count();
+            rows.insert(at, line(msg));
+            rows.insert(
+                at + 1,
+                ui::buttons(vec![ui::send("Got it", json!({"do":"aside"}))]),
+            );
+            if let Some(panel) = out["panel"].as_u64() {
+                out["panel"] = json!(panel + 2)
+            }
         }
     }
     // When a board client asks for a compact response (and is not expanding
@@ -1565,15 +1631,38 @@ fn page(c: &Connection, v: &Value, shelf: Option<&shelf::Shelf>, need: &mut bool
         s.cohorts(c, lang, v, end, &mut rows)?;
         out["board"] = words::retention(&x, &s)
     } else if tab != "Import" {
-        let (all, failures) = observations(c, lang, end, &s)?;
-        if failures > 0 {
-            rows.push(line(format!(
-                "{failures} unavailable scans · last observed membership retained"
-            )))
-        }
         if let Some(w) = v["word"].as_str().filter(|s| !s.is_empty()) {
-            out["board"] = timeline(&x, c, lang, w, &all, &s, v, end, shelf, need, &mut rows)?
+            let full_study = if s.scoped {
+                Study::load(c, lang, end, &Value::Null)?
+            } else {
+                s
+            };
+            let (all, failures) = observations(c, lang, end, &full_study)?;
+            if failures > 0 {
+                rows.push(line(format!(
+                    "{failures} unavailable scans · last observed membership retained"
+                )))
+            }
+            out["board"] = timeline(
+                &x,
+                c,
+                lang,
+                w,
+                &all,
+                &full_study,
+                v,
+                end,
+                shelf,
+                need,
+                &mut rows,
+            )?
         } else {
+            let (all, failures) = observations(c, lang, end, &s)?;
+            if failures > 0 {
+                rows.push(line(format!(
+                    "{failures} unavailable scans · last observed membership retained"
+                )))
+            }
             let r = replay(&all, v);
             out["stock"] = json!(r.daily.last_key_value().map(|x| x.1));
             chart(&mut rows, &r, v, x.days(), end);
