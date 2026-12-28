@@ -320,6 +320,7 @@ pub struct YeduApp {
     pub reader_pages_cache_key: Option<ReaderPagesKey>,
     pub reader_pages_cache: Arc<Vec<PageSlice>>,
     pub pending_layout_para: Option<usize>,
+    pub page_place: Option<crate::reader_state::PagePlace>,
     pub last_vertical_key: Option<(String, usize)>,
     pub last_vertical_total_pages: usize,
     pub last_vertical_para_pages: Vec<(usize, usize)>,
@@ -927,11 +928,14 @@ impl YeduApp {
             t
         });
         let parent_for_aafs = cx.entity().downgrade();
-        let init_aa_fs = format!("{:.0}", reader_prefs.size.clamp(12.0, 40.0));
+        let init_aa_fs = format!(
+            "{:.0}",
+            hanstat_sync::lan::clamp_text_size(reader_prefs.size)
+        );
         let aa_font_size_input = cx.new(|cx| {
             let mut t = TextInput::new("22", None, cx).on_change(move |v, _, cx| {
                 if let Ok(fs) = v.trim().parse::<f32>()
-                    && (12.0..=40.0).contains(&fs)
+                    && hanstat_sync::lan::clamp_text_size(fs) == fs
                 {
                     let _ = parent_for_aafs.update(cx, |app, cx| {
                         app.reader_font_size = fs;
@@ -1058,7 +1062,7 @@ impl YeduApp {
             _ if reader_prefs.spread => ReaderLayoutMode::TwoPageSpread,
             _ => ReaderLayoutMode::SinglePage,
         };
-        let reader_font_size = reader_prefs.size.clamp(12.0, 40.0);
+        let reader_font_size = hanstat_sync::lan::clamp_text_size(reader_prefs.size);
         let reader_line_height = reader_prefs.line_spacing.clamp(1.2, 2.6);
         let reader_word_highlights = resolve_saved_word_highlights(&reader_prefs.extra);
         let bottom_bar = reader_prefs.bottom_bar;
@@ -1955,6 +1959,7 @@ impl YeduApp {
             reader_pages_cache_key: None,
             reader_pages_cache: Arc::new(Vec::new()),
             pending_layout_para: None,
+            page_place: None,
             last_vertical_key: None,
             last_vertical_total_pages: 1,
             last_vertical_para_pages: Vec::new(),

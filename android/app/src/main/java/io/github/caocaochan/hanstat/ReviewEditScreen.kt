@@ -46,7 +46,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -201,7 +200,12 @@ private fun Page(e: CardEditor, pick: CardPickers) {
     Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
         EditBar(e, if (s.isNew) "New card" else "Edit card", if (s.isNew) "Add" else "Save", s.undo)
         EditSaid(e)
-        Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(10.dp)) {
+        PagedColumn(
+            modifier = Modifier.weight(1f),
+            inner = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            state = scroll,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (s.isNew) {
                 DeckButton(e)
             }
@@ -210,7 +214,7 @@ private fun Page(e: CardEditor, pick: CardPickers) {
                 val active = options.indexOfFirst { it.first == s.own }
                 YeduSegmentedControl(options.indices.toList(), active, { options[it].second }, { idx -> e.chooseKindName(options[idx].first) })
             }
-            if (s.own == "picture") return@Column AddPicture(e, "Add a picture to cover parts of") { pick.picture(EditTarget(s.picture?.at)) }
+            if (s.own == "picture") return@PagedColumn AddPicture(e, "Add a picture to cover parts of") { pick.picture(EditTarget(s.picture?.at)) }
             val first = remember(e.begun) { FocusRequester() }
             val shown = s.fields.filter { !it.hidden && it.place == "main" }
             // Where writing begins. A card that comes filled in is looked at first.
@@ -471,7 +475,10 @@ internal fun DeckButton(e: CardEditor) {
         Symbol(Glyph.Expand, p.muted, 13)
     }
     if (open) YeduSheet({ open = false }) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        PagedColumn(
+            modifier = Modifier,
+            inner = Modifier.padding(bottom = 16.dp),
+        ) {
             for (d in remember { e.decks() }) {
                 val on = d.id == e.state.deck
                 Row(

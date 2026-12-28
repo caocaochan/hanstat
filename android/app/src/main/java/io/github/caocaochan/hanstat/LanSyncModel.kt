@@ -945,7 +945,7 @@ internal class LanSyncModel(
                 null
             }
         }
-        val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
+        val offeredSettings = library.exportPortableSettings(uploadSettings, appDark, errors)
         val outgoingSessions = if (uploadSessions) {
             library.exportSyncSessions(if (session.isNew) MaxSyncSessions else MaxLanSessions)
         } else emptyList()
@@ -1012,18 +1012,21 @@ internal class LanSyncModel(
             prefs.reviewMask(library.review.enabled),
         )
         progress(key, SyncProgress(SyncStep.Preparing, "Waiting for the computer"))
-        val plan = session.confirm(proposal)
+        val plan = session.confirm(proposal, errors)
         onConfirmed()
         if (plan.progress != 0) {
-            session.exchangeProgress(plan.progress, library.history) { label ->
+            errors += session.exchangeProgress(plan.progress, library.history) { label ->
                 progress(key, SyncProgress(SyncStep.Preparing, label))
             }
         }
-        val (reviewItems, reviewMedia) = if (plan.review != 0) {
-            progress(key, SyncProgress(SyncStep.Preparing, "Syncing review cards"))
-            session.exchangeReview(plan.review, appContext.filesDir)
-        } else 0 to 0
+        var reviewItems = 0
+        var reviewMedia = 0
         if (plan.review != 0) {
+            progress(key, SyncProgress(SyncStep.Preparing, "Syncing review cards"))
+            val review = session.exchangeReview(plan.review, appContext.filesDir)
+            reviewItems = review.items.toInt()
+            reviewMedia = review.media.toInt()
+            errors += review.problems
             withContext(Dispatchers.Main) { library.review.onSynced() }
         }
 
@@ -1147,6 +1150,7 @@ internal class LanSyncModel(
                     remoteSettings,
                     plan.downloadSettings,
                     syncLayoutAcrossFormFactors = prefs.syncLayoutAcrossFormFactors,
+                    problems = errors,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled

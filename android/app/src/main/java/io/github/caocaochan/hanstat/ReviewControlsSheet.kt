@@ -19,9 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -205,18 +203,18 @@ internal fun ReviewControlsSheet(tab: ReviewTab, keys: ReaderKeyInput) {
     YeduSheet({ tab.controlsOpen = false }) {
         val sheetFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { sheetFocus.requestFocus() } }
-        Column(
-            Modifier
+        PagedColumn(
+            modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(sheetFocus)
                 .focusable()
-                .onPreviewKeyEvent { handlePadEvent(it.nativeKeyEvent) }
-                .verticalScroll(rememberScrollState())
+                .onPreviewKeyEvent { handlePadEvent(it.nativeKeyEvent) },
+            inner = Modifier
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Controller and keys", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            SheetTitle("Controller and keys", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             Text(subtitle, color = if (listeningAction != null) p.accentText else p.muted, style = MaterialTheme.typography.bodySmall)
 
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

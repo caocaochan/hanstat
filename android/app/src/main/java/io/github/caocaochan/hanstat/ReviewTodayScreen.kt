@@ -22,11 +22,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -219,7 +217,7 @@ private fun NotYet(glyph: Glyph, title: String, text: String) {
 @Composable
 private fun Pages(tab: ReviewTab) {
     val p = LocalYedu.current
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+    ChipRow(Modifier.fillMaxWidth(), Modifier.padding(horizontal = 20.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
         for (page in ReviewPage.entries) {
             val on = tab.page == page
             val shape = RoundedCornerShape(10.dp)
@@ -246,9 +244,11 @@ private fun Pages(tab: ReviewTab) {
 private fun FirstVisit(tab: ReviewTab, pick: () -> Unit) {
     val p = LocalYedu.current
     val back = if (p.isEInk) p.base else p.mantle
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 28.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
+    PagedColumn(
+        modifier = Modifier.fillMaxSize(),
+        inner = Modifier.padding(horizontal = 20.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         MascotPicture(132.dp)
         Text("Remember the words you read", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
@@ -275,9 +275,10 @@ private fun FirstVisit(tab: ReviewTab, pick: () -> Unit) {
 @Composable
 private fun Today(tab: ReviewTab, s: ReviewSummary) {
     val p = LocalYedu.current
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
-        Arrangement.spacedBy(14.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxSize(),
+        inner = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         YeduCard(contentPadding = PaddingValues(16.dp)) { WhatWaits(tab, s) }
         if (!p.isEInk) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
@@ -434,8 +435,11 @@ private fun DeckMenu(tab: ReviewTab, r: DeckRow, close: () -> Unit, ask: (DeckAs
     val s = tab.summary
     val deckLang = s?.let { resolveDeckLang(it.decks, r) }
     val langObj = deckLang?.let { code -> BookLanguage.entries.firstOrNull { it != BookLanguage.Traditional && it.dictCode == code } }
-    Text(r.name, Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+    SheetTitle(r.name, Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    PagedColumn(
+        modifier = Modifier,
+        inner = Modifier.padding(bottom = 16.dp),
+    ) {
         if (langObj != null && s != null) {
             val isTarget = s.plusDeck(langObj.dictCode) == r.id
             SheetRow(
@@ -466,7 +470,7 @@ private fun DeckMenu(tab: ReviewTab, r: DeckRow, close: () -> Unit, ask: (DeckAs
 @Composable
 private fun DeckPlusLang(tab: ReviewTab, r: DeckRow, close: () -> Unit) = YeduSheet(close) {
     val s = tab.summary
-    Text("Use “${r.name}” for new cards (+)", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+    SheetTitle("Use “${r.name}” for new cards (+)", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
     Column(Modifier.padding(bottom = 16.dp)) {
         for (lang in BookLanguage.entries.filter { it != BookLanguage.Traditional }) {
             val on = s?.plusDeck(lang.dictCode) == r.id
@@ -516,14 +520,16 @@ private fun Rename(r: DeckRow, close: () -> Unit, save: (String) -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Move(s: ReviewSummary, r: DeckRow, close: () -> Unit, to: (Long?) -> Unit) = YeduSheet(close) {
-    Text("Move “${r.name}” into", Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = MaterialTheme.typography.titleMedium)
+    SheetTitle("Move “${r.name}” into", Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = MaterialTheme.typography.titleMedium)
     // Not into itself, or anything inside it.
     val inside = hashSetOf(r.id)
     val places = s.decks.filter { d ->
         if (d.parent in inside) inside += d.id
         d.id !in inside && d.id != r.parent
     }
-    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+    PagedLazyColumn(
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
         if (r.parent != null) item { SheetRow(null, "No other deck") { to(null) } }
         items(places, { it.id }) { d -> SheetRow(null, d.name, inset = (14 * d.depth.coerceAtMost(8)).dp) { to(d.id) } }
         if (r.parent == null && places.isEmpty()) item { Text("There is no other deck.", Modifier.padding(24.dp), color = LocalYedu.current.muted) }
@@ -595,7 +601,10 @@ private fun OneDay(tab: ReviewTab, d: ReviewDay, modifier: Modifier) {
             }
         }
         HorizontalDivider(color = p.border.copy(alpha = if (p.isEInk) 1f else 0.5f))
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
+        PagedLazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+        ) {
             items(d.cards) { b ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

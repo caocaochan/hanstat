@@ -30,24 +30,19 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -559,8 +554,8 @@ private fun ChapterBottom(now: BiliReading, act: (BiliTurn) -> Unit) {
     ) {
         if (now.prev) GlyphButton(Glyph.PrevChapter, "Previous chapter") { act(BiliTurn.Chapter(next = false)) } else Box(Modifier.size(48.dp))
         if (pages > 1) CompositionLocalProvider(LocalLayoutDirection provides if (now.rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-            Slider(
-                state = rememberSyncedSliderState(value, 1f..last), onValueChange = { held = it },
+            YeduSlider(
+                state = rememberSyncedSliderState(value, 1f..last), step = 1f, onValueChange = { held = it },
                 onValueChangeFinished = {
                     held?.let { act(BiliTurn.Go(it.roundToInt().toUInt())) }
                     held = null
@@ -603,7 +598,10 @@ private fun ChapterList(chapter: OpenChapter, onOpen: (Int) -> Unit) {
     LaunchedEffect(here, chapter.chapters.size) { if (here != null) list.scrollToItem(max(0, here - 3)) }
     Text("Chapters", Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp), color = p.text, style = MaterialTheme.typography.titleMedium)
     if (chapter.chapters.isEmpty()) return Text("Loading…", Modifier.fillMaxWidth().padding(20.dp).padding(bottom = 60.dp), color = p.muted)
-    LazyColumn(Modifier.fillMaxWidth(), list) {
+    PagedLazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        state = list,
+    ) {
         itemsIndexed(chapter.chapters) { n, row ->
             val on = n == here
             Row(
@@ -623,8 +621,10 @@ private fun ChapterList(chapter: OpenChapter, onOpen: (Int) -> Unit) {
 }
 
 @Composable
-private fun ChapterSettings(settings: List<BiliSetting>, time: ComicTime, onChoose: (String, String) -> Unit) = Column(
-    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), Arrangement.spacedBy(12.dp),
+private fun ChapterSettings(settings: List<BiliSetting>, time: ComicTime, onChoose: (String, String) -> Unit) = PagedColumn(
+    modifier = Modifier.fillMaxWidth(),
+    inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
 ) {
     val p = LocalYedu.current
     if (settings.isEmpty()) Text("Loading…", Modifier.padding(vertical = 20.dp), color = p.muted)

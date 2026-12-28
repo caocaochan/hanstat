@@ -20,10 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -160,7 +158,10 @@ internal fun EmblemPicker(modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     val ctx = LocalContext.current
     val now = Emblems.style ?: Emblems.load(ctx)
-    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    PagedColumn(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Say("Achievement emblems", 20f, p.text, weight = FontWeight.SemiBold)
         Say("The style changes only the drawings. Every achievement stays as it is.", 14f, p.muted)
         EmblemStyle.entries.forEach { style ->

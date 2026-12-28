@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,7 +29,10 @@ import androidx.compose.ui.unit.dp
 internal fun ReviewOffer(yes: () -> Unit, no: () -> Unit) {
     val p = LocalYedu.current
     YeduSheet(no, p.base, whole = true) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+        PagedColumn(
+            modifier = Modifier,
+            inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Text("New: flashcards", Modifier.weight(1f).semantics { heading() }, color = p.text, style = MaterialTheme.typography.headlineSmall)
                 StatusBadge("Experimental")

@@ -23,22 +23,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +52,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.AnkiBreakdown
 import io.github.caocaochan.hanstat.readerbridge.AnalyzedGrammarRow
@@ -472,8 +469,8 @@ private fun RealBookAnalysisScreen(
         }
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
+    PagedLazyColumn(
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -486,7 +483,7 @@ private fun RealBookAnalysisScreen(
         }
         if (current == null) {
             item { Text("Analyzing ${book.title}…", color = p.muted) }
-            return@LazyColumn
+            return@PagedLazyColumn
         }
         val reportLang = BookLanguage.fromTag(current.lang)
                 val isKorean = reportLang == BookLanguage.Korean
@@ -734,6 +731,7 @@ private fun RealBookAnalysisScreen(
                         Column(
                             Modifier
                                 .fillMaxWidth()
+                                .pageGroup()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(p.mantle)
                                 .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
@@ -1095,8 +1093,9 @@ private fun RealBookAnalysisScreen(
 
     if (optionsOpen) {
         YeduSheet(close = { optionsOpen = false }, color = LocalYedu.current.base) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+            PagedColumn(
+                modifier = Modifier.fillMaxWidth(),
+                inner = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
@@ -1112,7 +1111,7 @@ private fun RealBookAnalysisScreen(
                 val bookIsChinese = report?.let { BookLanguage.fromTag(it.lang).isChinese }
                     ?: (override ?: book.language).isChinese
                 if (bookIsChinese) {
-                    Text("Chinese segmenter (this book)", style = MaterialTheme.typography.titleSmall)
+                    Text("Chinese segmenter (this book)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                     val segChoices = listOf(null to "Auto", "ltp" to "LTP", "jieba" to "Jieba")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         segChoices.forEach { (key, label) ->
@@ -1137,7 +1136,7 @@ private fun RealBookAnalysisScreen(
                     }
                 }
                 if (imported.format == ImportFormat.TXT) {
-                    Text("Text encoding (TXT)", style = MaterialTheme.typography.titleSmall)
+                    Text("Text encoding (TXT)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         ImportEncoding.entries.forEach { enc ->
                             val selected = (encodingOverride == null && enc == ImportEncoding.Auto) ||
@@ -1186,10 +1185,10 @@ private fun RealBookAnalysisScreen(
             }
         }
         YeduSheet(close = { inlineLookupWord = null }, color = LocalYedu.current.base) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+            PagedColumn(
+                modifier = Modifier
+                    .fillMaxWidth(),
+                inner = Modifier
                     .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1246,10 +1245,10 @@ private fun RealBookAnalysisScreen(
             }
         }
         YeduSheet(close = { pngPreviewOpen = false }, color = LocalYedu.current.base) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+            PagedColumn(
+                modifier = Modifier
+                    .fillMaxWidth(),
+                inner = Modifier
                     .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -1290,8 +1289,9 @@ private fun RealBookAnalysisScreen(
 
     if (exportOpen) {
         YeduSheet(close = { exportOpen = false }, color = LocalYedu.current.base) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 26.dp),
+            PagedColumn(
+                modifier = Modifier.fillMaxWidth(),
+                inner = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SectionHeading("Export book analysis", "Close") { exportOpen = false }
@@ -1417,6 +1417,7 @@ private fun ReadingSpeedAndProgressCard(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
@@ -1459,7 +1460,7 @@ private fun ReadingSpeedAndProgressCard(
             small = true,
             onCommit = { onCpmChange(it.roundToInt().coerceIn(50, 800)) },
         )
-        Slider(
+        YeduSlider(
             state = rememberSyncedSliderState(activeCpm.toFloat(), 50f..800f),
             onValueChange = { onCpmChange((it / 10f).roundToInt() * 10) },
         )
@@ -1472,13 +1473,14 @@ private fun EuropeanReadabilityCard(r: EuropeanReadability) {
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Readability", style = MaterialTheme.typography.titleSmall)
+        Text("Readability", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Metric("%.1f".format(r.primaryScore), r.primaryName, Modifier.weight(1f))
             Metric("%.1f".format(r.secondaryScore), r.secondaryName, Modifier.weight(1f))
@@ -1512,13 +1514,14 @@ private fun BookCompositionCard(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("Composition & structure", style = MaterialTheme.typography.titleSmall)
+        Text("Composition & structure", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text(
             "Sections: $includedSections of $totalSections · ~${formatCount(avgCharsPerSection)} $unitLabel / section",
             color = p.muted,
@@ -1542,6 +1545,7 @@ private fun KoreanGrammarSummaryCard(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
@@ -1550,7 +1554,7 @@ private fun KoreanGrammarSummaryCard(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Korean grammar", style = MaterialTheme.typography.titleSmall)
+                Text("Korean grammar", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 Text(
                     "${formatCount(grammar.size)} unique patterns · ${formatCount(totalOccurrences.toInt())} occurrences",
                     color = p.muted,
@@ -1588,13 +1592,14 @@ private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Coverage milestones", style = MaterialTheme.typography.titleSmall)
+        Text("Coverage milestones", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text("Top book words and unknown words remaining to reach each target", color = p.muted, style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             milestones.forEach { m ->
@@ -1647,13 +1652,14 @@ private fun AnkiBreakdownCard(anki: AnkiBreakdown) {
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Anki status breakdown", style = MaterialTheme.typography.titleSmall)
+        Text("Anki status breakdown", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))) {
             segments.forEach { (_, count, color) ->
                 if (count > 0) {
@@ -1682,13 +1688,14 @@ private fun WordLengthCard(tokens: List<UInt>, uniqueCounts: List<UInt>, totalWo
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("Word length distribution", style = MaterialTheme.typography.titleSmall)
+        Text("Word length distribution", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         labels.forEachIndexed { idx, label ->
             val n = primary.getOrNull(idx)?.toInt() ?: 0
             val uniq = uniqueCounts.getOrNull(idx)?.toInt() ?: 0
@@ -1732,8 +1739,8 @@ private fun SampleBookAnalysisScreen(
     val analysis = current
     val term = query.trim()
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
+    PagedLazyColumn(
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1746,7 +1753,7 @@ private fun SampleBookAnalysisScreen(
         }
         if (analysis == null) {
             item { Text("Preparing sample analysis…", color = p.muted) }
-            return@LazyColumn
+            return@PagedLazyColumn
         }
         when (tab) {
             AnalysisTab.Overview -> {
@@ -1822,8 +1829,9 @@ private fun SampleBookAnalysisScreen(
 
     if (optionsOpen) {
         YeduSheet(close = { optionsOpen = false }, color = LocalYedu.current.base) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+            PagedColumn(
+                modifier = Modifier.fillMaxWidth(),
+                inner = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
@@ -1877,6 +1885,7 @@ internal fun AnalysisSearch(label: String, text: String, onChange: (String) -> U
 
 @Composable
 internal fun AnalysisChoices(title: String, choices: List<String>, selected: String, onChange: (String) -> Unit) {
+    if (BuildConfig.EREADER_BUILD) return EInkChoices(title, choices.map { it to it }, selected, onChoose = onChange)
     Text(title, style = MaterialTheme.typography.titleSmall)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         choices.forEach { choice -> FilterChip(selected == choice, { onChange(choice) }, { Text(choice) }) }
@@ -2022,7 +2031,7 @@ private fun CumulativeCoverageCurveCard(
     }
     if (pts.size < 2) return
     YeduCard(verticalSpacing = 8.dp) {
-        Text("Cumulative word coverage", style = MaterialTheme.typography.titleSmall)
+        Text("Cumulative word coverage", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text(
             "Share of running words covered by the most frequent unique words (95% & 98% lines shown).",
             color = p.muted,
@@ -2081,7 +2090,7 @@ private fun RunningKnownBreakdownCard(
     ).filter { it.second > 0L }
     if (segs.isEmpty()) return
     YeduCard(verticalSpacing = 8.dp) {
-        Text("Running words breakdown", style = MaterialTheme.typography.titleSmall)
+        Text("Running words breakdown", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Row(
             Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)),
         ) {

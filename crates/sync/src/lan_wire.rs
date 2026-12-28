@@ -7,6 +7,7 @@
 use crate::lan::{
     self, AssetOffer, Hello, Manifest, Offer, PeerSyncPrefs, Proposal, SyncSession, TransferPlan,
 };
+use hanstat_reading_core::salvage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -122,14 +123,24 @@ fn read_raw(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-/// Read the next message, past any that only say the other device is at work.
-pub fn read<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
+/// The next message, past any that only say the other device is at work.
+fn next(input: &mut impl Read) -> io::Result<Vec<u8>> {
     loop {
         let frame = read_raw(input, MAX_FRAME)?;
         if !frame.starts_with(b"{\"busy\":") {
-            return serde_json::from_slice(&frame).map_err(io::Error::other);
+            return Ok(frame);
         }
     }
+}
+
+pub fn read<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
+    serde_json::from_slice(&next(input)?).map_err(io::Error::other)
+}
+
+/// Read the next message without the entries that can't be read. One of which
+/// nothing can be read is an empty one: what comes after it still can.
+pub fn read_some<T: DeserializeOwned + Default>(input: &mut impl Read) -> io::Result<(T, usize)> {
+    Ok(salvage::read(&next(input)?).unwrap_or_else(|_| (T::default(), 1)))
 }
 
 pub fn write(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
@@ -171,6 +182,20 @@ pub trait Parts: Sized + Serialize + DeserializeOwned {
     fn more(&self) -> bool;
     fn into_parts(self) -> Vec<Self>;
     fn absorb(&mut self, next: Self);
+    /// One part, and how many entries can't be read and are left out.
+    fn parse(json: &[u8]) -> serde_json::Result<(Self, usize)>;
+}
+
+/// Put the parts of a message together.
+pub fn join<T: Parts>(parts: impl IntoIterator<Item = Vec<u8>>) -> serde_json::Result<(T, usize)> {
+    let mut parts = parts.into_iter();
+    let (mut whole, mut left_out) = T::parse(&parts.next().unwrap_or_default())?;
+    for part in parts {
+        let (part, bad) = T::parse(&part)?;
+        whole.absorb(part);
+        left_out += bad;
+    }
+    Ok((whole, left_out))
 }
 
 pub fn write_parts<T: Parts>(output: &mut impl Write, message: T) -> io::Result<()> {
@@ -180,16 +205,18 @@ pub fn write_parts<T: Parts>(output: &mut impl Write, message: T) -> io::Result<
         .try_for_each(|part| write(output, part))
 }
 
-pub fn read_parts<T: Parts>(input: &mut impl Read) -> io::Result<T> {
-    let mut whole: T = read(input)?;
+/// The message, and how many entries of it can't be read and are left out.
+pub fn read_parts<T: Parts>(input: &mut impl Read) -> io::Result<(T, usize)> {
+    let (mut whole, mut left_out) = T::parse(&next(input)?)?;
     let mut more = whole.more();
     for _ in 0..MAX_PARTS {
         if !more {
-            return Ok(whole);
+            return Ok((whole, left_out));
         }
-        let next: T = read(input)?;
-        more = next.more();
-        whole.absorb(next);
+        let (part, bad) = T::parse(&next(input)?)?;
+        more = part.more();
+        whole.absorb(part);
+        left_out += bad;
     }
     Err(io::Error::other("The sync list does not end."))
 }
@@ -209,7 +236,7 @@ fn cut<T: Serialize>(items: Vec<T>) -> Vec<Vec<T>> {
 }
 
 macro_rules! parts {
-    ($type:ty, $($list:ident),+) => {
+    ($type:ty, $parse:expr, $($list:ident),+) => {
         impl Parts for $type {
             fn more(&self) -> bool {
                 self.more
@@ -229,26 +256,145 @@ macro_rules! parts {
             fn absorb(&mut self, next: Self) {
                 $(self.$list.extend(next.$list);)+
             }
+
+            fn parse(json: &[u8]) -> serde_json::Result<(Self, usize)> {
+                $parse(json)
+            }
         }
     };
 }
 
-parts!(Manifest, offers, sessions, assets);
-parts!(Proposal, download, upload, upload_sessions, upload_assets);
-parts!(TransferPlan, download, upload);
+parts!(Manifest, salvage::read, offers, sessions, assets);
+parts!(
+    Proposal,
+    salvage::read,
+    download,
+    upload,
+    upload_sessions,
+    upload_assets
+);
+// Both devices count on every entry of it.
+parts!(TransferPlan, whole, download, upload);
+
+fn whole<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<(T, usize)> {
+    Ok((serde_json::from_slice(json)?, 0))
+}
+
+/// What was left out of the lists of a device.
+#[derive(Debug, Default)]
+pub struct LeftOut {
+    /// Entries that this version can't read.
+    pub entries: usize,
+    pub books: usize,
+    pub sessions: usize,
+    pub files: usize,
+    pub settings: Vec<String>,
+}
+
+impl LeftOut {
+    /// For the user. `from`: nothing, or " from the phone".
+    pub fn notes(&self, from: &str) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (n, one, many) in [
+            (self.books, "book", "books"),
+            (self.sessions, "reading session", "reading sessions"),
+            (self.files, "file", "files"),
+        ] {
+            if n > 0 {
+                let (what, was) = if n == 1 { (one, "was") } else { (many, "were") };
+                notes.push(format!("{n} {what}{from} {was} left out: damaged details."));
+            }
+        }
+        if !self.settings.is_empty() {
+            let names = self.settings.join(", ");
+            notes.push(format!(
+                "Settings{from} that are not valid were left out: {names}."
+            ));
+        }
+        if self.entries > 0 {
+            notes.push(format!(
+                "{} entries{from} could not be read and were left out. Update 夜读 on both devices.",
+                self.entries
+            ));
+        }
+        notes
+    }
+}
+
+/// Make what a device sends valid.
+fn clean_lists(
+    offers: &mut Vec<Offer>,
+    sessions: &mut Vec<SyncSession>,
+    assets: &mut Vec<AssetOffer>,
+    settings: &mut lan::PortableSettings,
+    tombstones: &mut lan::SyncTombstones,
+    limits: Limits,
+    out: &mut LeftOut,
+) {
+    use std::mem::take;
+    (*offers, out.books) = valid_offers(take(offers), limits.books);
+    (*sessions, out.sessions) = valid_sessions(take(sessions), limits.sessions);
+    (*assets, out.files) = valid_assets(take(assets), limits);
+    out.settings = lan::clean_settings(settings);
+    lan::clean_tombstones(tombstones);
+}
+
+/// The computer's list, before it is sent and when it arrives.
+pub fn clean_manifest(m: &mut Manifest, limits: Limits, out: &mut LeftOut) {
+    clean_lists(
+        &mut m.offers,
+        &mut m.sessions,
+        &mut m.assets,
+        &mut m.settings,
+        &mut m.tombstones,
+        limits,
+        out,
+    );
+}
+
+/// What the phone has for the computer, before it is sent and when it arrives.
+pub fn clean_uploads(p: &mut Proposal, limits: Limits, out: &mut LeftOut) {
+    clean_lists(
+        &mut p.upload,
+        &mut p.upload_sessions,
+        &mut p.upload_assets,
+        &mut p.upload_settings,
+        &mut p.tombstones,
+        limits,
+        out,
+    );
+}
+
+/// The phone's whole answer. `offered`: the list it answers to.
+pub fn clean_proposal(p: &mut Proposal, offered: &Manifest, limits: Limits, out: &mut LeftOut) {
+    clean_uploads(p, limits, out);
+    p.download = lan::clean_picks(&offered.offers, std::mem::take(&mut p.download));
+    let mut files: BTreeSet<String> = offered.assets.iter().map(AssetOffer::key).collect();
+    p.download_assets.retain(|key| files.remove(key));
+    // Phones up to 2026.12.22.00 ask for every category they sync when pairing,
+    // offered or not. There is nothing to send for the others.
+    p.download_settings = p.download_settings.and(offered.settings.offered());
+    p.download_sessions &= !offered.sessions.is_empty();
+}
 
 /// The valid entries of a list from another device, at most `max`, and how many
-/// were left out. One bad entry doesn't stop the sync.
+/// were left out. One bad entry doesn't stop the sync, and one bad detail
+/// doesn't stop its book.
 pub fn valid_offers(offers: Vec<Offer>, max: usize) -> (Vec<Offer>, usize) {
+    let valid = |o: &Offer| lan::validate_offers(std::slice::from_ref(o)).is_ok();
     let mut ids = BTreeSet::new();
     keep(offers, max, |o| {
-        lan::validate_offers(std::slice::from_ref(o)).is_ok() && ids.insert(o.id.clone())
+        if !valid(o) {
+            lan::clean_offer(o);
+        }
+        valid(o) && ids.insert(o.id.clone())
     })
 }
 
 pub fn valid_sessions(sessions: Vec<SyncSession>, max: usize) -> (Vec<SyncSession>, usize) {
     let mut ids = BTreeSet::new();
     keep(sessions, max, |s| {
+        lan::clean_session(s);
         lan::validate_sessions(std::slice::from_ref(s)).is_ok() && ids.insert(s.id.clone())
     })
 }
@@ -260,9 +406,9 @@ pub fn valid_assets(assets: Vec<AssetOffer>, limits: Limits) -> (Vec<AssetOffer>
     })
 }
 
-fn keep<T>(mut items: Vec<T>, max: usize, ok: impl FnMut(&T) -> bool) -> (Vec<T>, usize) {
+fn keep<T>(mut items: Vec<T>, max: usize, ok: impl FnMut(&mut T) -> bool) -> (Vec<T>, usize) {
     let all = items.len();
-    items.retain(ok);
+    items.retain_mut(ok);
     items.truncate(max);
     let left_out = all - items.len();
     (items, left_out)
@@ -332,11 +478,11 @@ mod tests {
         }
         write_parts(&mut wire, TransferPlan::default()).unwrap();
         let mut input = wire.as_slice();
-        let got: Manifest = read_parts(&mut input).unwrap();
+        let (got, _): (Manifest, _) = read_parts(&mut input).unwrap();
         assert_eq!(got.offers.len(), 15_000);
         assert_eq!(got.offers[14_999].id, manifest.offers[14_999].id);
         assert_eq!(got.app, "2026.12.23.00");
-        assert!(!read_parts::<TransferPlan>(&mut input).unwrap().more);
+        assert!(!read_parts::<TransferPlan>(&mut input).unwrap().0.more);
         assert!(input.is_empty());
     }
 
@@ -356,10 +502,17 @@ mod tests {
     #[test]
     fn one_bad_entry_is_left_out() {
         let mut offers: Vec<Offer> = (0..4).map(offer).collect();
-        offers[1].filename = "../x".into();
+        offers[1].id = "../x".into();
         offers[2].id = offers[0].id.clone();
+        // Can be repaired.
+        offers[3].filename = "a/b.epub".into();
+        offers[3].title = "很长".repeat(1000);
         let (kept, left_out) = valid_offers(offers, 10);
         assert_eq!((kept.len(), left_out), (2, 2));
+        assert_eq!(
+            (kept[1].filename.as_str(), kept[1].title.len()),
+            ("ab.epub", 1023)
+        );
         assert_eq!(valid_offers((0..9).map(offer).collect(), 5).1, 4);
         let big = AssetOffer {
             kind: "dict_bundle".into(),
@@ -412,7 +565,7 @@ mod tests {
         };
         let mut wire = Vec::new();
         write_parts(&mut wire, plan.clone()).unwrap();
-        let got: TransferPlan = read_parts(&mut wire.as_slice()).unwrap();
+        let (got, _): (TransferPlan, _) = read_parts(&mut wire.as_slice()).unwrap();
         let files = |p: &TransferPlan| {
             p.download
                 .iter()

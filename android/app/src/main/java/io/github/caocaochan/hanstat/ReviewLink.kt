@@ -14,10 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -533,9 +531,9 @@ internal fun ReviewPrepareSheet(tab: ReviewTab) {
                             modifier = Modifier.padding(vertical = 20.dp),
                         )
                     } else {
-                        Column(
-                            Modifier.fillMaxWidth().heightIn(max = 250.dp).verticalScroll(rememberScrollState()),
-                            Arrangement.spacedBy(6.dp),
+                        PagedColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 250.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             order.forEach { idx ->
                                 val w = plan.words[idx]

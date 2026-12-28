@@ -905,7 +905,7 @@ fn typeset_paragraph(
     });
     let composed = ts::compose(
         &cells,
-        wrap_width.max(fp * 4.0),
+        wrap_width.max(fp * 2.0),
         first_line_indent,
         fp,
         ts::Opts {

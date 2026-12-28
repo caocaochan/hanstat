@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -37,7 +36,9 @@ internal fun PreviewBookPicker(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnalysisSearch("Search books", query) { query = it }
                 if (results.isEmpty()) Text("No matching books", color = p.muted)
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp).weight(1f, fill = false)) {
+                PagedLazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).weight(1f, fill = false),
+                ) {
                     items(results, key = { it.id }) { row(it) }
                 }
             }

@@ -490,7 +490,8 @@ impl Store {
             }
         };
         if receiving {
-            set(&tx, "sync_error", "")?;
+            let problem = result["problem"].as_str().unwrap_or_default();
+            set(&tx, "sync_error", problem)?;
         }
         if writes(&tx)? != before {
             count_write(&tx)?

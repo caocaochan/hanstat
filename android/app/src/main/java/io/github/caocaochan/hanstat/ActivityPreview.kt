@@ -8,7 +8,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +16,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +40,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.Color
@@ -211,8 +209,8 @@ internal fun ActivityPreview(
     val periodSpeed = if (speedSeconds >= 60.0 && speedChars > 0) ((speedChars * 60.0) / speedSeconds).toInt() else null
     PreviewPanel {
         // Metric and period on tidy single-line scrollable rows (language lives in the Top App Bar).
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ChipRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ActivityChartMetric.entries.forEach { option ->
@@ -224,8 +222,8 @@ internal fun ActivityPreview(
                 FilterChip(metric == option, { metric = option }, { Text(label, maxLines = 1) })
             }
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ChipRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ActivityPeriod.entries.forEach { option ->
@@ -340,7 +338,7 @@ internal fun ActivityPreview(
                 val maxDay = maxOf(rVal, lVal, 1)
                 if (rVal > 0 || lVal > 0) {
                     YeduCard(verticalSpacing = 8.dp) {
-                        Text("Day breakdown (Read vs Listen)", style = MaterialTheme.typography.titleSmall)
+                        Text("Day breakdown (Read vs Listen)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
                             listOf("Reading" to rVal to p.accent, "Listening" to lVal to p.teal).forEach { (pair, col) ->
                                 val (lbl, v) = pair
@@ -463,7 +461,7 @@ internal fun ActivityPreview(
                 if (byYear.isNotEmpty()) {
                     val maxYr = byYear.maxOf { it.second }.coerceAtLeast(1)
                     YeduCard(verticalSpacing = 8.dp) {
-                        Text("All-time by year (tap a year)", style = MaterialTheme.typography.titleSmall)
+                        Text("All-time by year (tap a year)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                         Row(Modifier.fillMaxWidth().height(110.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                             byYear.forEach { (yr, v) ->
                                 val frac = (v.toFloat() / maxYr.toFloat()).coerceIn(0f, 1f)
@@ -506,7 +504,7 @@ internal fun ActivityPreview(
                 List(n) { start.plusDays(it.toLong()) }
             }
             YeduCard(verticalSpacing = 8.dp) {
-                Text("52-week reading calendar", style = MaterialTheme.typography.titleSmall)
+                Text("52-week reading calendar", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 ActivityYearHeatmap(rolling52, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening, goalForDay) {
                     selectedDay = it.toEpochDay()
                     period = ActivityPeriod.Day
@@ -801,7 +799,7 @@ private fun ListeningVsReadingCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Reading vs listening", style = MaterialTheme.typography.titleSmall)
+        Text("Reading vs listening", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.border.copy(alpha = 0.4f))) {
             if (readFrac > 0f) Box(Modifier.weight(readFrac).height(8.dp).background(p.teal))
             if (listenFrac > 0f) Box(Modifier.weight(listenFrac).height(8.dp).background(p.accent))
@@ -854,7 +852,7 @@ private fun ReadingSpeedOverTime(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Reading speed over time", style = MaterialTheme.typography.titleSmall)
+            Text("Reading speed over time", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
             Text("Avg $avgCpm/m · Peak $peakCpm/m", style = MaterialTheme.typography.labelSmall, color = p.tealText)
         }
         val maxY = (peakCpm * 1.15f).coerceAtLeast(100f)

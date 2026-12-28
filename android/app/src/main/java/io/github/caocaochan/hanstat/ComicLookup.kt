@@ -3,8 +3,6 @@ package io.github.caocaochan.hanstat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -213,8 +211,9 @@ internal fun ComicLookupPopup(
             color = LocalYedu.current.mantle,
             whole = true,
         ) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            PagedColumn(
+                modifier = Modifier,
+                inner = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 AnkiDroidCardSheet(

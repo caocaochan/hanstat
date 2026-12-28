@@ -237,6 +237,7 @@ internal fun YeduCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(shape)
             .background(containerColor)
             .drawBehind {
@@ -382,7 +383,8 @@ internal fun PreferenceDivider() {
     val surface = LocalYeduSurface.current
     HorizontalDivider(
         modifier = Modifier.padding(start = if (surface.eink) 12.dp else 58.dp),
-        color = if (surface.eink) p.border.copy(alpha = 0.5f) else p.border.copy(alpha = 0.42f),
+        // Greys vanish in the fast refresh modes.
+        color = if (surface.eink) p.border else p.border.copy(alpha = 0.42f),
     )
 }
 
@@ -410,6 +412,7 @@ internal fun PreferenceRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = if (surface.eink) 48.dp else 56.dp)
+            .pageRow()
             .background(rowBg)
             .let { m -> if (onClick != null) m.clickable(role = Role.Button, onClick = onClick) else m }
             .semantics(mergeDescendants = true) {}

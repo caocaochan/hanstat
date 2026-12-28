@@ -16,6 +16,7 @@
 //!   revert a synced change.
 
 use crate::day::DAY;
+use crate::desk::Places;
 use crate::memory::{self, Models};
 use crate::rules::Rules;
 use crate::store::{
@@ -24,13 +25,16 @@ use crate::store::{
 };
 use crate::{Error, Result, media, said, search, today, undo};
 use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::salvage;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
 pub const SYNC_VERSION: u32 = 1;
 pub const DEFAULT_REVIEWS_PER_PACK: usize = 5_000;
@@ -213,6 +217,8 @@ pub struct ReviewPack {
 pub struct ReviewBucket {
     pub bucket: i32,
     pub count: u32,
+    /// At most `i64::MAX`: JSON on Android has no larger whole numbers, and
+    /// phones up to 2026.12.28.00 pass this through it.
     pub xor_hash: u64,
     pub sum_id: i64,
 }
@@ -237,6 +243,17 @@ pub struct MergeStats {
 }
 
 impl MergeStats {
+    fn add(&mut self, o: Self) {
+        self.decks += o.decks;
+        self.kinds += o.kinds;
+        self.notes += o.notes;
+        self.cards += o.cards;
+        self.reviews += o.reviews;
+        self.params += o.params;
+        self.deleted += o.deleted;
+        self.undo_dropped += o.undo_dropped;
+    }
+
     pub fn any(&self) -> bool {
         self.decks > 0
             || self.kinds > 0
@@ -284,6 +301,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+const HASH_BITS: u64 = i64::MAX as u64;
+
 fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -298,9 +317,10 @@ pub fn encode_state(pack: &StatePack) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn decode_state(bytes: &[u8]) -> Result<StatePack> {
+/// The pack, and how many entries of it can't be read and were left out.
+pub fn decode_state(bytes: &[u8]) -> Result<(StatePack, usize)> {
     let raw = decode_zstd_bounded(bytes, MAX_STATE_UNPACK_BYTES)?;
-    Ok(serde_json::from_slice(&raw)?)
+    Ok(salvage::read(&raw)?)
 }
 
 pub fn encode_reviews(pack: &ReviewPack) -> Result<Vec<u8>> {
@@ -310,9 +330,10 @@ pub fn encode_reviews(pack: &ReviewPack) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn decode_reviews(bytes: &[u8]) -> Result<ReviewPack> {
+/// The pack, and how many entries of it can't be read and were left out.
+pub fn decode_reviews(bytes: &[u8]) -> Result<(ReviewPack, usize)> {
     let raw = decode_zstd_bounded(bytes, MAX_REVIEWS_UNPACK_BYTES)?;
-    Ok(serde_json::from_slice(&raw)?)
+    Ok(salvage::read(&raw)?)
 }
 
 fn decode_zstd_bounded(bytes: &[u8], limit: u64) -> Result<Vec<u8>> {
@@ -483,7 +504,7 @@ pub fn review_buckets(db: &Connection) -> Result<Vec<ReviewBucket>> {
             sum_id: 0,
         });
         entry.count = entry.count.saturating_add(1);
-        entry.xor_hash ^= splitmix64(id as u64);
+        entry.xor_hash ^= splitmix64(id as u64) & HASH_BITS;
         entry.sum_id = entry.sum_id.wrapping_add(id);
     }
     Ok(map.into_values().collect())
@@ -491,10 +512,16 @@ pub fn review_buckets(db: &Connection) -> Result<Vec<ReviewBucket>> {
 
 /// Returns buckets that exist in `local` and differ from (or are absent in) `remote`.
 pub fn diff_buckets(local: &[ReviewBucket], remote: &[ReviewBucket]) -> Vec<i32> {
-    let remote_map: HashMap<i32, ReviewBucket> = remote.iter().map(|b| (b.bucket, *b)).collect();
+    // Versions up to 2026.12.28.00 send all 64 bits of the hash.
+    let same_bits = |b: &ReviewBucket| ReviewBucket {
+        xor_hash: b.xor_hash & HASH_BITS,
+        ..*b
+    };
+    let remote_map: HashMap<i32, ReviewBucket> =
+        remote.iter().map(|b| (b.bucket, same_bits(b))).collect();
     local
         .iter()
-        .filter(|b| remote_map.get(&b.bucket) != Some(*b))
+        .filter(|b| remote_map.get(&b.bucket) != Some(&same_bits(b)))
         .map(|b| b.bucket)
         .collect()
 }
@@ -787,6 +814,94 @@ pub fn merge_all(
     review_packs: &[(Option<&str>, &ReviewPack)],
 ) -> Result<MergeStats> {
     store.quietly(|act| merge_in_act(act, states, review_packs))
+}
+
+/// Packs from another device as they came: states, and reviews with their name
+/// if they are from Dropbox.
+#[derive(Default)]
+pub struct Received {
+    pub states: Vec<Vec<u8>>,
+    pub reviews: Vec<(Option<String>, Vec<u8>)>,
+}
+
+/// Merge all that can be read. What can't is told in `problems`. Reviews from
+/// Dropbox that did not all arrive are asked for again next time.
+pub fn merge_received(
+    store: &mut Store,
+    received: &Received,
+    problems: &mut Vec<String>,
+) -> MergeStats {
+    let mut left_out = 0;
+    let mut states = Vec::new();
+    for bytes in &received.states {
+        match decode_state(bytes) {
+            Ok((pack, bad)) => {
+                left_out += bad;
+                states.push(pack);
+            }
+            Err(e) => tell(problems, format!("The cards could not be read: {e}")),
+        }
+    }
+    let mut packs: Vec<(Option<&str>, ReviewPack)> = Vec::new();
+    let mut again = Vec::new();
+    for (name, bytes) in &received.reviews {
+        match decode_reviews(bytes) {
+            Ok((pack, bad)) => {
+                left_out += bad;
+                if bad > 0 {
+                    again.extend(name.as_deref());
+                }
+                packs.push((name.as_deref(), pack));
+            }
+            Err(e) => tell(problems, format!("Some reviews could not be read: {e}")),
+        }
+    }
+    if left_out > 0 {
+        tell(
+            problems,
+            format!("{left_out} entries could not be read and were left out."),
+        );
+    }
+    if states.is_empty() && packs.is_empty() {
+        return MergeStats::default();
+    }
+    let refs: Vec<(Option<&str>, &ReviewPack)> = packs.iter().map(|(n, p)| (*n, p)).collect();
+    let stats = merge_all(store, &states, &refs).unwrap_or_else(|_| {
+        // Find what doesn't fit, so that the rest arrives.
+        let mut stats = MergeStats::default();
+        for state in &states {
+            match merge_state(store, state) {
+                Ok(s) => stats.add(s),
+                Err(e) => tell(problems, format!("Some cards could not be saved: {e}")),
+            }
+        }
+        for (name, pack) in &refs {
+            match merge_reviews(store, pack, *name) {
+                Ok(s) => stats.add(s),
+                Err(e) => tell(problems, format!("Some reviews could not be saved: {e}")),
+            }
+        }
+        stats
+    });
+    if !again.is_empty() {
+        let forgotten = store.write(|act| {
+            for name in again {
+                act.execute("DELETE FROM sync_packs WHERE name=?1", [name])?;
+            }
+            Ok(())
+        });
+        if let Err(e) = forgotten {
+            tell(problems, e.to_string());
+        }
+    }
+    stats
+}
+
+/// The same problem is told once.
+fn tell(problems: &mut Vec<String>, problem: String) {
+    if !problems.contains(&problem) {
+        problems.push(problem);
+    }
 }
 
 /// Merges a single `StatePack`.
@@ -1958,13 +2073,15 @@ fn write_card_raw(act: &Act, c: &Card) -> Result<()> {
 }
 
 /// Summary of a cloud (Dropbox) or LAN Review sync.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncOutcome {
     pub merged: MergeStats,
     pub uploaded_state: bool,
     pub uploaded_packs: usize,
     pub media_downloaded: usize,
     pub media_uploaded: usize,
+    /// What was left out. All the rest was synced.
+    pub problems: Vec<String>,
 }
 
 impl SyncOutcome {
@@ -2023,9 +2140,7 @@ pub fn sync_cloud_with(
     let mut own_state_exists = false;
     let seen = seen_packs(store).map_err(|e| e.to_string())?;
 
-    let mut remote_states = Vec::<StatePack>::new();
-    let mut remote_packs = Vec::<(String, ReviewPack)>::new();
-
+    let mut received = Received::default();
     for path in entries {
         let Some(name) = path.rsplit('/').next() else {
             continue;
@@ -2035,28 +2150,24 @@ pub fn sync_cloud_with(
             own_state_exists = true;
             continue;
         }
-        if lower.starts_with("state-") && lower.ends_with(".zst") {
-            let bytes = get(&path, MAX_STATE_UNPACK_BYTES)?;
-            let pack = decode_state(&bytes).map_err(|e| e.to_string())?;
-            remote_states.push(pack);
-        } else if lower.starts_with("rev-")
+        let state = lower.starts_with("state-") && lower.ends_with(".zst");
+        let reviews = lower.starts_with("rev-")
             && lower.ends_with(".zst")
             && !seen.contains(name)
-            && !seen.contains(&lower)
-        {
-            let bytes = get(&path, MAX_REVIEWS_UNPACK_BYTES)?;
-            let pack = decode_reviews(&bytes).map_err(|e| e.to_string())?;
-            remote_packs.push((name.to_owned(), pack));
+            && !seen.contains(&lower);
+        let limit = match (state, reviews) {
+            (true, _) => MAX_STATE_UNPACK_BYTES,
+            (_, true) => MAX_REVIEWS_UNPACK_BYTES,
+            _ => continue,
+        };
+        match get(&path, limit) {
+            Ok(bytes) if state => received.states.push(bytes),
+            Ok(bytes) => received.reviews.push((Some(name.to_owned()), bytes)),
+            Err(e) => tell(&mut outcome.problems, format!("{name}: {e}")),
         }
     }
-
-    if !remote_states.is_empty() || !remote_packs.is_empty() {
-        let pack_refs: Vec<(Option<&str>, &ReviewPack)> = remote_packs
-            .iter()
-            .map(|(n, p)| (Some(n.as_str()), p))
-            .collect();
-        outcome.merged = merge_all(store, &remote_states, &pack_refs).map_err(|e| e.to_string())?;
-    }
+    outcome.merged = merge_received(store, &received, &mut outcome.problems);
+    drop(received);
 
     // Upload closed review packs BEFORE state snapshot so an interrupted upload
     // never leaves peers with a state referencing missing reviews.
@@ -2120,22 +2231,74 @@ pub fn sync_cloud_with(
     Ok(outcome)
 }
 
-// --- Framed LAN Review Exchange (shared wire format with Android LanClient.kt) ---
+// --- LAN exchange of the review cards, the same code on both devices ---
 
 const LAN_MAX_JSON_FRAME: usize = 64 << 20;
 const LAN_BLOB_CHUNK: usize = 1 << 20;
 
-fn lan_write_json(stream: &mut (impl Write + ?Sized), val: &Value) -> io::Result<()> {
-    let raw = serde_json::to_vec(val).map_err(io::Error::other)?;
+/// How often the desktop says that it is still at work.
+const LAN_BUSY_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_secs(5)
+};
+
+/// One message, with the bytes that belong to it. It is flushed once: until
+/// then the phone's connection keeps other messages out.
+fn lan_write(
+    stream: &mut (impl Write + ?Sized),
+    message: &Value,
+    blob: Option<&[u8]>,
+) -> io::Result<()> {
+    let raw = serde_json::to_vec(message).map_err(io::Error::other)?;
     if raw.len() > LAN_MAX_JSON_FRAME {
         return Err(io::Error::other("Review sync message is too large."));
     }
     stream.write_all(&(raw.len() as u32).to_be_bytes())?;
     stream.write_all(&raw)?;
+    if let Some(blob) = blob {
+        for chunk in blob.chunks(LAN_BLOB_CHUNK) {
+            stream.write_all(&(chunk.len() as u32).to_be_bytes())?;
+            stream.write_all(chunk)?;
+        }
+        stream.write_all(&0u32.to_be_bytes())?;
+    }
     stream.flush()
 }
 
+/// Run `work` on another thread, and tell the phone meanwhile that it takes
+/// longer. The phone does that by itself.
+fn lan_working<T: Send>(
+    stream: &mut impl Write,
+    server: bool,
+    store: &mut Store,
+    work: impl FnOnce(&mut Store) -> T + Send,
+) -> io::Result<T> {
+    std::thread::scope(|threads| {
+        let (send, done) = mpsc::channel();
+        threads.spawn(move || {
+            let _ = send.send(work(store));
+        });
+        loop {
+            match done.recv_timeout(LAN_BUSY_EVERY) {
+                Ok(v) => return Ok(v),
+                Err(mpsc::RecvTimeoutError::Timeout) if server => {
+                    lan_write(stream, &json!({"busy": "desktop"}), None)?;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("The review sync stopped."));
+                }
+            }
+        }
+    })
+}
+
 fn lan_read_json(stream: &mut (impl Read + ?Sized)) -> io::Result<Value> {
+    serde_json::from_slice(&lan_read(stream)?).map_err(io::Error::other)
+}
+
+fn lan_read(stream: &mut (impl Read + ?Sized)) -> io::Result<Vec<u8>> {
     loop {
         let mut len_buf = [0u8; 4];
         stream.read_exact(&mut len_buf)?;
@@ -2148,17 +2311,8 @@ fn lan_read_json(stream: &mut (impl Read + ?Sized)) -> io::Result<Value> {
         if buf.starts_with(b"{\"busy\":") {
             continue;
         }
-        return serde_json::from_slice(&buf).map_err(io::Error::other);
+        return Ok(buf);
     }
-}
-
-fn lan_write_blob(stream: &mut (impl Write + ?Sized), bytes: &[u8]) -> io::Result<()> {
-    for chunk in bytes.chunks(LAN_BLOB_CHUNK) {
-        stream.write_all(&(chunk.len() as u32).to_be_bytes())?;
-        stream.write_all(chunk)?;
-    }
-    stream.write_all(&0u32.to_be_bytes())?;
-    stream.flush()
 }
 
 fn lan_read_blob(stream: &mut (impl Read + ?Sized), max_bytes: u64) -> io::Result<Vec<u8>> {
@@ -2179,13 +2333,70 @@ fn lan_read_blob(stream: &mut (impl Read + ?Sized), max_bytes: u64) -> io::Resul
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// What a device says first. Whatever of it can't be read counts as not there:
+/// then more is sent than needed.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct LanHello {
     kind: String,
     device: String,
     buckets: Vec<ReviewBucket>,
-    #[serde(default)]
     media: Vec<MediaItem>,
+}
+
+/// What this device has. A part that can't be read is told in `problems`.
+fn lan_local(
+    store: &mut Store,
+    media_dir: Option<&Path>,
+    problems: &mut Vec<String>,
+) -> (LanHello, Vec<u8>) {
+    fn or_none<T: Default>(problems: &mut Vec<String>, what: &str, r: Result<T>) -> T {
+        r.unwrap_or_else(|e| {
+            tell(problems, format!("{what} could not be sent: {e}"));
+            T::default()
+        })
+    }
+    let device = or_none(problems, "The cards", device_id(store));
+    let state = export_state(store, &device).and_then(|s| encode_state(&s));
+    let state = state.unwrap_or_else(|e| {
+        tell(problems, format!("The cards could not be sent: {e}"));
+        // Nothing, in a way that every version can read.
+        encode_state(&StatePack::default()).unwrap_or_default()
+    });
+    let buckets = or_none(problems, "The reviews", review_buckets(store));
+    let media = media_dir.map_or(Ok(Vec::new()), |dir| list_media(store, dir));
+    let media = or_none(problems, "Pictures and sounds", media);
+    let hello = LanHello {
+        kind: "review_hello".into(),
+        device,
+        buckets,
+        media,
+    };
+    (hello, state)
+}
+
+/// [`exchange_lan`] with the cards in `places`. If they can't be opened, the
+/// other device gets the answers of an empty store, and nothing is saved.
+pub fn exchange_lan_at(
+    places: &Places,
+    mask: u8,
+    server: bool,
+    stream: &mut (impl Read + Write),
+) -> io::Result<SyncOutcome> {
+    if let Some(parent) = places.cards.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match Store::open(&places.cards) {
+        Ok(mut store) => exchange_lan(&mut store, &places.media, mask, server, stream),
+        Err(e) => {
+            let mut store = Store::in_memory().map_err(io::Error::other)?;
+            exchange(&mut store, None, mask, server, stream)?;
+            let mut outcome = SyncOutcome::default();
+            let why = format!("Review cards could not be opened: {e}");
+            tell(&mut outcome.problems, why);
+            Ok(outcome)
+        }
+    }
 }
 
 /// Runs the bidirectional LAN Review exchange over `stream`.
@@ -2193,6 +2404,10 @@ struct LanHello {
 /// - `mask`: bit 1 = cards/reviews, bit 2 = media. `0` does nothing.
 /// - `server`: `true` on Desktop (speaks first in each half-duplex step),
 ///   `false` on Android/client (receives first, then sends).
+///
+/// Books and files follow on the same connection. So the messages always go on
+/// to their end, and what fails at one of the two devices is told in
+/// [`SyncOutcome::problems`]. Only a broken connection is an error.
 pub fn exchange_lan(
     store: &mut Store,
     media_dir: &Path,
@@ -2200,186 +2415,172 @@ pub fn exchange_lan(
     server: bool,
     stream: &mut (impl Read + Write),
 ) -> io::Result<SyncOutcome> {
+    exchange(store, Some(media_dir), mask, server, stream)
+}
+
+/// `media_dir`: none if pictures and sounds can't be kept. Then none are
+/// offered or asked for.
+fn exchange(
+    store: &mut Store,
+    media_dir: Option<&Path>,
+    mask: u8,
+    server: bool,
+    stream: &mut (impl Read + Write),
+) -> io::Result<SyncOutcome> {
+    let mut outcome = SyncOutcome::default();
     if mask & 1 == 0 {
-        return Ok(SyncOutcome::default());
+        return Ok(outcome);
     }
+    let problems = &mut outcome.problems;
     let sync_media = mask & 2 != 0;
+    let (mine, state) = lan_working(stream, server, store, |store| {
+        lan_local(store, media_dir.filter(|_| sync_media), problems)
+    })?;
+    let hello = serde_json::to_value(&mine).map_err(io::Error::other)?;
     if server {
-        let _ = lan_write_json(stream, &serde_json::json!({"busy": "desktop"}));
+        lan_write(stream, &hello, Some(&state))?;
     }
-    let dev = device_id(store).map_err(io::Error::other)?;
-    let local_state = export_state(store, &dev).map_err(io::Error::other)?;
-    let local_state_zst = encode_state(&local_state).map_err(io::Error::other)?;
-    let local_buckets = review_buckets(store).map_err(io::Error::other)?;
-    let local_media = if sync_media {
-        list_media(store, media_dir).map_err(io::Error::other)?
-    } else {
-        vec![]
-    };
-
-    let my_hello = serde_json::to_value(LanHello {
-        kind: "review_hello".into(),
-        device: dev.clone(),
-        buckets: local_buckets.clone(),
-        media: local_media.clone(),
-    })
-    .map_err(io::Error::other)?;
-
-    let (peer_hello_val, peer_state_zst) = if server {
-        lan_write_json(stream, &my_hello)?;
-        lan_write_blob(stream, &local_state_zst)?;
-        let h = lan_read_json(stream)?;
-        let b = lan_read_blob(stream, MAX_STATE_UNPACK_BYTES)?;
-        (h, b)
-    } else {
-        let h = lan_read_json(stream)?;
-        let b = lan_read_blob(stream, MAX_STATE_UNPACK_BYTES)?;
-        lan_write_json(stream, &my_hello)?;
-        lan_write_blob(stream, &local_state_zst)?;
-        (h, b)
-    };
-    let peer_hello: LanHello = serde_json::from_value(peer_hello_val).map_err(io::Error::other)?;
-    if peer_hello.kind != "review_hello" {
+    let said = lan_read(stream)?;
+    let mut received = Received::default();
+    received
+        .states
+        .push(lan_read_blob(stream, MAX_STATE_UNPACK_BYTES)?);
+    if !server {
+        lan_write(stream, &hello, Some(&state))?;
+    }
+    drop(state);
+    let peer: LanHello = salvage::read(&said).map_or_else(|_| LanHello::default(), |(h, _)| h);
+    if peer.kind != "review_hello" {
         return Err(io::Error::other("Unexpected review sync handshake."));
     }
-    let peer_state = decode_state(&peer_state_zst).map_err(io::Error::other)?;
 
-    let send_packs = |stream: &mut dyn Write| -> io::Result<usize> {
-        let diff = diff_buckets(&local_buckets, &peer_hello.buckets);
-        let packs = export_reviews_in_buckets(store, &dev, &diff, DEFAULT_REVIEWS_PER_PACK)
-            .map_err(io::Error::other)?;
-        let n = packs.len();
-        for p in packs {
-            let enc = encode_reviews(&p).map_err(io::Error::other)?;
-            lan_write_json(&mut *stream, &serde_json::json!({"kind": "review_pack"}))?;
-            lan_write_blob(&mut *stream, &enc)?;
-        }
-        lan_write_json(
-            &mut *stream,
-            &serde_json::json!({"kind": "review_packs_done"}),
-        )?;
-        Ok(n)
-    };
-    let recv_packs = |stream: &mut dyn Read| -> io::Result<Vec<ReviewPack>> {
-        let mut out = Vec::new();
+    let mut read_packs = |stream: &mut _| -> io::Result<()> {
         loop {
-            let msg = lan_read_json(&mut *stream)?;
-            match msg["kind"].as_str() {
+            match lan_read_json(stream)?["kind"].as_str() {
                 Some("review_pack") => {
-                    let enc = lan_read_blob(&mut *stream, MAX_REVIEWS_UNPACK_BYTES)?;
-                    out.push(decode_reviews(&enc).map_err(io::Error::other)?);
+                    let pack = lan_read_blob(stream, MAX_REVIEWS_UNPACK_BYTES)?;
+                    received.reviews.push((None, pack));
                 }
-                Some("review_packs_done") => return Ok(out),
+                Some("review_packs_done") => return Ok(()),
                 _ => return Err(io::Error::other("Unexpected review pack message.")),
             }
         }
     };
-
-    let (uploaded_packs, incoming_packs) = if server {
-        let n = send_packs(stream)?;
-        let inc = recv_packs(stream)?;
-        (n, inc)
-    } else {
-        let inc = recv_packs(stream)?;
-        let n = send_packs(stream)?;
-        (n, inc)
-    };
-
-    if server && sync_media {
-        let _ = lan_write_json(stream, &serde_json::json!({"busy": "desktop"}));
+    if !server {
+        read_packs(stream)?;
     }
-    let pack_refs: Vec<(Option<&str>, &ReviewPack)> =
-        incoming_packs.iter().map(|p| (None, p)).collect();
-    let merged = merge_all(store, &[peer_state], &pack_refs).map_err(io::Error::other)?;
+    let packs = lan_working(stream, server, store, |store| {
+        let differ = diff_buckets(&mine.buckets, &peer.buckets);
+        let packs =
+            export_reviews_in_buckets(store, &mine.device, &differ, DEFAULT_REVIEWS_PER_PACK);
+        let packs = packs.and_then(|p| p.iter().map(encode_reviews).collect::<Result<Vec<_>>>());
+        packs.unwrap_or_else(|e| {
+            tell(problems, format!("The reviews could not be sent: {e}"));
+            Vec::new()
+        })
+    })?;
+    for pack in &packs {
+        lan_write(stream, &json!({"kind": "review_pack"}), Some(pack))?;
+    }
+    lan_write(stream, &json!({"kind": "review_packs_done"}), None)?;
+    outcome.uploaded_state = true;
+    outcome.uploaded_packs = packs.len();
+    drop(packs);
+    if server {
+        read_packs(stream)?;
+    }
 
-    let mut outcome = SyncOutcome {
-        merged,
-        uploaded_state: true,
-        uploaded_packs,
-        media_downloaded: 0,
-        media_uploaded: 0,
-    };
+    outcome.merged = lan_working(stream, server, store, |store| {
+        merge_received(store, &received, problems)
+    })?;
+    drop(received);
+    if !sync_media {
+        return Ok(outcome);
+    }
 
-    if sync_media {
-        let peer_offered: HashSet<String> =
-            peer_hello.media.iter().map(|m| m.hash.clone()).collect();
-        let my_wants: Vec<String> = needed_media(store, media_dir)
-            .map_err(io::Error::other)?
-            .into_iter()
-            .filter(|h| peer_offered.contains(h))
-            .collect();
-        let my_want_msg = serde_json::json!({"kind": "review_media_want", "hashes": my_wants});
-        let peer_want_msg = if server {
-            lan_write_json(stream, &my_want_msg)?;
-            lan_read_json(stream)?
-        } else {
-            let msg = lan_read_json(stream)?;
-            lan_write_json(stream, &my_want_msg)?;
-            msg
+    let offered: HashSet<&str> = peer.media.iter().map(|m| m.hash.as_str()).collect();
+    let wants = media_dir.map_or(Ok(Vec::new()), |dir| needed_media(store, dir));
+    let mut wants = wants.unwrap_or_else(|e| {
+        tell(problems, format!("Pictures and sounds were left out: {e}"));
+        Vec::new()
+    });
+    wants.retain(|h| offered.contains(h.as_str()));
+    let want = json!({"kind": "review_media_want", "hashes": wants});
+    if server {
+        lan_write(stream, &want, None)?;
+    }
+    let peer_want = lan_read_json(stream)?;
+    if !server {
+        lan_write(stream, &want, None)?;
+    }
+
+    if !server {
+        outcome.media_downloaded = lan_read_media(stream, store, media_dir, problems)?;
+    }
+    let endings: HashMap<&str, &str> = mine
+        .media
+        .iter()
+        .map(|m| (m.hash.as_str(), m.ending.as_str()))
+        .collect();
+    for hash in peer_want["hashes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        // Only what was offered. A file that is gone or damaged is left out.
+        let Some(ending) = endings.get(hash) else {
+            continue;
         };
-        let peer_wants: Vec<String> = peer_want_msg["hashes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .filter(|h| is_valid_media_hash(h))
-            .collect();
-        let local_media_map: HashMap<String, String> = local_media
-            .into_iter()
-            .map(|m| (m.hash, m.ending))
-            .collect();
+        let Some(Ok(Some(bytes))) = media_dir.map(|dir| read_media_bytes(dir, hash)) else {
+            continue;
+        };
+        if bytes.len() as u64 > media::LARGEST {
+            continue;
+        }
+        let head = json!({"kind": "review_media_file", "hash": hash, "ending": ending});
+        lan_write(stream, &head, Some(&bytes))?;
+        outcome.media_uploaded += 1;
+    }
+    lan_write(stream, &json!({"kind": "review_media_done"}), None)?;
+    if server {
+        outcome.media_downloaded = lan_read_media(stream, store, media_dir, problems)?;
+    }
+    Ok(outcome)
+}
 
-        let send_media = |stream: &mut dyn Write| -> io::Result<usize> {
-            let mut sent = 0usize;
-            for h in &peer_wants {
-                let Some(ending) = local_media_map.get(h) else {
+fn lan_read_media(
+    stream: &mut impl Read,
+    store: &mut Store,
+    media_dir: Option<&Path>,
+    problems: &mut Vec<String>,
+) -> io::Result<usize> {
+    let (mut got, mut failed) = (0, 0);
+    loop {
+        let message = lan_read_json(stream)?;
+        match message["kind"].as_str() {
+            Some("review_media_file") => {
+                let hash = message["hash"].as_str().unwrap_or_default();
+                let ending = message["ending"].as_str().unwrap_or_default();
+                let bytes = lan_read_blob(stream, media::LARGEST)?;
+                let Some(dir) = media_dir else {
                     continue;
                 };
-                let Some(bytes) = read_media_bytes(media_dir, h).map_err(io::Error::other)? else {
-                    continue;
-                };
-                lan_write_json(
-                    &mut *stream,
-                    &serde_json::json!({"kind": "review_media_file", "hash": h, "ending": ending}),
-                )?;
-                lan_write_blob(&mut *stream, &bytes)?;
-                sent += 1;
-            }
-            lan_write_json(
-                &mut *stream,
-                &serde_json::json!({"kind": "review_media_done"}),
-            )?;
-            Ok(sent)
-        };
-        let recv_media = |stream: &mut dyn Read, store: &mut Store| -> io::Result<usize> {
-            let mut got = 0usize;
-            loop {
-                let msg = lan_read_json(&mut *stream)?;
-                match msg["kind"].as_str() {
-                    Some("review_media_file") => {
-                        let hash = msg["hash"].as_str().unwrap_or_default();
-                        let ending = msg["ending"].as_str().unwrap_or_default();
-                        let bytes = lan_read_blob(&mut *stream, media::LARGEST)?;
-                        if store_media_bytes(store, media_dir, hash, ending, &bytes)
-                            .unwrap_or(false)
-                        {
-                            got += 1;
-                        }
-                    }
-                    Some("review_media_done") => return Ok(got),
-                    _ => return Err(io::Error::other("Unexpected review media message.")),
+                match store_media_bytes(store, dir, hash, ending, &bytes) {
+                    Ok(new) => got += usize::from(new),
+                    Err(_) => failed += 1,
                 }
             }
-        };
-
-        if server {
-            outcome.media_uploaded = send_media(stream)?;
-            outcome.media_downloaded = recv_media(stream, store)?;
-        } else {
-            outcome.media_downloaded = recv_media(stream, store)?;
-            outcome.media_uploaded = send_media(stream)?;
+            Some("review_media_done") => {
+                if failed > 0 {
+                    tell(
+                        problems,
+                        format!("{failed} pictures or sounds could not be saved."),
+                    );
+                }
+                return Ok(got);
+            }
+            _ => return Err(io::Error::other("Unexpected review media message.")),
         }
     }
-
-    Ok(outcome)
 }

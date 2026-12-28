@@ -238,7 +238,7 @@ fn slow_start_many_books_and_a_damaged_one() {
         ..Default::default()
     };
     wire::write_parts(&mut phone, proposal).unwrap();
-    let plan: TransferPlan = wire::read_parts(&mut phone).unwrap();
+    let (plan, _): (TransferPlan, _) = wire::read_parts(&mut phone).unwrap();
     assert_eq!(plan.download.len(), 1);
     assert_eq!(plan.download[0].id, manifest.offers[2].id);
     let (head, bytes) = receive(&mut phone, u64::MAX);
@@ -352,13 +352,13 @@ fn a_dropped_dictionary_goes_on_where_it_stopped() {
     let key = offer.key();
     let upload = |stop: u64| {
         let (mut phone, server) = serve(dir.path(), wire::WIRE, Duration::ZERO, input(dir.path()));
-        let _: Manifest = wire::read_parts(&mut phone).unwrap();
+        let (_, _): (Manifest, _) = wire::read_parts(&mut phone).unwrap();
         let proposal = Proposal {
             upload_assets: vec![offer.clone()],
             ..Default::default()
         };
         wire::write_parts(&mut phone, proposal).unwrap();
-        let plan: TransferPlan = wire::read_parts(&mut phone).unwrap();
+        let (plan, _): (TransferPlan, _) = wire::read_parts(&mut phone).unwrap();
         assert_eq!(plan.upload_assets, std::slice::from_ref(&key));
         let have = plan.have.get(&key).copied().unwrap_or(0);
         wire::write(&mut phone, &Receipt::default()).unwrap();
@@ -403,14 +403,14 @@ fn a_phone_goes_on_with_a_dictionary_from_here() {
             path: from.clone(),
         }];
         let (mut phone, server) = serve(dir.path(), wire::WIRE, Duration::ZERO, input);
-        let _: Manifest = wire::read_parts(&mut phone).unwrap();
+        let (_, _): (Manifest, _) = wire::read_parts(&mut phone).unwrap();
         let proposal = Proposal {
             download_assets: vec![key.clone()],
             have: BTreeMap::from([(key.clone(), have)]),
             ..Default::default()
         };
         wire::write_parts(&mut phone, proposal).unwrap();
-        let _: TransferPlan = wire::read_parts(&mut phone).unwrap();
+        let (_, _): (TransferPlan, _) = wire::read_parts(&mut phone).unwrap();
         let (head, bytes) = receive(&mut phone, stop);
         assert_eq!(head.offset, have);
         let parts = head.files.into_iter().map(|p| transfer::Part {
@@ -438,4 +438,109 @@ fn a_phone_goes_on_with_a_dictionary_from_here() {
             assert!(have >= stop);
         }
     }
+}
+
+/// One damaged thing of each kind, on both devices. The rest is synced.
+#[test]
+fn damaged_entries_do_not_stop_a_sync() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let hex = |c: char| c.to_string().repeat(64);
+    let mut input = input(dir.path());
+    input.offers = vec![
+        book(dir.path(), "好书", BookFormat::Txt),
+        book(dir.path(), "名字不对", BookFormat::Txt),
+    ];
+    input.offers[1].offer.filename = "a/b\u{1}.txt".into();
+    input.settings.skip_hapax = Some(true);
+    input.settings.theme = Some(lan::ThemeSettings {
+        id: "x".into(),
+        dark: true,
+        paper: "red".into(),
+        ink: "#000000".into(),
+    });
+    input.tombstones.deleted_books = BTreeMap::from([("nonsense".into(), 5), (hex('a'), 5)]);
+    let (mut phone, server) = serve(dir.path(), wire::WIRE, Duration::ZERO, input);
+
+    // What the computer sends is valid, so an older phone takes it too.
+    let (manifest, left_out): (Manifest, _) = wire::read_parts(&mut phone).unwrap();
+    assert_eq!(left_out, 0);
+    lan::validate_offers(&manifest.offers).unwrap();
+    lan::validate_settings(&manifest.settings).unwrap();
+    lan::validate_tombstones(&manifest.tombstones).unwrap();
+    assert_eq!(
+        (manifest.offers.len(), manifest.settings.skip_hapax),
+        (2, Some(true))
+    );
+    assert!(manifest.settings.theme.is_none());
+    assert_eq!(manifest.tombstones.deleted_books.len(), 1);
+    assert!(
+        manifest.notes.iter().any(|n| n.contains("theme")),
+        "{:?}",
+        manifest.notes
+    );
+
+    let text = "手机上的书";
+    let id = hex_of(text);
+    let offer = |id: &str, title: &str| {
+        json!({"id": id, "title": title, "filename": "book.txt", "format": "txt",
+            "bytes": text.len(), "place": null})
+    };
+    let mut damaged = offer(&hex('b'), "坏");
+    damaged["format"] = "a format of a later version".into();
+    let mut odd = offer(&id, "手机");
+    // As org.json writes a number that is too large for it.
+    odd["place"] = json!({"locator": {"spine": 0, "source": 1.757595773650582e19},
+        "revision": hex('c'), "base": null});
+    let proposal = json!({
+        "download": [
+            {"id": manifest.offers[0].id, "file": true, "place": true},
+            {"id": hex('d'), "file": true, "place": false},
+            {"id": 5},
+        ],
+        "upload": [odd, damaged],
+        "download_settings": {"theme": true, "skip_hapax": true},
+        "upload_settings": {"skip_hapax": false, "typography": {"font_size": "large"},
+            "updated_at": {"skip_hapax": 1.757e19}},
+        "download_sessions": true,
+        "upload_sessions": [{"id": "s"}],
+        "download_assets": ["fonts/none.ttf"],
+        "upload_assets": [{"kind": "?"}],
+        "tombstones": {"deleted_books": {"nonsense": 5}, "stats_reset_at": 1.8e19},
+        "have": {"x": 1.9e19},
+    });
+    wire::write(&mut phone, &proposal).unwrap();
+    let (plan, _): (TransferPlan, _) = wire::read_parts(&mut phone).unwrap();
+    assert_eq!(plan.download.len(), 1);
+    assert!(plan.download[0].file && plan.download_assets.is_empty());
+    assert_eq!(plan.upload.len(), 1);
+    assert_eq!(plan.upload[0].id, id);
+    let (_, bytes) = receive(&mut phone, u64::MAX);
+    assert_eq!(bytes, "好书".as_bytes());
+    let _: wire::FileEnd = wire::read(&mut phone).unwrap();
+    // A receipt that names things nobody agreed on.
+    let receipt = json!({"stored": [manifest.offers[0].id, hex('d'), 7], "sessions": 1.5e19,
+        "settings": {"theme": true}, "errors": ["one"], "later": {}});
+    wire::write(&mut phone, &receipt).unwrap();
+    let path = dir.path().join("phone.txt");
+    std::fs::write(&path, text).unwrap();
+    send(&mut phone, &wire::book_key(&id), &path, 0, u64::MAX);
+    let _: Receipt = wire::read(&mut phone).unwrap();
+    let out = server.join().unwrap();
+    assert_eq!(out.error, None);
+    let applied = out.applied.unwrap();
+    assert_eq!(applied.files.len(), 1);
+    assert_eq!(applied.phone.stored, [manifest.offers[0].id.clone()]);
+    assert_eq!(
+        (applied.phone.sessions, applied.phone.settings.any()),
+        (0, false)
+    );
+    assert_eq!(applied.phone.errors, ["one"]);
+    assert!(applied.tombstones.deleted_books.is_empty());
+    let errors = applied.errors.join("\n");
+    assert!(errors.contains("from the phone"), "{errors}");
+}
+
+fn hex_of(text: &str) -> String {
+    hex(&Sha256::digest(text.as_bytes()))
 }

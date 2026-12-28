@@ -3,8 +3,9 @@
 
 use crate::dict::DictError;
 use hanstat_dict::transfer::{self, Part, Sink, Source};
+use hanstat_reading_core::salvage;
 use hanstat_sync::lan::{AssetOffer, Manifest, PeerSyncPrefs, Proposal, TransferPlan};
-use hanstat_sync::lan_wire::{self, Limits, Parts, SharedPrefs};
+use hanstat_sync::lan_wire::{self, LeftOut, Limits, Parts, SharedPrefs};
 use hanstat_sync::sync_choices;
 use hanstat_sync::sync_report;
 use serde::de::DeserializeOwned;
@@ -22,47 +23,57 @@ fn to_json<T: serde::Serialize>(v: &T) -> Result<String> {
     serde_json::to_string(v).map_err(|e| DictError::from(e.to_string()))
 }
 
-fn join<T: Parts>(parts: &[String]) -> Result<T> {
-    let mut parts = parts.iter();
-    let mut whole: T = parse(parts.next().map_or("", String::as_str))?;
-    for part in parts {
-        whole.absorb(parse(part)?);
-    }
-    Ok(whole)
+fn join<T: Parts>(parts: Vec<String>) -> Result<(T, usize)> {
+    let parts = parts.into_iter().map(String::into_bytes);
+    lan_wire::join(parts).map_err(|e| DictError::from(e.to_string()))
 }
 
 /// The computer's list from its messages. Entries that are not valid are left
 /// out and mentioned in `notes`.
 #[uniffi::export]
 pub fn sync_join_manifest(parts: Vec<String>) -> Result<String> {
-    let mut m: Manifest = join(&parts)?;
-    let limits = Limits::of(lan_wire::WIRE);
-    let (offers, books) = lan_wire::valid_offers(m.offers, limits.books);
-    let (sessions, times) = lan_wire::valid_sessions(m.sessions, limits.sessions);
-    let (assets, files) = lan_wire::valid_assets(m.assets, limits);
-    (m.offers, m.sessions, m.assets) = (offers, sessions, assets);
-    for (n, what) in [
-        (books, "books"),
-        (times, "reading sessions"),
-        (files, "files"),
-    ] {
-        if n > 0 {
-            let note = format!("{n} {what} from the computer were left out: damaged details.");
-            m.notes.push(note);
-        }
-    }
+    let (mut m, entries): (Manifest, _) = join(parts)?;
+    let mut left_out = LeftOut {
+        entries,
+        ..Default::default()
+    };
+    lan_wire::clean_manifest(&mut m, Limits::of(lan_wire::WIRE), &mut left_out);
+    m.notes.extend(left_out.notes(" from the computer"));
     to_json(&m)
 }
 
 #[uniffi::export]
 pub fn sync_join_plan(parts: Vec<String>) -> Result<String> {
-    to_json(&join::<TransferPlan>(&parts)?)
+    to_json(&join::<TransferPlan>(parts)?.0)
 }
 
+#[derive(uniffi::Record)]
+pub struct SyncProposal {
+    pub parts: Vec<String>,
+    /// What this phone has left out, for the user.
+    pub notes: Vec<String>,
+}
+
+/// The messages with this phone's answer to the computer's list. `wire`: the
+/// version of the computer.
 #[uniffi::export]
-pub fn sync_split_proposal(json: String) -> Result<Vec<String>> {
-    let parts = parse::<Proposal>(&json)?.into_parts();
-    parts.iter().map(to_json).collect()
+pub fn sync_split_proposal(json: String, wire: u32) -> Result<SyncProposal> {
+    let read = salvage::read(json.as_bytes()).map_err(|e| DictError::from(e.to_string()));
+    let (mut p, entries): (Proposal, _) = read?;
+    let mut left_out = LeftOut {
+        entries,
+        ..Default::default()
+    };
+    lan_wire::clean_uploads(&mut p, Limits::of(wire), &mut left_out);
+    let parts = if wire >= lan_wire::WIRE {
+        p.into_parts()
+    } else {
+        vec![p]
+    };
+    Ok(SyncProposal {
+        parts: parts.iter().map(to_json).collect::<Result<_>>()?,
+        notes: left_out.notes(" on this phone"),
+    })
 }
 
 /// The version of these messages.

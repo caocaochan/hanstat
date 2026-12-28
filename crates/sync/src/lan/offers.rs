@@ -464,7 +464,9 @@ pub struct TransferPlan {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Receipt {
+    #[serde(default)]
     pub stored: Vec<String>,
+    #[serde(default)]
     pub places: Vec<String>,
     #[serde(default)]
     pub options: Vec<String>,
@@ -484,6 +486,7 @@ pub struct Receipt {
     pub review_items: u32,
     #[serde(default)]
     pub review_media: u32,
+    #[serde(default)]
     pub errors: Vec<String>,
 }
 
@@ -566,63 +569,4 @@ pub fn sync_summary(phone: &Receipt, desktop: &Receipt) -> String {
 
 pub(super) fn no_progress(mask: &u8) -> bool {
     *mask == 0
-}
-
-/// Validate a transfer receipt against the agreed choices, settings, and session count,
-/// rejecting out-of-scope or duplicate IDs.
-pub fn validate_receipt(
-    receipt: &Receipt,
-    agreed: &[Choice],
-    agreed_settings: SettingsChoice,
-    agreed_sessions: usize,
-) -> Result<(), &'static str> {
-    fn unique_subset(reported: &[String], allowed: &BTreeSet<&str>) -> bool {
-        if reported.len() > allowed.len() {
-            return false;
-        }
-        let mut seen = BTreeSet::new();
-        reported
-            .iter()
-            .all(|id| allowed.contains(id.as_str()) && seen.insert(id.as_str()))
-    }
-    let files: BTreeSet<&str> = agreed
-        .iter()
-        .filter(|pick| pick.file)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let places: BTreeSet<&str> = agreed
-        .iter()
-        .filter(|pick| pick.place)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let options: BTreeSet<&str> = agreed
-        .iter()
-        .filter(|pick| pick.options)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let shelf: BTreeSet<&str> = agreed
-        .iter()
-        .filter(|pick| pick.shelf)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let saved_items: BTreeSet<&str> = agreed
-        .iter()
-        .filter(|pick| pick.saved_items)
-        .map(|pick| pick.id.as_str())
-        .collect();
-    let agreed_audio_files: usize = agreed.iter().map(|pick| pick.audio_files.len()).sum();
-    if !unique_subset(&receipt.stored, &files)
-        || !unique_subset(&receipt.places, &places)
-        || !unique_subset(&receipt.options, &options)
-        || !unique_subset(&receipt.shelf, &shelf)
-        || !unique_subset(&receipt.saved_items, &saved_items)
-        || (receipt.sessions as usize) > agreed_sessions
-        || (receipt.audio_files as usize) > agreed_audio_files
-        || receipt.assets > 20_000
-        || !receipt.settings.within(agreed_settings)
-        || receipt.errors.len() > 200_000
-    {
-        return Err("The peer reported data outside the confirmed transfer.");
-    }
-    Ok(())
 }

@@ -2,9 +2,14 @@ package io.github.caocaochan.hanstat
 
 import android.os.SystemClock
 import io.github.caocaochan.hanstat.readerbridge.DictException
+import io.github.caocaochan.hanstat.readerbridge.LanPipe
+import io.github.caocaochan.hanstat.readerbridge.ReaderException
+import io.github.caocaochan.hanstat.readerbridge.ReviewSynced
+import io.github.caocaochan.hanstat.readerbridge.SyncCloudException
 import io.github.caocaochan.hanstat.readerbridge.SyncFilePart
 import io.github.caocaochan.hanstat.readerbridge.SyncSink
 import io.github.caocaochan.hanstat.readerbridge.SyncSource
+import io.github.caocaochan.hanstat.readerbridge.reviewSyncLan
 import io.github.caocaochan.hanstat.readerbridge.syncJoinManifest
 import io.github.caocaochan.hanstat.readerbridge.syncJoinPlan
 import io.github.caocaochan.hanstat.readerbridge.syncSplitProposal
@@ -259,26 +264,32 @@ internal class LanClient(
         return readManifest()
     }
 
-    fun confirm(proposal: LanProposal): LanPlan {
-        if (!isNew) {
-            write(proposal.json())
-            return read().confirmedPlan(proposal)
-        }
-        for (part in bridge { syncSplitProposal(proposal.json().toString()) }) {
+    /** Sends [proposal]. What had to be left out of it goes into [notes]. */
+    fun confirm(proposal: LanProposal, notes: MutableList<String>): LanPlan {
+        val answer = bridge { syncSplitProposal(proposal.json().toString(), wire.toUInt()) }
+        notes += answer.notes
+        for (part in answer.parts) {
             synchronized(output) { writeText(part) }
         }
+        if (!isNew) return read().confirmedPlan(proposal)
         val parts = mutableListOf(readText())
         while (JSONObject(parts.last()).optBoolean("more")) parts.add(readText())
         return JSONObject(bridge { syncJoinPlan(parts) }).confirmedPlan(proposal)
     }
 
-    fun exchangeProgress(mask: Int, store: ProgressHistory, onProgress: (String) -> Unit = {}) {
+    /**
+     * Exchange the pages of the reading history. What fails at this phone is returned. Books and files
+     * follow on the same connection, so the messages always go on to their end.
+     */
+    fun exchangeProgress(mask: Int, store: ProgressHistory, onProgress: (String) -> Unit = {}): List<String> {
         onProgress("Syncing progress history")
-        store.drain()
+        val failed = PageProblems()
+        failed.page { store.drain() }
         var peerOrigin = ""
         var pages = 0L
         var lastReport = 0L
         fun tick() {
+            busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
             pages++
             val now = SystemClock.elapsedRealtime()
             if (now - lastReport >= 250L) {
@@ -290,166 +301,52 @@ internal class LanClient(
             while (true) {
                 val chunk = read()
                 if (chunk.optBoolean("done")) break
-                val ack = store.receive(category, chunk)
+                // Also for one that can't be saved: the computer goes on, and sends all of them next time.
+                val ack = failed.page { store.receive(category, chunk) } ?: JSONObject().put("ack", chunk.opt("checksum"))
+                failed.skipped(ack)
                 if (peerOrigin.isEmpty()) peerOrigin = ack.optString("origin")
                 write(ack)
                 tick()
             }
             var cursor = 0L
             while (true) {
-                val chunk = store.page(category, cursor, skipOrigin = peerOrigin)
+                val chunk = failed.page { store.page(category, cursor, skipOrigin = peerOrigin) } ?: JSONObject().put("done", true)
                 write(chunk)
                 if (chunk.optBoolean("done")) break
-                require(read().getString("ack") == chunk.getString("checksum"))
+                read()
                 cursor = chunk.getLong("cursor")
                 tick()
             }
         }
+        return failed.told()
     }
 
-    private fun writeBlobLocked(bytes: ByteArray) {
-        val chunkSize = 1 shl 20
-        var offset = 0
-        while (offset < bytes.size) {
-            val n = minOf(chunkSize, bytes.size - offset)
-            output.writeInt(n)
-            output.write(bytes, offset, n)
-            offset += n
+    /** Exchange the review cards. Both devices run the same code for it. */
+    fun exchangeReview(mask: Int, dir: File): ReviewSynced {
+        var broken: IOException? = null
+        fun <T> connection(block: () -> T): T = try {
+            block()
+        } catch (failure: IOException) {
+            broken = failure
+            throw SyncCloudException.Failed(failure.message ?: "The connection broke off.")
         }
-        output.writeInt(0)
-        output.flush()
-    }
+        busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
+        val pipe = object : LanPipe {
+            override fun read(bytes: UInt): ByteArray = connection { ByteArray(bytes.toInt()).also(input::readFully) }
 
-    /** Atomically writes a JSON text header and its binary blob under one lock so `keepBusy()` cannot interleave. */
-    private fun writeTextAndBlob(text: String, bytes: ByteArray) {
-        synchronized(output) {
-            writeText(text)
-            writeBlobLocked(bytes)
-        }
-    }
-
-    private fun writeWithBlob(message: JSONObject, bytes: ByteArray) {
-        writeTextAndBlob(message.toString(), bytes)
-    }
-
-    private fun readBlob(maxBytes: Long): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        var total = 0L
-        while (true) {
-            val size = input.readInt()
-            if (size == 0) return out.toByteArray()
-            if (size !in 1..(4 shl 20) || total + size > maxBytes) {
-                throw IOException("Review sync payload exceeded size limit.")
-            }
-            val buf = ByteArray(size)
-            input.readFully(buf)
-            out.write(buf)
-            total += size
-        }
-    }
-
-    /** Bidirectional LAN Review exchange matching `hanstat_review::sync::exchange_lan` (client side). */
-    fun exchangeReview(mask: Int, dir: File): Pair<Int, Int> {
-        if ((mask and 1) == 0) return 0 to 0
-        val syncMedia = (mask and 2) != 0
-        val local = io.github.caocaochan.hanstat.readerbridge.reviewLanPrepare(dir.path, syncMedia)
-
-        // 1. Handshake & state blobs (desktop speaks first).
-        val peerHello = read()
-        if (peerHello.optString("kind") != "review_hello") {
-            throw IOException("Unexpected review sync handshake.")
-        }
-        val peerStateZst = readBlob(128L shl 20)
-        writeTextAndBlob(local.helloJson, local.stateZst)
-
-        // 2. Receive desktop review packs, then send phone review packs.
-        val incomingPacks = mutableListOf<ByteArray>()
-        while (true) {
-            val msg = read()
-            when (msg.optString("kind")) {
-                "review_pack" -> incomingPacks.add(readBlob(64L shl 20))
-                "review_packs_done" -> break
-                else -> throw IOException("Unexpected review pack message.")
-            }
-        }
-        val peerBucketsJson = (peerHello.optJSONArray("buckets") ?: JSONArray()).toString()
-        val outgoingPacks = io.github.caocaochan.hanstat.readerbridge.reviewLanExportPacks(
-            dir.path,
-            local.device,
-            local.bucketsJson,
-            peerBucketsJson,
-        )
-        for (pack in outgoingPacks) {
-            writeWithBlob(JSONObject().put("kind", "review_pack"), pack)
-        }
-        write(JSONObject().put("kind", "review_packs_done"))
-
-        // 3. Merge peer state and incoming review packs into local review.db.
-        val merged = JSONObject(
-            io.github.caocaochan.hanstat.readerbridge.reviewLanMerge(dir.path, peerStateZst, incomingPacks),
-        )
-        val mergedItems = merged.optInt("total", 0)
-        var mediaDownloaded = 0
-
-        // 4. Media exchange (only when bit 2 is agreed).
-        if (syncMedia) {
-            val peerMediaArr = peerHello.optJSONArray("media") ?: JSONArray()
-            val peerOffered = hashSetOf<String>()
-            for (i in 0 until peerMediaArr.length()) {
-                val h = peerMediaArr.optJSONObject(i)?.optString("hash").orEmpty()
-                if (h.length == 64) peerOffered.add(h)
-            }
-            val peerWantsMsg = read()
-            val peerWants = buildList {
-                val arr = peerWantsMsg.optJSONArray("hashes")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val h = arr.optString(i)
-                        if (h.length == 64) add(h)
-                    }
+            override fun write(bytes: ByteArray) = connection {
+                synchronized(output) {
+                    output.write(bytes)
+                    output.flush()
                 }
+                busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
             }
-            val myWants = io.github.caocaochan.hanstat.readerbridge.reviewMediaNeeded(dir.path)
-                .filter { it in peerOffered }
-            write(JSONObject().put("kind", "review_media_want").put("hashes", JSONArray(myWants)))
-
-            // Receive desktop media first.
-            while (true) {
-                val msg = read()
-                when (msg.optString("kind")) {
-                    "review_media_file" -> {
-                        val hash = msg.optString("hash")
-                        val ending = msg.optString("ending")
-                        val bytes = readBlob(50_000_000L)
-                        val stored = runCatching {
-                            io.github.caocaochan.hanstat.readerbridge.reviewMediaStore(dir.path, hash, ending, bytes)
-                        }.getOrDefault(false)
-                        if (stored) {
-                            mediaDownloaded++
-                        }
-                    }
-                    "review_media_done" -> break
-                    else -> throw IOException("Unexpected review media message.")
-                }
-            }
-
-            // Send media wanted by desktop.
-            val localMediaArr = JSONArray(local.mediaJson)
-            val localEnding = HashMap<String, String>()
-            for (i in 0 until localMediaArr.length()) {
-                val o = localMediaArr.optJSONObject(i) ?: continue
-                localEnding[o.optString("hash")] = o.optString("ending")
-            }
-            for (h in peerWants) {
-                val ending = localEnding[h] ?: continue
-                val bytes = runCatching {
-                    io.github.caocaochan.hanstat.readerbridge.reviewMediaRead(dir.path, h)
-                }.getOrNull() ?: continue
-                writeWithBlob(JSONObject().put("kind", "review_media_file").put("hash", h).put("ending", ending), bytes)
-            }
-            write(JSONObject().put("kind", "review_media_done"))
         }
-        return mergedItems to mediaDownloaded
+        return try {
+            reviewSyncLan(dir.path, mask.toUByte(), pipe)
+        } catch (failure: ReaderException) {
+            throw broken ?: IOException(failure.message, failure)
+        }
     }
 
     /**

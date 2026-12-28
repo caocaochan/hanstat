@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -39,11 +37,12 @@ internal fun SharedTextSheet(input: IncomingRead.Text, model: OfflineLibraryMode
     var language by rememberSaveable(input) { mutableStateOf(ImportLanguage.Auto) }
     val name = title.trim().map { if (it in "/\\:*?\"<>|" || it.isISOControl()) '_' else it }.joinToString("")
     YeduSheet(close = { model.incoming = null }, color = LocalYedu.current.base) {
-        Column(
-            Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        PagedColumn(
+            modifier = Modifier.fillMaxWidth().imePadding(),
+            inner = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Shared text", style = MaterialTheme.typography.titleLarge)
+            SheetTitle("Shared text", style = MaterialTheme.typography.titleLarge)
             Text(input.body.take(240), maxLines = 3, color = LocalYedu.current.muted)
             OutlinedTextField(
                 title, { title = it.take(100) }, label = { Text("Title") },

@@ -780,7 +780,8 @@ private fun SliderBlock(v: JSONObject, x: ProgressPanel) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Say(v.label(), 14.5f, p.text, Modifier.weight(1f), FontWeight.Medium); Say(v.str("value"), 14.5f, p.accentText, weight = FontWeight.Medium) }
         val state = remember(min, max) { SliderState(at, trackRange = min..max) }
         LaunchedEffect(at, state) { if (state.value != at) state.value = at }
-        Slider(state, onValueChange = { at = it; held = true }, onValueChangeFinished = { held = false; send() }, modifier = Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = v.label(); stateDescription = v.str("value") },
+        if (BuildConfig.EREADER_BUILD) YeduSlider(state, { at = it; held = true }, Modifier.semantics { contentDescription = v.label(); stateDescription = v.str("value") }) { held = false; send() }
+        else Slider(state, onValueChange = { at = it; held = true }, onValueChangeFinished = { held = false; send() }, modifier = Modifier.fillMaxWidth().height(40.dp).semantics { contentDescription = v.label(); stateDescription = v.str("value") },
             thumb = { Box(Modifier.size(20.dp), Alignment.Center) { Box(Modifier.size(15.dp).background(p.accent, CircleShape)) } },
             track = {
                 // From edge to edge, past the half of the knob that Material leaves at each end.
@@ -940,7 +941,7 @@ private fun Pick(v: JSONObject, x: ProgressPanel) {
 internal fun Card(tint: Boolean, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(12.dp)
-    Column(modifier.fillMaxWidth().background(if (tint && !p.isEInk) mix(p.accent, p.base, .155f) else p.mantle, shape)
+    Column(modifier.fillMaxWidth().pageGroup().background(if (tint && !p.isEInk) mix(p.accent, p.base, .155f) else p.mantle, shape)
         .border(1.dp, if (tint && !p.isEInk) mix(p.accent, p.base, .38f) else p.border.copy(alpha = if (p.isEInk) 1f else .6f), shape).padding(15.dp), content = content)
 }
 

@@ -247,7 +247,7 @@ fn cloud_interruption_two_writers_and_stale_peer_after_reset() -> Result<()> {
 }
 
 #[test]
-fn conflicting_goal_revision_rolls_back_page_and_receipt() -> Result<()> {
+fn conflicting_goal_revision_is_left_out_of_its_page() -> Result<()> {
     let (mut a, mut b) = (db(), db());
     let goal = |id: &str, after: &str| json!({"op":"event","lang":"zh","kind":"goal","word":id,"clock":{"at":10000},"extra":{"revision":"1","after":after}});
     a.apply(goal("other", "20"))?;
@@ -255,14 +255,23 @@ fn conflicting_goal_revision_rolls_back_page_and_receipt() -> Result<()> {
     b.apply(goal("daily", "40"))?;
     let page = a.apply(json!({"op":"page","category":1}))?;
     for _ in 0..2 {
-        let result = b.apply(json!({"op":"receive","category":1,"chunk":page}));
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Conflicting goal edits")
+        // Not marked as received, so it is looked at again.
+        let ack = b.apply(json!({"op":"receive","category":1,"chunk":page}))?;
+        assert_eq!(
+            (&ack["ack"], &ack["skipped"]),
+            (&page["checksum"], &json!(1))
         );
-        assert_eq!(status(&mut b)?["events"], 1);
+        let problem = ack["problem"].as_str().unwrap();
+        assert!(problem.contains("Conflicting goal edits"));
+        let status = status(&mut b)?;
+        assert_eq!(
+            (&status["events"], &status["sync_error"]),
+            (&json!(2), &ack["problem"])
+        );
+        let goals =
+            "SELECT group_concat(id||definition,',') FROM (SELECT * FROM goals ORDER BY id)";
+        let goals: String = b.0.query_row(goals, [], |r| r.get(0))?;
+        assert_eq!(goals, "daily40,other20");
     }
     Ok(())
 }

@@ -16,14 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -422,7 +420,7 @@ internal fun CataloguesScreen(
         }
     }
 
-    LazyColumn(
+    PagedLazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -467,6 +465,7 @@ internal fun CataloguesScreen(
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .pageGroup()
                             .clip(RoundedCornerShape(12.dp))
                             .background(p.mantle)
                             .border(1.dp, p.border, RoundedCornerShape(12.dp))
@@ -486,6 +485,7 @@ internal fun CataloguesScreen(
                         Row(
                             Modifier
                                 .fillMaxWidth()
+                                .pageGroup()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(p.mantle)
                                 .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
@@ -1026,6 +1026,7 @@ private fun DuChineseCourseRow(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
@@ -1145,6 +1146,7 @@ private fun SlowChineseEpisodeRow(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
@@ -1219,6 +1221,7 @@ private fun DuruEditionRow(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) p.accent.copy(alpha = 0.08f) else p.mantle)
             .border(1.dp, if (selected) p.accent.copy(alpha = 0.55f) else p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))

@@ -479,9 +479,9 @@ mod tests {
     }
 
     fn sync(mut phone: Phone) -> Manifest {
-        let manifest: Manifest = wire::read_parts(&mut phone).unwrap();
+        let (manifest, _): (Manifest, _) = wire::read_parts(&mut phone).unwrap();
         wire::write_parts(&mut phone, Proposal::default()).unwrap();
-        let _: TransferPlan = wire::read_parts(&mut phone).unwrap();
+        let (_, _): (TransferPlan, _) = wire::read_parts(&mut phone).unwrap();
         wire::write(&mut phone, &Receipt::default()).unwrap();
         let _: Receipt = wire::read(&mut phone).unwrap();
         manifest

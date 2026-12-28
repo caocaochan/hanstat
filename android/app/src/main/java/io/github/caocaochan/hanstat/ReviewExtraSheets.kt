@@ -10,10 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -156,11 +154,12 @@ internal fun ChooseCardsSheet(tab: ReviewTab) {
     }
 
     YeduSheet(ch::close) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            Arrangement.spacedBy(10.dp),
+        PagedColumn(
+            modifier = Modifier.fillMaxWidth(),
+            inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Choose cards", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            SheetTitle("Choose cards", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             when {
                 ch.loading -> Text("Checking your cards…", color = p.muted, modifier = Modifier.padding(vertical = 20.dp))
                 ch.problem != null -> Text(ch.problem.orEmpty(), color = p.red)
@@ -251,12 +250,13 @@ internal fun CatchUpSheet(tab: ReviewTab) {
     var way by remember(o) { mutableStateOf("spread") }
 
     YeduSheet(tab::dismissCatchUp) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            Arrangement.spacedBy(10.dp),
+        PagedColumn(
+            modifier = Modifier.fillMaxWidth(),
+            inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { MascotPicture(88.dp) }
-            Text("Welcome back", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            SheetTitle("Welcome back", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             Text("${many(o.waiting, "card")} are waiting. You don't have to do them all today.", color = p.muted)
 
             RadioCardRow(
@@ -294,7 +294,7 @@ internal fun LeechSheet(round: ReviewRound, leech: CardLeech) {
             Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
             Arrangement.spacedBy(10.dp),
         ) {
-            Text("This one won't stick", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            SheetTitle("This one won't stick", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             Text("You forgot $word ${leech.forgotten} times. Another way in may help:", color = p.muted)
             if (leech.moreSentences > 0) {
                 val sub = if (leech.moreSentences == 1) "1 more in your books" else "${leech.moreSentences} more in your books"

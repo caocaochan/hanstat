@@ -16,14 +16,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -435,6 +433,7 @@ internal fun AnkiSourcesAndDestination(
         Column(
             Modifier
                 .fillMaxWidth()
+                .pageGroup()
                 .clip(RoundedCornerShape(12.dp))
                 .background(p.mantle)
                 .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
@@ -463,7 +462,9 @@ internal fun AnkiSourcesAndDestination(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    PagedLazyColumn(
+                        modifier = Modifier.heightIn(max = 320.dp),
+                    ) {
                         item {
                             Text(
                                 "Not set",
@@ -511,7 +512,9 @@ internal fun AnkiSourcesAndDestination(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    PagedLazyColumn(
+                        modifier = Modifier.heightIn(max = 320.dp),
+                    ) {
                         item {
                             Text(
                                 "Not set",
@@ -564,7 +567,10 @@ internal fun AnkiSourcesAndDestination(
             onDismissRequest = { markerTargetField = null },
             title = { Text("Insert marker into $targetField") },
             text = {
-                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                PagedLazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     items(allMarkers) { info ->
                         Column(
                             Modifier
@@ -650,7 +656,9 @@ private fun ChecklistDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(emptyMeaning, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                PagedLazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                ) {
                     items(options, key = { it.first }) { (id, name) ->
                         val on = id in ticked
                         Row(

@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -213,9 +212,10 @@ internal fun ReviewStatsPage(tab: ReviewTab) {
     val deckLabel = st.deck?.let { tab.deckName(it).ifEmpty { "Deck" } } ?: "All decks"
     val langLabel = st.lang?.let { code -> st.offeredLangs.firstOrNull { it.first == code }?.second ?: code } ?: "All languages"
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
-        Arrangement.spacedBy(14.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxSize(),
+        inner = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Scope filter chips
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -229,13 +229,13 @@ internal fun ReviewStatsPage(tab: ReviewTab) {
                 Text(st.problem.orEmpty(), color = p.muted)
                 ReviewButton("Try again") { st.refresh() }
             }
-            return@Column
+            return@PagedColumn
         }
 
         val s = st.stats
         if (s == null) {
             YeduCard { Text("Reading your review history…", color = p.muted) }
-            return@Column
+            return@PagedColumn
         }
 
         // 2x2 summary tiles
@@ -622,11 +622,12 @@ private fun SimpleTableRow(cols: List<String>, modifier: Modifier = Modifier, bo
 @Composable
 private fun StatsScopeSheet(tab: ReviewTab, st: ReviewStats, close: () -> Unit) = YeduSheet(close) {
     val p = LocalYedu.current
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
-        Arrangement.spacedBy(10.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxWidth(),
+        inner = Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Statistics for", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        SheetTitle("Statistics for", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         PartTitle("Deck")
         ScopeRow("All decks", st.deck == null, 0) { st.deck = null; st.refresh() }
         for (r in tab.summary?.decks.orEmpty()) {

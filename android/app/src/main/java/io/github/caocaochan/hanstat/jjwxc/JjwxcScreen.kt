@@ -1,5 +1,7 @@
 package io.github.caocaochan.hanstat.jjwxc
 
+import io.github.caocaochan.hanstat.PagedLazyColumn
+import io.github.caocaochan.hanstat.PagedColumn
 import android.graphics.BitmapFactory
 import android.util.Log
 import android.view.ViewGroup
@@ -26,14 +28,11 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -339,7 +338,9 @@ private fun DialogCard(
             Column(Modifier.padding(24.dp)) {
                 Text(title, style = MaterialTheme.typography.headlineSmall, color = AlertDialogDefaults.titleContentColor)
                 Spacer(Modifier.size(16.dp))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() }
+                PagedColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                ) { content() }
                 Spacer(Modifier.size(24.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     buttons()
@@ -1030,7 +1031,10 @@ private fun ChapterScreen(
             }
         }
         HorizontalDivider(color = p.border)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
+        PagedLazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(vertical = 4.dp),
+        ) {
             items(novel.chapters, key = { it.number }) { chapter ->
                 val owned = chapter.number in inBook
                 val enabled = chapter.available && !owned

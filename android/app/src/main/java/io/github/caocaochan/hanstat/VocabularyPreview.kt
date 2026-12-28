@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -17,16 +16,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -240,7 +235,11 @@ internal fun VocabularyScreen(
     }
     Column(Modifier.fillMaxSize()) {
         val section = VocabularySection.entries.first { tab in it.pages }
-        SecondaryTabRow(
+        if (BuildConfig.EREADER_BUILD) {
+            PageTabs(VocabularySection.entries.map { it.label }, section.ordinal) { i ->
+                if (section.ordinal != i) tab = VocabularySection.entries[i].pages.first()
+            }
+        } else SecondaryTabRow(
             selectedTabIndex = section.ordinal,
             containerColor = p.base,
             contentColor = p.accentText,
@@ -257,12 +256,8 @@ internal fun VocabularyScreen(
             }
         }
         if (section.pages.size > 1) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp)
-                    .padding(top = 10.dp),
+            ChipRow(
+                Modifier.fillMaxWidth(), Modifier.padding(horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp).padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 section.pages.forEach { page ->
@@ -364,12 +359,9 @@ internal fun VocabularyScreen(
         val newBatchNames = remember(parsedBatchNames, activeNamesList) { parsedBatchNames.filterNot { it in activeNamesList } }
 
         val vocabListState = rememberLazyListState()
-        val vocabJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().einkPageJumpScroll(vocabListState, enabled = vocabJumpScroll),
+        PagedLazyColumn(
+            modifier = Modifier.fillMaxSize(),
             state = vocabListState,
-            userScrollEnabled = !vocabJumpScroll,
-            flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
             contentPadding = PaddingValues(
                 horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
                 vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
@@ -386,8 +378,8 @@ internal fun VocabularyScreen(
                 VocabularyTab.Known -> {
                     item(key = "known-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            ChipRow(
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 KnownFilter.entries.forEach { option ->
@@ -402,6 +394,7 @@ internal fun VocabularyScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
                                     .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -507,8 +500,8 @@ internal fun VocabularyScreen(
                 VocabularyTab.Learned -> {
                     item(key = "learned-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            ChipRow(
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 FilterChip(learnedTakenBackOnly, { learnedTakenBackOnly = !learnedTakenBackOnly }, { Text("Taken back", maxLines = 1) })
@@ -519,6 +512,7 @@ internal fun VocabularyScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
                                     .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -614,8 +608,8 @@ internal fun VocabularyScreen(
                 VocabularyTab.LookedUp -> {
                     item(key = "lookedup-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            ChipRow(
+                                Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 listOf(1, 2, 3, 5).forEach { threshold ->

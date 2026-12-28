@@ -4588,9 +4588,6 @@ class ReaderNativeTest {
                 assertEquals(EInkLight, PopupSettings(popupThemeId = "nord").resolvePalette(EInkLight, EInkLight))
                 assertEquals(EInkLight, resolveQuotePalette("tokyo-night", EInkLight, EInkLight, emptyList()))
             }
-            assertEquals(850f, computeEInkJumpDelta(1000, directionDown = true), 0.1f)
-            assertEquals(-850f, computeEInkJumpDelta(1000, directionDown = false), 0.1f)
-            assertEquals(120f, computeEInkJumpDelta(80, directionDown = true), 0.1f)
             val dictDir = File(tempRoot, "dicts_eink").apply { mkdirs() }
             val engine = io.github.caocaochan.hanstat.readerbridge.DictionaryEngine.open(dictDir.path)
             assertTrue(engine.list().isEmpty())

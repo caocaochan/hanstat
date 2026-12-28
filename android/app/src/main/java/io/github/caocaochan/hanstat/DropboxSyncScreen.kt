@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -79,7 +78,7 @@ internal fun DropboxSyncScreen(
         )
     }
 
-    LazyColumn(
+    PagedLazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -88,6 +87,7 @@ internal fun DropboxSyncScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(16.dp))
                         .background(p.surface)
                         .border(1.dp, p.border, RoundedCornerShape(16.dp))
@@ -118,6 +118,7 @@ internal fun DropboxSyncScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(16.dp))
                         .background(p.surface)
                         .border(1.dp, p.border, RoundedCornerShape(16.dp))
@@ -254,6 +255,7 @@ internal fun DropboxSyncScreen(
                         Column(
                             Modifier
                                 .fillMaxWidth()
+                                .pageGroup()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(p.surface)
                                 .border(1.dp, p.peach.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
@@ -295,6 +297,7 @@ internal fun DropboxSyncScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(16.dp))
                         .background(p.surface)
                         .border(1.dp, p.border, RoundedCornerShape(16.dp))
@@ -309,6 +312,7 @@ internal fun DropboxSyncScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(16.dp))
                         .background(p.surface)
                         .border(1.dp, p.border, RoundedCornerShape(16.dp))

@@ -21,6 +21,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.security.MessageDigest
@@ -175,7 +177,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
             } finally { busy = false }
         }
     }
-    Text("Text style", style = MaterialTheme.typography.labelLarge, color = palette.muted)
+    Text("Text style", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = palette.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         VnStyle.entries.forEach { choice ->
             FilterChip(settings.style == choice, { onChange(settings.copy(style = choice)) }, { Text(choice.label) })
@@ -186,7 +188,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
             style = MaterialTheme.typography.bodySmall)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("Background for this book", style = MaterialTheme.typography.labelLarge, color = palette.muted)
+        Text("Background for this book", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = palette.muted)
         TextButton({ picker.launch(arrayOf("image/*")) }, enabled = !busy) {
             Text(if (busy) "Importing…" else "Import image…")
         }
@@ -210,7 +212,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
                 })
         }
     }
-    Text("Background images", style = MaterialTheme.typography.labelLarge, color = palette.muted)
+    Text("Background images", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = palette.muted)
     val choices = vnScenes.toList() + imports.mapIndexed { i, id -> id to "Import ${i + 1}" }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (row in choices.chunked(3)) {

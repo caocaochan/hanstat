@@ -4,8 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -48,6 +45,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -364,6 +362,9 @@ internal fun ReaderLookupSheet(
             cards.look(activeLanguage, groups.map { listOf(it.term, it.written).distinct() }.ifEmpty { listOf(listOf(activeSelectedText.trim().take(16))) })
         }
     }
+    // Hidden, it stays composed, but the page buttons are not for it.
+    val visibleNow = rememberUpdatedState(visible)
+    val shownNow = remember { { visibleNow.value } }
     // Skip measuring the entire popup tree while hidden so page turns, scrolls, and timers pay zero layout cost.
     Box(Modifier.fillMaxSize().clipToBounds().layout { measurable, constraints ->
         if (!visible) {
@@ -390,17 +391,17 @@ internal fun ReaderLookupSheet(
                     LocalYedu provides palette,
                     LocalContentColor provides palette.text,
                     LocalDensity provides popupDensity,
+                    LocalPagerShown provides shownNow,
                 ) {
                 val eink = LocalEInkSettings.current
-                val lookupPageSize = if (BuildConfig.EREADER_BUILD) 3 else 2
+                val lookupPageSize = 2
                 val totalLookupGroups = orderedGroups?.size ?: 0
-                val totalLookupPages = if (eink.paginatedLists && totalLookupGroups > lookupPageSize) {
+                val totalLookupPages = if (!BuildConfig.EREADER_BUILD && eink.paginatedLists && totalLookupGroups > lookupPageSize) {
                     (totalLookupGroups + lookupPageSize - 1) / lookupPageSize
                 } else {
                     1
                 }
                 val safeLookupPage = frame.page.coerceIn(0, (totalLookupPages - 1).coerceAtLeast(0))
-                val jumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
                 val changePage: (Int) -> Unit = {
                     frame.page = it
                     listState.requestScrollToItem(0)
@@ -432,13 +433,9 @@ internal fun ReaderLookupSheet(
                             modifier = Modifier.resizesLookup(resize, sideDocked, stopResize),
                         )
                         LookupSelectable(selection, Modifier.weight(1f, fill = false)) {
-            LazyColumn(
-                Modifier
-                    .fillMaxWidth()
-                    .einkPageJumpScroll(listState, enabled = jumpScroll),
+            PagedLazyColumn(
+                Modifier.fillMaxWidth(),
                 state = listState,
-                userScrollEnabled = !jumpScroll,
-                flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -821,20 +818,6 @@ internal fun ReaderLookupSheet(
                     }
                 }
             }
-                        }
-                        if (jumpScroll) {
-                            EInkScrollJumpBar(
-                                canScrollUp = listState.canScrollBackward,
-                                canScrollDown = listState.canScrollForward,
-                                onPageUp = {
-                                    val delta = computeEInkJumpDelta(listState.layoutInfo.viewportSize.height, directionDown = false)
-                                    sheetScope.launch { listState.scrollBy(delta) }
-                                },
-                                onPageDown = {
-                                    val delta = computeEInkJumpDelta(listState.layoutInfo.viewportSize.height, directionDown = true)
-                                    sheetScope.launch { listState.scrollBy(delta) }
-                                },
-                            )
                         }
                         // Keeps the last line clear of the mark, which is at the bottom here.
                         // Isolated in its own leaf composable so a placement-time atStart flip never recomposes the sheet.

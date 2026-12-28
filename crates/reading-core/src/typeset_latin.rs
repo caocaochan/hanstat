@@ -164,7 +164,7 @@ pub fn compose_latin(
         return Composed::default();
     }
     let em = em.max(1.0);
-    let width = width.max(em * 4.0);
+    let width = width.max(em * 2.0);
     let hyphen_w = if latin.hyphen_w > 0.0 {
         latin.hyphen_w
     } else {

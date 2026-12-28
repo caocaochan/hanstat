@@ -1105,13 +1105,13 @@ impl YeduApp {
 
     /// Effective font size for the currently open book (per-book override if set, else global).
     pub fn effective_reader_font_size(&self) -> f32 {
-        self.store
+        let own = self
+            .store
             .open_book
             .as_ref()
             .and_then(|b| self.reader_prefs.book_overrides.get(&b.id))
-            .and_then(|ov| ov.size)
-            .unwrap_or(self.reader_font_size)
-            .clamp(12.0, 44.0)
+            .and_then(|ov| ov.size);
+        hanstat_sync::lan::clamp_text_size(own.unwrap_or(self.reader_font_size))
     }
 
     /// Effective line spacing multiplier for the currently open book.

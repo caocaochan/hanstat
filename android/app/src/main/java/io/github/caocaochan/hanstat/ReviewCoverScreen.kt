@@ -22,9 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -211,7 +209,11 @@ private fun Details(e: CardEditor, d: EditDrawing, pick: CardPickers, close: () 
     val p = LocalYedu.current
     val s = e.state
     YeduSheet(close, whole = true) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), Arrangement.spacedBy(10.dp)) {
+        PagedColumn(
+            modifier = Modifier,
+            inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (s.isNew) DeckButton(e)
             val (title, extra) = s.fields.firstOrNull { it.name == "Header" } to s.fields.firstOrNull { it.name == "Back Extra" }
             title?.let { FieldBox(e, it) }

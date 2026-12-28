@@ -31,13 +31,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -160,7 +158,9 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
             if (!local) More(x, page)
             else if (close == null) LocalOpenSettings.current?.let { GlyphButton(Glyph.Settings, "Settings", onClick = it) }
         }
-        if (local && room != Room.Wide) {
+        if (local && room != Room.Wide && BuildConfig.EREADER_BUILD) {
+            PageTabs(LOCAL_TABS, LOCAL_TABS.indexOf(x.tab)) { x.go(LOCAL_TABS[it]) }
+        } else if (local && room != Room.Wide) {
             // Large text needs more than the width of a phone, and four words more than that of a small one.
             val large = LocalDensity.current.fontScale >= 1.3f || windowWidth() < 340
             Row((if (large) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()).padding(start = if (room == Room.Phone) 14.dp else 16.dp, end = 16.dp), if (large) Arrangement.Start else if (room == Room.Phone) Arrangement.SpaceBetween else Arrangement.spacedBy(20.dp)) {
@@ -337,8 +337,12 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
         x.list.scrollToItem((x.list.layoutInfo.totalItemsCount - n - 1).coerceAtLeast(0))
     }
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
-        LazyColumn(Modifier.fillMaxSize().then(if (page?.data?.obj("zoom") != null) Modifier.pinch { zoom(it) } else Modifier).imePadding().einkPageJumpScroll(x.list, LocalYeduSurface.current.eink && LocalEInkSettings.current.paginatedLists), x.list,
-            contentPadding = PaddingValues(start = side, end = side, top = if (local) 16.dp else 9.dp, bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        PagedLazyColumn(
+            modifier = Modifier.fillMaxSize().then(if (page?.data?.obj("zoom") != null) Modifier.pinch { zoom(it) } else Modifier).imePadding(),
+            state = x.list,
+            contentPadding = PaddingValues(start = side, end = side, top = if (local) 16.dp else 9.dp, bottom = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             // Above the page, since the button that failed may be far down.
             if (x.message.isNotEmpty()) item("message") {
                 Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).background(mix(p.peach, p.mantle, .13f), RoundedCornerShape(9.dp)).padding(13.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -348,7 +352,7 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
             }
             if (page == null) {
                 if (x.message.isEmpty()) item("wait") { Waiting(x.working) }
-                return@LazyColumn
+                return@PagedLazyColumn
             }
             val board = page.board
             if (board != null) board(x, page, board, local, room, active)
@@ -481,7 +485,11 @@ private fun LazyListScope.list(x: ProgressPanel, key: String, list: JSONObject?,
 private fun Rail(x: ProgressPanel) {
     val p = LocalYedu.current
     val sections = remember(x.language) { directory(x.language.dictCode) }
-    Column(Modifier.width(212.dp).fillMaxSize().background(p.mantle).statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    PagedColumn(
+        modifier = Modifier.width(212.dp).fillMaxSize().background(p.mantle).statusBarsPadding(),
+        inner = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         fun open(tab: String) = json("nav" to true, "patch" to json("tab" to tab, "page" to 0, "day" to null, "open" to null, "at" to null, "find" to null, "find_in" to null, "card" to null))
         @Composable
         fun line(label: String, icon: String, tab: String, inner: Boolean, danger: Boolean = false) {

@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.layout.height
 
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.sp
 
 import androidx.compose.ui.text.drawText
@@ -28,18 +29,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -293,6 +291,7 @@ internal fun ShelfToolsPreview(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
                         .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
@@ -460,7 +459,7 @@ internal fun CollectionPreview(
     val collectionStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() }
     val collectionStyleW = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() }
 
-    LazyColumn(
+    PagedLazyColumn(
         contentPadding = PaddingValues(22.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -528,7 +527,7 @@ internal fun CollectionPreview(
                         val totalDiff = diffCounts.sum()
                         if (totalDiff > 0) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("5-band difficulty (style-adjusted)", style = MaterialTheme.typography.titleSmall)
+                                Text("5-band difficulty (style-adjusted)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                                 Row(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))) {
                                     BookDifficultyBand.entries.forEach { band ->
                                         val c = diffCounts[band.ordinal]
@@ -751,7 +750,7 @@ private fun LibraryCoverageCurve(
     val axis = androidx.compose.ui.text.TextStyle(fontSize = 10.sp, color = p.muted)
     val total = vocab.toDouble().coerceAtLeast(1.0)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Library coverage curve", style = MaterialTheme.typography.titleSmall)
+        Text("Library coverage curve", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text("Share of the running words that the most frequent words make up", color = p.muted, style = MaterialTheme.typography.bodySmall)
         androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(180.dp)) {
             val left = 30.dp.toPx()
@@ -788,7 +787,7 @@ private fun WordSpreadChart(buckets: List<io.github.caocaochan.hanstat.readerbri
     val p = LocalYedu.current
     val most = buckets.maxOfOrNull { it.words }?.coerceAtLeast(1uL) ?: return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("How widely words are shared", style = MaterialTheme.typography.titleSmall)
+        Text("How widely words are shared", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text("Unique words by the number of books they appear in", color = p.muted, style = MaterialTheme.typography.bodySmall)
         buckets.forEach { b ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -936,7 +935,10 @@ internal fun ReadingPathPreview(
         offlineLibrary.updateReadingPathPlan { it.withManualOrder(lang, next) }
     }
 
-    LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    PagedLazyColumn(
+        contentPadding = PaddingValues(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
             val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
                 activeLanguageCodes(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.studiedLanguages)
@@ -994,8 +996,9 @@ internal fun ReadingPathPreview(
                                 offlineLibrary.updateReadingPathPlan { it.copy(fixedWordsCount = v.roundToInt().coerceIn(10, 5000)) }
                             },
                         )
-                        Slider(
+                        YeduSlider(
                             state = rememberSyncedSliderState(fixedDraft.coerceIn(50f, 1000f), 50f..1000f),
+                            step = 25f,
                             onValueChange = { fixedDraft = (kotlin.math.round(it / 25f) * 25f).coerceIn(50f, 1000f) },
                             onValueChangeFinished = {
                                 offlineLibrary.updateReadingPathPlan { it.copy(fixedWordsCount = fixedDraft.roundToInt().coerceIn(10, 5000)) }
@@ -1017,7 +1020,7 @@ internal fun ReadingPathPreview(
                                 offlineLibrary.updateReadingPathPlan { it.copy(targetPercent = v.coerceIn(50f, 100f)) }
                             },
                         )
-                        Slider(
+                        YeduSlider(
                             state = rememberSyncedSliderState(targetDraft.coerceIn(50f, 100f), 50f..100f),
                             onValueChange = { targetDraft = kotlin.math.round(it).coerceIn(50f, 100f) },
                             onValueChangeFinished = {
@@ -1045,8 +1048,9 @@ internal fun ReadingPathPreview(
                             offlineLibrary.updateReadingPathPlan { it.copy(retentionPercent = v.roundToInt().coerceIn(10, 100)) }
                         },
                     )
-                    Slider(
+                    YeduSlider(
                         state = rememberSyncedSliderState(retDraft.coerceIn(10f, 100f), 10f..100f),
+                        step = 5f,
                         onValueChange = { retDraft = (kotlin.math.round(it / 5f) * 5f).coerceIn(10f, 100f) },
                         onValueChangeFinished = {
                             offlineLibrary.updateReadingPathPlan { it.copy(retentionPercent = retDraft.roundToInt().coerceIn(10, 100)) }
@@ -1078,6 +1082,7 @@ internal fun ReadingPathPreview(
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .pageGroup()
                             .clip(RoundedCornerShape(14.dp))
                             .background(p.mantle)
                             .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -1118,7 +1123,7 @@ internal fun ReadingPathPreview(
                                     offlineLibrary.updateReadingPathPlan { it.copy(lookahead = laDraft) }
                                 },
                             )
-                            Slider(
+                            YeduSlider(
                                 state = rememberSyncedSliderState(laDraft.coerceIn(0f, 5f), 0f..5f),
                                 onValueChange = { laDraft = (kotlin.math.round(it * 4f) / 4f).coerceIn(0f, 5f) },
                                 onValueChangeFinished = {
@@ -1256,6 +1261,7 @@ internal fun ReadingPathPreview(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
+                                    .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
                                     .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -1279,6 +1285,7 @@ internal fun ReadingPathPreview(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
+                                    .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
                                     .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -1358,6 +1365,7 @@ internal fun ReadingPathPreview(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .pageGroup()
                             .clip(RoundedCornerShape(12.dp))
                             .background(p.mantle)
                             .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
@@ -1388,7 +1396,7 @@ internal fun ReadingPathPreview(
                                 }
                             }.take(if (plan.targetPercent <= 90f) 2 else if (plan.targetPercent <= 95f) 4 else 6)
                         }
-                        Text("Sample study list", style = MaterialTheme.typography.titleSmall)
+                        Text("Sample study list", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                         if (upcoming.isEmpty()) Text("No unmarked sample terms", color = p.muted)
                         upcoming.forEach { Text("${it.term} · ${it.gloss}", color = p.muted) }
                         if (upcoming.isNotEmpty()) StudyListExport(book, upcoming)
@@ -1599,6 +1607,7 @@ internal fun BookAudioScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .pageGroup()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(p.mantle)
                                     .border(
@@ -1693,6 +1702,7 @@ internal fun BookAudioScreen(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
+                                        .pageGroup()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(p.mantle)
                                         .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
@@ -1799,6 +1809,7 @@ internal fun BookAudioScreen(
                         Column(
                             Modifier
                                 .fillMaxWidth()
+                                .pageGroup()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(p.mantle)
                                 .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))

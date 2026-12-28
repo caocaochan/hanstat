@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.semantics.heading
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -47,14 +48,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -682,6 +680,8 @@ internal fun VisualNovelViewport(
 
     val background = settings.backgroundId
     val solid = when (background) {
+        // Grey would be shown as dots on e-ink.
+        "chapter" -> if (BuildConfig.EREADER_BUILD) palette.base else palette.crust
         "page" -> palette.base
         "bar" -> palette.surface
         else -> palette.crust
@@ -830,7 +830,7 @@ internal fun VisualNovelViewport(
                 val screenHeight = maxHeight
                 val panelShape = RoundedCornerShape(6.dp, 23.dp, 6.dp, 23.dp)
                 val lineHeight = layout.fontSize * layout.effectiveLineSpacing
-                val columns = ((panelWidth.value - 74f) / layout.fontSize).toInt().coerceAtLeast(4)
+                val columns = ((panelWidth.value - 74f) / layout.fontSize).toInt().coerceAtLeast(1)
                 val lines = current.text.lines().sumOf { (it.length + columns - 1) / columns }.coerceIn(2, 9)
                 val textHeight = if (layout.vertical) (screenHeight * .48f).coerceAtMost(400.dp)
                     else (lines * lineHeight + 24f).dp.coerceAtMost(screenHeight * .51f)
@@ -1325,7 +1325,7 @@ internal fun VnSettingsPanel(
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Symbol(Glyph.AutoAdvance, p.muted, 16)
-        Text("Auto-advance", style = MaterialTheme.typography.labelLarge, color = p.muted)
+        Text("Auto-advance", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(!settings.autoVoice, { onChange(settings.copy(autoVoice = false)) }, { Text("Reading delay") })
@@ -1342,21 +1342,21 @@ internal fun VnSettingsPanel(
         }
     }
     Text("Tap Auto in the reader to start. Tap Stop to pause.", color = p.muted, style = MaterialTheme.typography.bodySmall)
-    Text("Text per slide", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    Text("Text per slide", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         VnGrouping.entries.forEach { g ->
             FilterChip(settings.grouping == g, { onChange(settings.copy(grouping = g)) }, { Text(g.label) })
         }
     }
     VnToggleRow("Keep quoted dialogue together", settings.keepDialogue) { onChange(settings.copy(keepDialogue = it)) }
-    Text("Card placement", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    Text("Card placement", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         VnPlacement.entries.forEach { pl ->
             FilterChip(settings.placement == pl, { onChange(settings.copy(placement = pl)) }, { Text(pl.label) })
         }
         FilterChip(vertical, { onVertical(!vertical) }, { Text("Vertical text") })
     }
-    Text("Previous slides above text", style = MaterialTheme.typography.labelLarge, color = p.muted)
+    Text("Previous slides above text", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(0, 1, 2).forEach { count ->
             FilterChip(settings.contextLines == count, { onChange(settings.copy(contextLines = count)) }, { Text(if (count == 0) "Off" else "$count") })
@@ -1367,7 +1367,7 @@ internal fun VnSettingsPanel(
         if (settings.typewriter) {
             var cps by remember(settings.revealCps) { mutableFloatStateOf(settings.revealCps) }
             Text("Reveal speed · ${cps.roundToInt()} chars/sec", style = MaterialTheme.typography.labelMedium, color = p.muted)
-            Slider(
+            YeduSlider(
                 state = rememberSyncedSliderState(cps, 15f..120f),
                 onValueChange = { cps = (kotlin.math.round(it / 5f) * 5f).coerceIn(15f, 120f) },
                 onValueChangeFinished = { onChange(settings.copy(revealCps = cps)) },
@@ -1418,8 +1418,8 @@ internal fun VnChapterBacklogSheet(
             return
         }
         val history = slides.subList(0, visibleCount).asReversed()
-        LazyColumn(
-            Modifier.fillMaxWidth().heightIn(max = 460.dp),
+        PagedLazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             itemsIndexed(history) { revIdx, slide ->

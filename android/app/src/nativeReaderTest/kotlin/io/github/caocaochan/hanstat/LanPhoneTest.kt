@@ -46,6 +46,7 @@ class LanPhoneTest {
         fun dictionary(title: String) = root.listFiles().orEmpty().firstOrNull { File(it, "meta.json").takeIf(File::isFile)?.readText()?.contains(title) == true }
         runBlocking(Dispatchers.Main) {
             delay(1500) // the library loads
+            library.review.enable(true)
             lan.pair(code)
             until("the computer's list") { lan.state is LanState.Review || lan.state is LanState.Failed }
             val review = lan.state as? LanState.Review ?: throw AssertionError(lan.state.toString())
@@ -68,6 +69,8 @@ class LanPhoneTest {
             }
             val done = lan.state as? LanState.Finished ?: throw AssertionError(lan.state.toString())
             assertEquals(emptyList<String>(), done.phone.errors + done.desktop.errors)
+            // The answers of the computer, whose checksums broke the sync up to 2026.12.28.00.
+            assertTrue("${done.phone.reviewItems} flashcard entries", done.phone.reviewItems >= arg("reviews").toInt())
             assertTrue("showed how far it is", SyncStep.Receiving in seen)
             assertTrue(offers.all { o -> library.books.any { it.id == o.id } })
             val big = requireNotNull(dictionary("$run1 big"))

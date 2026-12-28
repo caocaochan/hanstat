@@ -33,20 +33,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -266,7 +262,7 @@ internal fun ComicGrid(
     state: LazyGridState,
     width: Dp,
     content: androidx.compose.foundation.lazy.grid.LazyGridScope.() -> Unit,
-) = LazyVerticalGrid(
+) = PagedLazyGrid(
     // Three on a phone.
     GridCells.Adaptive(if (width < 560.dp) 96.dp else 136.dp),
     Modifier.fillMaxSize(),
@@ -467,9 +463,9 @@ private fun RemoveComics(chosen: Chosen, onClose: () -> Unit, onRemove: () -> Un
 @Composable
 private fun EmptyShelf(actions: ComicActions, elsewhere: List<ComicEntry>) {
     val p = LocalYedu.current
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 20.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
+    PagedColumn(
+        Modifier.fillMaxSize(), Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val filter = if (LocalEInkSettings.current.grayscaleImages) EInkComposeGrayscaleFilter else null
         Image(painterResource(R.drawable.comics_empty), null, Modifier.widthIn(max = 330.dp).fillMaxWidth(), contentScale = ContentScale.FillWidth, colorFilter = filter)
@@ -597,9 +593,9 @@ internal fun ComicDetailsScreen(tab: ComicsTab, id: String, onDone: () -> Unit) 
     val folderAgain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { at -> tab.findAgain(comic, at) } }
     val text = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { at -> tab.addText(comic, at) } }
     val free = tab.busy == null
-    Column(
-        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-        Arrangement.spacedBy(16.dp),
+    PagedColumn(
+        Modifier.fillMaxSize().imePadding(), Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         val other = tab.other
         if (other != null) Notice("This looks like another comic", "It has other pages. Your place and corrections stay if you use it.") {

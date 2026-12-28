@@ -272,26 +272,71 @@ pub(super) fn receive(c: &Connection, v: &Value, category: u8) -> Result<Value> 
     {
         return Err("Incompatible Progress chunk".into());
     }
+    let mut skipped = Skipped::default();
     if c.execute(
         "INSERT OR IGNORE INTO receipts VALUES(?,?,?)",
         params![hash, p.cursor, p.origin],
     )? != 0
     {
         for deletion in p.deletions {
-            if deletion.category != category {
-                return Err("Unselected deletion".into());
-            }
-            deletion.apply(c)?;
+            skipped.each(c, || {
+                if deletion.category != category {
+                    return Err("Unselected deletion".into());
+                }
+                deletion.apply(c)
+            })?;
         }
         for raw in p.records {
-            let f: Fact = serde_json::from_str(&raw)?;
-            if f.category != category {
-                return Err("Unselected history".into());
-            }
-            f.insert(c, false)?;
+            skipped.each(c, || {
+                let f: Fact = serde_json::from_str(&raw)?;
+                if f.category != category {
+                    return Err("Unselected history".into());
+                }
+                f.insert(c, false).map(drop)
+            })?;
+        }
+        if skipped.count > 0 {
+            // Read it again next time: a later version may know all of it.
+            c.execute("DELETE FROM receipts WHERE checksum=?", [hash])?;
         }
     }
-    Ok(json!({"ack":hash,"cursor":p.cursor,"origin":p.origin}))
+    let mut ack = json!({"ack":hash,"cursor":p.cursor,"origin":p.origin});
+    if skipped.count > 0 {
+        ack["skipped"] = json!(skipped.count);
+        ack["problem"] = json!(skipped.first);
+    }
+    Ok(ack)
+}
+
+/// The entries of a page that are damaged, or that this version doesn't know.
+/// The others are kept.
+#[derive(Default)]
+struct Skipped {
+    count: usize,
+    first: String,
+}
+impl Skipped {
+    /// An error of the database itself still ends the page.
+    fn each(&mut self, c: &Connection, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+        c.execute_batch("SAVEPOINT entry")?;
+        match apply() {
+            Ok(()) => c.execute_batch("RELEASE entry")?,
+            Err(e) if e.is::<rusqlite::Error>() => return Err(e),
+            Err(e) => {
+                c.execute_batch("ROLLBACK TO entry; RELEASE entry")?;
+                if self.count == 0 {
+                    // What the parser says can quote a word.
+                    self.first = if e.is::<serde_json::Error>() {
+                        "An entry is damaged or from a newer version.".into()
+                    } else {
+                        e.to_string()
+                    };
+                }
+                self.count += 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 static STATUS_KEPT: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);

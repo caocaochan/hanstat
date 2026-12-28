@@ -1691,8 +1691,9 @@ pub(super) fn render_aa_popover(
                                 .gap(px(5.0))
                                 .child(r_step_icon("rfont-dec", Icon::Remove).on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.reader_font_size =
-                                            (this.reader_font_size - 2.0).max(12.0);
+                                        this.reader_font_size = hanstat_sync::lan::clamp_text_size(
+                                            this.reader_font_size - 2.0,
+                                        );
                                         this.save_reader_prefs();
                                         this.close_all_popups();
                                         this.sync_numeric_inputs(cx);
@@ -1702,8 +1703,9 @@ pub(super) fn render_aa_popover(
                                 .child(div().w(app_th.sz(52.0)).child(aa_fs_el))
                                 .child(r_step_icon("rfont-inc", Icon::Add).on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.reader_font_size =
-                                            (this.reader_font_size + 2.0).min(40.0);
+                                        this.reader_font_size = hanstat_sync::lan::clamp_text_size(
+                                            this.reader_font_size + 2.0,
+                                        );
                                         this.save_reader_prefs();
                                         this.close_all_popups();
                                         this.sync_numeric_inputs(cx);

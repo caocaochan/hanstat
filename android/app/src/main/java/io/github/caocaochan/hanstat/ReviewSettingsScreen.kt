@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -397,8 +395,11 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
         val chosenId = review.summary?.plusDeck(lang.dictCode)?.takeIf { id -> decks.any { it.id == id } }
         val defLabel = defaultWordsDeckLabel(lang)
         YeduSheet({ pickingDeckFor = null }) {
-            Text("${lang.groupLabel} deck for +", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SheetTitle("${lang.groupLabel} deck for +", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            PagedColumn(
+                modifier = Modifier,
+                inner = Modifier.padding(bottom = 16.dp),
+            ) {
                 SheetRow(if (chosenId == null) Glyph.Confirm else null, "Default ($defLabel)") {
                     pickingDeckFor = null
                     review.setPlusDeck(lang.dictCode, null)
@@ -439,7 +440,7 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
 
     if (pickingLang) {
         YeduSheet({ pickingLang = false }) {
-            Text("Add language", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            SheetTitle("Add language", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
             Column(Modifier.padding(bottom = 16.dp)) {
                 for (lang in remaining) {
                     SheetRow(null, lang.groupLabel) {

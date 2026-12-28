@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,15 +18,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -486,14 +482,13 @@ internal fun CardTypographyStudyPanel(
     val dCount = prefs.deckOverrideCount(deckId)
     val scalePct = (resolved.scale * 100f).roundToInt()
 
-    Column(
-        modifier
+    PagedColumn(
+        modifier = modifier
             .fillMaxWidth()
             .clip(panelShape)
             .background(p.base)
             .border(if (p.isEInk) 2.dp else 1.dp, p.border, panelShape)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .verticalScroll(rememberScrollState()),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Grab handle
@@ -562,8 +557,8 @@ internal fun CardTypographyStudyPanel(
         }
 
         // Scrollable 6-part chip strip
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ChipRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (part in CardPart.entries) {
@@ -901,7 +896,7 @@ private fun PartEditorCard(
             }
         }
         if (!p.isEInk) {
-            Slider(
+            YeduSlider(
                 value = rPart.size,
                 onValueChange = { raw ->
                     val snapped = part.clampSize((raw / part.stepSize).roundToInt() * part.stepSize)
@@ -967,10 +962,10 @@ private fun CardFontPickerSheet(
     }
 
     YeduSheet(onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+        PagedColumn(
+            modifier = Modifier
+                .fillMaxWidth(),
+            inner = Modifier
                 .padding(bottom = 24.dp),
         ) {
             Text(
@@ -1168,8 +1163,8 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
         back = { tab.typographyEditor = null },
     ) {
         // Language pills
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ChipRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (sk in CardScriptKey.entries) {
@@ -1299,8 +1294,8 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
         }
 
         // Part chips
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ChipRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val accent = if (p.isEInk) p.text else if (isDeck) p.teal else p.accent
@@ -1385,8 +1380,11 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
 
     if (pickingDeck) {
         YeduSheet({ pickingDeck = false }) {
-            Text("Typography scope", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SheetTitle("Typography scope", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
+            PagedColumn(
+                modifier = Modifier,
+                inner = Modifier.padding(bottom = 16.dp),
+            ) {
                 SheetRow(if (deckScope == null) Glyph.Confirm else null, "All ${script.label} decks (language default)") {
                     deckScope = null
                     pickingDeck = false

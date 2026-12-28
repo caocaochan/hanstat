@@ -114,10 +114,10 @@ internal fun ReviewPageFrame(
                 action?.invoke()
             }
             HorizontalDivider(color = p.border.copy(alpha = if (p.isEInk) 1f else 0.5f))
-            Column(
-                Modifier.weight(1f).fillMaxWidth().then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(horizontal = 20.dp, vertical = 16.dp),
-                Arrangement.spacedBy(12.dp), content = content,
-            )
+            if (scrolls) PagedColumn(
+                Modifier.weight(1f).fillMaxWidth(), Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp), content = content,
+            ) else Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), Arrangement.spacedBy(12.dp), content = content)
             if (bottom != null) Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally, bottom)
         }
         LocalYeduSnackbar.current?.let { YeduSnackbarHost(it, Modifier.align(Alignment.BottomCenter).widthIn(max = 520.dp)) }

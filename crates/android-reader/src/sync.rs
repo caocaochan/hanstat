@@ -1,11 +1,10 @@
 use crate::ReaderError;
 use hanstat_sync::dropbox::{self, CloudAudioPack, DeviceCloudState};
 use hanstat_sync::lan::{
-    self, AnalysisOverridesSync, BookFormat, BookStyleRatingsSync, CatalogueRegistrySync, Choice,
+    self, AnalysisOverridesSync, BookFormat, BookStyleRatingsSync, CatalogueRegistrySync,
     CustomColumnsSync, CustomThemesSync, GoalHistorySync, HiddenRecentSync, LastingTalesSync,
-    LocalSyncTombstones, LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, Receipt,
-    SavedItem, SavedWordsSync, SettingsChoice, SyncTombstones, UserDictOverridesSync,
-    VocabularyConfig,
+    LocalSyncTombstones, LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, SavedItem,
+    SavedWordsSync, SyncTombstones, UserDictOverridesSync, VocabularyConfig,
 };
 use hanstat_sync::pake::{self, ClientHandshake};
 use std::collections::BTreeMap;
@@ -633,19 +632,6 @@ pub fn sync_merge_user_dict_overrides_json(
 }
 
 #[uniffi::export]
-pub fn sync_validate_receipt_json(
-    receipt_json: String,
-    agreed_choices_json: String,
-    agreed_settings_json: String,
-    agreed_sessions: u32,
-) -> Result<(), ReaderError> {
-    let receipt: Receipt = serde_json::from_str(&receipt_json).map_err(json_err)?;
-    let agreed: Vec<Choice> = serde_json::from_str(&agreed_choices_json).map_err(json_err)?;
-    let settings: SettingsChoice = serde_json::from_str(&agreed_settings_json).map_err(json_err)?;
-    lan::validate_receipt(&receipt, &agreed, settings, agreed_sessions as usize).map_err(str_err)
-}
-
-#[uniffi::export]
 pub fn dropbox_constants() -> DropboxConstants {
     DropboxConstants {
         app_key: dropbox::APP_KEY.to_owned(),
@@ -727,17 +713,31 @@ pub fn dropbox_api_arg_header(raw_json: String) -> String {
     dropbox::api_arg_header(&raw_json)
 }
 
+#[derive(uniffi::Record)]
+pub struct DropboxDeviceState {
+    pub json: String,
+    /// What was left out, for the user.
+    pub notes: Vec<String>,
+}
+
+/// What a device wrote for the others. `extra`: its second file.
 #[uniffi::export]
-pub fn dropbox_validate_device_state_json(raw_json: String) -> Result<(), ReaderError> {
-    let state: DeviceCloudState = serde_json::from_str(&raw_json).map_err(json_err)?;
-    dropbox::validate_device_state(&state).map_err(str_err)
+pub fn dropbox_read_device_state(
+    json: Vec<u8>,
+    extra: Option<Vec<u8>>,
+) -> Result<DropboxDeviceState, ReaderError> {
+    let read = dropbox::read_device_state(&json, extra.as_deref());
+    let (state, notes) = read.map_err(|detail| ReaderError::Open { detail })?;
+    let json = serde_json::to_string(&state).map_err(json_err)?;
+    Ok(DropboxDeviceState { json, notes })
 }
 
 #[uniffi::export]
 pub fn dropbox_sanitize_and_validate_device_state_json(
     raw_json: String,
 ) -> Result<String, ReaderError> {
-    let mut state: DeviceCloudState = serde_json::from_str(&raw_json).map_err(json_err)?;
+    let read = hanstat_reading_core::salvage::read(raw_json.as_bytes());
+    let (mut state, _): (DeviceCloudState, _) = read.map_err(json_err)?;
     dropbox::sanitize_device_state(&mut state);
     dropbox::validate_device_state(&state).map_err(str_err)?;
     serde_json::to_string(&state).map_err(json_err)

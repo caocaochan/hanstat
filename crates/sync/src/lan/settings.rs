@@ -669,7 +669,7 @@ pub fn is_hex_color(text: &str) -> bool {
 
 pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str> {
     if let Some(typo) = &settings.typography
-        && (!(12..=48).contains(&typo.font_size)
+        && (!super::TEXT_SIZES.contains(&typo.font_size)
             || !(100..=300).contains(&typo.line_spacing_hundredths)
             || typo.paragraph_spacing_hundredths.is_some_and(|p| p > 300)
             || !(30..=300).contains(&typo.margins_hundredths))
@@ -870,7 +870,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
     if settings.layout_by_form.len() > 8
         || settings.layout_by_form.iter().any(|(k, l)| {
             !matches!(k.as_str(), "desktop" | "mobile" | "ereader")
-                || (l.font_size != 0 && !(12..=48).contains(&l.font_size))
+                || (l.font_size != 0 && !super::TEXT_SIZES.contains(&l.font_size))
                 || (l.margins_hundredths != 0 && !(30..=300).contains(&l.margins_hundredths))
                 || (l.line_spacing_hundredths != 0
                     && !(100..=300).contains(&l.line_spacing_hundredths))
@@ -900,7 +900,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         return Err("Too many book analysis overrides in this transfer.");
     }
     if let Some(ratings) = &settings.book_style_ratings
-        && ratings.books.len() > MAX_BOOKS
+        && ratings.books.len() > MAX_STYLE_RATINGS
     {
         return Err("Too many book style ratings in this transfer.");
     }
@@ -935,14 +935,18 @@ pub fn sanitize_settings(settings: &mut PortableSettings) {
             .collect()
     }
     if let Some(typo) = &mut settings.typography {
-        typo.font_size = typo.font_size.clamp(12, 48);
+        typo.font_size = typo
+            .font_size
+            .clamp(*super::TEXT_SIZES.start(), *super::TEXT_SIZES.end());
         typo.line_spacing_hundredths = typo.line_spacing_hundredths.clamp(100, 300);
         typo.paragraph_spacing_hundredths = typo.paragraph_spacing_hundredths.map(|p| p.min(300));
         typo.margins_hundredths = typo.margins_hundredths.clamp(30, 300);
     }
     for layout in settings.layout_by_form.values_mut() {
         if layout.font_size != 0 {
-            layout.font_size = layout.font_size.clamp(12, 48);
+            layout.font_size = layout
+                .font_size
+                .clamp(*super::TEXT_SIZES.start(), *super::TEXT_SIZES.end());
         }
         if layout.margins_hundredths != 0 {
             layout.margins_hundredths = layout.margins_hundredths.clamp(30, 300);

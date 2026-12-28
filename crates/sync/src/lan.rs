@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod clean;
 mod columns;
 mod features;
 mod items;
@@ -17,6 +18,7 @@ mod settings;
 mod tombstones;
 mod vocabulary;
 
+pub use clean::*;
 pub use columns::*;
 pub use features::*;
 pub use items::*;
@@ -56,6 +58,9 @@ pub const MAX_SAVED_WORDS: usize = 100_000;
 pub const MAX_CUSTOM_THEMES: usize = 64;
 pub const MAX_CATALOGUE_ENTRIES: usize = 5_000;
 pub const MAX_ANALYSIS_OVERRIDES: usize = 5_000;
+/// How many style ratings are taken. Versions up to 2026.12.28.00 take 500.
+pub const MAX_STYLE_RATINGS: usize = 20_000;
+pub const MAX_STYLE_RATINGS_SENT: usize = 500;
 pub const MAX_UPDATED_AT_KEYS: usize = 128;
 
 fn is_zero(v: &u64) -> bool {
@@ -249,14 +254,73 @@ pub struct DirectionSettings {
     pub continuous_scroll: bool,
 }
 
+/// The text sizes of the reader, on every platform.
+pub const TEXT_SIZES: std::ops::RangeInclusive<u16> = 8..=96;
+
+/// What versions up to 2026.12.28.00 take as `font_size`; they refuse the whole sync for any other.
+const OLD_TEXT_SIZES: std::ops::RangeInclusive<u16> = 12..=48;
+
+/// [`TEXT_SIZES`] for a size kept as `f32`.
+pub fn clamp_text_size(size: f32) -> f32 {
+    size.clamp(f32::from(*TEXT_SIZES.start()), f32::from(*TEXT_SIZES.end()))
+}
+
+/// A text size is sent as one that older versions take, and if that isn't the real one, that as `text_size` too.
+pub(crate) fn text_size_to_wire(size: u16) -> (u16, Option<u16>) {
+    let old = size.clamp(*OLD_TEXT_SIZES.start(), *OLD_TEXT_SIZES.end());
+    if size == 0 || old == size {
+        (size, None)
+    } else {
+        (old, Some(size))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(from = "TypographyWire", into = "TypographyWire")]
 pub struct TypographySettings {
     pub sans_default: bool,
     pub font_size: u16,
     pub line_spacing_hundredths: u16,
-    #[serde(default)]
     pub paragraph_spacing_hundredths: Option<u16>,
     pub margins_hundredths: u16,
+}
+
+impl From<TypographyWire> for TypographySettings {
+    fn from(w: TypographyWire) -> Self {
+        Self {
+            sans_default: w.sans_default,
+            font_size: w.text_size.unwrap_or(w.font_size),
+            line_spacing_hundredths: w.line_spacing_hundredths,
+            paragraph_spacing_hundredths: w.paragraph_spacing_hundredths,
+            margins_hundredths: w.margins_hundredths,
+        }
+    }
+}
+
+impl From<TypographySettings> for TypographyWire {
+    fn from(t: TypographySettings) -> Self {
+        let (font_size, text_size) = text_size_to_wire(t.font_size);
+        Self {
+            sans_default: t.sans_default,
+            font_size,
+            text_size,
+            line_spacing_hundredths: t.line_spacing_hundredths,
+            paragraph_spacing_hundredths: t.paragraph_spacing_hundredths,
+            margins_hundredths: t.margins_hundredths,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct TypographyWire {
+    sans_default: bool,
+    font_size: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_size: Option<u16>,
+    line_spacing_hundredths: u16,
+    #[serde(default)]
+    paragraph_spacing_hundredths: Option<u16>,
+    margins_hundredths: u16,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

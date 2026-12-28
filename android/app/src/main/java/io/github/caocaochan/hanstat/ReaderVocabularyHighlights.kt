@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +16,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
@@ -108,7 +109,7 @@ internal fun VocabularyHighlightPanel(
         onMode(VocabularyHighlightMode.entries.first { it.label == label })
     }
     if (mode == VocabularyHighlightMode.Anki) {
-        Text("Statuses to mark", style = MaterialTheme.typography.labelLarge, color = p.muted)
+        Text("Statuses to mark", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = p.muted)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),

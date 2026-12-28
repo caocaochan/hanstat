@@ -9,6 +9,8 @@ use crate::lan::{
     self, BookFormat, BookOptions, Place, PortableSettings, SavedItem, ShelfMeta, SyncSession,
     SyncTombstones,
 };
+use crate::lan_wire::LeftOut;
+use hanstat_reading_core::salvage;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 /// RFC 3986 unreserved characters (`ALPHA / DIGIT / "-" / "." / "_" / "~"`) stay unencoded.
@@ -204,32 +206,63 @@ pub fn obsolete_audio_pack_paths(
     out
 }
 
+/// Read what a device wrote, `/devices/<id>.json` and, if it has one, its
+/// `_extra.json`. What can't be read or isn't valid is left out and told, so
+/// that all the rest is synced. An error: nothing of it can be used.
+pub fn read_device_state(
+    json: &[u8],
+    extra: Option<&[u8]>,
+) -> Result<(DeviceCloudState, Vec<String>), String> {
+    let (mut state, mut entries) =
+        salvage::read::<DeviceCloudState>(json).map_err(|e| e.to_string())?;
+    if state.version != STATE_VERSION || !is_device_id(&state.device_id) {
+        validate_device_state(&state)?;
+    }
+    let mut notes = Vec::new();
+    if let Some(extra) = extra {
+        match salvage::read::<DeviceExtraState>(extra) {
+            Ok((extra, bad)) => {
+                entries += bad;
+                let settings = &mut state.settings;
+                settings.saved_words = settings.saved_words.take().or(extra.saved_words);
+                settings.vocabulary = settings.vocabulary.take().or(extra.vocabulary);
+                settings.comics = settings.comics.take().or(extra.comics);
+            }
+            Err(_) => notes.push("Its words could not be read.".to_owned()),
+        }
+    }
+    let books = state.books.len();
+    let settings = lan::clean_settings(&mut state.settings);
+    lan::clean_tombstones(&mut state.tombstones);
+    state
+        .books
+        .values_mut()
+        .for_each(|b| lan::clean_place(&mut b.place));
+    if validate_device_state(&state).is_err() {
+        sanitize_device_state(&mut state);
+        validate_device_state(&state)?;
+    }
+    let left_out = LeftOut {
+        entries,
+        settings,
+        books: books - state.books.len(),
+        ..Default::default()
+    };
+    notes.extend(left_out.notes(""));
+    Ok((state, notes))
+}
+
 /// Sanitize a `DeviceCloudState` in-place before uploading so oversized fields,
 /// control characters, duplicate session IDs, or tombstone growth can never cause
 /// upload or remote validation failure.
 pub fn sanitize_device_state(state: &mut DeviceCloudState) {
-    fn strip_ctrl(s: &str, allow_newlines: bool) -> String {
-        s.chars()
-            .filter(|&c| !c.is_control() || (allow_newlines && (c == '\n' || c == '\t')))
-            .collect()
-    }
     state.version = STATE_VERSION;
     state
         .books
         .retain(|id, b| id == &b.id && lan::is_book_id(id));
     for book in state.books.values_mut() {
-        book.title = lan::truncate_utf8_bytes(&strip_ctrl(&book.title, false), 1024).to_owned();
-        let clean_name: String = book
-            .filename
-            .chars()
-            .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
-            .collect();
-        let trimmed = lan::truncate_utf8_bytes(clean_name.trim(), 255);
-        book.filename = if trimmed.is_empty() {
-            format!("{}.{}", &book.id[..12], book.format.extension())
-        } else {
-            trimmed.to_owned()
-        };
+        lan::clean_title(&mut book.title, 1024);
+        book.filename = lan::clean_filename(&book.filename, &book.id, book.format);
         if book
             .bytes
             .is_some_and(|sz| sz == 0 || sz > book.format.max_bytes())
@@ -237,30 +270,11 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
             book.bytes = None;
             book.has_cloud_file = false;
         }
+        lan::clean_place(&mut book.place);
         if let Some(shelf) = &mut book.shelf {
-            if let Some(t) = &mut shelf.title {
-                *t = lan::truncate_utf8_bytes(&strip_ctrl(t, false), 1024).to_owned();
-            }
-            if let Some(s) = &mut shelf.series {
-                *s = lan::truncate_utf8_bytes(&strip_ctrl(s, false), 512).to_owned();
-            }
-            if let Some(idx) = &mut shelf.series_index_tenths {
-                *idx = (*idx).min(100_000);
-            }
+            lan::clean_shelf(shelf);
         }
-        book.saved_items.retain(|it| {
-            !it.id.trim().is_empty()
-                && it.id.len() <= 64
-                && !it.id.chars().any(char::is_control)
-                && it.end >= it.start
-        });
-        for it in &mut book.saved_items {
-            if let Some(p) = &mut it.passage {
-                *p = lan::truncate_utf8_bytes(p, 4096).to_owned();
-            }
-            it.note = lan::truncate_utf8_bytes(&it.note, 4096).to_owned();
-        }
-        book.saved_items.truncate(lan::MAX_SAVED_ITEMS_PER_BOOK);
+        lan::clean_saved_items(&mut book.saved_items);
         book.audio_packs.retain(|p| {
             is_audio_pack_hash(&p.hash)
                 && p.bytes > 0
@@ -298,7 +312,7 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
         .voices
         .retain(|id, v| id == &v.id && lan::is_voice_id(id));
     for v in state.voices.values_mut() {
-        v.name = lan::truncate_utf8_bytes(&strip_ctrl(&v.name, false), 256).to_owned();
+        lan::clean_title(&mut v.name, 256);
     }
     while state.voices.len() > MAX_CLOUD_VOICES {
         if let Some(k) = state.voices.keys().next().cloned() {
@@ -306,6 +320,7 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
         }
     }
     lan::sanitize_settings(&mut state.settings);
+    lan::clean_settings(&mut state.settings);
     let mut seen_sessions = std::collections::BTreeSet::new();
     state.sessions.retain(|s| {
         !s.id.trim().is_empty()
@@ -315,13 +330,7 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
             && seen_sessions.insert(s.id.clone())
     });
     for s in &mut state.sessions {
-        s.book_title = lan::truncate_utf8_bytes(&strip_ctrl(&s.book_title, false), 512).to_owned();
-        s.read_secs = s.read_secs.min(86_400 * 7);
-        s.listen_secs = s.listen_secs.min(86_400 * 7);
-        s.read_chars = s.read_chars.min(50_000_000);
-        s.listen_chars = s.listen_chars.min(50_000_000);
-        s.audio_secs_ms = s.audio_secs_ms.min(86_400_000 * 7);
-        s.audio_chars = s.audio_chars.min(50_000_000);
+        lan::clean_session(s);
     }
     if state.sessions.len() > lan::MAX_SYNC_SESSIONS {
         state.sessions.sort_by(|a, b| {
@@ -331,7 +340,7 @@ pub fn sanitize_device_state(state: &mut DeviceCloudState) {
         });
         state.sessions.truncate(lan::MAX_SYNC_SESSIONS);
     }
-    state.tombstones.prune_to_limit();
+    lan::clean_tombstones(&mut state.tombstones);
 }
 
 /// Remote Dropbox path for an uploaded book binary.
@@ -647,18 +656,20 @@ pub fn authorize_url(redirect_uri: &str, code_challenge: &str, state: &str) -> S
     )
 }
 
+fn is_device_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Validate a parsed `DeviceCloudState` received from Dropbox before applying any of it.
 pub fn validate_device_state(state: &DeviceCloudState) -> Result<(), &'static str> {
     if state.version != STATE_VERSION {
         return Err("Unsupported Dropbox sync state version.");
     }
-    if state.device_id.trim().is_empty()
-        || state.device_id.len() > 64
-        || state
-            .device_id
-            .chars()
-            .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-    {
+    if !is_device_id(&state.device_id) {
         return Err("Invalid Dropbox device identifier.");
     }
     if state.books.len() > lan::MAX_BOOKS {
@@ -776,6 +787,60 @@ mod tests {
         let mut bad = good;
         bad.device_id = "../escape".into();
         assert!(validate_device_state(&bad).is_err());
+    }
+
+    #[test]
+    fn a_damaged_device_state_is_read_as_far_as_possible() {
+        let id = |n: usize| format!("{n:064x}");
+        let book = |n: usize| {
+            serde_json::json!({"id": id(n), "title": "雾渡", "filename": "a.epub", "format": "epub",
+                "place": {"locator": {"spine": 1, "source": 2}, "revision": id(9), "base": null}})
+        };
+        let mut state = serde_json::json!({
+            "version": STATE_VERSION, "device_id": "phone-1", "updated_at": 1.7e9,
+            "books": {id(1): book(1), id(2): book(2), id(3): book(3), id(4): book(4), id(5): book(6)},
+            "settings": {
+                "typography": {"sans_default": true, "font_size": 5000, "line_spacing_hundredths": 150,
+                    "paragraph_spacing_hundredths": null, "margins_hundredths": 100},
+                "theme": {"id": "x", "dark": true, "paper": "red", "ink": "#000000"},
+                "skip_hapax": "yes",
+                "custom_columns": {"columns": [{"id": "a", "name": "A", "kind": "new kind"}]},
+            },
+            "sessions": [{"id": "s"}],
+            "tombstones": {"deleted_books": {"nonsense": 5, id(8): 5}},
+        });
+        state["books"][id(2)]["format"] = "pdf".into();
+        state["books"][id(3)]["place"]["revision"] = "x".into();
+        state["books"][id(4)]["place"]["locator"]["spine"] =
+            serde_json::json!(1.757595773650582e19);
+        let extra =
+            serde_json::json!({"vocabulary": {"marked_zh": ["渡口", 5]}, "comics": {"a": 1}});
+        let (got, notes) = read_device_state(
+            state.to_string().as_bytes(),
+            Some(extra.to_string().as_bytes()),
+        )
+        .unwrap();
+        validate_device_state(&got).unwrap();
+        assert_eq!(got.updated_at, 1_700_000_000);
+        // 2 has a format that is not known here, 5 another book in its place.
+        assert_eq!(
+            got.books.keys().collect::<Vec<_>>(),
+            [&id(1), &id(3), &id(4)]
+        );
+        assert!(got.books[&id(1)].place.is_some());
+        assert!(got.books[&id(3)].place.is_none() && got.books[&id(4)].place.is_none());
+        assert_eq!(got.settings.typography.unwrap().font_size, 96);
+        assert!(got.settings.theme.is_none() && got.settings.skip_hapax.is_none());
+        assert_eq!(got.settings.vocabulary.unwrap().marked_zh, ["渡口"]);
+        assert!(got.settings.comics.is_some());
+        assert_eq!(got.tombstones.deleted_books.len(), 1);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+
+        assert!(read_device_state(b"{\"version\": 1", None).is_err());
+        assert!(read_device_state(b"{\"version\": 2, \"device_id\": \"a\"}", None).is_err());
+        let (_, notes) =
+            read_device_state(b"{\"version\": 1, \"device_id\": \"a\"}", None).unwrap();
+        assert!(notes.is_empty());
     }
 
     #[test]

@@ -27,15 +27,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -105,8 +102,9 @@ internal fun ComicWebStart(tab: ComicWebTab, onOpen: (String) -> Unit) {
     var typed by rememberSaveable { mutableStateOf("") }
     var clearing by remember { mutableStateOf(false) }
     val missing = remember { ComicWebTab.missing() }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 28.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxSize(),
+        inner = Modifier.imePadding().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
@@ -413,9 +411,10 @@ private fun AddressField(web: OpenWeb, onEdit: (Boolean) -> Unit) {
 @Composable
 private fun PageSheet(web: OpenWeb, time: ComicTime, onFull: () -> Unit, onStart: () -> Unit, onDone: () -> Unit) {
     val p = LocalYedu.current
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-        Arrangement.spacedBy(4.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxWidth(),
+        inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text("Language of the page", color = p.muted, style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

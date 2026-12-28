@@ -22,10 +22,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
@@ -105,6 +105,9 @@ internal enum class LatinHyphenationMode(val code: Int, val title: String) {
             entries.firstOrNull { it.code == code } ?: Auto
     }
 }
+
+/** The text sizes of the reader, the same on every platform (`TEXT_SIZES` in crates/sync). */
+internal val ReaderTextSizes = 8f..96f
 
 internal data class ReaderLayout(
     val fontSize: Float = 22f,
@@ -478,7 +481,7 @@ internal class ReaderDefaultsStore(context: Context) {
         }
         return ReaderDisplay(
             ReaderLayout(
-                fontSize = preferences.getFloat("default_font_size", defaults.layout.fontSize).coerceIn(16f, 35f),
+                fontSize = preferences.getFloat("default_font_size", defaults.layout.fontSize).coerceIn(ReaderTextSizes),
                 vertical = preferences.getBoolean("default_vertical", defaults.layout.vertical),
                 spread = preferences.getBoolean("default_spread", defaults.layout.spread),
                 showRuby = preferences.getBoolean("default_ruby", defaults.layout.showRuby),
@@ -547,7 +550,7 @@ internal class ReaderDefaultsStore(context: Context) {
     ) {
         preferences.edit {
             putString("default_font", font.name)
-            putFloat("default_font_size", fontSize.coerceIn(16f, 35f))
+            putFloat("default_font_size", fontSize.coerceIn(ReaderTextSizes))
             putString("default_spacing", spacing.name)
             putString("default_margins", margins.name)
             putFloat("default_line_spacing", lineSpacing.coerceIn(1.2f, 2.6f))
@@ -645,7 +648,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
         } ?: defaults.customColors
         return ReaderDisplay(
             ReaderLayout(
-                fontSize = preferences.getFloat("font_size", defaults.layout.fontSize).coerceIn(16f, 35f),
+                fontSize = preferences.getFloat("font_size", defaults.layout.fontSize).coerceIn(ReaderTextSizes),
                 vertical = preferences.getBoolean("vertical", defaultVertical),
                 spread = preferences.getBoolean("spread", defaults.layout.spread),
                 showRuby = preferences.getBoolean("ruby", defaults.layout.showRuby),
@@ -697,7 +700,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
     ) {
         preferences.edit {
             putString("font", font.name)
-            putFloat("font_size", fontSize.coerceIn(16f, 35f))
+            putFloat("font_size", fontSize.coerceIn(ReaderTextSizes))
             putString("spacing", spacing.name)
             putString("margins", margins.name)
             putFloat("line_spacing", lineSpacing.coerceIn(1.2f, 2.6f))
@@ -927,23 +930,29 @@ internal fun ReadingAppearancePanel(
     /** Live 0–30 bold enhancement shown inside Reading Appearance on E-Ink builds. */
     einkBoldEnhancement: Int? = null,
     onEinkBoldEnhancement: ((Int) -> Unit)? = null,
+    /** E-reader edition: the row that opens the marking of words. */
+    einkMarking: @Composable () -> Unit = {},
 ) {
+    if (BuildConfig.EREADER_BUILD) {
+        EInkAppearanceTabs(layout, onLayout, language, onFonts, onVnSettings, afterModes, einkBoldEnhancement, onEinkBoldEnhancement, einkMarking)
+        return
+    }
     val p = LocalYedu.current
     SectionHeading(title)
     var showFineLayout by rememberSaveable { mutableStateOf(false) }
-    val size = remember(layout.fontSize) { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
+    val size = remember(layout.fontSize) { SliderState(layout.fontSize, steps = 87, trackRange = ReaderTextSizes) }
     NumericSliderHeader(
         label = "Text size",
         displayValue = "${size.value.toInt()}",
         initialInput = "${size.value.toInt()}",
-        rangeHint = "16–35 sp",
-        min = 16f,
-        max = 35f,
+        rangeHint = "8–96 sp",
+        min = ReaderTextSizes.start,
+        max = ReaderTextSizes.endInclusive,
         step = 1f,
         allowDecimal = false,
         onCommit = { onLayout(layout.copy(fontSize = it)) },
     )
-    Slider(
+    YeduSlider(
         state = size,
         onValueChange = { size.value = it },
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
@@ -976,12 +985,6 @@ internal fun ReadingAppearancePanel(
     }
     afterModes()
     ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Type, onClick = onFonts)
-    if (BuildConfig.EREADER_BUILD && einkBoldEnhancement != null && onEinkBoldEnhancement != null) {
-        BoldEnhancementControl(
-            level = einkBoldEnhancement,
-            onChange = onEinkBoldEnhancement,
-        )
-    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         YeduDropdown(
             label = "Spacing",
@@ -1007,8 +1010,9 @@ internal fun ReadingAppearancePanel(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (BuildConfig.EREADER_BUILD) p.base else p.surface)
+            .background(p.surface)
             .border(1.dp, if (showFineLayout) p.accent else p.border, RoundedCornerShape(12.dp))
             .clickable(role = Role.Button) { showFineLayout = !showFineLayout }
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1037,12 +1041,7 @@ internal fun ReadingAppearancePanel(
     }
     if (showFineLayout) {
         Column(
-            Modifier.fillMaxWidth()
-                .let { m ->
-                    if (BuildConfig.EREADER_BUILD) m.border(1.dp, p.border, RoundedCornerShape(12.dp))
-                    else m.background(p.crust, RoundedCornerShape(12.dp))
-                }
-                .padding(14.dp),
+            Modifier.fillMaxWidth().background(p.crust, RoundedCornerShape(12.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             var lineDraft by remember(layout.effectiveLineSpacing) { mutableFloatStateOf(layout.effectiveLineSpacing) }
@@ -1061,7 +1060,7 @@ internal fun ReadingAppearancePanel(
                     onLayout(layout.copy(lineSpacing = it))
                 },
             )
-            Slider(
+            YeduSlider(
                 state = rememberSyncedSliderState(lineDraft, 1.2f..2.6f),
                 onValueChange = { lineDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(1.2f, 2.6f) },
                 onValueChangeFinished = { onLayout(layout.copy(lineSpacing = lineDraft)) },
@@ -1091,7 +1090,7 @@ internal fun ReadingAppearancePanel(
                         onLayout(layout.copy(paragraphSpacing = it))
                     },
                 )
-                Slider(
+                YeduSlider(
                     state = rememberSyncedSliderState(paraDraft, 0f..2.0f),
                     onValueChange = { paraDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(0f, 2.0f) },
                     onValueChangeFinished = { onLayout(layout.copy(paragraphSpacing = paraDraft)) },
@@ -1114,7 +1113,7 @@ internal fun ReadingAppearancePanel(
                     onLayout(layout.copy(marginH = it.toInt()))
                 },
             )
-            Slider(
+            YeduSlider(
                 state = rememberSyncedSliderState(mhDraft, 4f..64f),
                 onValueChange = { mhDraft = kotlin.math.round(it).coerceIn(4f, 64f) },
                 onValueChangeFinished = { onLayout(layout.copy(marginH = mhDraft.toInt())) },
@@ -1136,7 +1135,7 @@ internal fun ReadingAppearancePanel(
                     onLayout(layout.copy(marginV = it.toInt()))
                 },
             )
-            Slider(
+            YeduSlider(
                 state = rememberSyncedSliderState(mvDraft, 4f..48f),
                 onValueChange = { mvDraft = kotlin.math.round(it).coerceIn(4f, 48f) },
                 onValueChangeFinished = { onLayout(layout.copy(marginV = mvDraft.toInt())) },
@@ -1162,7 +1161,7 @@ internal fun ReadingAppearancePanel(
                     onLayout(layout.copy(maxLineWidthDp = snapped))
                 },
             )
-            Slider(
+            YeduSlider(
                 state = rememberSyncedSliderState(maxWDraft, 320f..960f),
                 onValueChange = { maxWDraft = (kotlin.math.round(it / 20f) * 20f).coerceIn(320f, 960f) },
                 onValueChangeFinished = {
@@ -1187,7 +1186,7 @@ internal fun ReadingAppearancePanel(
     }
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
     if ((language == BookLanguage.Japanese || language == null) && layout.showRuby) {
-        Text("Japanese furigana (generated)", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        Text("Japanese furigana (generated)", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JapaneseFuriganaMode.entries.forEach { opt ->
                 FilterChip(
@@ -1199,7 +1198,7 @@ internal fun ReadingAppearancePanel(
         }
     }
     if (language?.isLatin == true || language == null) {
-        Text("Latin hyphenation", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        Text("Latin hyphenation", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LatinHyphenationMode.entries.forEach { opt ->
                 FilterChip(
@@ -1228,7 +1227,7 @@ internal fun ReadingAppearancePanel(
         )
     }
     if (language == BookLanguage.Korean || language == null) {
-        Text("Korean line breaks", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        Text("Korean line breaks", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KoreanLineBreaks.entries.forEach { opt ->
                 FilterChip(
@@ -1238,7 +1237,7 @@ internal fun ReadingAppearancePanel(
                 )
             }
         }
-        Text("Korean paragraph indent", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        Text("Korean paragraph indent", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KoreanParagraphIndent.entries.forEach { opt ->
                 FilterChip(
@@ -1249,10 +1248,8 @@ internal fun ReadingAppearancePanel(
             }
         }
     }
-    if (!BuildConfig.EREADER_BUILD) {
-        ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
-        ActionRow("Page colours", theme.title, Glyph.Theme, onClick = onTheme)
-    }
+    ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
+    ActionRow("Page colours", theme.title, Glyph.Theme, onClick = onTheme)
 }
 
 @Composable
@@ -1284,9 +1281,9 @@ internal fun ReaderThemePanel(
         ThemeSwatch(theme, selected == theme, theme.palette(app, draft.page, draft.ink, draft)) { onTheme(theme) }
     }
     ThemeGrid(listOf(ReaderTheme.FollowApp, ReaderTheme.Custom), swatch)
-    Text("Light", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+    Text("Light", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
     ThemeGrid(ReaderTheme.builtIn.filterNot { it.dark }, swatch)
-    Text("Dark", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+    Text("Dark", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
     ThemeGrid(ReaderTheme.builtIn.filter { it.dark }, swatch)
 
     val palette = selected.palette(app, draft.page, draft.ink, draft)
@@ -1456,17 +1453,17 @@ private fun CustomColorRoleRow(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("R", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                Slider(state = rememberSyncedSliderState(r, 0f..255f), onValueChange = { r = it; emit() }, modifier = Modifier.weight(1f))
+                YeduSlider(state = rememberSyncedSliderState(r, 0f..255f), onValueChange = { r = it; emit() }, modifier = Modifier.weight(1f))
                 Text(r.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("G", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                Slider(state = rememberSyncedSliderState(g, 0f..255f), onValueChange = { g = it; emit() }, modifier = Modifier.weight(1f))
+                YeduSlider(state = rememberSyncedSliderState(g, 0f..255f), onValueChange = { g = it; emit() }, modifier = Modifier.weight(1f))
                 Text(g.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("B", style = MaterialTheme.typography.labelSmall, color = p.muted)
-                Slider(state = rememberSyncedSliderState(b, 0f..255f), onValueChange = { b = it; emit() }, modifier = Modifier.weight(1f))
+                YeduSlider(state = rememberSyncedSliderState(b, 0f..255f), onValueChange = { b = it; emit() }, modifier = Modifier.weight(1f))
                 Text(b.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
             AnalysisSearch("Hex (#RRGGBB)", hex, onChange)

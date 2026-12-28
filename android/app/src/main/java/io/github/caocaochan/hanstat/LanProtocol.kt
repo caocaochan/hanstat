@@ -138,6 +138,22 @@ internal data class LanDirectionSettings(
         .put("continuous_scroll", continuousScroll)
 }
 
+/** What versions up to 2026.12.28.00 take as `font_size`; they refuse the whole sync for any other. */
+private val OldTextSizes = 12..48
+
+/** A text size is sent as one that older versions take, and if that isn't the real one, that as `text_size` too. */
+internal fun JSONObject.putTextSize(size: Int): JSONObject {
+    val old = size.coerceIn(OldTextSizes)
+    put("font_size", old)
+    if (old != size) put("text_size", size)
+    return this
+}
+
+/** Null when there is none, or none that is possible. */
+internal fun JSONObject.textSize(): Int? =
+    optInt(if (has("text_size") && !isNull("text_size")) "text_size" else "font_size", 0)
+        .takeIf { it.toFloat() in ReaderTextSizes }
+
 internal data class LanTypographySettings(
     val sansDefault: Boolean,
     val fontSize: Int,
@@ -147,7 +163,7 @@ internal data class LanTypographySettings(
 ) {
     fun json(): JSONObject = JSONObject()
         .put("sans_default", sansDefault)
-        .put("font_size", fontSize)
+        .putTextSize(fontSize)
         .put("line_spacing_hundredths", lineSpacingHundredths)
         .put("paragraph_spacing_hundredths", paragraphSpacingHundredths ?: JSONObject.NULL)
         .put("margins_hundredths", marginsHundredths)
@@ -791,7 +807,7 @@ internal data class LanFormFactorLayoutSettings(
     val sansDefault: Boolean = false,
 ) {
     fun json(): JSONObject = JSONObject()
-        .put("font_size", fontSize)
+        .putTextSize(fontSize)
         .put("margins_hundredths", marginsHundredths)
         .put("spread", spread)
         .put("line_spacing_hundredths", lineSpacingHundredths)
@@ -1555,7 +1571,21 @@ internal data class LanReceipt(
         .put("review_media", reviewMedia)
 }
 
+/** What [read] gives. If it fails, it is told in [leftOut] and the rest goes on; without a list, that is an error. */
+private inline fun <T> keep(leftOut: MutableList<String>?, what: String, read: () -> T): T? = try {
+    read()
+} catch (failure: Exception) {
+    if (leftOut == null) throw failure
+    leftOut += "$what was left out: ${failure.message}"
+    null
+}
+
+/** One kind of setting. */
+private inline fun <T> JSONObject.part(key: String, leftOut: MutableList<String>?, read: (JSONObject) -> T): T? =
+    optJSONObject(key)?.let { o -> keep(leftOut, "The setting ${key.replace('_', ' ')}") { read(o) } }
+
 internal fun JSONObject.manifest(): LanManifest {
+    val notes = optJSONArray("notes")?.let { a -> MutableList(a.length()) { a.optString(it).take(1000) } } ?: mutableListOf()
     val revoked = optBoolean("revoked", false)
     val persistent = optJSONObject("persistent")?.let { g ->
         val desktopId = g.optString("desktop_id").trim()
@@ -1568,9 +1598,9 @@ internal fun JSONObject.manifest(): LanManifest {
         } else null
     }
     return LanManifest(
-        offers = if (!has("offers")) emptyList() else offers(),
-        settings = optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings(),
-        sessions = optJSONArray("sessions")?.readSyncSessions().orEmpty(),
+        offers = if (!has("offers")) emptyList() else offers(notes),
+        settings = optJSONObject("settings")?.readPortableSettings(notes) ?: LanPortableSettings(),
+        sessions = optJSONArray("sessions")?.readSyncSessions(notes).orEmpty(),
         persistent = persistent,
         revoked = revoked,
         tombstones = optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones(),
@@ -1582,18 +1612,19 @@ internal fun JSONObject.manifest(): LanManifest {
         prefs = optJSONObject("prefs")?.let(LanPeerSyncPrefs::fromJson),
         prefsAt = optLong("prefs_at", 0L).coerceAtLeast(0L),
         differed = optJSONObject("differed")?.let(LanPeerSyncPrefs::fromJson),
-        notes = optJSONArray("notes")?.let { a -> List(a.length()) { a.optString(it).take(1000) } }.orEmpty(),
+        notes = notes,
     )
 }
 
+/** Entries that are not valid are left out: a deletion that can't be read deletes nothing. */
 internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     val deletedBooks = LinkedHashMap<String, Long>()
     optJSONObject("deleted_books")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (deletedBooks.size >= MaxLanTombstones) throw IOException("Too many book deletion tombstones.")
+            if (deletedBooks.size >= MaxLanTombstones) break
             val id = keys.next()
-            if (!Digest.matches(id)) throw IOException("Invalid book deletion tombstone.")
+            if (!Digest.matches(id)) continue
             val ts = obj.optLong(id, 0L)
             if (ts > 0L) deletedBooks[id] = ts
         }
@@ -1602,9 +1633,9 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("book_resets")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (bookResets.size >= MaxLanTombstones) throw IOException("Too many book reset tombstones.")
+            if (bookResets.size >= MaxLanTombstones) break
             val id = keys.next()
-            if (!Digest.matches(id)) throw IOException("Invalid book reset tombstone.")
+            if (!Digest.matches(id)) continue
             val ts = obj.optLong(id, 0L)
             if (ts > 0L) bookResets[id] = ts
         }
@@ -1614,18 +1645,16 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("deleted_saved_items")?.let { outer ->
         val bookKeys = outer.keys()
         while (bookKeys.hasNext()) {
-            if (deletedSaved.size >= MaxLanTombstones) throw IOException("Too many saved-item tombstones.")
+            if (deletedSaved.size >= MaxLanTombstones) break
             val bookId = bookKeys.next()
-            if (!Digest.matches(bookId)) throw IOException("Invalid saved-item tombstone book ID.")
+            if (!Digest.matches(bookId)) continue
             val innerObj = outer.optJSONObject(bookId) ?: continue
             val inner = LinkedHashMap<String, Long>()
             val itemKeys = innerObj.keys()
             while (itemKeys.hasNext()) {
-                if (inner.size >= MaxLanSavedItemsPerBook) throw IOException("Too many saved-item tombstones for one book.")
+                if (inner.size >= MaxLanSavedItemsPerBook) break
                 val itemId = itemKeys.next()
-                if (itemId.isBlank() || itemId.encodeToByteArray().size > 64 || itemId.any(Char::isISOControl)) {
-                    throw IOException("Invalid saved-item tombstone ID.")
-                }
+                if (itemId.isBlank() || itemId.encodeToByteArray().size > 64 || itemId.any(Char::isISOControl)) continue
                 val ts = innerObj.optLong(itemId, 0L)
                 if (ts > 0L) inner[itemId] = ts
             }
@@ -1636,9 +1665,9 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("deleted_voices")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (deletedVoices.size >= MaxLanTombstones) throw IOException("Too many voice deletion tombstones.")
+            if (deletedVoices.size >= MaxLanTombstones) break
             val id = keys.next()
-            if (!VoiceDigest.matches(id)) throw IOException("Invalid voice deletion tombstone.")
+            if (!VoiceDigest.matches(id)) continue
             val ts = obj.optLong(id, 0L)
             if (ts > 0L) deletedVoices[id] = ts
         }
@@ -1647,9 +1676,9 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("unmarked_read")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (unmarkedRead.size >= MaxLanTombstones) throw IOException("Too many read-mark tombstones.")
+            if (unmarkedRead.size >= MaxLanTombstones) break
             val id = keys.next()
-            if (!Digest.matches(id)) throw IOException("Invalid read-mark tombstone.")
+            if (!Digest.matches(id)) continue
             val ts = obj.optLong(id, 0L)
             if (ts > 0L) unmarkedRead[id] = ts
         }
@@ -1658,11 +1687,9 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("deleted_sessions")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (deletedSessions.size >= MaxLanTombstones) throw IOException("Too many session deletion tombstones.")
+            if (deletedSessions.size >= MaxLanTombstones) break
             val id = keys.next()
-            if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl)) {
-                throw IOException("Invalid session deletion tombstone.")
-            }
+            if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl)) continue
             val ts = obj.optLong(id, 0L)
             if (ts > 0L) deletedSessions[id] = ts
         }
@@ -1671,16 +1698,16 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("deleted_audio")?.let { outer ->
         val bookKeys = outer.keys()
         while (bookKeys.hasNext()) {
-            if (deletedAudio.size >= MaxLanTombstones) throw IOException("Too many audio deletion tombstones.")
+            if (deletedAudio.size >= MaxLanTombstones) break
             val bookId = bookKeys.next()
-            if (!Digest.matches(bookId)) throw IOException("Invalid audio deletion tombstone book ID.")
+            if (!Digest.matches(bookId)) continue
             val innerObj = outer.optJSONObject(bookId) ?: continue
             val inner = LinkedHashMap<String, Long>()
             val relKeys = innerObj.keys()
             while (relKeys.hasNext()) {
-                if (inner.size >= MaxLanAudioFilesPerBook) throw IOException("Too many audio deletion tombstones for one book.")
+                if (inner.size >= MaxLanAudioFilesPerBook) break
                 val rel = relKeys.next()
-                if (rel != "*" && !isValidAudioRelPath(rel)) throw IOException("Invalid audio deletion path.")
+                if (rel != "*" && !isValidAudioRelPath(rel)) continue
                 val ts = innerObj.optLong(rel, 0L)
                 if (ts > 0L) inner[rel] = ts
             }
@@ -1691,14 +1718,12 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("rekeyed_books")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (rekeyedBooks.size >= MaxLanTombstones) throw IOException("Too many book rekey tombstones.")
+            if (rekeyedBooks.size >= MaxLanTombstones) break
             val oldId = keys.next()
             val rkObj = obj.optJSONObject(oldId) ?: continue
             val newId = rkObj.optString("new_id").trim()
             val at = rkObj.optLong("at", 0L)
-            if (!Digest.matches(oldId) || !Digest.matches(newId) || oldId == newId) {
-                throw IOException("Invalid book rekey tombstone.")
-            }
+            if (!Digest.matches(oldId) || !Digest.matches(newId) || oldId == newId) continue
             if (at > 0L) rekeyedBooks[oldId] = LanRekeyTombstone(newId, at)
         }
     }
@@ -1706,14 +1731,14 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     optJSONObject("deleted_assets")?.let { obj ->
         val keys = obj.keys()
         while (keys.hasNext()) {
-            if (deletedAssets.size >= MaxLanTombstones) throw IOException("Too many asset deletion tombstones.")
+            if (deletedAssets.size >= MaxLanTombstones) break
             val rawKey = keys.next()
             val nested = obj.optJSONObject(rawKey)
             if (nested != null) {
                 val kind = rawKey.trim().lowercase()
                 val nameKeys = nested.keys()
                 while (nameKeys.hasNext()) {
-                    if (deletedAssets.size >= MaxLanTombstones) throw IOException("Too many asset deletion tombstones.")
+                    if (deletedAssets.size >= MaxLanTombstones) break
                     val rawName = nameKeys.next()
                     val ts = nested.optLong(rawName, 0L)
                     val k = "$kind/${rawName.trim().lowercase()}"
@@ -1736,44 +1761,50 @@ internal fun JSONObject.readSyncTombstones(): LanSyncTombstones {
     )
 }
 
-internal fun JSONObject.offers(): List<LanOffer> {
+/** Books that are not valid are told in [leftOut]. Without a list, they are an error. */
+internal fun JSONObject.offers(leftOut: MutableList<String>? = null): List<LanOffer> {
     val seen = hashSetOf<String>()
     return getJSONArray("offers").values { index ->
-        val row = getJSONObject(index)
-        val id = row.digest("id")
-        val title = row.getString("title")
-        val filename = row.getString("filename")
-        val format = ImportFormat.entries.firstOrNull { it.extension == row.getString("format") }
-            ?: throw IOException("The desktop offered an unsupported book format.")
-        val bytes = if (row.isNull("bytes")) null else row.getLong("bytes")
-        val optionsObj = row.optJSONObject("options")
-        val options = optionsObj?.readOptions()
-        val optionsUpdatedAt = optionsObj?.optLong("updated_at", 0L)?.coerceAtLeast(0L) ?: 0L
-        val shelf = row.optJSONObject("shelf")?.readShelfMeta()
-        val savedItems = row.optJSONArray("saved_items")?.readSavedItems()
-        val place = row.optJSONObject("place")?.readLanPlace()
-        val audioFiles = row.optJSONArray("audio_files")?.let { arr ->
-            if (arr.length() > MaxLanAudioFilesPerBook) throw IOException("Too many audio files for one book.")
-            val seenAudio = hashSetOf<String>()
-            List(arr.length()) { i ->
-                val ao = arr.getJSONObject(i)
-                val rel = ao.getString("path")
-                val sz = ao.getLong("bytes")
-                if (!isValidAudioRelPath(rel) || sz !in 1..MaxLanAudioFileBytes || !seenAudio.add(rel)) {
-                    throw IOException("The desktop sent an invalid audio offer.")
-                }
-                LanAudioFileOffer(rel, sz)
+        val row = optJSONObject(index)
+        keep(leftOut, "“${row?.optString("title").orEmpty().take(80)}”") { getJSONObject(index).offer(seen) }
+    }.filterNotNull()
+}
+
+private fun JSONObject.offer(seen: MutableSet<String>): LanOffer {
+    val row = this
+    val id = row.digest("id")
+    val title = row.getString("title")
+    val filename = row.getString("filename")
+    val format = ImportFormat.entries.firstOrNull { it.extension == row.getString("format") }
+        ?: throw IOException("The desktop offered an unsupported book format.")
+    val bytes = if (row.isNull("bytes")) null else row.getLong("bytes")
+    val optionsObj = row.optJSONObject("options")
+    val options = optionsObj?.readOptions()
+    val optionsUpdatedAt = optionsObj?.optLong("updated_at", 0L)?.coerceAtLeast(0L) ?: 0L
+    val shelf = row.optJSONObject("shelf")?.readShelfMeta()
+    val savedItems = row.optJSONArray("saved_items")?.readSavedItems()
+    val place = row.optJSONObject("place")?.readLanPlace()
+    val audioFiles = row.optJSONArray("audio_files")?.let { arr ->
+        if (arr.length() > MaxLanAudioFilesPerBook) throw IOException("Too many audio files for one book.")
+        val seenAudio = hashSetOf<String>()
+        List(arr.length()) { i ->
+            val ao = arr.getJSONObject(i)
+            val rel = ao.getString("path")
+            val sz = ao.getLong("bytes")
+            if (!isValidAudioRelPath(rel) || sz !in 1..MaxLanAudioFileBytes || !seenAudio.add(rel)) {
+                throw IOException("The desktop sent an invalid audio offer.")
             }
-        }.orEmpty()
-        if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
-            filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
-            bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
-            (bytes == null && place == null && options == null && shelf == null && savedItems == null && audioFiles.isEmpty())) {
-            throw IOException("The desktop sent an invalid book offer.")
+            LanAudioFileOffer(rel, sz)
         }
-        val addedAt = row.optLong("added_at", 0L).coerceAtLeast(0L)
-        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt, optionsUpdatedAt)
+    }.orEmpty()
+    if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
+        filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
+        bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
+        (bytes == null && place == null && options == null && shelf == null && savedItems == null && audioFiles.isEmpty())) {
+        throw IOException("The desktop sent an invalid book offer.")
     }
+    val addedAt = row.optLong("added_at", 0L).coerceAtLeast(0L)
+    return LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems, audioFiles, addedAt, optionsUpdatedAt)
 }
 
 internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
@@ -1844,41 +1875,33 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
     )
 }
 
+/**
+ * What the computer says it has done. This only counts and marks: what doesn't fit to what was
+ * agreed is left out, and must not undo a sync that is done.
+ */
 internal fun JSONObject.receipt(
     picks: List<LanChoice>,
     agreedSettings: LanSettingsChoice = LanSettingsChoice(),
     agreedSessions: Int = 0,
 ): LanReceipt {
-    val files = picks.filter { it.file }.mapTo(hashSetOf()) { it.id }
-    val positions = picks.filter { it.place }.mapTo(hashSetOf()) { it.id }
-    val options = picks.filter { it.options }.mapTo(hashSetOf()) { it.id }
-    val shelfPicks = picks.filter { it.shelf }.mapTo(hashSetOf()) { it.id }
-    val savedPicks = picks.filter { it.savedItems }.mapTo(hashSetOf()) { it.id }
-    val agreedAudioCount = picks.sumOf { it.audioFiles.size }
-    val stored = getJSONArray("stored").values { getString(it) }
-    val places = getJSONArray("places").values { getString(it) }
-    val changed = optJSONArray("options")?.values { getString(it) }.orEmpty()
-    val shelf = optJSONArray("shelf")?.values { getString(it) }.orEmpty()
-    val savedItems = optJSONArray("saved_items")?.values { getString(it) }.orEmpty()
-    val settings = optJSONObject("settings")?.readSettingsChoice() ?: LanSettingsChoice()
-    val sessions = optInt("sessions", 0)
-    val audioFiles = optInt("audio_files", 0)
-    val assets = optInt("assets", 0)
-    val reviewItems = optInt("review_items", 0)
-    val reviewMedia = optInt("review_media", 0)
-    if (stored.size != stored.distinct().size || places.size != places.distinct().size ||
-        stored.any { it !in files } || places.any { it !in positions } || changed.any { it !in options } ||
-        changed.size != changed.distinct().size || shelf.any { it !in shelfPicks } ||
-        shelf.size != shelf.distinct().size || savedItems.any { it !in savedPicks } ||
-        savedItems.size != savedItems.distinct().size || sessions < 0 || sessions > agreedSessions ||
-        audioFiles < 0 || audioFiles > agreedAudioCount ||
-        assets < 0 || assets > MaxSyncAssets ||
-        !settings.within(agreedSettings)) {
-        throw IOException("Desktop reported data outside the confirmed transfer.")
+    fun strings(key: String): List<String> = optJSONArray(key)?.values { optString(it) }.orEmpty()
+    fun ids(key: String, agreed: (LanChoice) -> Boolean): List<String> {
+        val open = picks.filter(agreed).mapTo(hashSetOf()) { it.id }
+        return strings(key).filter(open::remove)
     }
     return LanReceipt(
-        stored, places, getJSONArray("errors").values { getString(it).take(1000) },
-        changed, shelf, settings, savedItems, sessions, audioFiles, assets, reviewItems, reviewMedia,
+        ids("stored") { it.file },
+        ids("places") { it.place },
+        strings("errors").map { it.take(1000) },
+        ids("options") { it.options },
+        ids("shelf") { it.shelf },
+        (optJSONObject("settings")?.readSettingsChoice() ?: LanSettingsChoice()).and(agreedSettings),
+        ids("saved_items") { it.savedItems },
+        optInt("sessions", 0).coerceIn(0, agreedSessions),
+        optInt("audio_files", 0).coerceIn(0, picks.sumOf { it.audioFiles.size }),
+        optInt("assets", 0).coerceIn(0, MaxSyncAssets),
+        optInt("review_items", 0),
+        optInt("review_media", 0),
     )
 }
 
@@ -1963,28 +1986,29 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     appAppearance = optBoolean("app_appearance"),
 )
 
-internal fun JSONObject.readPortableSettings(): LanPortableSettings {
-    val direction = optJSONObject("direction")?.let {
+/** Settings that are not valid are told in [leftOut]. Without a list, they are an error. */
+internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = null): LanPortableSettings {
+    val direction = part("direction", leftOut) {
         LanDirectionSettings(
             it.getBoolean("vertical"),
             it.getBoolean("spread"),
             it.optBoolean("continuous_scroll", false),
         )
     }
-    val typography = optJSONObject("typography")?.let {
-        val fontSize = it.getInt("font_size")
+    val typography = part("typography", leftOut) {
+        val fontSize = it.textSize()
         val lineSpacing = it.getInt("line_spacing_hundredths")
         val paraSpacing = if (it.isNull("paragraph_spacing_hundredths") || !it.has("paragraph_spacing_hundredths")) {
             null
         } else it.getInt("paragraph_spacing_hundredths")
         val margins = it.getInt("margins_hundredths")
-        if (fontSize !in 12..48 || lineSpacing !in 100..300 ||
+        if (fontSize == null || lineSpacing !in 100..300 ||
             (paraSpacing != null && paraSpacing !in 0..300) || margins !in 30..300) {
             throw IOException("The desktop sent invalid typography settings.")
         }
         LanTypographySettings(it.getBoolean("sans_default"), fontSize, lineSpacing, paraSpacing, margins)
     }
-    val theme = optJSONObject("theme")?.let {
+    val theme = part("theme", leftOut) {
         val id = it.getString("id")
         val paper = it.getString("paper")
         val ink = it.getString("ink")
@@ -1994,7 +2018,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         }
         LanThemeSettings(id, it.getBoolean("dark"), paper, ink)
     }
-    val dictionaries = optJSONObject("dictionaries")?.let { d ->
+    val dictionaries = part("dictionaries", leftOut) { d ->
         val ordered = d.optJSONArray("ordered_titles")?.let { arr ->
             if (arr.length() > MaxLanDictionaries) throw IOException("Too many dictionaries in sync config.")
             List(arr.length()) { i -> arr.getString(i) }
@@ -2008,7 +2032,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         }
         LanDictionaryConfig(ordered, enabled)
     }
-    val vocabulary = optJSONObject("vocabulary")?.let { v ->
+    val vocabulary = part("vocabulary", leftOut) { v ->
         fun ints(key: String): List<Int> {
             val arr = v.optJSONArray(key) ?: return emptyList()
             return List(arr.length()) { i -> arr.getInt(i) }
@@ -2205,7 +2229,7 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
         }
         cfg
     }
-    val tracker = optJSONObject("tracker")?.let { t ->
+    val tracker = part("tracker", leftOut) { t ->
         LanTrackerSettings(
             dailyGoalMinutes = t.optInt("daily_goal_minutes", 25).coerceIn(0, 600),
             dailyGoalChars = t.optInt("daily_goal_chars", 0).coerceIn(0, 200_000),
@@ -2235,9 +2259,9 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
             },
         )
     }
-    val customColumns = optJSONObject("custom_columns")?.readCustomColumnsSync(filterBookIds = true)?.takeIf { it.any }
-    val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
-    val lastingtales = optJSONObject("lastingtales")?.readLastingTalesSync()?.takeIf { it.any }
+    val customColumns = part("custom_columns", leftOut) { it.readCustomColumnsSync(filterBookIds = true) }?.takeIf { it.any }
+    val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else keep(leftOut, "The setting skip hapax") { getBoolean("skip_hapax") }
+    val lastingtales = part("lastingtales", leftOut) { it.readLastingTalesSync() }?.takeIf { it.any }
     val studiedLanguages = optJSONArray("studied_languages")?.let { arr ->
         val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
         List(arr.length().coerceAtMost(16)) { i -> arr.optString(i).trim().lowercase() }
@@ -2260,9 +2284,9 @@ internal fun JSONObject.readPortableSettings(): LanPortableSettings {
     optJSONObject("layout_by_form")?.let { lObj ->
         lObj.keys().forEach { form ->
             val lo = lObj.optJSONObject(form) ?: return@forEach
-            val fs = lo.optInt("font_size", 0)
+            val fs = lo.textSize()
             val m = lo.optInt("margins_hundredths", 0)
-            if (fs in 12..48 && m in 30..300) {
+            if (fs != null && m in 30..300) {
                 val ps = if (lo.isNull("paragraph_spacing_hundredths") || !lo.has("paragraph_spacing_hundredths")) null else lo.optInt("paragraph_spacing_hundredths")
                 layoutByForm[form] = LanFormFactorLayoutSettings(
                     fontSize = fs,
@@ -2471,52 +2495,57 @@ internal fun truncateUtf8Bytes(text: String, maxBytes: Int): String {
     return out.toString()
 }
 
-internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
-    if (length() > MaxSyncSessions) throw IOException("Too many reading sessions in this transfer.")
+/** Sessions that are not valid are told in [leftOut]. Without a list, they are an error. */
+internal fun JSONArray.readSyncSessions(leftOut: MutableList<String>? = null): List<LanSyncSession> {
+    if (leftOut == null && length() > MaxSyncSessions) throw IOException("Too many reading sessions in this transfer.")
     val seen = hashSetOf<String>()
-    return List(length()) { i ->
-        val row = getJSONObject(i)
-        val id = row.getString("id")
-        val bookId = row.digest("book_id")
-        val bookTitle = row.optString("book_title", "")
-        val korean = row.optBoolean("korean")
-        val dayEpoch = row.getLong("day_epoch")
-        val startedSecs = row.getLong("started_secs")
-        val endedSecs = row.getLong("ended_secs")
-        val readSecs = row.getInt("read_secs")
-        val readChars = row.getLong("read_chars")
-        val listenSecs = row.optInt("listen_secs", 0)
-        val listenChars = row.optLong("listen_chars", 0L)
-        val pageTurns = row.optInt("page_turns", 0)
-        val audioSecsMs = row.optLong("audio_secs_ms", 0L).coerceAtLeast(0L)
-        val audioChars = row.optLong("audio_chars", 0L).coerceAtLeast(0L)
-        if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl)) {
-            throw IOException("The desktop sent a reading session with an invalid id.")
-        }
-        if (!seen.add(id)) {
-            throw IOException("The desktop sent a duplicate reading session id.")
-        }
-        if (bookTitle.encodeToByteArray().size > 512) {
-            throw IOException("The desktop sent a reading session with an oversized title.")
-        }
-        if (readSecs < 0 || readSecs > 86_400 * 7 || listenSecs < 0 || listenSecs > 86_400 * 7 ||
-            readChars < 0 || readChars > 50_000_000L || listenChars < 0 || listenChars > 50_000_000L ||
-            audioSecsMs > 86_400_000L * 7 || audioChars > 50_000_000L) {
-            throw IOException("The desktop sent a reading session with out-of-range totals.")
-        }
-        val lang = if (row.isNull("lang") || !row.has("lang")) null else row.optString("lang").takeIf { it.isNotBlank() }
-        val startProgressBps = if (row.isNull("start_progress_bps") || !row.has("start_progress_bps")) null else row.optInt("start_progress_bps", -1)
-        val endProgressBps = if (row.isNull("end_progress_bps") || !row.has("end_progress_bps")) null else row.optInt("end_progress_bps", -1)
-        if ((startProgressBps != null && startProgressBps !in 0..10_000) ||
-            (endProgressBps != null && endProgressBps !in 0..10_000)) {
-            throw IOException("The desktop sent a reading session with out-of-range totals.")
-        }
-        LanSyncSession(
-            id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,
-            readSecs, readChars, listenSecs, listenChars, pageTurns, audioSecsMs, audioChars, lang,
-            startProgressBps, endProgressBps,
-        )
+    return List(minOf(length(), MaxSyncSessions)) { i ->
+        keep(leftOut, "A reading session") { getJSONObject(i).session(seen) }
+    }.filterNotNull()
+}
+
+private fun JSONObject.session(seen: MutableSet<String>): LanSyncSession {
+    val row = this
+    val id = row.getString("id")
+    val bookId = row.digest("book_id")
+    val bookTitle = row.optString("book_title", "")
+    val korean = row.optBoolean("korean")
+    val dayEpoch = row.getLong("day_epoch")
+    val startedSecs = row.getLong("started_secs")
+    val endedSecs = row.getLong("ended_secs")
+    val readSecs = row.getInt("read_secs")
+    val readChars = row.getLong("read_chars")
+    val listenSecs = row.optInt("listen_secs", 0)
+    val listenChars = row.optLong("listen_chars", 0L)
+    val pageTurns = row.optInt("page_turns", 0)
+    val audioSecsMs = row.optLong("audio_secs_ms", 0L).coerceAtLeast(0L)
+    val audioChars = row.optLong("audio_chars", 0L).coerceAtLeast(0L)
+    if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl)) {
+        throw IOException("The desktop sent a reading session with an invalid id.")
     }
+    if (!seen.add(id)) {
+        throw IOException("The desktop sent a duplicate reading session id.")
+    }
+    if (bookTitle.encodeToByteArray().size > 512) {
+        throw IOException("The desktop sent a reading session with an oversized title.")
+    }
+    if (readSecs < 0 || readSecs > 86_400 * 7 || listenSecs < 0 || listenSecs > 86_400 * 7 ||
+        readChars < 0 || readChars > 50_000_000L || listenChars < 0 || listenChars > 50_000_000L ||
+        audioSecsMs > 86_400_000L * 7 || audioChars > 50_000_000L) {
+        throw IOException("The desktop sent a reading session with out-of-range totals.")
+    }
+    val lang = if (row.isNull("lang") || !row.has("lang")) null else row.optString("lang").takeIf { it.isNotBlank() }
+    val startProgressBps = if (row.isNull("start_progress_bps") || !row.has("start_progress_bps")) null else row.optInt("start_progress_bps", -1)
+    val endProgressBps = if (row.isNull("end_progress_bps") || !row.has("end_progress_bps")) null else row.optInt("end_progress_bps", -1)
+    if ((startProgressBps != null && startProgressBps !in 0..10_000) ||
+        (endProgressBps != null && endProgressBps !in 0..10_000)) {
+        throw IOException("The desktop sent a reading session with out-of-range totals.")
+    }
+    return LanSyncSession(
+        id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,
+        readSecs, readChars, listenSecs, listenChars, pageTurns, audioSecsMs, audioChars, lang,
+        startProgressBps, endProgressBps,
+    )
 }
 
 internal fun ImportOptions.lanJson(updatedAt: Long = 0L): JSONObject = JSONObject()

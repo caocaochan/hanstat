@@ -327,7 +327,7 @@ impl YeduApp {
             && let Some(typo) = ps.typography
         {
             self.reader_prefs.sans_default = typo.sans_default;
-            self.reader_font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
+            self.reader_font_size = hanstat_sync::lan::clamp_text_size(f32::from(typo.font_size));
             self.reader_line_height =
                 (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
             self.reader_prefs.paragraph_spacing = typo
@@ -351,7 +351,7 @@ impl YeduApp {
                 self.apply_layout_for_open_book();
             }
             if choice.typography {
-                self.reader_font_size = f32::from(dl.font_size).clamp(12.0, 48.0);
+                self.reader_font_size = hanstat_sync::lan::clamp_text_size(f32::from(dl.font_size));
                 self.reader_line_height =
                     (f32::from(dl.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
                 self.reader_prefs.paragraph_spacing = dl

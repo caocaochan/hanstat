@@ -189,7 +189,8 @@ internal class MainActivity : ComponentActivity() {
         // Let reader commands reach both the Compose controls and the focused WebView.
         window.callback = object : Window.Callback by activityCallback {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                offlineLibrary.review.let { it.maker.editor == null && it.bringer.page == null && it.decks.page == null } && readerKeyInput.handle?.invoke(event) == true || activityCallback.dispatchKeyEvent(event)
+                offlineLibrary.review.let { it.maker.editor == null && it.bringer.page == null && it.decks.page == null } && readerKeyInput.handle?.invoke(event) == true ||
+                    PageKeys.dispatch(null, currentFocus, event) || activityCallback.dispatchKeyEvent(event)
         }
         enableEdgeToEdge()
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
@@ -242,9 +243,11 @@ internal class MainActivity : ComponentActivity() {
                 readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
             }
+            LaunchedEffect(Unit) { holdFocus(window) }
             YeduTheme(appearance, offlineLibrary.einkSettings, uiScale) {
                 val dark = LocalYedu.current.dark
                 SideEffect {
+                    PageKeys.settings = offlineLibrary.einkSettings
                     insets.apply {
                         isAppearanceLightStatusBars = !dark
                         isAppearanceLightNavigationBars = !dark
@@ -1955,7 +1958,7 @@ private fun YeduApp(
                             },
                     ) {
                         when (effectiveDetail) {
-                            DetailScreen.Book -> if (selectedBook != null) renderBookPane(selectedBook)
+                            DetailScreen.Book -> if (selectedBook != null) screenState.SaveableStateProvider("book/${selectedBook.id}") { renderBookPane(selectedBook) }
                             DetailScreen.Analysis -> if (selectedBook != null) {
                                 screenState.SaveableStateProvider("analysis/${selectedBook.id}") {
                                     BookAnalysisScreen(
@@ -2218,7 +2221,7 @@ private fun YeduApp(
                                     YeduListDetailLayout(
                                         isExpanded = twoPaneSettings,
                                         showDetail = twoPaneSettings,
-                                        listPane = { renderSettingsListPane(twoPaneSettings) },
+                                        listPane = { screenState.SaveableStateProvider("tab/settings") { renderSettingsListPane(twoPaneSettings) } },
                                         detailPane = { renderSettingsDetailPane() },
                                         emptyDetailPane = {},
                                     )

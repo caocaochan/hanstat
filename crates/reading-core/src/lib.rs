@@ -29,6 +29,7 @@ pub mod pinyin;
 pub mod position;
 pub mod quote;
 pub mod reminders;
+pub mod salvage;
 pub mod saved_words;
 pub mod script;
 pub mod search;

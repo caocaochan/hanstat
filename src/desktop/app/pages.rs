@@ -1,6 +1,7 @@
 //! Pages, layouts and turning them.
 
 use super::*;
+use crate::reader_state::{PagePlace, page_at_chars, page_of_place, place_of_page};
 
 impl YeduApp {
     /// Recompute paginated slices for the active chapter whenever viewport,
@@ -74,6 +75,7 @@ impl YeduApp {
         {
             self.resolve_pending_layout_para();
             self.resolve_pending_search_jump_for_pages();
+            self.keep_page_place();
             return;
         }
         if self.reader_layout == ReaderLayoutMode::ContinuousScroll {
@@ -111,19 +113,59 @@ impl YeduApp {
         ) && let Some(open) = &mut self.store.open_book
             && let Some(char_off) = open.pending_restore_offset.take()
         {
-            let target = self
-                .reader_pages_cache
-                .iter()
-                .rposition(|p| p.chars_before <= char_off as u64)
-                .unwrap_or(0);
-            open.current_page = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
-                target - (target % 2)
-            } else {
-                target
-            };
+            open.current_page = page_at_chars(
+                &self.reader_pages_cache,
+                char_off as u64,
+                self.reader_layout,
+            );
+        } else if let Some(open) = &mut self.store.open_book
+            && let Some(place) = &mut self.page_place
+            && matches!(
+                self.reader_layout,
+                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
+            )
+            && place.is_shown(&open.id, ch_idx, self.reader_layout, open.current_page)
+        {
+            // The pages have another size now: stay at the same words.
+            place.page = page_of_place(&self.reader_pages_cache, place.at, self.reader_layout);
+            open.current_page = place.page;
         }
         self.resolve_pending_layout_para();
         self.resolve_pending_search_jump_for_pages();
+        self.keep_page_place();
+    }
+
+    /// Remember where the page shown begins, unless it is still the one that
+    /// was found for a place further into it.
+    fn keep_page_place(&mut self) {
+        if !matches!(
+            self.reader_layout,
+            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
+        ) {
+            return;
+        }
+        let Some(open) = &self.store.open_book else {
+            self.page_place = None;
+            return;
+        };
+        let chapter = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let page = open.current_page;
+        let kept = self
+            .page_place
+            .as_ref()
+            .is_some_and(|p| p.is_shown(&open.id, chapter, self.reader_layout, page));
+        if !kept {
+            self.page_place = place_of_page(&self.reader_pages_cache, page).map(|at| PagePlace {
+                book: open.id.clone(),
+                chapter,
+                layout: self.reader_layout,
+                page,
+                at,
+                measure: [0; 3],
+            });
+        }
     }
 
     /// Turn to the page the voice of Read Aloud is on, within a sentence

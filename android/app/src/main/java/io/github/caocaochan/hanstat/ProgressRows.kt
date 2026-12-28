@@ -6,7 +6,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -219,7 +218,8 @@ internal fun RowMatrix(row: JSONObject, activate: (JSONObject) -> Unit) {
         val side = 44.dp
         val n = (maxWidth / side).toInt().coerceAtLeast(4)
         val lines = (cells.size + n - 1) / n
-        LazyVerticalGrid(GridCells.Fixed(n), Modifier.fillMaxWidth().height(side * lines.coerceAtMost(9))) {
+        val paged = einkPaged() && lines > 7
+        PagedLazyGrid(GridCells.Fixed(n), Modifier.fillMaxWidth().height(if (paged) side * 7 + PageBarHeight else side * lines.coerceAtMost(9))) {
             items(cells.size) { j ->
                 val c = cells[j]
                 val state = c.getInt(1)

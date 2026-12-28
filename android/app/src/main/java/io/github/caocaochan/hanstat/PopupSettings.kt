@@ -14,18 +14,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -43,6 +39,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -448,6 +446,7 @@ internal fun PopupDictionarySettingsSection(
         Column(
             Modifier
                 .fillMaxWidth()
+                .pageGroup()
                 .clip(RoundedCornerShape(14.dp))
                 .background(previewPalette.base)
                 .border(1.dp, appPalette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
@@ -550,7 +549,7 @@ internal fun PopupDictionarySettingsSection(
                 TextButton(onClick = { onUpdate { it.copy(popupFontSizeSp = null) } }) { Text("Auto") }
             }
         }
-        Slider(
+        YeduSlider(
             state = rememberSyncedSliderState(settings.popupFontSizeSp ?: 14f, 11f..22f, steps = 10),
             onValueChange = { value -> onUpdate { it.copy(popupFontSizeSp = value.roundToInt().toFloat()) } },
         )
@@ -604,10 +603,10 @@ internal fun PopupDictionarySettingsSection(
             color = LocalYedu.current.base,
             whole = true,
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+            PagedColumn(
+                modifier = Modifier
+                    .fillMaxWidth(),
+                inner = Modifier
                     .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -621,7 +620,7 @@ internal fun PopupDictionarySettingsSection(
                     label = { Text("Match reader") },
                 )
                 if (savedCustomThemes.isNotEmpty()) {
-                    Text("Saved custom themes", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
+                    Text("Saved custom themes", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (st in savedCustomThemes) {
                             val sp = st.colors.toPalette(appPalette)
@@ -646,12 +645,12 @@ internal fun PopupDictionarySettingsSection(
                         }
                     }
                 }
-                Text("Light", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
+                Text("Light", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
                 PopupThemeChips(ReaderTheme.builtIn.filterNot { it.dark }, activePopupTheme, appPalette) { theme ->
                     onUpdate { it.copy(popupThemeId = theme.id.orEmpty()) }
                     pickTheme = false
                 }
-                Text("Dark", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
+                Text("Dark", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
                 PopupThemeChips(ReaderTheme.builtIn.filter { it.dark }, activePopupTheme, appPalette) { theme ->
                     onUpdate { it.copy(popupThemeId = theme.id.orEmpty()) }
                     pickTheme = false
@@ -729,7 +728,10 @@ private fun ToneColorPickerDialog(
             }
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PagedColumn(
+                modifier = Modifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val sample = TonePreviewSamples[tone - 1]
                 Text(
                     buildAnnotatedString {
@@ -758,11 +760,11 @@ private fun ToneColorPickerDialog(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text("Red · ${r.roundToInt()}", style = MaterialTheme.typography.labelSmall)
-                Slider(state = rememberSyncedSliderState(r, 0f..255f), onValueChange = { r = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
+                YeduSlider(state = rememberSyncedSliderState(r, 0f..255f), onValueChange = { r = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
                 Text("Green · ${g.roundToInt()}", style = MaterialTheme.typography.labelSmall)
-                Slider(state = rememberSyncedSliderState(g, 0f..255f), onValueChange = { g = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
+                YeduSlider(state = rememberSyncedSliderState(g, 0f..255f), onValueChange = { g = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
                 Text("Blue · ${b.roundToInt()}", style = MaterialTheme.typography.labelSmall)
-                Slider(state = rememberSyncedSliderState(b, 0f..255f), onValueChange = { b = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
+                YeduSlider(state = rememberSyncedSliderState(b, 0f..255f), onValueChange = { b = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) })
                 OutlinedTextField(
                     value = hex,
                     onValueChange = { next ->

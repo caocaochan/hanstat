@@ -1265,13 +1265,13 @@ pub(super) fn render_stage(
             let pad_x = (40.0 * mscale).round();
             let pad_y = (22.0 * mscale).round();
             let col_chars =
-                (((vh - 140.0 - pad_y * 2.0) / (font_size * 1.12)).floor() as usize).clamp(12, 48);
+                (((vh - 140.0 - pad_y * 2.0) / (font_size * 1.12)).floor() as usize).clamp(3, 48);
             let (cell_w, _, _, col_gap) =
                 VerticalPageElement::cell_metrics(font_size, app.reader_line_height);
             let col_step = (cell_w + col_gap).max(16.0);
             let avail_w =
                 ((f32::from(viewport.width) - 120.0).min(1220.0) - pad_x * 2.0).max(200.0);
-            let cols_per_page = (avail_w / col_step).floor().max(4.0) as usize;
+            let cols_per_page = (avail_w / col_step).floor().max(1.0) as usize;
             let all_columns = cached_vertical_columns(
                 &open.id,
                 ch_idx,

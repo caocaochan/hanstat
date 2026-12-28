@@ -138,10 +138,10 @@ class ProgressIntegrationTest {
                             val mask = LanPeerSyncPrefs(progress = listOf(0, 12, 12, 1, 1, 1, 1, 8)[round]).progressMask()
                             val proposal = LanProposal(emptyList(), emptyList(), downloadSessions = true, progress = mask)
                             if (round == 0) assertFalse(proposal.json().has("progress"))
-                            val plan = client.confirm(proposal)
+                            val plan = client.confirm(proposal, mutableListOf())
                             assertTrue(plan.downloadSessions)
                             assertEquals(listOf(0, 4, 4, 1, 1, 1, 1, 8)[round], plan.progress)
-                            if (plan.progress != 0) client.exchangeProgress(plan.progress, store)
+                            if (plan.progress != 0) assertEquals(emptyList<String>(), client.exchangeProgress(plan.progress, store))
                             val merged = stats.mergeSessions(listOf(ReadingSessionRecord(
                                 session.id, session.bookId, session.bookTitle, session.korean, session.dayEpoch,
                                 session.startedSecs * 1000, session.endedSecs * 1000, session.readSecs,

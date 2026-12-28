@@ -6,7 +6,6 @@ import android.graphics.ColorMatrixColorFilter
 import android.view.KeyEvent
 import android.view.View
 import androidx.compose.foundation.IndicationNodeFactory
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +13,6 @@ import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,19 +28,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,7 +48,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -83,7 +76,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.edit
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -159,19 +151,6 @@ internal object EInkZeroFling : FlingBehavior {
 }
 
 /**
- * Computes a single discrete viewport page-jump scroll delta in pixels (~85% of viewport height)
- * so E-Ink lists step cleanly in one frame while keeping ~1–2 lines of visual context.
- */
-internal fun computeEInkJumpDelta(
-    viewportPx: Int,
-    directionDown: Boolean,
-    overlapFraction: Float = 0.15f,
-): Float {
-    val usable = (viewportPx * (1f - overlapFraction.coerceIn(0f, 0.4f))).coerceAtLeast(120f)
-    return if (directionDown) usable else -usable
-}
-
-/**
  * Intercepts vertical swipes on E-Ink builds so dragging does not smooth-scroll pixel-by-pixel;
  * instead, lifting after a vertical swipe triggers a single instant page jump.
  * Taps, horizontal drags (e.g. sliders), and boundary overswipes (e.g. sheet dismiss) pass through.
@@ -225,42 +204,6 @@ internal fun Modifier.einkPageJumpScroll(
 }
 
 @Composable
-internal fun Modifier.einkPageJumpScroll(
-    state: LazyListState,
-    enabled: Boolean,
-    overlapFraction: Float = 0.15f,
-): Modifier {
-    if (!enabled) return this
-    val scope = rememberCoroutineScope()
-    return einkPageJumpScroll(
-        enabled = true,
-        canScrollBackward = { state.canScrollBackward },
-        canScrollForward = { state.canScrollForward },
-    ) { directionDown ->
-        val delta = computeEInkJumpDelta(state.layoutInfo.viewportSize.height, directionDown, overlapFraction)
-        scope.launch { state.scrollBy(delta) }
-    }
-}
-
-@Composable
-internal fun Modifier.einkPageJumpScroll(
-    state: ScrollState,
-    enabled: Boolean,
-    overlapFraction: Float = 0.15f,
-): Modifier {
-    if (!enabled) return this
-    val scope = rememberCoroutineScope()
-    return einkPageJumpScroll(
-        enabled = true,
-        canScrollBackward = { state.canScrollBackward },
-        canScrollForward = { state.canScrollForward },
-    ) { directionDown ->
-        val delta = computeEInkJumpDelta(state.viewportSize, directionDown, overlapFraction)
-        scope.launch { state.scrollBy(delta) }
-    }
-}
-
-@Composable
 private fun EInkCompactButton(
     label: String,
     enabled: Boolean,
@@ -288,35 +231,6 @@ private fun EInkCompactButton(
             if (leading != null) Symbol(leading, ink, 13)
             Text(label, style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1)
             if (trailing != null) Symbol(trailing, ink, 13)
-        }
-    }
-}
-
-/**
- * Crisp monochrome Page Up / Page Down jump bar for overflowing E-Ink panels (such as long
- * dictionary definitions), stepping one viewport page at a time in a single frame.
- */
-@Composable
-internal fun EInkScrollJumpBar(
-    canScrollUp: Boolean,
-    canScrollDown: Boolean,
-    onPageUp: () -> Unit,
-    onPageDown: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (!canScrollUp && !canScrollDown) return
-    val p = LocalYedu.current
-    Column(modifier.fillMaxWidth().background(p.base)) {
-        HorizontalDivider(color = p.border)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            EInkCompactButton("Up", enabled = canScrollUp, onClick = onPageUp, modifier = Modifier.weight(1f), leading = Glyph.ArrowUp)
-            EInkCompactButton("Down", enabled = canScrollDown, onClick = onPageDown, modifier = Modifier.weight(1f), leading = Glyph.ArrowDown)
         }
     }
 }
@@ -499,6 +413,8 @@ internal data class EInkSettings(
     val swipeToTurn: Boolean = true,
     val hardwareKeysEnabled: Boolean = BuildConfig.EREADER_BUILD,
     val swapHardwareKeys: Boolean = false,
+    /** The page-turn buttons also turn pages in settings, lists and lookup. */
+    val menuKeysEnabled: Boolean = true,
     /** Always open books in full-screen mode (off by default). */
     val openReaderFullscreen: Boolean = false,
     /** Persistent full-screen top status bar. */
@@ -638,6 +554,7 @@ internal class EInkSettingsStore(context: Context) {
             swipeToTurn = prefs.getBoolean("swipe_to_turn", true),
             hardwareKeysEnabled = prefs.getBoolean("hardware_keys_enabled", e),
             swapHardwareKeys = prefs.getBoolean("swap_hardware_keys", false),
+            menuKeysEnabled = prefs.getBoolean("menu_keys_enabled", true),
             openReaderFullscreen = prefs.getBoolean("open_reader_fullscreen", false),
             fullscreenTopBar = topBar,
             fullscreenBottomBar = bottomBar,
@@ -673,6 +590,7 @@ internal class EInkSettingsStore(context: Context) {
             putBoolean("swipe_to_turn", settings.swipeToTurn)
             putBoolean("hardware_keys_enabled", settings.hardwareKeysEnabled)
             putBoolean("swap_hardware_keys", settings.swapHardwareKeys)
+            putBoolean("menu_keys_enabled", settings.menuKeysEnabled)
             putBoolean("open_reader_fullscreen", settings.openReaderFullscreen)
             putBoolean("fullscreen_top_bar", settings.fullscreenTopBar)
             putBoolean("fullscreen_bottom_bar", settings.fullscreenBottomBar)
@@ -938,6 +856,9 @@ internal fun BoldEnhancementControl(
     val p = LocalYedu.current
     val clamped = level.coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX)
     var draft by remember(clamped) { mutableIntStateOf(clamped) }
+    if (BuildConfig.EREADER_BUILD) return EInkStepper(
+        "Bold text", clamped.toFloat(), 0f..EINK_BOLD_ENHANCEMENT_MAX.toFloat(), 1f, { if (it < 0.5f) "Off" else "${it.roundToInt()}" }, "Thicker strokes, 0–30",
+    ) { onChange(it.roundToInt()) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -980,7 +901,7 @@ internal fun BoldEnhancementControl(
                 modifier = Modifier.minimumInteractiveComponentSize().semantics { contentDescription = "Increase bold enhancement" },
             ) { Symbol(Glyph.Add, if (draft < EINK_BOLD_ENHANCEMENT_MAX) p.accentText else p.muted.copy(alpha = 0.45f), 16) }
         }
-        Slider(
+        YeduSlider(
             state = rememberSyncedSliderState(draft.toFloat(), 0f..EINK_BOLD_ENHANCEMENT_MAX.toFloat()),
             onValueChange = { draft = it.roundToInt().coerceIn(0, EINK_BOLD_ENHANCEMENT_MAX) },
             onValueChangeFinished = { onChange(draft) },
@@ -1025,6 +946,11 @@ internal fun EInkSettingsScreen(
         )
     }
 
+    if (BuildConfig.EREADER_BUILD) {
+        EInkSettingsTabs(settings, onUpdate, booxCaps, onTestFullRefresh) { editingStatusBars = true }
+        return
+    }
+
     SectionHeading("E-Ink display & controls", action = if (onBack != null) "Back" else null, onAction = onBack ?: {})
     Text(
         "Monochrome contrast, zero-animation rendering, page-turn controls, full-screen status bar, and anti-ghosting refresh.",
@@ -1032,14 +958,6 @@ internal fun EInkSettingsScreen(
         style = MaterialTheme.typography.bodySmall,
     )
 
-    if (BuildConfig.EREADER_BUILD) {
-        EInkToggleRow(
-            title = "Inverted night mode",
-            detail = "Pure black background with pure white ink",
-            checked = settings.invertNight,
-            onCheckedChange = { v -> onUpdate { it.copy(invertNight = v) } },
-        )
-    }
     BoldEnhancementControl(
         level = settings.boldEnhancement,
         onChange = { lvl -> onUpdate { it.copy(boldEnhancement = lvl) } },
@@ -1051,12 +969,8 @@ internal fun EInkSettingsScreen(
         onCheckedChange = { v -> onUpdate { it.copy(grayscaleImages = v) } },
     )
     EInkToggleRow(
-        title = if (BuildConfig.EREADER_BUILD) "Page-jump scrolling & pagination" else "Paginated list controls",
-        detail = if (BuildConfig.EREADER_BUILD) {
-            "Jump one screen at a time instead of smooth scrolling, and show Prev / Next page buttons in lists and dictionary lookup"
-        } else {
-            "Show Prev / Next page buttons in Library, Table of Contents, Saved items, and Dictionary lookup"
-        },
+        title = "Paginated list controls",
+        detail = "Show Prev / Next page buttons in Library, Table of Contents, Saved items, and Dictionary lookup",
         checked = settings.paginatedLists,
         onCheckedChange = { v -> onUpdate { it.copy(paginatedLists = v) } },
     )
@@ -1072,11 +986,7 @@ internal fun EInkSettingsScreen(
 
     EInkToggleRow(
         title = "Tap to turn pages",
-        detail = if (BuildConfig.EREADER_BUILD) {
-            "Tap screen zones to turn pages. Turn off to disable all tap page turns."
-        } else {
-            "Tap screen zones to turn pages and toggle controls. Turn off to disable all tap page turns."
-        },
+        detail = "Tap screen zones to turn pages and toggle controls. Turn off to disable all tap page turns.",
         checked = settings.tapZonesEnabled,
         onCheckedChange = { v -> onUpdate { it.copy(tapZonesEnabled = v) } },
     )
@@ -1094,16 +1004,7 @@ internal fun EInkSettingsScreen(
                 )
             }
         }
-        val presetDetail = if (BuildConfig.EREADER_BUILD) {
-            when (settings.tapZonePreset) {
-                EInkTapZonePreset.Standard -> "Left turns back, right turns forward (center does not toggle full screen)"
-                EInkTapZonePreset.RightHanded -> "Right & bottom-right turn forward, left turns back"
-                EInkTapZonePreset.LeftHanded -> "Left turns forward, right turns back"
-            }
-        } else {
-            settings.tapZonePreset.detail
-        }
-        Text(presetDetail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        Text(settings.tapZonePreset.detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         EInkToggleRow(
             title = "Only turn pages on empty space",
             detail = "Tapping any word opens dictionary lookup; tap margins or blank space to turn pages. Turn off for full-screen tap zones (long-press to look up).",
@@ -1236,9 +1137,20 @@ internal fun EInkSettingsScreen(
     }
 }
 
+@Composable
+private fun BooxModes(title: String, options: List<Pair<BooxRefreshMode, String>>, chosen: BooxRefreshMode, onChoose: (BooxRefreshMode) -> Unit) {
+    if (BuildConfig.EREADER_BUILD) return EInkChoices(title, options, chosen, onChoose = onChoose)
+    Text(title, style = MaterialTheme.typography.titleSmall, color = LocalYedu.current.text)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { (mode, label) ->
+            FilterChip(selected = chosen == mode, onClick = { onChoose(mode) }, label = { Text(label) }, colors = einkChipColors())
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BooxHardwareControls(
+internal fun BooxHardwareControls(
     settings: EInkSettings,
     caps: BooxCapabilities,
     onUpdate: ((EInkSettings) -> EInkSettings) -> Unit,
@@ -1247,48 +1159,25 @@ private fun BooxHardwareControls(
     val context = LocalContext.current
 
     Column(
-        Modifier
-            .fillMaxWidth()
-            .border(1.dp, p.border, RoundedCornerShape(10.dp))
-            .padding(12.dp),
+        Modifier.fillMaxWidth()
+            .then(if (BuildConfig.EREADER_BUILD) Modifier else Modifier.border(1.dp, p.border, RoundedCornerShape(10.dp)).padding(12.dp)),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Reading refresh mode", style = MaterialTheme.typography.titleSmall, color = p.text)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            BooxRefreshMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.booxRefreshMode == mode,
-                    onClick = { onUpdate { it.copy(booxRefreshMode = mode) } },
-                    label = { Text(mode.title) },
-                    colors = einkChipColors(),
-                )
-            }
-        }
+        BooxModes(
+            if (BuildConfig.EREADER_BUILD) "While reading" else "Reading refresh mode",
+            BooxRefreshMode.entries.map { it to if (BuildConfig.EREADER_BUILD && it == BooxRefreshMode.SystemDefault) "System" else it.title }, settings.booxRefreshMode,
+        ) { mode -> onUpdate { it.copy(booxRefreshMode = mode) } }
         Text(settings.booxRefreshMode.detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
 
-        Text("Menus & popup dictionary refresh mode", style = MaterialTheme.typography.titleSmall, color = p.text)
         val uiModes = listOf(
-            BooxRefreshMode.Balanced to "Balanced (crisp & fast)",
+            BooxRefreshMode.Balanced to if (BuildConfig.EREADER_BUILD) "Balanced" else "Balanced (crisp & fast)",
             BooxRefreshMode.A2 to "A2 (Fast)",
             BooxRefreshMode.XMode to "X-Mode",
-            BooxRefreshMode.SystemDefault to "Same as reading",
+            BooxRefreshMode.SystemDefault to if (BuildConfig.EREADER_BUILD) "Same" else "Same as reading",
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            uiModes.forEach { (mode, label) ->
-                FilterChip(
-                    selected = settings.booxUiRefreshMode == mode,
-                    onClick = { onUpdate { it.copy(booxUiRefreshMode = mode) } },
-                    label = { Text(label) },
-                    colors = einkChipColors(),
-                )
-            }
-        }
+        BooxModes(
+            if (BuildConfig.EREADER_BUILD) "In menus and lookup" else "Menus & popup dictionary refresh mode", uiModes, settings.booxUiRefreshMode,
+        ) { mode -> onUpdate { it.copy(booxUiRefreshMode = mode) } }
         Text(
             if (settings.booxUiRefreshMode == BooxRefreshMode.SystemDefault) {
                 "Keeps your reading refresh mode across menus and popups"
@@ -1322,7 +1211,7 @@ private fun BooxHardwareControls(
                 HorizontalDivider(color = p.border)
                 var contrastDraft by remember(st.level) { mutableIntStateOf(st.level) }
                 Text("Boox display contrast ($contrastDraft / ${st.maxLevel})", style = MaterialTheme.typography.titleSmall)
-                Slider(
+                YeduSlider(
                     state = rememberSyncedSliderState(contrastDraft.toFloat(), 0f..st.maxLevel.toFloat()),
                     onValueChange = {
                         val next = it.roundToInt().coerceIn(0, st.maxLevel)
@@ -1378,7 +1267,7 @@ private fun BooxHardwareControls(
                             Symbol(Glyph.Brightness, p.text, size = 16)
                             Text("Cold light ($coldDraft / ${fl.coldMaxIndex})", style = MaterialTheme.typography.bodySmall, color = p.muted)
                         }
-                        Slider(
+                        YeduSlider(
                             state = rememberSyncedSliderState(coldDraft.toFloat(), 0f..fl.coldMaxIndex.toFloat()),
                             onValueChange = {
                                 val next = it.roundToInt().coerceIn(0, fl.coldMaxIndex)
@@ -1396,7 +1285,7 @@ private fun BooxHardwareControls(
                             Symbol(Glyph.Warmth, p.text, size = 16)
                             Text("Warm light ($warmDraft / ${fl.warmMaxIndex})", style = MaterialTheme.typography.bodySmall, color = p.muted)
                         }
-                        Slider(
+                        YeduSlider(
                             state = rememberSyncedSliderState(warmDraft.toFloat(), 0f..fl.warmMaxIndex.toFloat()),
                             onValueChange = {
                                 val next = it.roundToInt().coerceIn(0, fl.warmMaxIndex)
@@ -1414,7 +1303,7 @@ private fun BooxHardwareControls(
                         Symbol(Glyph.Brightness, p.text, size = 16)
                         Text("Brightness ($briDraft / ${fl.singleMax})", style = MaterialTheme.typography.bodySmall, color = p.muted)
                     }
-                    Slider(
+                    YeduSlider(
                         state = rememberSyncedSliderState(briDraft.toFloat(), fl.singleMin.toFloat()..fl.singleMax.toFloat()),
                         onValueChange = {
                             val next = it.roundToInt().coerceIn(fl.singleMin, fl.singleMax)
@@ -1438,23 +1327,26 @@ private fun BooxHardwareControls(
 }
 
 @Composable
-private fun EInkToggleRow(
+internal fun EInkToggleRow(
     title: String,
-    detail: String,
+    detail: String?,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val p = LocalYedu.current
     Row(
-        Modifier.fillMaxWidth().padding(vertical = if (BuildConfig.EREADER_BUILD) 3.dp else 4.dp),
+        Modifier.fillMaxWidth().pageRow()
+            .then(if (BuildConfig.EREADER_BUILD) Modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange) else Modifier)
+            .padding(vertical = if (BuildConfig.EREADER_BUILD) 7.dp else 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (enabled) p.text else p.muted)
+            if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        YeduSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        YeduSwitch(checked = checked, enabled = enabled, onCheckedChange = if (BuildConfig.EREADER_BUILD) null else onCheckedChange)
     }
 }
 
@@ -1830,11 +1722,9 @@ private fun StatusBarDesignerDialog(
                     HorizontalDivider(color = p.border)
 
                     // Scrollable designer controls starting cleanly at top
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    PagedColumn(
+                        modifier = Modifier.weight(1f),
+                        inner = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(

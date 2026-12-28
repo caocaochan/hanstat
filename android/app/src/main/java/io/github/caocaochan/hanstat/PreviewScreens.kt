@@ -3,7 +3,6 @@ package io.github.caocaochan.hanstat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,14 +20,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -58,25 +53,14 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun PreviewPanel(content: @Composable () -> Unit) {
-    val scrollState = rememberScrollState()
-    val jumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
-    Column(
-        Modifier
-            .fillMaxSize()
-            .imePadding()
-            .einkPageJumpScroll(scrollState, enabled = jumpScroll)
-            .verticalScroll(
-                state = scrollState,
-                enabled = !jumpScroll,
-                flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
-            )
-            .padding(
-                horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp,
-                vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
-            ),
+    PagedColumn(
+        Modifier.fillMaxSize().imePadding(),
+        inner = Modifier.padding(
+            horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp,
+            vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 8.dp else 16.dp),
-        content = { content() },
-    )
+    ) { content() }
 }
 
 internal data class SettingsLiveBadges(
@@ -92,6 +76,15 @@ internal data class SettingsLiveBadges(
     val lastingTalesConnected: Boolean = false,
     val lastingTalesDetail: String = "Track reading progress, journeys & chapter counts",
 )
+
+/** One tab of the settings in the e-reader edition. */
+@Composable
+private fun SettingsTab(title: String, vararg rows: @Composable () -> Unit) = PageSection(title, 0.dp) {
+    rows.forEachIndexed { i, row ->
+        if (i > 0) PreferenceDivider()
+        row()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -147,10 +140,231 @@ internal fun SettingsPreview(
     }
     val scalePct = (uiScale * 100f).roundToInt()
 
-    PreviewPanel {
-        if (!BuildConfig.EREADER_BUILD) {
-            AppearancePicker(appearance, onAppearance)
+    // Both editions show the same rows, in groups or in tabs.
+    val readerRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Reader.title,
+            detail = SettingsGroup.Reader.detail,
+            glyph = Glyph.Reader,
+            selected = selectedGroup == SettingsGroup.Reader,
+            onClick = { onDetail(SettingsGroup.Reader) },
+        )
+    }
+    val dictionaryRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Dictionary.title,
+            detail = SettingsGroup.Dictionary.detail,
+            glyph = Glyph.Dictionary,
+            badge = badges.dictBadge,
+            badgeColor = if (badges.dictHasUpdates) p.peach else p.accentText,
+            selected = selectedGroup == SettingsGroup.Dictionary,
+            onClick = { onDetail(SettingsGroup.Dictionary) },
+        )
+    }
+    val shortcutsRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Shortcuts.title,
+            detail = SettingsGroup.Shortcuts.detail,
+            glyph = Glyph.Shortcuts,
+            selected = selectedGroup == SettingsGroup.Shortcuts,
+            onClick = { onDetail(SettingsGroup.Shortcuts) },
+        )
+    }
+    val goalsRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Goals.title,
+            detail = if (badges.readingGoalMinutes > 0) "${badges.readingGoalMinutes} min/day goal · speed, listening & timer"
+            else SettingsGroup.Goals.detail,
+            glyph = Glyph.Goal,
+            selected = selectedGroup == SettingsGroup.Goals,
+            onClick = { onDetail(SettingsGroup.Goals) },
+        )
+    }
+    val analysisRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Analysis.title,
+            detail = SettingsGroup.Analysis.detail,
+            glyph = Glyph.BookAnalysis,
+            badge = badges.analysisBadge,
+            badgeColor = p.green,
+            selected = selectedGroup == SettingsGroup.Analysis,
+            onClick = { onDetail(SettingsGroup.Analysis) },
+        )
+    }
+    val howRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.HowAnalysisWorks.title,
+            detail = SettingsGroup.HowAnalysisWorks.detail,
+            glyph = Glyph.Help,
+            selected = selectedGroup == SettingsGroup.HowAnalysisWorks,
+            onClick = { onDetail(SettingsGroup.HowAnalysisWorks) },
+        )
+    }
+    val comicsRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Comics.title,
+            detail = SettingsGroup.Comics.detail,
+            glyph = Glyph.Comics,
+            selected = selectedGroup == SettingsGroup.Comics,
+            onClick = { onDetail(SettingsGroup.Comics) },
+        )
+    }
+    val reviewRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Review.title,
+            detail = SettingsGroup.Review.detail,
+            glyph = Glyph.Review,
+            selected = selectedGroup == SettingsGroup.Review,
+            onClick = { onDetail(SettingsGroup.Review) },
+        )
+    }
+    val dropboxRow = @Composable {
+        PreferenceRow(
+            title = "Sync with Dropbox",
+            detail = "Syncs also when your computer is off",
+            glyph = Glyph.Cloud,
+            badge = badges.dropboxBadge,
+            badgeColor = if (badges.dropboxError) p.red else p.tealText,
+            onClick = onDropbox,
+        )
+    }
+    val computerRow = @Composable {
+        PreferenceRow(
+            title = "Sync with a computer",
+            detail = "Over Wi-Fi, without an account",
+            glyph = Glyph.LocalLink,
+            onClick = onSync,
+        )
+    }
+    val ankiRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Anki.title,
+            detail = badges.ankiDetail,
+            leadingCustomIcon = { AnkiIcon(if (surface.eink) 16.dp else 18.dp, p.accentText) },
+            badge = badges.ankiBadge,
+            badgeColor = if (badges.ankiBadgeWarning) p.peach else p.green,
+            selected = selectedGroup == SettingsGroup.Anki,
+            onClick = { onDetail(SettingsGroup.Anki) },
+        )
+    }
+    val lastingTalesRow = @Composable {
+        PreferenceRow(
+            title = "LastingTales",
+            detail = badges.lastingTalesDetail,
+            leadingCustomIcon = { LastingTalesIcon(if (surface.eink) 16.dp else 18.dp, p.accentText) },
+            badge = if (badges.lastingTalesConnected) "Connected" else null,
+            badgeColor = p.accentText,
+            onClick = onLastingTales,
+        )
+    }
+    val languagesRow = @Composable {
+        PreferenceRow(
+            title = "Studied languages",
+            detail = if (studiedLanguages.isEmpty()) {
+                "All 7 languages shown · synced across devices"
+            } else {
+                studiedLanguages.joinToString(", ") { BookLanguage.fromTag(it).groupLabel }
+            },
+            glyph = Glyph.Languages,
+            onClick = { showStudiedSheet = true },
+        )
+    }
+    val setupRow = @Composable {
+        PreferenceRow(
+            title = "Run setup wizard…",
+            detail = "Choose languages, models, starter dictionaries, fonts & Anki",
+            glyph = Glyph.Setup,
+            onClick = onRunSetupWizard,
+        )
+    }
+    val einkRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.EInk.title,
+            detail = SettingsGroup.EInk.detail,
+            glyph = Glyph.EInkRefresh,
+            selected = selectedGroup == SettingsGroup.EInk,
+            onClick = { onDetail(SettingsGroup.EInk) },
+        )
+    }
+    val storageRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Storage.title,
+            detail = SettingsGroup.Storage.detail,
+            glyph = Glyph.Storage,
+            selected = selectedGroup == SettingsGroup.Storage,
+            onClick = { onDetail(SettingsGroup.Storage) },
+        )
+    }
+    val guideRow = @Composable {
+        PreferenceRow(
+            title = "Icons & buttons",
+            detail = "Find a control and see what it does",
+            glyph = Glyph.Help,
+            onClick = { openGuide("") },
+        )
+    }
+    val aboutRow = @Composable {
+        PreferenceRow(
+            title = "About & updates",
+            detail = "Check for updates and view What's New",
+            glyph = Glyph.WhatsNew,
+            onClick = onUpdates,
+        )
+    }
+    val systemRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.SystemInfo.title,
+            detail = SettingsGroup.SystemInfo.detail,
+            glyph = Glyph.Info,
+            selected = selectedGroup == SettingsGroup.SystemInfo,
+            onClick = { onDetail(SettingsGroup.SystemInfo) },
+        )
+    }
+    val fontRow = @Composable {
+        PreferenceRow(
+            title = "Chinese UI font",
+            detail = if (chineseFonts == null) "Scanning fonts…" else "$selectedZhLabel · Book titles & chapters",
+            glyph = Glyph.Type,
+            onClick = { showFontSheet = true },
+        )
+    }
+    val iconRow = @Composable {
+        PreferenceRow(
+            title = "App icon",
+            detail = "${currentIcon.label} · Launcher icon design",
+            glyph = Glyph.AppIcon,
+            onClick = { showIconSheet = true },
+        )
+    }
+    val emblemsRow = @Composable {
+        PreferenceRow(
+            title = "Achievement emblems",
+            detail = "${(Emblems.style ?: Emblems.load(context)).label} · Look of the achievements in Progress",
+            glyph = Glyph.Medal,
+            onClick = { Emblems.asked = true },
+        )
+    }
+
+    if (BuildConfig.EREADER_BUILD) {
+        PreviewPanel {
+            SettingsTab("Reading", readerRow, einkRow, dictionaryRow, shortcutsRow)
+            SettingsTab("Learning", goalsRow, analysisRow, howRow, comicsRow, reviewRow)
+            SettingsTab("Sync", dropboxRow, computerRow, ankiRow, lastingTalesRow)
+            SettingsTab(
+                "Display",
+                {
+                    EInkStepper(
+                        "Interface size", scalePct.toFloat(), 75f..200f, 5f, { "${it.roundToInt()}%" },
+                        detail = if (scalePct != 100) "Tap here for 100%" else "75%–200%",
+                        onTitle = if (scalePct != 100) ({ onUiScale(1f) }) else null,
+                    ) { onUiScale(it / 100f) }
+                },
+                fontRow, iconRow, emblemsRow,
+            )
+            SettingsTab("System", languagesRow, setupRow, storageRow, guideRow, aboutRow, systemRow)
         }
+    } else PreviewPanel {
+        AppearancePicker(appearance, onAppearance)
 
         // 1. Appearance
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -223,26 +437,11 @@ internal fun SettingsPreview(
                     }
                 }
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "Chinese UI font",
-                    detail = if (chineseFonts == null) "Scanning fonts…" else "$selectedZhLabel · Book titles & chapters",
-                    glyph = Glyph.Type,
-                    onClick = { showFontSheet = true },
-                )
+                fontRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "App icon",
-                    detail = "${currentIcon.label} · Launcher icon design",
-                    glyph = Glyph.AppIcon,
-                    onClick = { showIconSheet = true },
-                )
+                iconRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "Achievement emblems",
-                    detail = "${(Emblems.style ?: Emblems.load(context)).label} · Look of the achievements in Progress",
-                    glyph = Glyph.Medal,
-                    onClick = { Emblems.asked = true },
-                )
+                emblemsRow()
                 if (!surface.eink) {
                     PreferenceDivider()
                     Row(
@@ -282,23 +481,9 @@ internal fun SettingsPreview(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             PreferenceSectionHeader("Reading & dictionary")
             PreferenceGroupCard {
-                PreferenceRow(
-                    title = SettingsGroup.Reader.title,
-                    detail = SettingsGroup.Reader.detail,
-                    glyph = Glyph.Reader,
-                    selected = selectedGroup == SettingsGroup.Reader,
-                    onClick = { onDetail(SettingsGroup.Reader) },
-                )
+                readerRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Dictionary.title,
-                    detail = SettingsGroup.Dictionary.detail,
-                    glyph = Glyph.Dictionary,
-                    badge = badges.dictBadge,
-                    badgeColor = if (badges.dictHasUpdates) p.peach else p.accentText,
-                    selected = selectedGroup == SettingsGroup.Dictionary,
-                    onClick = { onDetail(SettingsGroup.Dictionary) },
-                )
+                dictionaryRow()
                 if (!BuildConfig.EREADER_BUILD) {
                     PreferenceDivider()
                     PreferenceRow(
@@ -310,13 +495,7 @@ internal fun SettingsPreview(
                     )
                 }
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Shortcuts.title,
-                    detail = SettingsGroup.Shortcuts.detail,
-                    glyph = Glyph.Shortcuts,
-                    selected = selectedGroup == SettingsGroup.Shortcuts,
-                    onClick = { onDetail(SettingsGroup.Shortcuts) },
-                )
+                shortcutsRow()
             }
         }
 
@@ -324,48 +503,15 @@ internal fun SettingsPreview(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             PreferenceSectionHeader("Learning & analysis")
             PreferenceGroupCard {
-                PreferenceRow(
-                    title = SettingsGroup.Goals.title,
-                    detail = if (badges.readingGoalMinutes > 0) "${badges.readingGoalMinutes} min/day goal · speed, listening & timer"
-                    else SettingsGroup.Goals.detail,
-                    glyph = Glyph.Goal,
-                    selected = selectedGroup == SettingsGroup.Goals,
-                    onClick = { onDetail(SettingsGroup.Goals) },
-                )
+                goalsRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Analysis.title,
-                    detail = SettingsGroup.Analysis.detail,
-                    glyph = Glyph.BookAnalysis,
-                    badge = badges.analysisBadge,
-                    badgeColor = p.green,
-                    selected = selectedGroup == SettingsGroup.Analysis,
-                    onClick = { onDetail(SettingsGroup.Analysis) },
-                )
+                analysisRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.HowAnalysisWorks.title,
-                    detail = SettingsGroup.HowAnalysisWorks.detail,
-                    glyph = Glyph.Help,
-                    selected = selectedGroup == SettingsGroup.HowAnalysisWorks,
-                    onClick = { onDetail(SettingsGroup.HowAnalysisWorks) },
-                )
+                howRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Comics.title,
-                    detail = SettingsGroup.Comics.detail,
-                    glyph = Glyph.Comics,
-                    selected = selectedGroup == SettingsGroup.Comics,
-                    onClick = { onDetail(SettingsGroup.Comics) },
-                )
+                comicsRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Review.title,
-                    detail = SettingsGroup.Review.detail,
-                    glyph = Glyph.Review,
-                    selected = selectedGroup == SettingsGroup.Review,
-                    onClick = { onDetail(SettingsGroup.Review) },
-                )
+                reviewRow()
             }
         }
 
@@ -373,40 +519,13 @@ internal fun SettingsPreview(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             PreferenceSectionHeader("Sync & services")
             PreferenceGroupCard {
-                PreferenceRow(
-                    title = "Sync with Dropbox",
-                    detail = "Syncs also when your computer is off",
-                    glyph = Glyph.Cloud,
-                    badge = badges.dropboxBadge,
-                    badgeColor = if (badges.dropboxError) p.red else p.tealText,
-                    onClick = onDropbox,
-                )
+                dropboxRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "Sync with a computer",
-                    detail = "Over Wi-Fi, without an account",
-                    glyph = Glyph.LocalLink,
-                    onClick = onSync,
-                )
+                computerRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Anki.title,
-                    detail = badges.ankiDetail,
-                    leadingCustomIcon = { AnkiIcon(if (surface.eink) 16.dp else 18.dp, p.accentText) },
-                    badge = badges.ankiBadge,
-                    badgeColor = if (badges.ankiBadgeWarning) p.peach else p.green,
-                    selected = selectedGroup == SettingsGroup.Anki,
-                    onClick = { onDetail(SettingsGroup.Anki) },
-                )
+                ankiRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "LastingTales",
-                    detail = badges.lastingTalesDetail,
-                    leadingCustomIcon = { LastingTalesIcon(if (surface.eink) 16.dp else 18.dp, p.accentText) },
-                    badge = if (badges.lastingTalesConnected) "Connected" else null,
-                    badgeColor = p.accentText,
-                    onClick = onLastingTales,
-                )
+                lastingTalesRow()
             }
         }
 
@@ -414,31 +533,11 @@ internal fun SettingsPreview(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             PreferenceSectionHeader("System")
             PreferenceGroupCard {
-                PreferenceRow(
-                    title = "Studied languages",
-                    detail = if (studiedLanguages.isEmpty()) {
-                        "All 7 languages shown · synced across devices"
-                    } else {
-                        studiedLanguages.joinToString(", ") { BookLanguage.fromTag(it).groupLabel }
-                    },
-                    glyph = Glyph.Languages,
-                    onClick = { showStudiedSheet = true },
-                )
+                languagesRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "Run setup wizard…",
-                    detail = "Choose languages, models, starter dictionaries, fonts & Anki",
-                    glyph = Glyph.Setup,
-                    onClick = onRunSetupWizard,
-                )
+                setupRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.EInk.title,
-                    detail = SettingsGroup.EInk.detail,
-                    glyph = Glyph.EInkRefresh,
-                    selected = selectedGroup == SettingsGroup.EInk,
-                    onClick = { onDetail(SettingsGroup.EInk) },
-                )
+                einkRow()
                 if (!BuildConfig.EREADER_BUILD) {
                     PreferenceDivider()
                     PreferenceRow(
@@ -450,35 +549,13 @@ internal fun SettingsPreview(
                     )
                 }
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.Storage.title,
-                    detail = SettingsGroup.Storage.detail,
-                    glyph = Glyph.Storage,
-                    selected = selectedGroup == SettingsGroup.Storage,
-                    onClick = { onDetail(SettingsGroup.Storage) },
-                )
+                storageRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "Icons & buttons",
-                    detail = "Find a control and see what it does",
-                    glyph = Glyph.Help,
-                    onClick = { openGuide("") },
-                )
+                guideRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = "About & updates",
-                    detail = "Check for updates and view What's New",
-                    glyph = Glyph.WhatsNew,
-                    onClick = onUpdates,
-                )
+                aboutRow()
                 PreferenceDivider()
-                PreferenceRow(
-                    title = SettingsGroup.SystemInfo.title,
-                    detail = SettingsGroup.SystemInfo.detail,
-                    glyph = Glyph.Info,
-                    selected = selectedGroup == SettingsGroup.SystemInfo,
-                    onClick = { onDetail(SettingsGroup.SystemInfo) },
-                )
+                systemRow()
             }
         }
     }
@@ -496,7 +573,7 @@ internal fun SettingsPreview(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Studied languages", style = MaterialTheme.typography.titleMedium, color = p.text)
+                SheetTitle("Studied languages", style = MaterialTheme.typography.titleMedium, color = p.text)
                 Text(
                     "Prioritized in language pickers across Library, Vocabulary, Dictionaries, and Fonts (synced across devices).",
                     style = MaterialTheme.typography.bodySmall,
@@ -537,14 +614,14 @@ internal fun SettingsPreview(
                     .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Chinese UI font", style = MaterialTheme.typography.titleLarge)
+                SheetTitle("Chinese UI font", style = MaterialTheme.typography.titleLarge)
                 Text(
                     "Used for Chinese book titles and chapter lists; other UI keeps its current font.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.muted,
                 )
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                PagedLazyColumn(
+                    modifier = Modifier.fillMaxWidth().then(if (BuildConfig.EREADER_BUILD) Modifier else Modifier.heightIn(max = 360.dp)),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(zhFontEntries, key = { it.first }) { (label, installed) ->

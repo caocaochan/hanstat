@@ -22,15 +22,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,7 +37,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +44,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -191,12 +186,10 @@ internal fun HomeScreen(
         val homeListState = rememberLazyListState()
         val scenery = rememberHomeScenery(homeListState)
         scenery?.Background()
-        val homeJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
-        LazyColumn(
-            Modifier.fillMaxSize().einkPageJumpScroll(homeListState, enabled = homeJumpScroll),
-            state = homeListState,
-            userScrollEnabled = !homeJumpScroll,
-            flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+        PagedLazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            // Laid out whole there, for pages that are counted.
+            state = homeListState.takeUnless { BuildConfig.EREADER_BUILD },
             contentPadding = PaddingValues(
                 start = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
                 end = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
@@ -1233,9 +1226,9 @@ internal fun LibraryScreen(
         selectedSet.mapNotNull { importedById[it] }
     }
     val eink = LocalEInkSettings.current
-    val libPageSize = if (BuildConfig.EREADER_BUILD) 12 else 10
+    val libPageSize = 10
     val allVisible = visible.orEmpty()
-    val totalLibPages = if (eink.paginatedLists && allVisible.size > libPageSize) {
+    val totalLibPages = if (!BuildConfig.EREADER_BUILD && eink.paginatedLists && allVisible.size > libPageSize) {
         (allVisible.size + libPageSize - 1) / libPageSize
     } else {
         1
@@ -1252,12 +1245,234 @@ internal fun LibraryScreen(
 
     val libListState = rememberLazyListState()
     val tableHScroll = rememberScrollState()
-    val libJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wideTableEligible = maxWidth >= 700.dp
+        val controls = @Composable {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Search title, author, series…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            leadingIcon = { Symbol(Glyph.Find, p.muted, 18) },
+                            trailingIcon = if (query.isNotEmpty()) {
+                                { GlyphButton(Glyph.Close, "Clear search") { query = "" } }
+                            } else null,
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        val filterShape = RoundedCornerShape(14.dp)
+                        val hasFilters = activeFilterCount > 0
+                        val filterBg = when {
+                            hasFilters && surface.eink -> p.text
+                            hasFilters -> p.accent.copy(alpha = if (p.dark) 0.22f else 0.14f)
+                            else -> p.mantle
+                        }
+                        val filterFg = when {
+                            hasFilters && surface.eink -> p.onAccent
+                            hasFilters -> p.accentText
+                            else -> p.text
+                        }
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .clip(filterShape)
+                                .background(filterBg)
+                                .border(
+                                    if (surface.eink || hasFilters) 1.5.dp else 1.dp,
+                                    if (hasFilters) p.accent else p.border.copy(alpha = if (surface.eink) 1f else 0.7f),
+                                    filterShape,
+                                )
+                                .clickable(role = Role.Button) { filtersOpen = true }
+                                .padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Symbol(Glyph.Filter, filterFg, 17)
+                            Text(
+                                if (hasFilters) "Filter ($activeFilterCount)" else "Filter",
+                                style = MaterialTheme.typography.labelLarge.tabular(),
+                                color = filterFg,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        if (BuildConfig.EREADER_BUILD && onImport != null && !selecting) {
+                            Box(
+                                Modifier.heightIn(min = 52.dp).widthIn(min = 52.dp).clip(filterShape).border(1.5.dp, p.border, filterShape)
+                                    .clickable(role = Role.Button, onClickLabel = "Add book") { addSheetOpen = true },
+                                contentAlignment = Alignment.Center,
+                            ) { Symbol(Glyph.AddBooks, p.text, 20) }
+                        }
+                    }
+
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val shown = visible?.size
+                        val activeSortLabel = activeCustomSortCol?.name ?: sort.label
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                shown?.let {
+                                    "${formatCount(it)} book${if (it == 1) "" else "s"} · $activeSortLabel"
+                                }.orEmpty(),
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (shown != null) {
+                                Symbol(if (sortAscending) Glyph.ArrowUp else Glyph.ArrowDown, p.muted, 13)
+                            }
+                        }
+                        if (activeFilterCount > 0 || query.isNotBlank()) {
+                            TextButton(
+                                onClick = ::clearAllFilters,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) { Text("Clear", color = p.accentText) }
+                        }
+                        if (wideTableEligible) {
+                            TextButton(
+                                onClick = { tableView = !tableView },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Symbol(if (tableView) Glyph.List else Glyph.Table, p.accentText, 15)
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (tableView) "Cards" else "Table", color = p.accentText)
+                            }
+                        }
+                        if (hasImported && (onReanalyzeAll != null || onStopReanalysis != null)) {
+                            if (batchReanalysing && onStopReanalysis != null) {
+                                TextButton(
+                                    onClick = onStopReanalysis,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Symbol(Glyph.Stop, p.red, 15)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Stop", color = p.red)
+                                }
+                            } else if (onReanalyzeAll != null) {
+                                TextButton(
+                                    onClick = onReanalyzeAll,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Symbol(Glyph.Refresh, p.accentText, 15)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reanalyse all", color = p.accentText)
+                                }
+                            }
+                        }
+                        if (bulkCapable) {
+                            TextButton(
+                                onClick = {
+                                    selecting = !selecting
+                                    if (!selecting) selectedIds = emptyList()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                if (!selecting) {
+                                    Symbol(Glyph.Selected, p.accentText, 15)
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(if (selecting) "Done" else "Select", color = p.accentText)
+                            }
+                        }
+                    }
+
+                    if (selecting && bulkCapable) {
+                        val visibleImportedIds = visible.orEmpty().mapNotNull { it.imported?.id }
+                        val allSelected = visibleImportedIds.isNotEmpty() && visibleImportedIds.all { it in selectedSet }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .pageGroup()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.surface)
+                                .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${selectedBooks.size} selected",
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleSmall.tabular(),
+                                )
+                                TextButton(onClick = {
+                                    selectedIds = if (allSelected) emptyList() else visibleImportedIds
+                                }) { Text(if (allSelected) "None" else "All") }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                onBulkMarkRead?.let { fn ->
+                                    OutlinedButton(
+                                        enabled = selectedBooks.any { !it.read },
+                                        onClick = {
+                                            fn(selectedBooks.filterNot { it.read }, true)
+                                            selecting = false
+                                            selectedIds = emptyList()
+                                        },
+                                    ) { Text("Mark read") }
+                                    OutlinedButton(
+                                        enabled = selectedBooks.any { it.read },
+                                        onClick = {
+                                            fn(selectedBooks.filter { it.read }, false)
+                                            selecting = false
+                                            selectedIds = emptyList()
+                                        },
+                                    ) { Text("Unmark read") }
+                                }
+                                onPrepare?.let { fn ->
+                                    OutlinedButton({ fn(selectedBooks) }, enabled = selectedBooks.isNotEmpty()) {
+                                        Text(if (selectedBooks.size == 1) "Prepare to read" else "Compare coverage")
+                                    }
+                                }
+                                onReanalyzeBooks?.let { fn ->
+                                    OutlinedButton(
+                                        enabled = selectedBooks.isNotEmpty() && !batchReanalysing,
+                                        onClick = {
+                                            fn(selectedBooks)
+                                            selecting = false
+                                            selectedIds = emptyList()
+                                        },
+                                    ) { Text("Reanalyse (${selectedBooks.size})") }
+                                }
+                                onBulkResetStats?.let {
+                                    OutlinedButton(
+                                        enabled = selectedBooks.isNotEmpty(),
+                                        onClick = { confirmBulkReset = true },
+                                    ) { Text("Reset stats") }
+                                }
+                                onBulkDelete?.let {
+                                    OutlinedButton(
+                                        enabled = selectedBooks.isNotEmpty(),
+                                        onClick = { confirmBulkDelete = true },
+                                    ) { Text("Delete", color = if (selectedBooks.isNotEmpty()) p.red else p.muted) }
+                                }
+                            }
+                        }
+                    }
+                    if (analysisProgress != null) {
+                        Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    if (!BuildConfig.EREADER_BUILD) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    }
+                }
+        }
         Column(Modifier.fillMaxSize()) {
-            if (onSubTab != null && (readingPathContent != null || cataloguesContent != null)) {
+            val inTabs = onSubTab != null && (readingPathContent != null || cataloguesContent != null)
+            if (inTabs && BuildConfig.EREADER_BUILD) {
+                PageTabs(LibrarySubTab.entries.map { it.label }, subTab.ordinal) { onSubTab?.invoke(LibrarySubTab.entries[it]) }
+            } else if (onSubTab != null && inTabs) {
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -1282,16 +1497,16 @@ internal fun LibraryScreen(
                 LibrarySubTab.Catalogues -> Box(Modifier.weight(1f).fillMaxWidth()) {
                     cataloguesContent?.invoke()
                 }
-                LibrarySubTab.Books -> LazyColumn(
-                    Modifier
+                LibrarySubTab.Books -> {
+                    // The search and the counts stay where they are while the books turn.
+                    if (BuildConfig.EREADER_BUILD) Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 8.dp, bottom = 2.dp)) { controls() }
+                    PagedLazyColumn(
+                    modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .einkPageJumpScroll(libListState, enabled = libJumpScroll),
+                        .fillMaxWidth(),
                     state = libListState,
-                    userScrollEnabled = !libJumpScroll,
-                    flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
                     contentPadding = if (surface.eink) {
-                        PaddingValues(start = 14.dp, top = 6.dp, end = 14.dp, bottom = 76.dp)
+                        PaddingValues(start = 14.dp, top = 6.dp, end = 14.dp, bottom = 6.dp)
                     } else {
                         PaddingValues(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 84.dp)
                     },
@@ -1314,218 +1529,7 @@ internal fun LibraryScreen(
                             }
                         }
                     }
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = query,
-                                    onValueChange = { query = it },
-                                    modifier = Modifier.weight(1f),
-                                    placeholder = { Text("Search title, author, series…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    singleLine = true,
-                                    leadingIcon = { Symbol(Glyph.Find, p.muted, 18) },
-                                    trailingIcon = if (query.isNotEmpty()) {
-                                        { GlyphButton(Glyph.Close, "Clear search") { query = "" } }
-                                    } else null,
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                val filterShape = RoundedCornerShape(14.dp)
-                                val hasFilters = activeFilterCount > 0
-                                val filterBg = when {
-                                    hasFilters && surface.eink -> p.text
-                                    hasFilters -> p.accent.copy(alpha = if (p.dark) 0.22f else 0.14f)
-                                    else -> p.mantle
-                                }
-                                val filterFg = when {
-                                    hasFilters && surface.eink -> p.onAccent
-                                    hasFilters -> p.accentText
-                                    else -> p.text
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .heightIn(min = 52.dp)
-                                        .clip(filterShape)
-                                        .background(filterBg)
-                                        .border(
-                                            if (surface.eink || hasFilters) 1.5.dp else 1.dp,
-                                            if (hasFilters) p.accent else p.border.copy(alpha = if (surface.eink) 1f else 0.7f),
-                                            filterShape,
-                                        )
-                                        .clickable(role = Role.Button) { filtersOpen = true }
-                                        .padding(horizontal = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Symbol(Glyph.Filter, filterFg, 17)
-                                    Text(
-                                        if (hasFilters) "Filter ($activeFilterCount)" else "Filter",
-                                        style = MaterialTheme.typography.labelLarge.tabular(),
-                                        color = filterFg,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                val shown = visible?.size
-                                val activeSortLabel = activeCustomSortCol?.name ?: sort.label
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Text(
-                                        shown?.let {
-                                            "${formatCount(it)} book${if (it == 1) "" else "s"} · $activeSortLabel"
-                                        }.orEmpty(),
-                                        color = p.muted,
-                                        style = MaterialTheme.typography.bodySmall.tabular(),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (shown != null) {
-                                        Symbol(if (sortAscending) Glyph.ArrowUp else Glyph.ArrowDown, p.muted, 13)
-                                    }
-                                }
-                                if (activeFilterCount > 0 || query.isNotBlank()) {
-                                    TextButton(
-                                        onClick = ::clearAllFilters,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) { Text("Clear", color = p.accentText) }
-                                }
-                                if (wideTableEligible) {
-                                    TextButton(
-                                        onClick = { tableView = !tableView },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) {
-                                        Symbol(if (tableView) Glyph.List else Glyph.Table, p.accentText, 15)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(if (tableView) "Cards" else "Table", color = p.accentText)
-                                    }
-                                }
-                                if (hasImported && (onReanalyzeAll != null || onStopReanalysis != null)) {
-                                    if (batchReanalysing && onStopReanalysis != null) {
-                                        TextButton(
-                                            onClick = onStopReanalysis,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Symbol(Glyph.Stop, p.red, 15)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Stop", color = p.red)
-                                        }
-                                    } else if (onReanalyzeAll != null) {
-                                        TextButton(
-                                            onClick = onReanalyzeAll,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Symbol(Glyph.Refresh, p.accentText, 15)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Reanalyse all", color = p.accentText)
-                                        }
-                                    }
-                                }
-                                if (bulkCapable) {
-                                    TextButton(
-                                        onClick = {
-                                            selecting = !selecting
-                                            if (!selecting) selectedIds = emptyList()
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) {
-                                        if (!selecting) {
-                                            Symbol(Glyph.Selected, p.accentText, 15)
-                                            Spacer(Modifier.width(4.dp))
-                                        }
-                                        Text(if (selecting) "Done" else "Select", color = p.accentText)
-                                    }
-                                }
-                            }
-
-                            if (selecting && bulkCapable) {
-                                val visibleImportedIds = visible.orEmpty().mapNotNull { it.imported?.id }
-                                val allSelected = visibleImportedIds.isNotEmpty() && visibleImportedIds.all { it in selectedSet }
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(p.surface)
-                                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "${selectedBooks.size} selected",
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.titleSmall.tabular(),
-                                        )
-                                        TextButton(onClick = {
-                                            selectedIds = if (allSelected) emptyList() else visibleImportedIds
-                                        }) { Text(if (allSelected) "None" else "All") }
-                                    }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        onBulkMarkRead?.let { fn ->
-                                            OutlinedButton(
-                                                enabled = selectedBooks.any { !it.read },
-                                                onClick = {
-                                                    fn(selectedBooks.filterNot { it.read }, true)
-                                                    selecting = false
-                                                    selectedIds = emptyList()
-                                                },
-                                            ) { Text("Mark read") }
-                                            OutlinedButton(
-                                                enabled = selectedBooks.any { it.read },
-                                                onClick = {
-                                                    fn(selectedBooks.filter { it.read }, false)
-                                                    selecting = false
-                                                    selectedIds = emptyList()
-                                                },
-                                            ) { Text("Unmark read") }
-                                        }
-                                        onPrepare?.let { fn ->
-                                            OutlinedButton({ fn(selectedBooks) }, enabled = selectedBooks.isNotEmpty()) {
-                                                Text(if (selectedBooks.size == 1) "Prepare to read" else "Compare coverage")
-                                            }
-                                        }
-                                        onReanalyzeBooks?.let { fn ->
-                                            OutlinedButton(
-                                                enabled = selectedBooks.isNotEmpty() && !batchReanalysing,
-                                                onClick = {
-                                                    fn(selectedBooks)
-                                                    selecting = false
-                                                    selectedIds = emptyList()
-                                                },
-                                            ) { Text("Reanalyse (${selectedBooks.size})") }
-                                        }
-                                        onBulkResetStats?.let {
-                                            OutlinedButton(
-                                                enabled = selectedBooks.isNotEmpty(),
-                                                onClick = { confirmBulkReset = true },
-                                            ) { Text("Reset stats") }
-                                        }
-                                        onBulkDelete?.let {
-                                            OutlinedButton(
-                                                enabled = selectedBooks.isNotEmpty(),
-                                                onClick = { confirmBulkDelete = true },
-                                            ) { Text("Delete", color = if (selectedBooks.isNotEmpty()) p.red else p.muted) }
-                                        }
-                                    }
-                                }
-                            }
-                            if (analysisProgress != null) {
-                                Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                            if (!BuildConfig.EREADER_BUILD) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                            }
-                        }
-                    }
+                    if (!BuildConfig.EREADER_BUILD) item { controls() }
                     if (visible == null) {
                         item { Text("Loading books…", color = p.muted) }
                     } else if (visible.isEmpty()) {
@@ -1884,10 +1888,12 @@ internal fun LibraryScreen(
                         }
                     }
                 }
+                }
             }
         }
 
-        if (subTab == LibrarySubTab.Books && !selecting && onImport != null) {
+        // It would stand on the page bar of the e-reader edition, which has it beside the search.
+        if (!BuildConfig.EREADER_BUILD && subTab == LibrarySubTab.Books && !selecting && onImport != null) {
             ExtendedFloatingActionButton(
                 onClick = { addSheetOpen = true },
                 modifier = Modifier
@@ -1909,10 +1915,10 @@ internal fun LibraryScreen(
             whole = true,
             contentColor = p.text,
         ) {
-            Column(
+            PagedColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .fillMaxWidth(),
+                inner = Modifier
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 22.dp),
@@ -2106,7 +2112,7 @@ internal fun LibraryScreen(
                     .padding(bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Add to Library", style = MaterialTheme.typography.titleLarge)
+                SheetTitle("Add to Library", style = MaterialTheme.typography.titleLarge)
                 PreferenceGroupCard {
                     PreferenceRow(
                         title = "Import EPUB or TXT files",
@@ -2516,13 +2522,8 @@ internal fun BookScreen(
     }
     val chapterCount = if (koreanText != null) headingCount else book.chapters.size
 
-    val bookListState = rememberLazyListState()
-    val bookJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
-    LazyColumn(
-        Modifier.einkPageJumpScroll(bookListState, enabled = bookJumpScroll),
-        state = bookListState,
-        userScrollEnabled = !bookJumpScroll,
-        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+    PagedLazyColumn(
+        modifier = Modifier,
         contentPadding = PaddingValues(if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp),
         verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 8.dp else 16.dp),
     ) {
@@ -2661,6 +2662,7 @@ internal fun BookScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
                         .border(
@@ -2863,8 +2865,8 @@ internal fun BookScreen(
             onDismissRequest = { markReadOpen = false },
             title = { Text(if (isMarkedRead) "Edit dates and words" else "Mark “${book.title}” as read") },
             text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                PagedColumn(
+                    modifier = Modifier,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ReadingDateFields(readStarted, readFinished, today,
@@ -2904,7 +2906,7 @@ internal fun BookScreen(
                             small = true,
                             onCommit = { v -> readMinCount = v.roundToInt().coerceIn(1, 50) },
                         )
-                        Slider(
+                        YeduSlider(
                             state = rememberSyncedSliderState(readMinCount.toFloat(), 1f..50f),
                             onValueChange = { readMinCount = it.roundToInt().coerceIn(1, 50) },
                         )
@@ -2920,7 +2922,7 @@ internal fun BookScreen(
                             small = true,
                             onCommit = { v -> readPercent = v.roundToInt().coerceIn(10, 100) },
                         )
-                        Slider(
+                        YeduSlider(
                             state = rememberSyncedSliderState(readPercent.toFloat(), 10f..100f),
                             onValueChange = { readPercent = it.roundToInt().coerceIn(10, 100) },
                         )
@@ -3022,7 +3024,10 @@ internal fun QuickReadDialog(
         onDismissRequest = dismiss,
         title = { Text("Mark as read") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PagedColumn(
+                modifier = Modifier,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(title)
                 ReadingDateFields(start, end, today, { touched = true; start = it }, { end = it })
                 SaveStartOnly(start, today, hadStart) {

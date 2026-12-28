@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -195,7 +194,7 @@ internal fun DeckScreen(tab: ReviewTab, d: DeckPages) {
 @Composable
 internal fun RememberSlider(now: Double, moved: (Int) -> Unit, set: (Double) -> Unit) {
     var at by remember(now) { mutableFloatStateOf((now * 100).toFloat().coerceIn(70f, 97f)) }
-    Slider(
+    YeduSlider(
         at, { at = it; moved(it.roundToInt()) }, Modifier.fillMaxWidth().semantics { contentDescription = "Remember ${at.roundToInt()} percent of cards" },
         valueRange = 70f..97f, onValueChangeFinished = { if (at.roundToInt() != (now * 100).roundToInt()) set(at.roundToInt() / 100.0) },
     )

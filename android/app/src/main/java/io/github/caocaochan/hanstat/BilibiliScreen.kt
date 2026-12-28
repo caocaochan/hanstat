@@ -9,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,21 +35,17 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
 import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -288,8 +283,8 @@ internal fun BiliSection(
 @Composable
 private fun BiliNote(onAccept: () -> Unit) {
     val p = LocalYedu.current
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+    PagedColumn(
+        Modifier.fillMaxSize(), Modifier.padding(horizontal = 20.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         YeduCard(Modifier.widthIn(max = 520.dp)) {
             Text("Bilibili Manga in 夜读", color = p.text, style = MaterialTheme.typography.titleLarge)
@@ -329,7 +324,7 @@ private fun BiliSearch(shown: String, onSearch: (String) -> Unit) {
 private fun BiliTabs(view: BiliView, onGo: (BiliScreen) -> Unit) {
     val p = LocalYedu.current
     Column {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+        ChipRow(Modifier.fillMaxWidth(), Modifier.padding(horizontal = 12.dp)) {
             for ((screen, label) in Tabs) {
                 val on = screen::class == view.tab::class
                 Column(
@@ -671,7 +666,7 @@ private fun BiliChapterGrid(
     }
     val grid = remember(bili.view?.screen) { bili.gridOf(bili.view?.screen ?: BiliScreen.Home) }
     LaunchedEffect(grid) { androidx.compose.runtime.snapshotFlow { grid.isScrollInProgress }.collect { if (it) lookup.close() } }
-    LazyVerticalGrid(
+    PagedLazyGrid(
         GridCells.Adaptive(if (named) 280.dp else 92.dp), Modifier.fillMaxSize(), grid,
         PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),

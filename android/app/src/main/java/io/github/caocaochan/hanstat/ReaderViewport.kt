@@ -55,6 +55,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * The place in the chapter once it is laid out anew. It stays while the page shown holds it: taking the start of the
+ * page instead would go back a little with every change between full screen and controls, whose pages differ.
+ */
+internal fun placeAfterLayout(place: Int, page: ReaderPage): Int =
+    if (place in page.start until (page.next ?: Int.MAX_VALUE)) place else page.start
+
 internal data class ReaderPage(
     val firstIndex: Int, val lastIndex: Int, val count: Int, val start: Int, val previous: Int?, val next: Int?,
 )

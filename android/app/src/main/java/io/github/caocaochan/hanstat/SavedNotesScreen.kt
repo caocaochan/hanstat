@@ -10,12 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -105,11 +101,15 @@ internal fun SavedNotesScreen(
     }
 
     val shown = rows
-    val pageSize = if (BuildConfig.EREADER_BUILD) 12 else 8
-    val pages = if (LocalEInkSettings.current.paginatedLists && shown != null) (shown.size + pageSize - 1) / pageSize else 1
+    val pageSize = 8
+    val pages = if (!BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists && shown != null) (shown.size + pageSize - 1) / pageSize else 1
     val at = page.coerceIn(0, (pages - 1).coerceAtLeast(0))
     val visible = if (pages > 1) shown.orEmpty().drop(at * pageSize).take(pageSize) else shown.orEmpty()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    PagedLazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         item(key = "head") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -150,8 +150,8 @@ internal fun SavedNotesScreen(
             onDismissRequest = { editing = null },
             title = { Text(if (row.item.note.isBlank()) "Add note" else "Edit note") },
             text = {
-                Column(
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                PagedColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     row.item.passage?.let { Text(it, color = p.muted, maxLines = 6, overflow = TextOverflow.Ellipsis) }

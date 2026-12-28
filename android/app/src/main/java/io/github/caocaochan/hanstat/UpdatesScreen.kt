@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -181,8 +179,9 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
         }
         Unit
     }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxSize(),
+        inner = Modifier.padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SectionHeading("夜读 for Android")
@@ -263,6 +262,7 @@ private fun LicenceNoticeSection() {
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
@@ -399,8 +399,8 @@ internal fun WhatsNewDialog(
         onDismissRequest = onDismiss,
         title = { Text("What's New in 夜读") },
         text = {
-            Column(
-                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+            PagedColumn(
+                modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 releases.forEach { release ->
@@ -431,6 +431,7 @@ private fun ChangelogSection() {
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
                         .border(1.dp, p.border, RoundedCornerShape(12.dp))

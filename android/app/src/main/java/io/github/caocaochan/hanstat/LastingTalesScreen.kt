@@ -9,8 +9,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,17 +28,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -172,13 +166,12 @@ internal fun LastingTalesSettingsScreen(
         )
     }
 
-    LazyColumn(
+    PagedLazyColumn(
         contentPadding = PaddingValues(
             horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp,
             vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
-        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
     ) {
         // 1. Connection Hero Card
         item {
@@ -419,6 +412,7 @@ private fun LtSettingsJourneyRow(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
@@ -882,11 +876,8 @@ internal fun LastingTalesBookDialog(
 
             // Tab Strip (when connected)
             if (model.connected && !(isStandalone && finishDone != null)) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ChipRow(
+                    Modifier.fillMaxWidth(), Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!isStandalone && hasLink) {
@@ -934,11 +925,11 @@ internal fun LastingTalesBookDialog(
             }
 
             // Scrollable Body
-            Column(
-                Modifier
+            PagedColumn(
+                modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .fillMaxWidth(),
+                inner = Modifier
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -2094,6 +2085,7 @@ private fun LtCard(content: @Composable androidx.compose.foundation.layout.Colum
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.surface)
             .border(1.dp, p.border, RoundedCornerShape(14.dp))

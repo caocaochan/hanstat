@@ -15,11 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -352,11 +349,11 @@ internal fun ReadingSessionSummaryDialog(
             HorizontalDivider(color = p.border.copy(alpha = 0.6f))
 
             // 2. Scrollable stats body
-            Column(
-                Modifier
+            PagedColumn(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .weight(1f, fill = false),
+                inner = Modifier
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -391,6 +388,7 @@ internal fun ReadingSessionSummaryDialog(
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .pageGroup()
                             .clip(RoundedCornerShape(12.dp))
                             .background(p.mantle)
                             .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
@@ -437,6 +435,7 @@ internal fun ReadingSessionSummaryDialog(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .pageGroup()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
                         .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
@@ -633,6 +632,7 @@ internal fun BookReadingSessionsCard(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
@@ -704,8 +704,8 @@ internal fun BookReadingSessionsCard(
                     GlyphButton(Glyph.Close, "Close") { allOpen = false }
                 }
                 HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                PagedLazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     itemsIndexed(sessions) { idx, sess ->

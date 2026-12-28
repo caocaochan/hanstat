@@ -4,10 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,7 +80,11 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
         }
     }
     LaunchedEffect(query, book, from, through, note, detail) { visit.touch() }
-    LazyColumn(Modifier.fillMaxSize().minding(visit), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    PagedLazyColumn(
+        modifier = Modifier.fillMaxSize().minding(visit),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Saved words · ${shown.size}", style = MaterialTheme.typography.titleLarge)
@@ -121,7 +122,10 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
             value = withContext(Dispatchers.IO) { model.savedWordLookupCount(entry.word, language) }
         }
         AlertDialog(onDismissRequest = { detail = null }, title = { Text(entry.word) },
-            text = { Column(Modifier.minding(visit).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            text = { PagedColumn(
+                modifier = Modifier.minding(visit),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (lookupCount > 0) {
                     Text("Looked up ${lookupCount}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }

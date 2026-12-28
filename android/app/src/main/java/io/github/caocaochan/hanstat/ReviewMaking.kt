@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -315,8 +313,12 @@ internal fun GoesSheet(ask: GoesQuestion) {
     val p = LocalYedu.current
     var choice by remember(ask) { mutableStateOf(Goes.Yedu) }
     YeduSheet({ ask.answer.complete(null) }, p.base, whole = true) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp), Arrangement.spacedBy(10.dp)) {
-            Text("Where should new ${ask.language.groupLabel} cards go?", Modifier.padding(bottom = 4.dp).semantics { heading() }, color = p.text, style = MaterialTheme.typography.titleMedium)
+        PagedColumn(
+            modifier = Modifier,
+            inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SheetTitle("Where should new ${ask.language.groupLabel} cards go?", Modifier.padding(bottom = 4.dp).semantics { heading() }, color = p.text, style = MaterialTheme.typography.titleMedium)
             ChoiceRow(choice == Goes.Yedu, "夜读", "Review them here", Glyph.Review) { choice = Goes.Yedu }
             ChoiceRow(choice == Goes.Anki, "Anki", ask.deck.ifBlank { null }?.let { "Deck: $it" }, Glyph.Flashcard) { choice = Goes.Anki }
             ChoiceRow(choice == Goes.Both, "Both", null, Glyph.BothTargets) { choice = Goes.Both }

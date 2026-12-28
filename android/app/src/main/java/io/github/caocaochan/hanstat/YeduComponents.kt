@@ -30,7 +30,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -143,6 +142,7 @@ internal fun SectionHeading(title: String, action: String? = null, onAction: () 
 
 @Composable
 internal fun SectionHeading(title: String, action: String?, showChevron: Boolean, onAction: () -> Unit) {
+    if (titledByPanel(title, action, onAction)) return
     val p = LocalYedu.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -217,6 +217,7 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
     Box(
         modifier
             .aspectRatio(2f / 3f)
+            .pageRow()
             .clip(RoundedCornerShape(coverRadius))
             .background(bgTint)
             .drawWithContent {
@@ -411,6 +412,7 @@ internal fun YeduDropdown(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (BuildConfig.EREADER_BUILD) return EInkDropdown(label, options.map { it to it }, selected, enabled, modifier, onSelect)
     val p = LocalYedu.current
     val scaledDensity = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
@@ -475,6 +477,7 @@ internal fun <T> YeduKeyedDropdown(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (BuildConfig.EREADER_BUILD) return EInkDropdown(label, items, selectedKey, enabled, modifier, onSelect)
     val p = LocalYedu.current
     val scaledDensity = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
@@ -829,8 +832,15 @@ internal fun YeduSheet(
     contentColor: Color = LocalYedu.current.text,
     scrimColor: Color? = null,
     dragHandle: (@Composable () -> Unit)? = null,
+    /** E-reader edition: how much of the screen the docked panel may take; all of it makes a page of its own. */
+    einkShare: Float = 0.92f,
+    /** E-reader edition: stands beside the button that closes the panel. */
+    einkTitle: String? = null,
+    /** E-reader edition: goes to the panel this one was opened from. */
+    einkBack: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (BuildConfig.EREADER_BUILD) return EInkPanel(close, LocalYedu.current.base, contentColor, einkShare, einkTitle, einkBack, content)
     val resolvedScrim = scrimColor ?: if (BuildConfig.EREADER_BUILD) Color.Transparent else BottomSheetDefaults.ScrimColor
     val size = LocalDensity.current
     val inside: @Composable ColumnScope.() -> Unit = { CompositionLocalProvider(LocalDensity provides size) { content() } }
@@ -869,6 +879,7 @@ internal fun YeduSheetWithState(
     dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (BuildConfig.EREADER_BUILD) return EInkPanel(close, LocalYedu.current.base, contentColor, 0.92f, null, content = content)
     val size = LocalDensity.current
     val inside: @Composable ColumnScope.() -> Unit = { CompositionLocalProvider(LocalDensity provides size) { content() } }
     val scaledHandle: (@Composable () -> Unit)? = dragHandle?.let { handle ->

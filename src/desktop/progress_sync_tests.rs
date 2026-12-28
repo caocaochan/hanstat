@@ -27,6 +27,48 @@ fn cloud(files: &mut Files, db: &std::path::Path) {
     .unwrap();
 }
 
+/// Damaged files among the history of another device: the others are used, and it is told.
+#[test]
+fn damaged_history_files_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Files::new();
+    let there = dir.path().join("there.sqlite");
+    let mut store = hanstat_progress::history::Store::open(&there).unwrap();
+    store
+        .apply(json!({"op":"scan","source":"manual","lang":"zh","fold":true,"clock":{"at":1_750_000_000_000i64},
+            "groups":[{"status":"Listed","words":["灯塔"]}]}))
+        .unwrap();
+    drop(store);
+    cloud(&mut files, &there);
+    let good = files.len();
+    assert!(good > 0);
+    let name = files.keys().next().unwrap().clone();
+    let (start, _) = name.rsplit_once('-').unwrap();
+    let hash = |c: &str| c.repeat(64);
+    files.insert(format!("{start}-{}.json", hash("a")), "{\"cut".into());
+    files.insert(format!("{start}-{}.json", hash("b")), files[&name].clone());
+
+    let here = dir.path().join("here.sqlite");
+    let mut store = hanstat_progress::history::Store::open(&here).unwrap();
+    let mut got = 0;
+    let told = sync_progress_pages(
+        15,
+        files.keys().cloned().collect(),
+        |v| {
+            let received = v["op"] == "receive";
+            let out = store.apply(v).map_err(|e| e.to_string());
+            got += usize::from(received && out.is_ok());
+            out
+        },
+        |path| Ok(files[path].as_bytes().to_vec()),
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(got, good);
+    assert_eq!(told.len(), 1);
+    assert!(told[0].starts_with("2 pages"), "{told:?}");
+}
+
 fn adb(args: &[&str]) -> String {
     let out = Command::new(std::env::var_os("HANSTAT_TEST_ADB").unwrap())
         .args(args)
@@ -501,7 +543,7 @@ fn progress_reading_fixture() {
 }
 
 #[test]
-#[ignore = "Requires an explicitly selected preview phone with ProgressIntegrationTest installed"]
+#[ignore = "Requires a phone with the scratch app and ProgressIntegrationTest installed"]
 fn progress_pixel_pairing() {
     // Start the test process with an empty profile before any app singleton is initialized.
     let scratch = tempfile::tempdir().unwrap();
@@ -695,7 +737,7 @@ fn progress_isolated_peer() {
             "-e",
             "fixture",
             &payload,
-            "io.github.caocaochan.hanstat.preview.test/androidx.test.runner.AndroidJUnitRunner",
+            "io.github.caocaochan.hanstat.scratch.test/androidx.test.runner.AndroidJUnitRunner",
         ])
     });
     for (i, p) in peers.into_iter().enumerate() {
@@ -1035,6 +1077,43 @@ pub(super) fn run_on_phone(class: &str, args: &[(&str, String)]) -> String {
     adb(&all)
 }
 
+/// A card with answers in 40 months. Returns how many answers.
+fn seed_review_cards(root: &std::path::Path) -> usize {
+    use hanstat_review::store::{Card, Note, Review};
+    use hanstat_review::{Store, day::Today, memory::Models, rules::Decks, schedule};
+    let zh = Some(hanstat_reading_core::lang::Lang::Zh);
+    let mut store = Store::open(&hanstat_review::desk::Places::within(root).cards).unwrap();
+    let id = store
+        .quietly(|act| {
+            let deck = act.add_deck("Deck", None, zh)?;
+            let kind = hanstat_review::own::Own::Word.ready(act)?;
+            let mut fields = vec![String::new(); 8];
+            fields[0] = "灯塔".into();
+            let note = Note::new(kind.id, zh, fields);
+            act.put_note(note.clone())?;
+            let card = Card::new(note.id, 0, deck.id);
+            act.put_card(&card)?;
+            Ok(card.id)
+        })
+        .unwrap();
+    for month in 0..40 {
+        store
+            .act("Answer", |act| {
+                let decks = Decks::read(act)?;
+                let models = Models::read(act)?;
+                let card = Card::read(act, id)?.unwrap();
+                let at = 1_600_000_000_000 + month * 31 * 86_400_000;
+                let today = Today::new(at, decks.rules.day_starts, |_| 0);
+                let choices = schedule::choices(&decks, models.of(zh), &card, &today)?;
+                let (after, review) = schedule::answer(&card, &choices, 3, 1500, &today)?;
+                act.answer(&after, &review)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+    Review::of_card(&store, id).unwrap().len()
+}
+
 /// The server of this computer with a profile of its own, and the phone app at the other end:
 /// pairing with two books and a large dictionary, then ordinary syncs.
 #[test]
@@ -1071,11 +1150,17 @@ fn lan_phone_peer() {
         super::dropbox_tests::add_dictionary(&root, id, &title, bytes);
     };
     dictionary("d1", format!("{run} big"), BYTES);
+    let cards = seed_review_cards(&root);
 
     let mut store = YeduStore::load();
+    store.settings.review = true;
     let (mut srv, _forwards, code) = phone_server();
     let mut args = code.to_vec();
-    args.extend([("run", run.clone()), ("bytes", BYTES.to_string())]);
+    args.extend([
+        ("run", run.clone()),
+        ("bytes", BYTES.to_string()),
+        ("reviews", cards.to_string()),
+    ]);
     let instrument = std::thread::spawn(move || run_on_phone("LanPhoneTest#pairsAndSyncs", &args));
     let started = Instant::now();
     let (mut said, mut known, mut slowest) = (String::new(), None, Duration::ZERO);

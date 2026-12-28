@@ -9,8 +9,8 @@ import io.github.caocaochan.hanstat.readerbridge.dropboxDeviceStatePath
 import io.github.caocaochan.hanstat.readerbridge.dropboxGeneratePkcePair
 import io.github.caocaochan.hanstat.readerbridge.dropboxObsoleteAudioPackPaths
 import io.github.caocaochan.hanstat.readerbridge.dropboxPkceChallenge
+import io.github.caocaochan.hanstat.readerbridge.dropboxReadDeviceState
 import io.github.caocaochan.hanstat.readerbridge.dropboxSanitizeAndValidateDeviceStateJson
-import io.github.caocaochan.hanstat.readerbridge.dropboxValidateDeviceStateJson
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.SecureRandom
@@ -218,12 +218,18 @@ internal data class DeviceCloudState(
     }
 
     companion object {
-        fun fromJson(root: JSONObject): DeviceCloudState {
-            try {
-                dropboxValidateDeviceStateJson(root.toString())
-            } catch (e: Exception) {
-                throw IOException(e.message ?: "Invalid Dropbox sync state.", e)
-            }
+        /**
+         * What a device wrote, and [extra], its second file if it has one. What can't be read or is not
+         * valid is told in [notes] and left out.
+         */
+        fun read(json: ByteArray, extra: ByteArray?, notes: MutableList<String>): DeviceCloudState {
+            val state = dropboxReadDeviceState(json, extra)
+            notes += state.notes
+            return fromJson(JSONObject(state.json), notes)
+        }
+
+        /** Without [notes], anything that is not valid is an error. */
+        fun fromJson(root: JSONObject, notes: MutableList<String>? = null): DeviceCloudState {
             val version = root.optInt("version", 0)
             val deviceId = root.optString("device_id").trim()
             val deviceName = root.optString("device_name").trim().ifEmpty { "Device" }.take(80)
@@ -234,14 +240,22 @@ internal data class DeviceCloudState(
             if (booksObj != null) {
                 val keys = booksObj.keys()
                 while (keys.hasNext()) {
-                    if (books.size >= MaxLanBooks) throw IOException("Too many books in Dropbox state.")
+                    if (books.size >= MaxLanBooks) {
+                        if (notes == null) throw IOException("Too many books in Dropbox state.")
+                        break
+                    }
                     val key = keys.next()
                     val row = booksObj.optJSONObject(key) ?: continue
-                    books[key] = CloudBookState.fromJson(key, row)
+                    try {
+                        books[key] = CloudBookState.fromJson(key, row)
+                    } catch (failure: Exception) {
+                        if (notes == null) throw failure
+                        notes += "“${row.optString("title").take(80)}” was left out: ${failure.message}"
+                    }
                 }
             }
-            val settings = root.optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings()
-            val sessions = root.optJSONArray("sessions")?.readSyncSessions().orEmpty()
+            val settings = root.optJSONObject("settings")?.readPortableSettings(notes) ?: LanPortableSettings()
+            val sessions = root.optJSONArray("sessions")?.readSyncSessions(notes).orEmpty()
             val tombstones = root.optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones()
             val voicesJson = root.optJSONObject("voices")
             return DeviceCloudState(

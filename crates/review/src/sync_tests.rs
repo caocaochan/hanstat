@@ -108,7 +108,7 @@ fn answer_at(store: &mut Store, card_id: i64, rating: u8, at_ms: i64) -> Review 
 fn sync_one_way(from: &Store, to: &mut Store, from_dev: &str) -> sync::MergeStats {
     let state = sync::export_state(from, from_dev).unwrap();
     let encoded_state = sync::encode_state(&state).unwrap();
-    let decoded_state = sync::decode_state(&encoded_state).unwrap();
+    let decoded_state = sync::decode_state(&encoded_state).unwrap().0;
 
     let local_buckets = sync::review_buckets(to).unwrap();
     let remote_buckets = sync::review_buckets(from).unwrap();
@@ -119,7 +119,7 @@ fn sync_one_way(from: &Store, to: &mut Store, from_dev: &str) -> sync::MergeStat
         .iter()
         .map(|p| {
             let enc = sync::encode_reviews(p).unwrap();
-            sync::decode_reviews(&enc).unwrap()
+            sync::decode_reviews(&enc).unwrap().0
         })
         .collect();
     let refs: Vec<(Option<&str>, &sync::ReviewPack)> =
@@ -397,8 +397,8 @@ fn closed_review_packs_only_pack_new_reviews_and_respect_seen_packs() {
     assert!(packs2[0].bytes.len() < 1024);
 
     // Apply both cloud packs to B -> B marks them seen and does NOT queue them in sync_unpacked
-    let p1 = sync::decode_reviews(&packs1[0].bytes).unwrap();
-    let p2 = sync::decode_reviews(&packs2[0].bytes).unwrap();
+    let p1 = sync::decode_reviews(&packs1[0].bytes).unwrap().0;
+    let p2 = sync::decode_reviews(&packs2[0].bytes).unwrap().0;
     let stats = sync::merge_all(
         &mut b,
         &[],
@@ -821,4 +821,261 @@ fn learn_ahead_rule_syncs_enable_change_and_disable() {
     .unwrap();
     sync_one_way(&a, &mut b, "dev-a");
     assert_eq!(Rules::read(&b).unwrap().learn_ahead, None);
+}
+
+/// Both ends of a connection in memory.
+struct Pipe {
+    from: std::sync::mpsc::Receiver<Vec<u8>>,
+    to: std::sync::mpsc::Sender<Vec<u8>>,
+    rest: std::collections::VecDeque<u8>,
+}
+
+fn pipe() -> (Pipe, Pipe) {
+    let (to_b, from_a) = std::sync::mpsc::channel();
+    let (to_a, from_b) = std::sync::mpsc::channel();
+    let end = |from, to| Pipe {
+        from,
+        to,
+        rest: Default::default(),
+    };
+    (end(from_b, to_b), end(from_a, to_a))
+}
+
+impl std::io::Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.rest.is_empty() {
+            let next = self.from.recv();
+            self.rest
+                .extend(next.map_err(|_| std::io::ErrorKind::UnexpectedEof)?);
+        }
+        self.rest.read(buf)
+    }
+}
+
+impl std::io::Write for Pipe {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let sent = self.to.send(buf.to_vec());
+        sent.map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// As a phone without the shared code talks: message by message.
+struct OldPhone(Pipe);
+
+impl OldPhone {
+    fn read(&mut self) -> serde_json::Value {
+        loop {
+            let message: serde_json::Value = serde_json::from_slice(&self.bytes()).unwrap();
+            if message.get("busy").is_none() {
+                return message;
+            }
+        }
+    }
+
+    fn bytes(&mut self) -> Vec<u8> {
+        use std::io::Read;
+        let mut size = [0; 4];
+        self.0.read_exact(&mut size).unwrap();
+        let mut bytes = vec![0; u32::from_be_bytes(size) as usize];
+        self.0.read_exact(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn blob(&mut self) -> Vec<u8> {
+        let mut all = Vec::new();
+        loop {
+            let part = self.bytes();
+            if part.is_empty() {
+                return all;
+            }
+            all.extend(part);
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        use std::io::Write;
+        self.0
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        self.0.write_all(bytes).unwrap();
+    }
+
+    fn say(&mut self, message: serde_json::Value) {
+        self.write(message.to_string().as_bytes());
+    }
+
+    fn send(&mut self, message: serde_json::Value, blob: &[u8]) {
+        self.say(message);
+        if !blob.is_empty() {
+            self.write(blob);
+        }
+        self.write(&[]);
+    }
+}
+
+#[test]
+fn every_whole_number_of_the_lan_messages_fits_androids_json() {
+    let (mut a, _, _, _, card, ..) = seed_pair();
+    for month in 0..40 {
+        answer_at(&mut a, card, 3, 1_600_000_000_000 + month * 31 * DAY);
+    }
+    let buckets = sync::review_buckets(&a).unwrap();
+    assert!(buckets.len() > 30);
+    // Above that, org.json reads a number as a fraction.
+    assert!(buckets.iter().all(|b| i64::try_from(b.xor_hash).is_ok()));
+    // Versions up to 2026.12.28.00 send one bit more.
+    let mut old = buckets.clone();
+    old.iter_mut().for_each(|b| b.xor_hash |= 1 << 63);
+    assert!(sync::diff_buckets(&buckets, &old).is_empty());
+    assert!(sync::diff_buckets(&old, &buckets).is_empty());
+    old[3].xor_hash ^= 4;
+    assert_eq!(sync::diff_buckets(&buckets, &old), [buckets[3].bucket]);
+}
+
+#[test]
+fn damaged_review_data_does_not_stop_a_lan_sync() {
+    use serde_json::json;
+    let (mut a, mut b, _, _, card, card2, _) = seed_pair();
+    answer_at(&mut a, card, 3, 1_750_000_010_000);
+    answer_at(&mut b, card2, 3, 1_750_086_420_000);
+    let days = sync::diff_buckets(&sync::review_buckets(&b).unwrap(), &[]);
+    let good = sync::export_reviews_in_buckets(&b, "dev-b", &days, 100).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut desktop, phone) = pipe();
+    let mut phone = OldPhone(phone);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            assert_eq!(phone.read()["kind"], "review_hello");
+            assert!(!phone.blob().is_empty());
+            // A number that went through org.json, and a state cut in half.
+            phone.send(
+                json!({"kind": "review_hello", "device": "b",
+                    "buckets": [{"bucket": 675, "count": 1, "xor_hash": 1.757595773650582e19, "sum_id": 1}],
+                    "media": [{"hash": 5}]}),
+                b"half a state",
+            );
+            assert_eq!(phone.read()["kind"], "review_pack");
+            let (pack, _) = sync::decode_reviews(&phone.blob()).unwrap();
+            assert_eq!(pack.reviews.len(), 1);
+            assert_eq!(phone.read()["kind"], "review_packs_done");
+            phone.send(json!({"kind": "review_pack"}), b"damaged");
+            phone.send(
+                json!({"kind": "review_pack"}),
+                &sync::encode_reviews(&good[0]).unwrap(),
+            );
+            phone.say(json!({"kind": "review_packs_done"}));
+            assert_eq!(phone.read()["kind"], "review_media_want");
+            phone.say(json!({"kind": "review_media_want", "hashes": ["x", 5]}));
+            assert_eq!(phone.read()["kind"], "review_media_done");
+            phone.send(
+                json!({"kind": "review_media_file", "hash": "ff", "ending": "png"}),
+                b"x",
+            );
+            phone.say(json!({"kind": "review_media_done"}));
+            // The books come next on the same connection.
+            assert_eq!(phone.read()["next"], true);
+        });
+        let out = sync::exchange_lan(&mut a, dir.path(), 3, true, &mut desktop).unwrap();
+        OldPhone(desktop).say(json!({"next": true}));
+        assert_eq!(out.merged.reviews, 1);
+        assert_eq!(out.problems.len(), 3, "{:?}", out.problems);
+    });
+    assert_eq!(Review::of_card(&a, card2).unwrap().len(), 1);
+}
+
+#[test]
+fn one_damaged_entry_is_left_out_of_a_state() {
+    let (a, ..) = seed_pair();
+    let mut state = serde_json::to_value(sync::export_state(&a, "dev-a").unwrap()).unwrap();
+    state["notes"][1]["fields"] = serde_json::json!(5);
+    state["kinds"][0]["new in a later version"] = serde_json::json!([1]);
+    let raw = zstd::stream::encode_all(state.to_string().as_bytes(), 3).unwrap();
+    let mut b = Store::in_memory().unwrap();
+    let mut problems = Vec::new();
+    let received = sync::Received {
+        states: vec![raw, b"nothing".to_vec()],
+        reviews: Vec::new(),
+    };
+    let merged = sync::merge_received(&mut b, &received, &mut problems);
+    assert_eq!((merged.notes, merged.cards), (2, 2));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+#[test]
+fn one_damaged_file_in_dropbox_does_not_block_the_others() {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    let (mut a, mut b, _, _, card, card2, _) = seed_pair();
+    answer_at(&mut a, card, 3, 1_750_000_010_000);
+    answer_at(&mut b, card2, 3, 1_750_086_420_000);
+    let cloud: RefCell<BTreeMap<String, Vec<u8>>> = RefCell::default();
+    let dir = tempfile::tempdir().unwrap();
+    let run = |store: &mut Store| {
+        sync::sync_cloud_with(
+            store,
+            dir.path(),
+            "/r",
+            "/m",
+            false,
+            |_| Ok(cloud.borrow().keys().cloned().collect()),
+            |path, _| match path {
+                "/r/rev-gone.zst" => Err("not there".into()),
+                _ => Ok(cloud.borrow()[path].clone()),
+            },
+            |path, bytes| {
+                cloud.borrow_mut().insert(path.into(), bytes.into());
+                Ok(())
+            },
+        )
+        .unwrap()
+    };
+    run(&mut b);
+    for bad in ["state-0123456789abcdef.zst", "rev-bad.zst", "rev-gone.zst"] {
+        cloud
+            .borrow_mut()
+            .insert(format!("/r/{bad}"), b"damaged".to_vec());
+    }
+    let first = run(&mut a);
+    assert_eq!((first.merged.reviews, first.uploaded_packs), (1, 1));
+    assert_eq!(first.problems.len(), 3, "{:?}", first.problems);
+    // They may be whole next time: they are not marked as seen.
+    assert_eq!(run(&mut a).problems.len(), 3);
+}
+
+#[test]
+fn cards_that_cannot_be_opened_do_not_stop_the_other_device() {
+    let (a, ..) = seed_pair();
+    let cards = sync::export_state(&a, "a").unwrap().cards.len();
+    let good = tempfile::tempdir().unwrap();
+    let bad = tempfile::tempdir().unwrap();
+    let places = |dir: &tempfile::TempDir| crate::desk::Places::within(dir.path());
+    {
+        let mut store = Store::open(&places(&good).cards).unwrap();
+        sync::merge_from_db(&mut store, &a).unwrap();
+    }
+    std::fs::create_dir(places(&bad).cards).unwrap();
+    for broken_desktop in [true, false] {
+        let (mut desktop, mut phone) = pipe();
+        let (here, there) = if broken_desktop {
+            (&bad, &good)
+        } else {
+            (&good, &bad)
+        };
+        let (here, there) = (places(here), places(there));
+        let (d, p) = std::thread::scope(|s| {
+            let p = s.spawn(|| sync::exchange_lan_at(&there, 3, false, &mut phone).unwrap());
+            let d = sync::exchange_lan_at(&here, 3, true, &mut desktop).unwrap();
+            (d, p.join().unwrap())
+        });
+        let (broken, fine) = if broken_desktop { (d, p) } else { (p, d) };
+        assert_eq!(broken.problems.len(), 1, "{:?}", broken.problems);
+        assert!(broken.total_items() == 0 && fine.problems.is_empty());
+        let store = Store::open(&places(&good).cards).unwrap();
+        assert_eq!(sync::export_state(&store, "a").unwrap().cards.len(), cards);
+    }
 }

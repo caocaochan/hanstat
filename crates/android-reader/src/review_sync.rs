@@ -1,11 +1,17 @@
 //! UniFFI bindings for M10: Review sync (LAN & Dropbox), backup/restore, and storage.
 
 use crate::ReaderError;
+use crate::dropbox::Dropbox;
+use crate::sync_files::SyncCloudError;
+use hanstat_dict::cloud::Cloud;
 use hanstat_review::desk::Places;
 use hanstat_review::storage;
-use hanstat_review::sync::{self, DEFAULT_REVIEWS_PER_PACK, ReviewBucket};
+use hanstat_review::sync;
 use hanstat_review::{Store, backup};
+use hanstat_sync::dropbox::{REVIEW_FOLDER, REVIEW_MEDIA_FOLDER};
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 fn fail(e: impl std::fmt::Display) -> ReaderError {
     ReaderError::Open {
@@ -20,37 +26,6 @@ fn open_store(dir: &str) -> Result<(Places, Store), ReaderError> {
     }
     let store = Store::open(&places.cards).map_err(fail)?;
     Ok((places, store))
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct ReviewLanLocal {
-    pub hello_json: String,
-    pub state_zst: Vec<u8>,
-    pub device: String,
-    pub buckets_json: String,
-    pub media_json: String,
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct ReviewCloudPlan {
-    pub device: String,
-    pub my_state_name: String,
-    pub seen_packs: Vec<String>,
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct ReviewCloudPackUpload {
-    pub name: String,
-    pub bytes: Vec<u8>,
-    pub ids_json: String,
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct ReviewCloudUploads {
-    pub state_name: Option<String>,
-    pub state_fp: Option<String>,
-    pub state_bytes: Option<Vec<u8>>,
-    pub packs: Vec<ReviewCloudPackUpload>,
 }
 
 // --- Storage & Backup ---
@@ -152,235 +127,127 @@ pub fn review_backup_restore(
     Ok(())
 }
 
-// --- LAN Sync ---
+// --- Sync ---
 
-#[uniffi::export]
-pub fn review_lan_prepare(dir: String, sync_media: bool) -> Result<ReviewLanLocal, ReaderError> {
-    let (places, mut store) = open_store(&dir)?;
-    let dev = sync::device_id(&mut store).map_err(fail)?;
-    let state = sync::export_state(&store, &dev).map_err(fail)?;
-    let state_zst = sync::encode_state(&state).map_err(fail)?;
-    let buckets = sync::review_buckets(&store).map_err(fail)?;
-    let media = if sync_media {
-        sync::list_media(&store, &places.media).map_err(fail)?
-    } else {
-        vec![]
-    };
-    let hello = serde_json::json!({
-        "kind": "review_hello",
-        "device": dev,
-        "buckets": buckets,
-        "media": media,
-    });
-    Ok(ReviewLanLocal {
-        hello_json: hello.to_string(),
-        state_zst,
-        device: dev,
-        buckets_json: serde_json::to_string(&buckets).map_err(fail)?,
-        media_json: serde_json::to_string(&media).map_err(fail)?,
-    })
+/// What a sync of the review cards did. `problems`: what was left out.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReviewSynced {
+    pub items: u32,
+    pub media: u32,
+    pub problems: Vec<String>,
 }
 
-#[uniffi::export]
-pub fn review_lan_export_packs(
-    dir: String,
-    device: String,
-    local_buckets_json: String,
-    peer_buckets_json: String,
-) -> Result<Vec<Vec<u8>>, ReaderError> {
-    let (_places, store) = open_store(&dir)?;
-    let local: Vec<ReviewBucket> = serde_json::from_str(&local_buckets_json).map_err(fail)?;
-    let peer: Vec<ReviewBucket> = serde_json::from_str(&peer_buckets_json).map_err(fail)?;
-    let diff = sync::diff_buckets(&local, &peer);
-    let packs = sync::export_reviews_in_buckets(&store, &device, &diff, DEFAULT_REVIEWS_PER_PACK)
-        .map_err(fail)?;
-    packs
-        .iter()
-        .map(|p| sync::encode_reviews(p).map_err(fail))
-        .collect()
+/// The connection to the computer, which is in Kotlin.
+#[uniffi::export(with_foreign)]
+pub trait LanPipe: Send + Sync {
+    /// Exactly `bytes` bytes.
+    fn read(&self, bytes: u32) -> Result<Vec<u8>, SyncCloudError>;
+    /// Whole messages. Nothing else may come between them.
+    fn write(&self, bytes: Vec<u8>) -> Result<(), SyncCloudError>;
 }
 
-#[uniffi::export]
-pub fn review_lan_merge(
-    dir: String,
-    peer_state_zst: Vec<u8>,
-    incoming_packs_zst: Vec<Vec<u8>>,
-) -> Result<String, ReaderError> {
-    let (_places, mut store) = open_store(&dir)?;
-    let state = sync::decode_state(&peer_state_zst).map_err(fail)?;
-    let mut packs = Vec::with_capacity(incoming_packs_zst.len());
-    for raw in &incoming_packs_zst {
-        packs.push(sync::decode_reviews(raw).map_err(fail)?);
+struct Stream<'a> {
+    pipe: &'a dyn LanPipe,
+    out: Vec<u8>,
+}
+
+impl Read for Stream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let want = buf.len().min(1 << 20);
+        let bytes = self.pipe.read(want as u32).map_err(io::Error::other)?;
+        if bytes.len() != want {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        buf[..want].copy_from_slice(&bytes);
+        Ok(want)
     }
-    let refs: Vec<(Option<&str>, &sync::ReviewPack)> = packs.iter().map(|p| (None, p)).collect();
-    let stats = sync::merge_all(&mut store, &[state], &refs).map_err(fail)?;
-    let total = (stats.decks
-        + stats.kinds
-        + stats.notes
-        + stats.cards
-        + stats.reviews
-        + stats.params
-        + stats.deleted) as u32;
-    Ok(serde_json::json!({
-        "total": total,
-        "any": stats.any(),
-        "reviews": stats.reviews,
-        "cards": stats.cards,
-        "notes": stats.notes,
-        "undo_dropped": stats.undo_dropped,
-    })
-    .to_string())
 }
 
-// --- Dropbox Cloud Sync ---
-
-#[uniffi::export]
-pub fn review_cloud_plan(dir: String) -> Result<ReviewCloudPlan, ReaderError> {
-    let (_places, mut store) = open_store(&dir)?;
-    let dev = sync::device_id(&mut store).map_err(fail)?;
-    let seen: Vec<String> = sync::seen_packs(&store)
-        .map_err(fail)?
-        .into_iter()
-        .collect();
-    Ok(ReviewCloudPlan {
-        my_state_name: format!("state-{dev}.zst"),
-        device: dev,
-        seen_packs: seen,
-    })
-}
-
-#[uniffi::export]
-pub fn review_cloud_apply(
-    dir: String,
-    state_blobs: Vec<Vec<u8>>,
-    pack_names: Vec<String>,
-    pack_blobs: Vec<Vec<u8>>,
-) -> Result<String, ReaderError> {
-    if pack_names.len() != pack_blobs.len() {
-        return Err(fail("Mismatched review pack names and blobs."));
+impl Write for Stream<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.out.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
-    let (_places, mut store) = open_store(&dir)?;
-    let mut states = Vec::with_capacity(state_blobs.len());
-    for raw in &state_blobs {
-        states.push(sync::decode_state(raw).map_err(fail)?);
+
+    /// The phone says every few seconds that it is still there. So a message
+    /// goes out in one piece.
+    fn flush(&mut self) -> io::Result<()> {
+        let bytes = std::mem::take(&mut self.out);
+        self.pipe.write(bytes).map_err(io::Error::other)
     }
-    let mut packs = Vec::with_capacity(pack_blobs.len());
-    for (name, raw) in pack_names.iter().zip(&pack_blobs) {
-        packs.push((name.as_str(), sync::decode_reviews(raw).map_err(fail)?));
-    }
-    let refs: Vec<(Option<&str>, &sync::ReviewPack)> =
-        packs.iter().map(|(n, p)| (Some(*n), p)).collect();
-    let stats = sync::merge_all(&mut store, &states, &refs).map_err(fail)?;
-    let total = (stats.decks
-        + stats.kinds
-        + stats.notes
-        + stats.cards
-        + stats.reviews
-        + stats.params
-        + stats.deleted) as u32;
-    Ok(serde_json::json!({
-        "total": total,
-        "any": stats.any(),
-        "reviews": stats.reviews,
-        "cards": stats.cards,
-        "notes": stats.notes,
-        "undo_dropped": stats.undo_dropped,
-    })
-    .to_string())
 }
 
+/// The phone's side of the exchange with a computer. An error: the connection
+/// is broken.
 #[uniffi::export]
-pub fn review_cloud_prepare_uploads(
+pub fn review_sync_lan(
     dir: String,
-    own_state_exists: bool,
-) -> Result<ReviewCloudUploads, ReaderError> {
-    let (_places, mut store) = open_store(&dir)?;
-    let dev = sync::device_id(&mut store).map_err(fail)?;
-    let local_state = sync::export_state(&store, &dev).map_err(fail)?;
-    let fp = sync::state_fingerprint(&local_state).map_err(fail)?;
-    let prev_fp = sync::last_state_fingerprint(&store).map_err(fail)?;
-    let (state_name, state_fp, state_bytes) =
-        if !own_state_exists || prev_fp.as_deref() != Some(fp.as_str()) {
-            (
-                Some(format!("state-{dev}.zst")),
-                Some(fp),
-                Some(sync::encode_state(&local_state).map_err(fail)?),
-            )
-        } else {
-            (None, None, None)
-        };
-    let packs = sync::build_unpacked_review_packs(&store, &dev, DEFAULT_REVIEWS_PER_PACK)
-        .map_err(fail)?
-        .into_iter()
-        .map(|p| {
-            Ok(ReviewCloudPackUpload {
-                name: p.name,
-                bytes: p.bytes,
-                ids_json: serde_json::to_string(&p.review_ids).map_err(fail)?,
-            })
-        })
-        .collect::<Result<Vec<_>, ReaderError>>()?;
-    Ok(ReviewCloudUploads {
-        state_name,
-        state_fp,
-        state_bytes,
-        packs,
-    })
-}
-
-#[uniffi::export]
-pub fn review_cloud_mark_state_uploaded(dir: String, fp: String) -> Result<(), ReaderError> {
-    let (_places, mut store) = open_store(&dir)?;
-    sync::set_last_state_fingerprint(&mut store, &fp).map_err(fail)
-}
-
-#[uniffi::export]
-pub fn review_cloud_mark_pack_uploaded(
-    dir: String,
-    name: String,
-    device: String,
-    ids_json: String,
-) -> Result<(), ReaderError> {
-    let (_places, mut store) = open_store(&dir)?;
-    let ids: Vec<i64> = serde_json::from_str(&ids_json).map_err(fail)?;
-    sync::mark_pack_uploaded(&mut store, &name, &device, &ids).map_err(fail)
-}
-
-// --- Media ---
-
-#[uniffi::export]
-pub fn review_media_list_json(dir: String) -> Result<String, ReaderError> {
-    let (places, store) = open_store(&dir)?;
-    let items = sync::list_media(&store, &places.media).map_err(fail)?;
-    serde_json::to_string(&items).map_err(fail)
-}
-
-#[uniffi::export]
-pub fn review_media_needed(dir: String) -> Result<Vec<String>, ReaderError> {
-    let (places, store) = open_store(&dir)?;
-    sync::needed_media(&store, &places.media).map_err(fail)
-}
-
-#[uniffi::export]
-pub fn review_media_read(dir: String, hash: String) -> Result<Option<Vec<u8>>, ReaderError> {
+    mask: u8,
+    pipe: Arc<dyn LanPipe>,
+) -> Result<ReviewSynced, ReaderError> {
     let places = Places::within(Path::new(&dir));
-    sync::read_media_bytes(&places.media, &hash).map_err(fail)
+    let mut stream = Stream {
+        pipe: &*pipe,
+        out: Vec::new(),
+    };
+    let out = sync::exchange_lan_at(&places, mask, false, &mut stream).map_err(fail)?;
+    Ok(ReviewSynced {
+        items: out.total_items(),
+        media: out.media_downloaded as u32,
+        problems: out.problems,
+    })
 }
 
 #[uniffi::export]
-pub fn review_media_store(
+pub fn review_sync_cloud(
     dir: String,
-    hash: String,
-    ending: String,
-    bytes: Vec<u8>,
-) -> Result<bool, ReaderError> {
+    dropbox: Arc<Dropbox>,
+    media: bool,
+) -> Result<ReviewSynced, ReaderError> {
     let (places, mut store) = open_store(&dir)?;
-    sync::store_media_bytes(&mut store, &places.media, &hash, &ending, &bytes).map_err(fail)
+    let client = &dropbox.client;
+    let out = sync::sync_cloud_with(
+        &mut store,
+        &places.media,
+        REVIEW_FOLDER,
+        REVIEW_MEDIA_FOLDER,
+        media,
+        |dir| Ok(client.list(dir)?.into_iter().map(|f| f.path).collect()),
+        |path, max| client.get(path, max),
+        |path, bytes| client.put(path, bytes),
+    )
+    .map_err(fail)?;
+    let received = out.total_items();
+    let state = u32::from(received == 0 && out.uploaded_state);
+    Ok(ReviewSynced {
+        items: received + state + out.uploaded_packs as u32,
+        media: (out.media_downloaded + out.media_uploaded) as u32,
+        problems: out.problems,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    struct Tcp(TcpStream);
+
+    impl LanPipe for Tcp {
+        fn read(&self, bytes: u32) -> Result<Vec<u8>, SyncCloudError> {
+            let mut out = vec![0; bytes as usize];
+            (&self.0).read_exact(&mut out).unwrap();
+            Ok(out)
+        }
+
+        fn write(&self, bytes: Vec<u8>) -> Result<(), SyncCloudError> {
+            (&self.0).write_all(&bytes).unwrap();
+            Ok(())
+        }
+    }
 
     #[test]
     fn review_sync_backup_and_storage_bindings_round_trip() {
@@ -424,11 +291,24 @@ mod tests {
                 .unwrap();
         }
 
-        let lan_a = review_lan_prepare(sa.clone(), false).unwrap();
-        let merged: serde_json::Value =
-            serde_json::from_str(&review_lan_merge(sb.clone(), lan_a.state_zst, vec![]).unwrap())
-                .unwrap();
-        assert_eq!(merged["cards"], 1);
+        // The computer's side of a sync, over a real connection.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let places = Places::within(dir_a.path());
+        let computer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let out = sync::exchange_lan_at(&places, 3, true, &mut stream).unwrap();
+            // What follows on the connection is still in its place.
+            stream.write_all(b"books").unwrap();
+            out
+        });
+        let pipe = Arc::new(Tcp(TcpStream::connect(("127.0.0.1", port)).unwrap()));
+        let phone = review_sync_lan(sb.clone(), 3, pipe.clone()).unwrap();
+        assert!(phone.items > 0 && phone.problems.is_empty(), "{phone:?}");
+        assert_eq!(pipe.read(5).unwrap(), b"books");
+        assert!(computer.join().unwrap().problems.is_empty());
+        let (_, store) = open_store(&sb).unwrap();
+        assert_eq!(sync::export_state(&store, "x").unwrap().cards.len(), 1);
 
         let bak = dir_a.path().join("review.db.zst");
         assert!(review_backup_export(sa.clone(), bak.to_string_lossy().into_owned()).unwrap());

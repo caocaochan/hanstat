@@ -2,10 +2,20 @@ use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 fn main() {
+    main_stack();
     icon();
     reed_icons();
     font_previews();
     analysis_fingerprint();
+}
+
+// Windows gives the main thread 1 MB, Linux and macOS 8 MB. The views of the
+// GUI build deep trees: in dev builds, Reader appearance needs more than 1 MB.
+fn main_stack() {
+    let var = |name| std::env::var(name).unwrap_or_default();
+    if var("CARGO_CFG_TARGET_OS") == "windows" && var("CARGO_CFG_TARGET_ENV") == "msvc" {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
 }
 
 // The same SVG filenames define the Android Glyph enum. No hand-maintained

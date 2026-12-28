@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -53,8 +51,9 @@ internal fun markFirstRunWizardCompleted(preferences: SharedPreferences) =
 internal fun EarlyVersionScreen(onContinue: () -> Unit) {
     val p = LocalYedu.current
     Box(Modifier.fillMaxSize().background(p.base).safeDrawingPadding(), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(28.dp),
+        PagedColumn(
+            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+            inner = Modifier.padding(28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             BrandedTitle()

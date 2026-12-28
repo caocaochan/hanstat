@@ -181,7 +181,7 @@ pub(super) fn sync_review_cloud(
     )
 }
 
-pub(super) fn sync_progress_cloud(client: &Client, mask: u8) -> Result<(), String> {
+pub(super) fn sync_progress_cloud(client: &Client, mask: u8) -> Result<Vec<String>, String> {
     hanstat::progress_history::flush();
     let paths = client.list("/progress-v1")?;
     let mut session = hanstat::progress_history::Session::open().map_err(|e| e.to_string())?;
@@ -194,13 +194,14 @@ pub(super) fn sync_progress_cloud(client: &Client, mask: u8) -> Result<(), Strin
     )
 }
 
+/// Returns what was left out. One damaged page doesn't stop the others.
 pub(super) fn sync_progress_pages(
     mask: u8,
     paths: Vec<String>,
     mut request: impl FnMut(serde_json::Value) -> Result<serde_json::Value, String>,
     mut download: impl FnMut(&str) -> Result<Vec<u8>, String>,
     mut upload: impl FnMut(&str, &[u8]) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     use serde_json::{Value, json};
     const DIR: &str = "/progress-v1";
     let names = paths
@@ -208,25 +209,39 @@ pub(super) fn sync_progress_pages(
         .filter_map(|path| path.rsplit('/').next())
         .collect::<Vec<_>>();
     let manifest = request(json!({"op":"cloud","mask":mask,"names":names}))?;
+    let mut failed = hanstat::android_lan_core::transport::PageProblems::default();
+    let mut in_a_row = 0;
     for name in manifest["download"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
     {
-        let data = download(&format!("{DIR}/{name}"))?;
-        let chunk: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
-        let hash = chunk["checksum"].as_str().ok_or("Missing checksum")?;
-        if !name.ends_with(&format!("-{hash}.json")) {
-            return Err("Progress file mismatch".into());
+        let mut receive = || -> Result<Value, String> {
+            let data = download(&format!("{DIR}/{name}"))?;
+            let chunk: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+            let hash = chunk["checksum"].as_str().ok_or("Missing checksum")?;
+            if !name.ends_with(&format!("-{hash}.json")) {
+                return Err("Progress file mismatch".into());
+            }
+            let category = name.split('-').next().unwrap_or_default();
+            let category = category.parse::<u8>().map_err(|e| e.to_string())?;
+            request(json!({"op":"receive","category":category,"chunk":chunk}))
+        };
+        match receive() {
+            Ok(ack) => {
+                failed.skipped(&ack);
+                in_a_row = 0;
+            }
+            Err(e) => {
+                failed.add(1, &e);
+                in_a_row += 1;
+                // Not the pages, but the connection or the disk.
+                if in_a_row == 5 {
+                    break;
+                }
+            }
         }
-        let category = name
-            .split('-')
-            .next()
-            .unwrap_or_default()
-            .parse::<u8>()
-            .map_err(|e| e.to_string())?;
-        request(json!({"op":"receive","category":category,"chunk":chunk}))?;
     }
     let id = manifest["device"].as_str().ok_or("Missing device")?;
     let skip_origins = manifest["skip_origins"].clone();
@@ -249,7 +264,7 @@ pub(super) fn sync_progress_pages(
             )?;
         }
     }
-    Ok(())
+    Ok(failed.told())
 }
 
 /// The library's files in Dropbox by lowercase path.
@@ -371,16 +386,22 @@ pub(super) fn sync_dropbox_with(
     let my_path = dropbox::device_state_path(&device_id);
     let mut prefs = input.prefs;
     let mut pre_warnings: Vec<String> = Vec::new();
-    if prefs.progress_mask() != 0
-        && let Err(e) = sync_progress_cloud(client, prefs.progress_mask())
-    {
-        client.check()?;
-        pre_warnings.push(format!("Reading history was not synced: {e}"));
+    if prefs.progress_mask() != 0 {
+        match sync_progress_cloud(client, prefs.progress_mask()) {
+            Ok(problems) => pre_warnings.extend(problems),
+            Err(e) => {
+                client.check()?;
+                pre_warnings.push(format!("Reading history was not synced: {e}"));
+            }
+        }
     }
     let mut review_sync = hanstat_review::sync::SyncOutcome::default();
     if input.settings.review && prefs.review_cards {
         match sync_review_cloud(client, prefs.review_media) {
-            Ok(out) => review_sync = out,
+            Ok(mut out) => {
+                pre_warnings.append(&mut out.problems);
+                review_sync = out;
+            }
             Err(e) => {
                 client.check()?;
                 pre_warnings.push(format!("Review cards were not synced: {e}"));
@@ -415,37 +436,29 @@ pub(super) fn sync_dropbox_with(
                 continue;
             }
         };
-        let mut state = match serde_json::from_slice::<DeviceCloudState>(&raw) {
-            Ok(s) => s,
+        // Its words are in a second file if there are many.
+        let extra_key = p_lower.replace(".json", "_extra.json");
+        let mut extra = None;
+        if let Some(path) = extra_paths_by_lower.get(&extra_key) {
+            match client.get(path, dropbox::MAX_STATE_BYTES) {
+                Ok(raw) => extra = Some(raw),
+                Err(e) => {
+                    client.check()?;
+                    pre_warnings.push(format!("The words of a device were skipped ({path}): {e}"));
+                }
+            }
+        }
+        let (state, notes) = match dropbox::read_device_state(&raw, extra.as_deref()) {
+            Ok(read) => read,
             Err(e) => {
                 pre_warnings.push(format!(
-                    "A device was skipped, its data is unreadable ({p_disp}): {e}"
+                    "A device was skipped, its data is not valid ({p_disp}): {e}"
                 ));
                 continue;
             }
         };
-        if let Err(reason) = dropbox::validate_device_state(&state) {
-            pre_warnings.push(format!(
-                "“{}” was skipped, its data is not valid: {reason}",
-                state.device_name
-            ));
-            continue;
-        }
-        let extra_key = dropbox::device_extra_state_path(&state.device_id).to_ascii_lowercase();
-        if let Some(extra_disp) = extra_paths_by_lower.get(&extra_key)
-            && let Ok(extra_raw) = client.get(extra_disp, dropbox::MAX_STATE_BYTES)
-            && let Ok(extra) = serde_json::from_slice::<dropbox::DeviceExtraState>(&extra_raw)
-        {
-            if state.settings.saved_words.is_none() && extra.saved_words.is_some() {
-                state.settings.saved_words = extra.saved_words;
-            }
-            if state.settings.vocabulary.is_none() && extra.vocabulary.is_some() {
-                state.settings.vocabulary = extra.vocabulary;
-            }
-            if state.settings.comics.is_none() {
-                state.settings.comics = extra.comics;
-            }
-        }
+        let device = &state.device_name;
+        pre_warnings.extend(notes.iter().map(|n| format!("“{device}”: {n}")));
         if own || state.device_id == device_id {
             own_previous_state = Some(state);
         } else {
@@ -1049,7 +1062,8 @@ pub(super) fn sync_dropbox_with(
                 .typography
                 .unwrap_or(TypographySettings {
                     sans_default: input.reader.prefs.sans_default,
-                    font_size: input.reader.font_size.round().clamp(12.0, 48.0) as u16,
+                    font_size: hanstat_sync::lan::clamp_text_size(input.reader.font_size.round())
+                        as u16,
                     line_spacing_hundredths: (input.reader.line_height * 100.0)
                         .round()
                         .clamp(110.0, 260.0) as u16,
@@ -1100,7 +1114,9 @@ pub(super) fn sync_dropbox_with(
                         .typography
                         .unwrap_or(TypographySettings {
                             sans_default: input.reader.prefs.sans_default,
-                            font_size: input.reader.font_size.round().clamp(12.0, 48.0) as u16,
+                            font_size: hanstat_sync::lan::clamp_text_size(
+                                input.reader.font_size.round(),
+                            ) as u16,
                             line_spacing_hundredths: (input.reader.line_height * 100.0)
                                 .round()
                                 .clamp(110.0, 260.0)
@@ -1462,7 +1478,7 @@ pub(super) fn sync_dropbox_with(
             && let Some(typo) = reader_settings_merged.typography
         {
             input.reader.prefs.sans_default = typo.sans_default;
-            input.reader.font_size = f32::from(typo.font_size).clamp(12.0, 48.0);
+            input.reader.font_size = hanstat_sync::lan::clamp_text_size(f32::from(typo.font_size));
             input.reader.line_height =
                 (f32::from(typo.line_spacing_hundredths) / 100.0).clamp(1.2, 2.4);
             input.reader.prefs.paragraph_spacing = typo
@@ -2142,6 +2158,13 @@ pub(super) fn sync_dropbox_with(
         voices: exported_voices,
         tombstones: tombstones.synced.clone(),
     };
+    let left_out = lan::clean_settings(&mut local_state.settings);
+    if !left_out.is_empty() {
+        outcome.warnings.push(format!(
+            "Settings that are not valid were not sent: {}.",
+            left_out.join(", ")
+        ));
+    }
     dropbox::sanitize_device_state(&mut local_state);
     if let Err(reason) = dropbox::validate_device_state(&local_state) {
         return Err(format!(

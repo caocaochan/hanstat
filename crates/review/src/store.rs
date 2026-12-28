@@ -603,7 +603,7 @@ impl Store {
         Self::ready(Connection::open(path)?)
     }
 
-    /// Without a file, for tests.
+    /// Without a file.
     pub fn in_memory() -> Result<Self> {
         Self::ready(Connection::open_in_memory()?)
     }

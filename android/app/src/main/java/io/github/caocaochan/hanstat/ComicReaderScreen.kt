@@ -47,23 +47,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -765,8 +760,9 @@ private fun BottomBar(reading: ComicReading, onOpen: (String) -> Unit, onJump: (
     ) {
         if (reading.count > 1) {
             CompositionLocalProvider(LocalLayoutDirection provides if (reading.rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-                Slider(
+                YeduSlider(
                     state = rememberSyncedSliderState(value, 0f..last),
+                    step = 1f,
                     onValueChange = { held = it },
                     onValueChangeFinished = {
                         held?.let { onJump(it.roundToInt()) }
@@ -834,8 +830,9 @@ private fun <T> Choice(label: String, options: List<Pair<T, String>>, chosen: T,
 private fun ViewSheet(reading: ComicReading, eink: EInkSettings, time: ComicTime, onEInk: ((EInkSettings) -> EInkSettings) -> Unit) {
     val p = LocalYedu.current
     val comic = reading.comic
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxWidth(),
+        inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Choice("Pages", ComicMode.entries.map { it to it.label }, reading.mode) { reading.change(comic.copy(mode = it.tag)) }
@@ -860,7 +857,7 @@ private fun ViewSheet(reading: ComicReading, eink: EInkSettings, time: ComicTime
         } else if (LocalWindowSizeClass.current.widthClass != YeduWidthClass.Compact) {
             Text("Size · ${(reading.settings.stripZoom * 100).roundToInt()}%", color = p.muted, style = MaterialTheme.typography.labelLarge)
             var size by remember { mutableFloatStateOf(reading.settings.stripZoom.coerceIn(0.5f, 2f)) }
-            Slider(
+            YeduSlider(
                 state = rememberSyncedSliderState(size, 0.5f..2f),
                 onValueChange = { size = it },
                 onValueChangeFinished = { reading.set(reading.settings.copy(stripZoom = size)) },
@@ -917,7 +914,9 @@ private fun ColumnScope.TextPanel(reading: ComicReading, onClose: (() -> Unit)?)
         },
         Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp), color = p.muted, style = MaterialTheme.typography.bodySmall,
     )
-    LazyColumn(Modifier.weight(1f, fill = onClose != null)) {
+    PagedLazyColumn(
+        modifier = Modifier.weight(1f, fill = onClose != null),
+    ) {
         for ((page, words) in pages) {
             if (shown.size > 1) item("page $page") {
                 Text("Page ${page + 1}", Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = p.muted, style = MaterialTheme.typography.labelLarge)

@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.runtime.key
 import io.github.caocaochan.hanstat.readerbridge.ScriptTarget
 import io.github.caocaochan.hanstat.readerbridge.statsShouldShowSessionSummary
 
@@ -44,8 +45,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ripple
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.BottomSheetDefaults
@@ -2373,7 +2372,7 @@ internal fun ReaderScreen(
                             }
                         }
                         if (!isContinuous) {
-                            hud.liveOffset = measured.start
+                            hud.liveOffset = placeAfterLayout(hud.liveOffset, measured)
                             if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
                             if (!previewing) {
                                 saveMeasured(measured)
@@ -2746,6 +2745,41 @@ internal fun ReaderScreen(
                 BottomSheetDefaults.DragHandle()
             }
         },
+        einkShare = when (activePanel) {
+            // The page stays in sight above these.
+            ReaderPanel.Appearance, ReaderPanel.VocabularyHighlights, ReaderPanel.VnSettings -> 0.56f
+            ReaderPanel.Contents, ReaderPanel.Find, ReaderPanel.EInk, ReaderPanel.Fonts, ReaderPanel.SavedItems, ReaderPanel.SavedItem,
+            ReaderPanel.Note, ReaderPanel.Quote, ReaderPanel.Anki, ReaderPanel.VnBacklog,
+            -> 1f
+            else -> 0.8f
+        },
+        einkTitle = when (activePanel) {
+            ReaderPanel.Contents -> "Contents"
+            ReaderPanel.Find -> "Find in book"
+            ReaderPanel.Appearance -> "Reading appearance"
+            ReaderPanel.Actions -> "Reading tools"
+            ReaderPanel.EInk -> "E-Ink settings"
+            ReaderPanel.Fonts -> "Fonts"
+            ReaderPanel.VocabularyHighlights -> "Vocabulary highlighting"
+            ReaderPanel.VnSettings -> "Visual Novel options"
+            ReaderPanel.VnBacklog -> "Chapter backlog · ${entry.title}"
+            ReaderPanel.Selection -> "Selected text"
+            ReaderPanel.SavedItems -> "Saved passages and bookmarks"
+            ReaderPanel.SavedItem -> activeItem?.label ?: "Saved item"
+            ReaderPanel.Note -> if (activeItem?.note.isNullOrEmpty()) "Add note" else "Edit note"
+            ReaderPanel.RemoveSavedItem -> "Remove saved item?"
+            ReaderPanel.Quote -> "Export quote"
+            else -> null
+        },
+        einkBack = when (activePanel) {
+            ReaderPanel.EInk -> ({ panel = einkReturn })
+            ReaderPanel.Fonts, ReaderPanel.VocabularyHighlights, ReaderPanel.VnSettings -> ({ panel = ReaderPanel.Appearance })
+            ReaderPanel.SavedItem -> ({ panel = detailReturn })
+            ReaderPanel.Note -> ({ panel = editReturn })
+            ReaderPanel.RemoveSavedItem -> ({ panel = ReaderPanel.SavedItem })
+            ReaderPanel.Quote -> ({ panel = quoteReturn })
+            else -> null
+        },
     ) {
         when (activePanel) {
             ReaderPanel.Contents -> {
@@ -2803,22 +2837,16 @@ internal fun ReaderScreen(
             }
             else -> Unit
         }
-        val sheetScroll = rememberScrollState()
-        val sheetJumpScroll = BuildConfig.EREADER_BUILD && einkSettings.paginatedLists
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .einkPageJumpScroll(sheetScroll, enabled = sheetJumpScroll)
-                .verticalScroll(
-                    state = sheetScroll,
-                    enabled = !sheetJumpScroll,
-                    flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
-                )
-                .padding(
-                    start = if (BuildConfig.EREADER_BUILD) 16.dp else 22.dp,
-                    end = if (BuildConfig.EREADER_BUILD) 16.dp else 22.dp,
-                    bottom = if (BuildConfig.EREADER_BUILD) 18.dp else 22.dp,
-                ),
+        // Each panel begins at its first page.
+        PagedColumn(
+            Modifier.fillMaxWidth(),
+            inner = Modifier.padding(
+                start = if (BuildConfig.EREADER_BUILD) 16.dp else 22.dp,
+                end = if (BuildConfig.EREADER_BUILD) 16.dp else 22.dp,
+                top = if (BuildConfig.EREADER_BUILD) 6.dp else 0.dp,
+                bottom = if (BuildConfig.EREADER_BUILD) 10.dp else 22.dp,
+            ),
+            state = if (BuildConfig.EREADER_BUILD) key(activePanel) { rememberScrollState() } else rememberScrollState(),
             verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 8.dp else 9.dp),
         ) {
             if (activePanel == ReaderPanel.Translation ||
@@ -2826,11 +2854,11 @@ internal fun ReaderScreen(
             ) {
                 if (preparedSentences == null || modeLocation != null) {
                     Text("Preparing sample text…", color = p.muted)
-                    return@Column
+                    return@PagedColumn
                 }
                 if (sentences.isEmpty()) {
                     Text("There are no sentences in this book.", color = p.muted)
-                    return@Column
+                    return@PagedColumn
                 }
             }
             when (activePanel) {
@@ -2862,9 +2890,13 @@ internal fun ReaderScreen(
                         onEinkBoldEnhancement = onUpdateEInkSettings?.let { upd ->
                             { lvl -> upd { it.copy(boldEnhancement = lvl) } }
                         },
+                        einkMarking = {
+                            ActionRow("Mark words", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }
+                        },
                     )
-                    ActionRow("Vocabulary highlighting", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }
-                    if (onUpdateEInkSettings != null && (BuildConfig.EREADER_BUILD || einkSettings.tapZonesEnabled || einkSettings.fullscreenStatusBar || einkSettings.useOnyxEpd)) {
+                    if (!BuildConfig.EREADER_BUILD) ActionRow("Vocabulary highlighting", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }
+                    // The e-reader edition has them among the reading tools.
+                    if (onUpdateEInkSettings != null && !BuildConfig.EREADER_BUILD && (einkSettings.tapZonesEnabled || einkSettings.fullscreenStatusBar || einkSettings.useOnyxEpd)) {
                         ActionRow("E-Ink settings", "Tap & swipe, full-screen bar, refresh, Boox", Glyph.EInkRefresh) {
                             einkReturn = ReaderPanel.Appearance
                             panel = ReaderPanel.EInk
@@ -2953,54 +2985,39 @@ internal fun ReaderScreen(
                 }
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
-                    ActionRow(
+                    if (BuildConfig.EREADER_BUILD) ReaderSavedItemsStatus(saved)
+                    ReaderTools {
+                    ReaderTool(
                         if (fullscreen) "Exit full screen" else "Full screen",
-                        if (BuildConfig.EREADER_BUILD) {
-                            "Tap the bottom status bar to enter or exit full screen"
-                        } else if (fullscreen) {
+                        if (fullscreen) {
                             "Show top and bottom toolbars"
                         } else {
                             "Hide toolbars (tap center or status bar to restore)"
                         },
                         glyph = if (fullscreen) Glyph.ExitFullScreen else Glyph.FullScreen,
+                        place = 0,
                     ) {
                         panel = null
                         onFullscreen(!fullscreen)
                     }
-                    ActionRow("Icons & buttons", glyph = Glyph.Help) { openGuide("reader") }
-                    ActionRow("Find in book", glyph = Glyph.Find) { panel = ReaderPanel.Find }
+                    ReaderTool("Icons & buttons", glyph = Glyph.Help, place = 10) { openGuide("reader") }
+                    ReaderTool("Find in book", glyph = Glyph.Find, place = 1) { panel = ReaderPanel.Find }
                     if (onPrepareNextChapter != null && visible.chapter < book.chapters.lastIndex) {
-                        ActionRow("Prepare next chapter", glyph = Glyph.Review) {
+                        ReaderTool("Prepare next chapter", glyph = Glyph.Review, place = 7, short = "Prepare chapter") {
                             panel = null
                             onPrepareNextChapter(visible.chapter + 1)
                         }
                     }
                     if (book.imported != null && onOpenLastingTales != null) {
-                        val compact = BuildConfig.EREADER_BUILD
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    panel = null
-                                    onOpenLastingTales(visible.chapter)
-                                }
-                                .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+                        ReaderTool(
+                            "LastingTales", lastingTalesSummary ?: "Link book, edit counts, or post progress", place = 9,
+                            picture = { LastingTalesIcon(if (BuildConfig.EREADER_BUILD) 26.dp else 21.dp, if (lastingTalesActive) p.mauve else p.accent) },
                         ) {
-                            LastingTalesIcon(if (compact) 18.dp else 21.dp, if (lastingTalesActive) p.mauve else p.accent)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
-                                Text("LastingTales", style = MaterialTheme.typography.titleSmall, color = p.text)
-                                Text(
-                                    lastingTalesSummary ?: "Link book, edit counts, or post progress",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = p.muted,
-                                )
-                            }
-                            Symbol(Glyph.Next, p.muted, 18)
+                            panel = null
+                            onOpenLastingTales(visible.chapter)
                         }
                     }
-                    ReaderSavedItemsStatus(saved)
+                    if (!BuildConfig.EREADER_BUILD) ReaderSavedItemsStatus(saved)
                     val bookmarks = items.filter { it.passage == null && it.position.chapter in book.chapters.indices }
                     val currentBookmark = when {
                         layout.visualNovel -> {
@@ -3036,24 +3053,24 @@ internal fun ReaderScreen(
                     }
                     if (saved.canEdit && ((layout.visualNovel && isPageReady) || hud.page != null)) {
                         if (currentBookmark != null) {
-                            ActionRow("Manage bookmark", glyph = Glyph.Bookmark) {
+                            ReaderTool("Manage bookmark", glyph = Glyph.Bookmark, place = 2) {
                                 activeItemId = currentBookmark.id
                                 detailReturn = ReaderPanel.Actions
                                 panel = ReaderPanel.SavedItem
                             }
                         } else {
-                            ActionRow("Bookmark this page", glyph = Glyph.Bookmark) {
+                            ReaderTool("Bookmark this page", glyph = Glyph.Bookmark, place = 2, short = "Bookmark page") {
                                 val bookmark = ReaderSavedItem(currentStartOfPage())
                                 saved.add(bookmark) { panel = null }
                             }
                         }
                     }
                     bookmarks.lastOrNull()?.let { bookmark ->
-                        ActionRow("Go to bookmark", book.chapters[bookmark.position.chapter].title, glyph = Glyph.Bookmark) {
+                        ReaderTool("Go to bookmark", book.chapters[bookmark.position.chapter].title, glyph = Glyph.Bookmark, place = 3) {
                             openSavedLocation(bookmark)
                         }
                     }
-                    ActionRow("Saved passages and bookmarks", glyph = Glyph.SavedItems) { panel = ReaderPanel.SavedItems }
+                    ReaderTool("Saved passages and bookmarks", glyph = Glyph.SavedItems, place = 4, short = "Saved passages") { panel = ReaderPanel.SavedItems }
                     // Read aloud works from any page (it moves on to the next text), so it never hides.
                     if (book.imported != null) {
                         if (liveAudioActive) {
@@ -3063,18 +3080,20 @@ internal fun ReaderScreen(
                             } else {
                                 statusWord
                             }
-                            ActionRow(
+                            ReaderTool(
                                 "Read aloud controls",
                                 detailText,
                                 glyph = if (liveAudio.playing) Glyph.Pause else Glyph.Play,
+                                place = 5,
                             ) {
                                 panel = ReaderPanel.Playback
                             }
                         } else {
-                            ActionRow(
+                            ReaderTool(
                                 "Read aloud",
                                 if (preferNativeAudio && selectedVoiceProfile == null) chapterNativeAudioLabel else null,
                                 glyph = Glyph.ReadAloud,
+                                place = 5,
                             ) {
                                 panel = null
                                 val startPos = currentStartOfPage()
@@ -3083,10 +3102,12 @@ internal fun ReaderScreen(
                         }
                     }
                     if (entry.paragraphs.isNotEmpty()) {
-                        ActionRow(
+                        ReaderTool(
                             if (layout.visualNovel) "Visual Novel options" else "Visual Novel mode",
                             if (layout.visualNovel) "Active" else "Full-screen dialogue cards",
                             glyph = Glyph.VisualNovel,
+                            place = 6,
+                            short = "Visual Novel",
                         ) {
                             if (layout.visualNovel) {
                                 panel = ReaderPanel.VnSettings
@@ -3097,7 +3118,7 @@ internal fun ReaderScreen(
                             }
                         }
                         if (book.imported == null) {
-                            ActionRow("Read aloud", glyph = Glyph.ReadAloud) { openMode(ReaderPanel.Playback, visible) }
+                            ReaderTool("Read aloud", glyph = Glyph.ReadAloud, place = 5) { openMode(ReaderPanel.Playback, visible) }
                             if (!BuildConfig.EREADER_BUILD) {
                                 ActionRow("Translate this sentence", glyph = Glyph.Translate) { openMode(ReaderPanel.Translation, visible) }
                             }
@@ -3106,26 +3127,30 @@ internal fun ReaderScreen(
                     if (BuildConfig.EREADER_BUILD || einkSettings.fullRefreshCadence > 0 || einkSettings.useOnyxEpd ||
                         einkSettings.refreshOnChapter || einkSettings.refreshAfterIllustration
                     ) {
-                        ActionRow(
+                        ReaderTool(
                             "Full screen refresh",
                             "Clear E-Ink ghosting now",
                             glyph = Glyph.EInkRefresh,
+                            place = 12,
+                            short = "Clear ghosting",
                         ) {
                             panel = null
                             einkRefresh.triggerFullRefresh(einkSettings, hostView)
                         }
                     }
                     if (onUpdateEInkSettings != null && (BuildConfig.EREADER_BUILD || einkSettings.tapZonesEnabled || einkSettings.fullscreenStatusBar || einkSettings.useOnyxEpd)) {
-                        ActionRow(
+                        ReaderTool(
                             "E-Ink settings",
                             "Tap & swipe, full-screen bar, refresh, Boox",
                             glyph = Glyph.Settings,
+                            place = 11,
                         ) {
                             einkReturn = ReaderPanel.Actions
                             panel = ReaderPanel.EInk
                         }
                     }
-                    ActionRow("Reading session", glyph = Glyph.Session) { panel = ReaderPanel.Session }
+                    ReaderTool("Reading session", glyph = Glyph.Session, place = 8) { panel = ReaderPanel.Session }
+                    }
                 }
                 ReaderPanel.Selection -> {
                     SectionHeading("Selected text")

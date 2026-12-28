@@ -1,14 +1,31 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.28.01] - 2026-12-28
 
 ### Added
 
 - **Seasonal effects through the year** on desktop and Android. Besides December's snow, Home and the mascot now dress up for the Spring Festival (red lanterns, firecracker paper, sky lanterns on the last night), spring blossom, summer (fireflies in dark themes, dandelion seeds in light ones), the Mid-Autumn Festival (a moon that fills day by day, with the jade rabbit on the festival itself), autumn (maple and ginkgo leaves), Halloween (pumpkins, bats, a spider, a shy ghost) and New Year's Eve (fireworks). *Settings → Appearance → Seasonal effects* turns all of them off; with *Reduced motion* they stand still. The E-Ink edition stays plain.
 - **A seasonal greeting beside the date on Home**, such as *Happy Halloween!* or *Mid-Autumn Festival is tomorrow*.
 
+### Changed
+
+- **Text sizes from 8 to 96 in the reader, on every platform.** Android stopped at 16 and 35, the desktop at 12 and 40, and a size synced from the other could be cut. Devices with an older version get the nearest size they know (12–48).
+- **E-reader edition: pages instead of scrolling, everywhere.** Settings, lists, the dictionary, Contents, Library, Home, Vocabulary, Progress, Review and the setup now show one page at a time with a bar at the bottom: *Previous*, *2 of 6*, *Next*. No row is cut in half. Tap the number to see all pages and jump to one.
+  - **Settings in tabs.** *Settings*, *E-Ink display & controls* and *Reading appearance* are sorted into tabs, and *Next* goes on into the next tab.
+  - **The page buttons of the device work in menus too.** Turn it off with *Buttons also work in menus* under *E-Ink display & controls → Page turns*.
+  - **Nothing to drag.** Sliders are now − and + buttons, and the choices of a menu are all visible.
+  - **Panels in the reader stay at the bottom** with a close button and leave the page visible above. Reading tools are tiles that fit on one screen.
+  - *Pages instead of scrolling* turns the pages off.
+  - **Visual Novel has a plain white or black backdrop** there, as grey shows as dots on e-ink.
+
 ### Fixed
 
+- **Android: switching full screen on or off moved the book back**, up to several pages after a few taps. The reader now stays at the exact place whenever the page is laid out anew, also after a change of text size or margins.
+- **Desktop: resizing the window or changing the text size moved the book** to other words, as the page number stayed and not the place. Now the page with the same words is shown, in vertical text too.
+- **Android: Settings and the book page forgot their place** when you came back from one of their pages.
+- **E-reader edition: the first press of a page button after touching the screen did nothing.**
+- **Sync over Wi-Fi stopped with "invalid type: floating point … expected u64"** once both devices had flashcards in Review. Nothing was lost, but nothing was synced either. Updating either the computer or the phone is enough to cure it.
+- **One damaged entry no longer stops a whole sync**, over Wi-Fi or Dropbox, on the computer and Android. A book, reading session, setting, flashcard or page of the reading history that can't be read is left out and named in the sync's result, and everything else is synced. If flashcards or the reading history fail, books, settings and files still go through.
 - **Desktop: seasonal effects froze while Settings or another dialog was open** and jumped ahead when the mouse moved over it.
 - **Desktop: square corners on rounded cards.** The light edge and tint of cards, book covers and pictures, table headings, and the side lists and footers of dialogs now follow the round corners.
 

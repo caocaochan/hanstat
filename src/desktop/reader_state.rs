@@ -2,6 +2,7 @@
 //! (`hanstat_reading_core::search`), word-status highlighting spans, and live
 //! reading session timer synced to `hanstat::reading_stats`.
 
+use crate::app::ReaderLayoutMode;
 use crate::store::{ChapterBlock, ChapterView, OpenBook};
 use hanstat::anki::{Knowledge, Status};
 use hanstat_analysis::reader_words;
@@ -1859,6 +1860,73 @@ pub struct PageSlice {
     pub chars_on_page: u64,
 }
 
+/// Where the reader is, to the character. The size of a page can change, with
+/// the window or the text size: then the page that holds this place is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PagePlace {
+    pub book: String,
+    pub chapter: usize,
+    pub layout: ReaderLayoutMode,
+    /// The page that was shown. Another one shown now: the reader turned.
+    pub page: usize,
+    /// In vertical text a paragraph and a byte in it. Else the characters
+    /// before, after how many pages with as many: pictures have none.
+    pub at: (usize, usize),
+    /// Vertical text: columns, columns on a page, characters in a column.
+    pub measure: [usize; 3],
+}
+
+impl PagePlace {
+    pub fn is_shown(
+        &self,
+        book: &str,
+        chapter: usize,
+        layout: ReaderLayoutMode,
+        page: usize,
+    ) -> bool {
+        self.book == book && self.chapter == chapter && self.layout == layout && self.page == page
+    }
+}
+
+/// The page that holds what comes after `chars` characters.
+pub fn page_at_chars(pages: &[PageSlice], chars: u64, layout: ReaderLayoutMode) -> usize {
+    let page = pages
+        .iter()
+        .rposition(|p| p.chars_before <= chars)
+        .unwrap_or(0);
+    if layout == ReaderLayoutMode::TwoPageSpread {
+        page - page % 2
+    } else {
+        page
+    }
+}
+
+/// The place where `page` begins, for [`PagePlace::at`].
+pub fn place_of_page(pages: &[PageSlice], page: usize) -> Option<(usize, usize)> {
+    let chars = pages.get(page)?.chars_before;
+    let same = pages[..page]
+        .iter()
+        .rev()
+        .take_while(|p| p.chars_before == chars)
+        .count();
+    Some((same, chars as usize))
+}
+
+/// The page that holds a place from [`place_of_page`].
+pub fn page_of_place(pages: &[PageSlice], at: (usize, usize), layout: ReaderLayoutMode) -> usize {
+    let chars = at.1 as u64;
+    let last = page_at_chars(pages, chars, ReaderLayoutMode::SinglePage);
+    let page = match pages.iter().position(|p| p.chars_before == chars) {
+        Some(first) => (first + at.0).min(last),
+        None => last,
+    };
+    if layout == ReaderLayoutMode::TwoPageSpread {
+        page - page % 2
+    } else {
+        page
+    }
+}
+
 /// Count the characters `lang` counts in `s` (Han, Hangul syllables, kana
 /// and kanji), matching `hanstat_reading_core::tree::counted` and Library analysis.
 pub fn count_counted_chars(s: &str, lang: Lang) -> u64 {
@@ -1879,23 +1947,36 @@ fn char_width_em(c: char) -> f32 {
     }
 }
 
+/// What goes down with `ch` when it begins a line: the character before, if
+/// `ch` may not begin one or that one may not end one. With its width.
+/// Only where a line has few characters: elsewhere such a mark is squeezed in.
+fn carried_down(prev: Option<(usize, char)>, ch: char, max_em: f32) -> Option<(usize, f32)> {
+    let (at, before) = prev.filter(|_| max_em < 8.0)?;
+    let stays = "，。、；：！？…—～·）》〉」』】〕］｝”’,.;:!?)]}".contains(ch)
+        || "（《〈「『【〔［｛“‘([{".contains(before);
+    stays.then(|| (at, char_width_em(before)))
+}
+
 fn estimate_wrapped_lines(text: &str, indent_em: f32, content_w: f32, font_size: f32) -> usize {
-    let max_em = (content_w / font_size.max(8.0)).max(8.0);
+    let max_em = (content_w / font_size.max(8.0)).max(2.0);
     let mut lines = 1usize;
     let mut cur_em = indent_em;
-    for ch in text.chars() {
+    let mut prev = None;
+    for (bi, ch) in text.char_indices() {
         if ch == '\n' {
             lines += 1;
             cur_em = 0.0;
+            prev = None;
             continue;
         }
         let w = char_width_em(ch);
         if cur_em + w > max_em && cur_em > 0.0 {
             lines += 1;
-            cur_em = w;
+            cur_em = w + carried_down(prev, ch, max_em).map_or(0.0, |(_, w)| w);
         } else {
             cur_em += w;
         }
+        prev = Some((bi, ch));
     }
     lines
 }
@@ -1912,15 +1993,17 @@ fn split_paragraph_for_lines(
     if max_lines == 0 {
         return (String::new(), text.to_owned());
     }
-    let max_em = (content_w / font_size.max(8.0)).max(8.0);
+    let max_em = (content_w / font_size.max(8.0)).max(2.0);
     let mut lines = 1usize;
     let mut cur_em = indent_em;
     let mut split_byte = text.len();
+    let mut prev = None;
 
     for (bi, ch) in text.char_indices() {
         if ch == '\n' {
             lines += 1;
             cur_em = 0.0;
+            prev = None;
             if lines > max_lines {
                 split_byte = bi;
                 break;
@@ -1930,14 +2013,16 @@ fn split_paragraph_for_lines(
         let w = char_width_em(ch);
         if cur_em + w > max_em && cur_em > 0.0 {
             lines += 1;
-            cur_em = w;
+            let down = carried_down(prev, ch, max_em);
+            cur_em = w + down.map_or(0.0, |(_, w)| w);
             if lines > max_lines {
-                split_byte = bi;
+                split_byte = down.map_or(bi, |(at, _)| at);
                 break;
             }
         } else {
             cur_em += w;
         }
+        prev = Some((bi, ch));
     }
 
     if split_byte == text.len() {
@@ -2033,7 +2118,7 @@ pub fn paginate_chapter_with_ko_indent(
 ) -> Vec<PageSlice> {
     let line_h = (font_size * line_height_mult).max(16.0);
     let para_gap = resolved_paragraph_gap(font_size, paragraph_spacing);
-    let usable_h = content_h.max(line_h * 4.0);
+    let usable_h = content_h.max(line_h);
     let usable_w = content_w.max(220.0);
 
     let mut pages: Vec<PageSlice> = Vec::new();
@@ -2112,7 +2197,7 @@ pub fn paginate_chapter_with_ko_indent(
                 let lines = estimate_wrapped_lines(
                     text,
                     0.0,
-                    (usable_w - start).max(font_size * 4.0),
+                    (usable_w - start).max(font_size * 2.0),
                     font_size + 3.0,
                 );
                 let hh = lines as f32 * (font_size + 3.0) * 1.35 + 14.0;
@@ -2216,25 +2301,25 @@ pub fn paginate_chapter_with_ko_indent(
                     (
                         chapter.ja_indent_em(*para_idx),
                         (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 4.0),
+                            .max(font_size * 2.0),
                     )
                 } else if lang.is_latin() {
                     (
                         chapter.latin_indent_em(*para_idx),
                         (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 4.0),
+                            .max(font_size * 2.0),
                     )
                 } else if lang.is_ko() {
                     (
                         chapter.ko_indent_em(*para_idx, ko_indent),
                         (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 4.0),
+                            .max(font_size * 2.0),
                     )
                 } else {
                     (
                         2.04,
                         (usable_w - (para_lay.start_em + para_lay.end_em) * font_size)
-                            .max(font_size * 4.0),
+                            .max(font_size * 2.0),
                     )
                 };
                 if extra_before > 0.0 && !cur_items.is_empty() {
@@ -3099,5 +3184,65 @@ mod tests {
         assert!(!bb.has_any_text());
         bb.page_number = true;
         assert!(bb.has_any_text());
+    }
+
+    #[test]
+    fn large_text_stays_on_the_page() {
+        // 3 characters on a line, 3 lines on a page.
+        let text = "灯笼停在钟声，风从河面上吹过来。桥头看着雾气。她没有说话。";
+        let (w, h, size) = (346.0, 558.0, 96.0);
+        assert!(estimate_wrapped_lines(text, 2.04, w, size) >= 11);
+        let mut rest = text.to_owned();
+        let mut read = String::new();
+        while !rest.is_empty() {
+            let (head, tail) = split_paragraph_for_lines(&rest, 0.0, 3, w, size, false);
+            assert!(!head.is_empty() && head.chars().count() <= 9);
+            assert!(!tail.starts_with(['，', '。']));
+            read += &head;
+            rest = tail;
+        }
+        assert_eq!(read, text);
+        let ch = ChapterView {
+            paragraphs: vec![text.to_owned()],
+            blocks: vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+            loaded: true,
+            ..Default::default()
+        };
+        let pages = paginate_chapter(&ch, Lang::Zh, w, h, size, 1.75, None);
+        assert!(pages.len() >= 4, "{}", pages.len());
+    }
+
+    #[test]
+    fn page_size_changes_keep_the_place() {
+        let slice = |before: u64, on: u64| PageSlice {
+            items: Vec::new(),
+            chars_before: before,
+            chars_on_page: on,
+        };
+        let cut = |size: u64| {
+            let mut pages = vec![slice(0, 0)];
+            pages.extend((0..1000u64.div_ceil(size)).map(|i| slice(i * size, size)));
+            pages
+        };
+        let (small, large) = (cut(90), cut(130));
+        let single = ReaderLayoutMode::SinglePage;
+        for start in 0..small.len() {
+            let at = place_of_page(&small, start).unwrap();
+            let other = page_of_place(&large, at, single);
+            assert!(large[other].chars_before <= at.1 as u64);
+            // There and back any number of times.
+            assert_eq!(page_of_place(&small, at, single), start);
+        }
+        // A picture without text stays, and is not skipped.
+        assert_eq!(page_of_place(&large, (0, 0), single), 0);
+        assert_eq!(page_of_place(&large, (1, 0), single), 1);
+        assert_eq!(
+            page_of_place(&large, (0, 270), ReaderLayoutMode::TwoPageSpread),
+            2
+        );
     }
 }

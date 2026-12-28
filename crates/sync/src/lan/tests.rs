@@ -128,6 +128,41 @@ fn settings_validation_and_selection() {
     assert!(validate_settings(&bad_font).is_err());
 }
 
+/// Versions up to 2026.12.28.00 refuse a sync with a `font_size` outside 12–48.
+#[test]
+fn large_and_small_text_sizes_are_sent_beside_one_old_versions_take() {
+    for (size, old) in [(8, 12), (12, 12), (22, 22), (48, 48), (60, 48), (96, 48)] {
+        let mut sent = PortableSettings {
+            typography: Some(TypographySettings {
+                sans_default: false,
+                font_size: size,
+                line_spacing_hundredths: 170,
+                paragraph_spacing_hundredths: None,
+                margins_hundredths: 100,
+            }),
+            ..PortableSettings::default()
+        };
+        sent.layout_by_form.insert(
+            "ereader".into(),
+            FormFactorLayoutSettings {
+                font_size: size,
+                margins_hundredths: 100,
+                ..Default::default()
+            },
+        );
+        sanitize_settings(&mut sent);
+        validate_settings(&sent).unwrap();
+        let wire = serde_json::to_value(&sent).unwrap();
+        for part in [&wire["typography"], &wire["layout_by_form"]["ereader"]] {
+            assert_eq!(part["font_size"], old);
+            assert_eq!(part.get("text_size").is_some(), size != old);
+        }
+        let got: PortableSettings = serde_json::from_value(wire).unwrap();
+        assert_eq!(got.typography.unwrap().font_size, size);
+        assert_eq!(got.layout_by_form["ereader"].font_size, size);
+    }
+}
+
 #[test]
 fn shelf_only_offer_validates_and_selects() {
     let offer = Offer {
@@ -756,11 +791,19 @@ fn pairing_uri_suggestions_receipt_and_vocab_merge() {
         saved_items: false,
         audio_files: Vec::new(),
     }];
-    let dup_receipt = Receipt {
-        stored: vec![id('c'), id('c')],
+    let mut receipt = Receipt {
+        stored: vec![id('c'), id('c'), id('d')],
+        options: vec![id('c')],
+        settings: SettingsChoice {
+            theme: true,
+            ..Default::default()
+        },
+        sessions: 5,
         ..Default::default()
     };
-    assert!(validate_receipt(&dup_receipt, &agreed, SettingsChoice::default(), 0).is_err());
+    clean_receipt(&mut receipt, &agreed, SettingsChoice::default(), 2);
+    assert_eq!((receipt.stored, receipt.sessions), (vec![id('c')], 2));
+    assert!(receipt.options.is_empty() && !receipt.settings.any());
 
     let mut v1 = VocabularyConfig {
         marked_zh: vec!["渡口".into(), "星河".into()],
@@ -1298,4 +1341,83 @@ fn reading_plan_excluded_by_lang_and_book_style_ratings_merge() {
     assert!(ratings.merge(&inc_ratings));
     assert_eq!(ratings.books[&b1].score_hundredths, 640);
     assert_eq!(ratings.books[&b1].style_offset_hundredths, -120);
+}
+
+#[test]
+fn too_much_of_one_setting_does_not_stop_the_others() {
+    let rating = |at| BookStyleRatingSync {
+        score_hundredths: 500,
+        style_offset_hundredths: 0,
+        updated_at: at,
+    };
+    let hex = |n: u64| format!("{n:064x}");
+    let mut s = PortableSettings {
+        skip_hapax: Some(true),
+        form_factor: Some("watch".into()),
+        book_style_ratings: Some(BookStyleRatingsSync {
+            books: (0..800).map(|n| (hex(n), rating(n))).collect(),
+        }),
+        vocabulary: Some(VocabularyConfig {
+            marked_zh: vec!["渡口".into()],
+            lists: [200_000, 100_000, 10]
+                .map(|n| VocabularyListSync {
+                    name: n.to_string(),
+                    words: vec!["词".into(); n],
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        }),
+        tts_prefs: Some(TtsPrefsSync {
+            langs: (0..20)
+                .map(|n| (format!("l{n}"), Default::default()))
+                .collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(validate_settings(&s).is_err());
+    let left_out = clean_settings(&mut s);
+    assert_eq!(left_out, ["tts prefs"]);
+    validate_settings(&s).unwrap();
+    assert_eq!((s.skip_hapax, s.form_factor), (Some(true), None));
+    let vocabulary = s.vocabulary.unwrap();
+    assert_eq!(vocabulary.marked_zh, ["渡口"]);
+    let lists: Vec<&str> = vocabulary.lists.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(lists, ["100000", "10"]);
+    let ratings = s.book_style_ratings.unwrap().books;
+    // The newest, as many as older versions take.
+    assert_eq!(ratings.len(), 500);
+    assert!(ratings.values().all(|r| r.updated_at >= 300));
+
+    let mut same: BTreeMap<String, u64> = (0..9).map(|n| (n.to_string(), n / 3)).collect();
+    clean::keep_newest(&mut same, 4, |at| *at);
+    assert_eq!(same.into_values().collect::<Vec<_>>(), [1, 2, 2, 2]);
+}
+
+#[test]
+fn only_what_was_offered_can_be_picked() {
+    let offer: Offer = serde_json::from_value(serde_json::json!({
+        "id": id('a'), "title": "A", "filename": "a.epub", "format": "epub", "bytes": 5,
+        "audio_files": [{"path": "native/0.mp3", "bytes": 5}],
+    }))
+    .unwrap();
+    let pick = |id: String, audio: &str| Choice {
+        id,
+        file: true,
+        place: true,
+        audio_files: vec![audio.into(), audio.into()],
+        ..Default::default()
+    };
+    let picks = vec![
+        pick(id('b'), "native/0.mp3"),
+        pick(id('a'), "native/0.mp3"),
+        pick(id('a'), "native/0.mp3"),
+    ];
+    let offers = [offer];
+    let kept = clean_picks(&offers, picks);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].file && !kept[0].place);
+    assert_eq!(kept[0].audio_files, ["native/0.mp3"]);
+    select(&offers, &kept).unwrap();
 }

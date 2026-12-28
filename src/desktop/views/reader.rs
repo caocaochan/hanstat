@@ -202,7 +202,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let pad_y = (22.0 * mscale).round();
             let col_chars = (((vh - 140.0 - pad_y * 2.0) / (app.reader_font_size * 1.12)).floor()
                 as usize)
-                .clamp(12, 48);
+                .clamp(3, 48);
             let knowledge = app.knowledge_of(open.lang).map(|k| &**k);
             let (cell_w, _, row_step, col_gap) =
                 VerticalPageElement::cell_metrics(app.reader_font_size, app.reader_line_height);
@@ -227,7 +227,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             let col_step = (cell_w + col_gap).max(16.0);
             let avail_w =
                 ((f32::from(viewport.width) - 120.0).min(1220.0) - pad_x * 2.0).max(200.0);
-            let cols_per_page = (avail_w / col_step).floor().max(4.0) as usize;
+            let cols_per_page = (avail_w / col_step).floor().max(1.0) as usize;
             let all_cols = cached_vertical_columns(
                 &open.id,
                 ch_idx,
@@ -295,6 +295,27 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 }
                 open.pending_restore_offset = None;
             }
+            // The pages have another size now: stay at the same words.
+            let measure = [cols, cols_per_page, col_chars];
+            let mut kept = app.page_place.take().filter(|p| {
+                p.is_shown(
+                    &open.id,
+                    ch_idx,
+                    ReaderLayoutMode::Vertical,
+                    open.current_page,
+                )
+            });
+            if app.reader_pending_search_jump.is_some() {
+                kept = None;
+            } else if let Some(place) = &kept
+                && place.measure != measure
+            {
+                app.reader_pending_search_jump = Some(crate::app::PendingSearchJump {
+                    chapter: ch_idx,
+                    para_idx: place.at.0,
+                    byte_offset: place.at.1,
+                });
+            }
             if let Some(jump) = app.reader_pending_search_jump
                 && jump.chapter == ch_idx
             {
@@ -323,6 +344,21 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
                 }
                 open.current_page = target_page;
             }
+            let page = open.current_page;
+            let at = kept.map(|p| p.at).or_else(|| {
+                app.last_vertical_para_byte_pages
+                    .iter()
+                    .find(|(_, _, pg)| *pg == page)
+                    .map(|(para, bytes, _)| (*para, bytes.start))
+            });
+            app.page_place = at.map(|at| crate::reader_state::PagePlace {
+                book: open.id.clone(),
+                chapter: ch_idx,
+                layout: ReaderLayoutMode::Vertical,
+                page,
+                at,
+                measure,
+            });
             v_total
         }
         ReaderLayoutMode::ContinuousScroll => 1,

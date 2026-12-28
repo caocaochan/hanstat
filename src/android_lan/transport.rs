@@ -5,10 +5,10 @@ use crate::dict::sync_files::{Folders, LocalAsset};
 use crate::dict::transfer::{self, Sink, Source};
 use hanstat_sync::lan::{
     self, BookOptions, Hello, Manifest, Offer, PairingGrant, PakeConfirm, PakeServerHello,
-    PakeVerify, Passage, Place, PortableSettings, Proposal, Receipt, SavedItem, SettingsChoice,
-    ShelfMeta, SyncSession, SyncTombstones, TransferPlan,
+    PakeVerify, Passage, Place, PortableSettings, Proposal, Receipt, SavedItem, ShelfMeta,
+    SyncSession, SyncTombstones, TransferPlan,
 };
-use hanstat_sync::lan_wire::{self as wire, Limits, SharedPrefs};
+use hanstat_sync::lan_wire::{self as wire, LeftOut, Limits, SharedPrefs};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap};
@@ -813,6 +813,7 @@ fn run_exchange(
     let partial = assets_dir.join(".sync-partial");
     transfer::prune(&partial);
 
+    let mut errors = Vec::new();
     // An old phone refuses the whole list if it is longer. The books are in the
     // order they were last opened.
     if local.len() > limits.books {
@@ -823,32 +824,22 @@ fn run_exchange(
         ));
         local.truncate(limits.books);
     }
-    let mut errors = Vec::new();
-    let offers = working(stream, new, "preparing", || {
-        prepare_offers(&local, &mut errors)
-    })?;
-    let (offers, bad) = wire::valid_offers(offers, limits.books);
-    if bad > 0 {
-        notes.push(format!("{bad} books with damaged details were left out."));
-    }
-    let (offered_sessions, _) = wire::valid_sessions(offered_sessions, limits.sessions);
-    let (asset_offers, _) = wire::valid_assets(
-        local_assets.iter().map(|a| a.offer.clone()).collect(),
-        limits,
-    );
-    lan::validate_settings(&offered_settings)
-        .map_err(|e| io::Error::other(format!("Local settings validation failed: {e}")))?;
-    lan::validate_tombstones(&offered_tombstones)
-        .map_err(|e| io::Error::other(format!("Local sync tombstone validation failed: {e}")))?;
-    let mut manifest = Manifest {
-        offers: offers.clone(),
-        settings: offered_settings.clone(),
-        sessions: offered_sessions.clone(),
-        persistent: grant,
+    let mut offered = Manifest {
+        settings: offered_settings,
+        sessions: offered_sessions,
         tombstones: offered_tombstones,
-        assets: asset_offers.clone(),
+        assets: local_assets.iter().map(|a| a.offer.clone()).collect(),
         ..Default::default()
     };
+    let left_out = working(stream, new, "preparing", || {
+        let mut left_out = LeftOut::default();
+        offered.offers = prepare_offers(&local, &mut errors);
+        wire::clean_manifest(&mut offered, limits, &mut left_out);
+        left_out
+    })?;
+    notes.extend(left_out.notes(""));
+    let mut manifest = offered.clone();
+    manifest.persistent = grant;
     if new {
         manifest.wire = wire::WIRE;
         manifest.sent_at = now_ms();
@@ -864,61 +855,42 @@ fn run_exchange(
     }
 
     step(Step::Preparing, "Waiting for the phone", 0, 0);
-    let mut proposal: Proposal = if new {
-        wire::read_parts(stream)?
-    } else {
-        read_frame(stream)?
-    };
+    let (mut proposal, entries): (Proposal, _) = wire::read_parts(stream)?;
     step(Step::Preparing, "", 0, 0);
-    if new {
-        let (kept, bad) = wire::valid_offers(proposal.upload, limits.books);
-        proposal.upload = kept;
-        if bad > 0 {
-            errors.push(format!("{bad} books with damaged details were left out."));
-        }
-        proposal.upload_sessions =
-            wire::valid_sessions(proposal.upload_sessions, limits.sessions).0;
-        proposal.upload_assets = wire::valid_assets(proposal.upload_assets, limits).0;
-    } else {
-        lan::validate_offers(&proposal.upload).map_err(io::Error::other)?;
-        lan::validate_assets(&proposal.upload_assets).map_err(io::Error::other)?;
-        lan::validate_sessions(&proposal.upload_sessions).map_err(io::Error::other)?;
-    }
-    lan::select(&offers, &proposal.download).map_err(io::Error::other)?;
-    pick_assets(&asset_offers, &proposal.download_assets)?;
-    lan::validate_settings(&proposal.upload_settings).map_err(io::Error::other)?;
-    // Phones up to 2026.12.22.00 ask for every category they sync when pairing,
-    // offered or not. There is nothing to send for the others, so drop them.
-    proposal.download_settings = proposal.download_settings.and(offered_settings.offered());
-    proposal.download_sessions &= !offered_sessions.is_empty();
-    lan::validate_tombstones(&proposal.tombstones).map_err(io::Error::other)?;
+    let mut left_out = LeftOut {
+        entries,
+        ..Default::default()
+    };
+    wire::clean_proposal(&mut proposal, &offered, limits, &mut left_out);
+    errors.extend(left_out.notes(" from the phone"));
     report(Event::Review {
         proposal: Box::new(proposal.clone()),
-        offered: offers.clone(),
+        offered: offered.offers.clone(),
     });
     let mut plan = wait(stream, new, &approved, "preparing")?;
-    if !plan.download_settings.within(proposal.download_settings) {
-        return Err(io::Error::other(
-            "Desktop confirmed settings outside the phone request.",
-        ));
-    }
-    if (plan.download_sessions && !proposal.download_sessions)
-        || (plan.upload_sessions && proposal.upload_sessions.is_empty())
-    {
-        return Err(io::Error::other(
-            "Desktop confirmed reading sessions outside the phone request.",
-        ));
-    }
-    lan::select_settings(&offered_settings, plan.download_settings).map_err(io::Error::other)?;
-    lan::select_settings(&proposal.upload_settings, plan.upload_settings)
-        .map_err(io::Error::other)?;
+    // Nothing but what the two devices have told each other.
+    plan.download = lan::clean_picks(&offered.offers, plan.download);
+    plan.upload = lan::clean_picks(&proposal.upload, plan.upload);
+    plan.download_settings = plan.download_settings.and(proposal.download_settings);
+    plan.upload_settings = plan.upload_settings.and(proposal.upload_settings.offered());
+    plan.download_sessions &= proposal.download_sessions;
+    plan.upload_sessions &= !proposal.upload_sessions.is_empty();
+    plan.progress &= proposal.progress;
+    plan.review &= proposal.review;
 
     // Leave out what doesn't fit on this disk before it is sent.
     if new {
         leave_out_too_large(&mut plan, &proposal, &assets_dir, &mut errors);
     }
     let outgoing = working(stream, new, "preparing", || {
-        collect_outgoing(&mut plan, &offers, &local, &local_assets, new, &mut errors)
+        collect_outgoing(
+            &mut plan,
+            &offered.offers,
+            &local,
+            &local_assets,
+            new,
+            &mut errors,
+        )
     })??;
     let uploads: Vec<Offer> = lan::select(&proposal.upload, &plan.upload)
         .map_err(io::Error::other)?
@@ -957,17 +929,19 @@ fn run_exchange(
         write_frame(stream, &plan)?;
         stream.sock.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     }
+    // Books and files follow on the same connection. So what fails here is
+    // told, and the messages go on to their end.
     if plan.progress != 0 {
-        if plan.progress & !proposal.progress != 0 {
-            return Err(io::Error::other("Unselected progress transfer"));
-        }
         step(Step::Preparing, "Syncing progress history", 0, 0);
         working(stream, new, "preparing", crate::progress_history::flush)?;
-        let mut session = crate::progress_history::Session::open().map_err(io::Error::other)?;
-        exchange_progress_with(
+        let mut history = crate::progress_history::Session::open().map_err(|e| e.to_string());
+        let problems = exchange_progress(
             stream,
             plan.progress,
-            |v| session.request(v).map_err(io::Error::other),
+            |v| {
+                let history = history.as_mut().map_err(|e| e.clone())?;
+                history.request(v).map_err(|e| e.to_string())
+            },
             |pages| {
                 if due() {
                     step(
@@ -979,28 +953,17 @@ fn run_exchange(
                 }
             },
         )?;
+        errors.extend(problems);
     }
     let mut review_items = 0u32;
     let mut review_media = 0u32;
     if plan.review != 0 {
-        if plan.review & !proposal.review != 0 {
-            return Err(io::Error::other("Unselected review transfer"));
-        }
         step(Step::Preparing, "Syncing review cards", 0, 0);
         let places = hanstat_review::desk::Places::within(&crate::models::app_dir());
-        if let Some(parent) = places.cards.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut rstore = hanstat_review::Store::open(&places.cards).map_err(io::Error::other)?;
-        let out = hanstat_review::sync::exchange_lan(
-            &mut rstore,
-            &places.media,
-            plan.review,
-            true,
-            stream,
-        )?;
+        let out = hanstat_review::sync::exchange_lan_at(&places, plan.review, true, stream)?;
         review_items = out.total_items();
         review_media = out.media_downloaded as u32;
+        errors.extend(out.problems);
     }
 
     let total: u64 = outgoing.iter().map(|f| f.bytes).sum();
@@ -1022,17 +985,17 @@ fn run_exchange(
         }
         done += file.bytes;
     }
-    let phone: Receipt = wire::read(stream)?;
-    validate_receipt(
-        &phone,
+    let (mut phone, _): (Receipt, _) = wire::read_some(stream)?;
+    lan::clean_receipt(
+        &mut phone,
         &plan.download,
         plan.download_settings,
         if plan.download_sessions {
-            offered_sessions.len()
+            offered.sessions.len()
         } else {
             0
         },
-    )?;
+    );
 
     let total: u64 = plan
         .upload
@@ -1759,16 +1722,6 @@ fn safe_filename(offer: &Offer) -> String {
     format!("{name}.{}", offer.format.extension())
 }
 
-fn validate_receipt(
-    receipt: &Receipt,
-    agreed: &[lan::Choice],
-    agreed_settings: SettingsChoice,
-    agreed_sessions: usize,
-) -> io::Result<()> {
-    lan::validate_receipt(receipt, agreed, agreed_settings, agreed_sessions)
-        .map_err(io::Error::other)
-}
-
 fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io::Result<()> {
     if io::copy(&mut reader.take(bytes), writer)? != bytes {
         return Err(io::Error::new(
@@ -1779,24 +1732,18 @@ fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io
     Ok(())
 }
 
-#[cfg(test)]
+/// Exchange the pages of the reading history. What fails at this computer is
+/// returned. Only a broken connection is an error: books and files follow.
 fn exchange_progress(
     stream: &mut (impl Read + Write),
     mask: u8,
-    apply: impl FnMut(serde_json::Value) -> io::Result<serde_json::Value>,
-) -> io::Result<()> {
-    exchange_progress_with(stream, mask, apply, |_| {})
-}
-
-fn exchange_progress_with(
-    stream: &mut (impl Read + Write),
-    mask: u8,
-    mut apply: impl FnMut(serde_json::Value) -> io::Result<serde_json::Value>,
+    mut apply: impl FnMut(serde_json::Value) -> Result<serde_json::Value, String>,
     mut on_page: impl FnMut(u64),
-) -> io::Result<()> {
+) -> io::Result<Vec<String>> {
     use serde_json::{Value, json};
     let mut peer_origin: Option<String> = None;
     let mut pages = 0u64;
+    let mut failed = PageProblems::default();
     for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
         let mut cursor = 0;
         loop {
@@ -1804,27 +1751,35 @@ fn exchange_progress_with(
             if let Some(o) = &peer_origin {
                 req["skip_origin"] = json!(o);
             }
-            let page = apply(req)?;
+            let page = apply(req).unwrap_or_else(|e| {
+                failed.add(1, &e);
+                json!({"done":true})
+            });
             write_frame(stream, &page)?;
             if page["done"] == true {
                 break;
             }
-            let ack: Value = read_frame(stream)?;
-            if ack["ack"] != page["checksum"] {
-                return Err(io::Error::other("Missing Progress receipt"));
-            }
+            wire::read_some::<Value>(stream)?;
             pages += 1;
             on_page(pages);
-            cursor = page["cursor"]
-                .as_i64()
-                .ok_or_else(|| io::Error::other("Bad cursor"))?;
+            // A page without one is the last: the phone still waits for "done".
+            cursor = page["cursor"].as_i64().unwrap_or(i64::MAX);
         }
         loop {
-            let chunk: Value = read_frame(stream)?;
+            let (chunk, _): (Value, _) = wire::read_some(stream)?;
             if chunk["done"] == true {
                 break;
             }
-            let ack = apply(json!({"op":"receive","chunk":chunk,"category":category}))?;
+            let checksum = chunk["checksum"].clone();
+            let ack = match apply(json!({"op":"receive","chunk":chunk,"category":category})) {
+                Ok(ack) => ack,
+                Err(e) => {
+                    failed.add(1, &e);
+                    // The phone goes on with the next one. All are sent again next time.
+                    json!({"ack": checksum})
+                }
+            };
+            failed.skipped(&ack);
             if peer_origin.is_none()
                 && let Some(o) = ack["origin"].as_str().filter(|s| !s.is_empty())
             {
@@ -1835,7 +1790,43 @@ fn exchange_progress_with(
             on_page(pages);
         }
     }
-    Ok(())
+    Ok(failed.told())
+}
+
+/// What could not be synced of the reading history, in one line.
+#[derive(Default)]
+pub struct PageProblems {
+    pages: usize,
+    entries: usize,
+    first: String,
+}
+
+impl PageProblems {
+    pub fn add(&mut self, pages: usize, why: &str) {
+        self.pages += pages;
+        if self.first.is_empty() {
+            self.first = why.to_owned();
+        }
+    }
+
+    /// The entries that were left out of a page that is saved.
+    pub fn skipped(&mut self, ack: &serde_json::Value) {
+        self.entries += ack["skipped"].as_u64().unwrap_or(0) as usize;
+        self.add(0, ack["problem"].as_str().unwrap_or_default());
+    }
+
+    pub fn told(self) -> Vec<String> {
+        let what = match (self.pages, self.entries) {
+            (0, 0) => return Vec::new(),
+            (0, n) => format!("{n} entries"),
+            (n, 0) => format!("{n} pages"),
+            (p, e) => format!("{p} pages and {e} entries"),
+        };
+        vec![format!(
+            "{what} of the reading history were not synced: {}",
+            self.first
+        )]
+    }
 }
 
 #[test]
@@ -2023,11 +2014,39 @@ fn progress_lan_retries_with_real_frames_and_independent_stores() {
         .unwrap();
     }
     let mut wire = Wire::default();
-    exchange_progress(&mut wire, 0, |_| panic!("legacy peer")).unwrap();
+    let exchange = |wire: &mut Wire, mask, store: &mut Store| {
+        exchange_progress(
+            wire,
+            mask,
+            |v| store.apply(v).map_err(|e| e.to_string()),
+            |_| {},
+        )
+    };
+    exchange(&mut wire, 0, &mut desktop).unwrap();
     assert!(wire.outgoing.is_empty());
-    assert!(
-        exchange_progress(&mut wire, 4, |v| desktop.apply(v).map_err(io::Error::other)).is_err()
+    assert!(exchange(&mut wire, 4, &mut desktop).is_err());
+    // Nothing works at this computer, and a page of the phone is damaged. What
+    // comes after it on the connection is still in its place.
+    let mut broken = Wire::default();
+    for v in [
+        json!({"checksum": "a", "data": 5}),
+        json!({"done": true}),
+        json!({"next": 1}),
+    ] {
+        write_frame(&mut broken.incoming, &v).unwrap();
+    }
+    broken.incoming.set_position(0);
+    let told = exchange_progress(&mut broken, 4, |_| Err("no space".to_owned()), |_| {}).unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].starts_with("2 pages") && told[0].ends_with("no space"));
+    assert_eq!(
+        read_frame::<Value>(&mut broken.incoming).unwrap()["next"],
+        1
     );
+    let mut said = io::Cursor::new(broken.outgoing);
+    assert_eq!(read_frame::<Value>(&mut said).unwrap()["done"], true);
+    assert_eq!(read_frame::<Value>(&mut said).unwrap()["ack"], "a");
+
     for _ in 0..2 {
         let mut wire = Wire::default();
         let data = desktop.apply(page.clone()).unwrap();
@@ -2039,7 +2058,7 @@ fn progress_lan_retries_with_real_frames_and_independent_stores() {
             write_frame(&mut wire.incoming, &v).unwrap();
         }
         wire.incoming.set_position(0);
-        exchange_progress(&mut wire, 4, |v| desktop.apply(v).map_err(io::Error::other)).unwrap();
+        assert!(exchange(&mut wire, 4, &mut desktop).unwrap().is_empty());
         let mut frames = io::Cursor::new(wire.outgoing);
         assert_eq!(read_frame::<Value>(&mut frames).unwrap(), data);
         assert_eq!(read_frame::<Value>(&mut frames).unwrap()["done"], true);
@@ -2100,7 +2119,8 @@ mod tests {
     use super::*;
     use hanstat_reading_core::position::BookPosition;
     use hanstat_sync::lan::{
-        BookFormat, Choice, DictionaryConfig, DirectionSettings, ThemeSettings, TypographySettings,
+        BookFormat, Choice, DictionaryConfig, DirectionSettings, SettingsChoice, ThemeSettings,
+        TypographySettings,
     };
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};

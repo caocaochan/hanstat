@@ -176,26 +176,35 @@ internal class ProgressHistory(
             if (skipOrigins != null && skipOrigins.length() > 0) put("skip_origins", skipOrigins)
         }))
 
-    fun syncCloud(dropbox: io.github.caocaochan.hanstat.readerbridge.Dropbox, mask: Int) {
+    fun syncCloud(dropbox: io.github.caocaochan.hanstat.readerbridge.Dropbox, mask: Int): List<String> {
         drain()
-        syncPages(mask, dropbox.list("/progress-v1", false).map { it.path }, { dropbox.get(it, 1048576u) }, dropbox::put)
+        return syncPages(mask, dropbox.list("/progress-v1", false).map { it.path }, { dropbox.get(it, 1048576u) }, dropbox::put)
     }
 
+    /** Returns what was left out. One damaged page doesn't stop the others. */
     internal fun syncPages(
         mask: Int,
         paths: List<String>,
         download: (String) -> ByteArray,
         upload: (String, ByteArray) -> Unit,
-    ) {
+    ): List<String> {
         val folder = "/progress-v1"
         val names = paths.map { it.substringAfterLast('/') }
         val manifest = JSONObject(request(JSONObject().put("op", "cloud").put("names", JSONArray(names)).put("mask", mask)))
         val downloads = manifest.getJSONArray("download")
+        val failed = PageProblems()
+        var inARow = 0
         for (i in 0 until downloads.length()) {
-            val name = downloads.getString(i)
-            val chunk = JSONObject(download("$folder/$name").decodeToString())
-            require(name.endsWith("-" + chunk.getString("checksum") + ".json"))
-            receive(name.substringBefore('-').toInt(), chunk)
+            val ack = failed.page {
+                val name = downloads.getString(i)
+                val chunk = JSONObject(download("$folder/$name").decodeToString())
+                require(name.endsWith("-" + chunk.getString("checksum") + ".json")) { "Progress file mismatch" }
+                receive(name.substringBefore('-').toInt(), chunk)
+            }
+            if (ack != null) failed.skipped(ack)
+            inARow = if (ack == null) inARow + 1 else 0
+            // Not the pages, but the connection or the storage.
+            if (inARow == 5) break
         }
         val device = manifest.getString("device")
         val skipOrigins = manifest.optJSONArray("skip_origins")
@@ -209,6 +218,7 @@ internal class ProgressHistory(
                 upload("$folder/$category-$device-$cursor-$hash.json", chunk.toString().encodeToByteArray())
             }
         }
+        return failed.told()
     }
 
     fun queue(job: () -> Unit) {
@@ -310,5 +320,37 @@ internal class ProgressHistory(
         // The Library has the titles of books, not of comics.
         if (isComicId(id)) native.put("title", records.lastOrNull()?.bookTitle.orEmpty())
         request(native)
+    }
+}
+
+/** What could not be synced of the reading history, in one line. */
+internal class PageProblems {
+    private var pages = 0
+    private var entries = 0
+    private var first = ""
+
+    /** What [work] gives, or null if this page fails. */
+    fun <T : Any> page(work: () -> T): T? = try {
+        work()
+    } catch (failure: Exception) {
+        pages++
+        if (first.isEmpty()) first = failure.told ?: failure.javaClass.simpleName
+        null
+    }
+
+    /** The entries that were left out of a page that is saved. */
+    fun skipped(ack: JSONObject) {
+        entries += ack.optInt("skipped")
+        if (first.isEmpty()) first = ack.optString("problem")
+    }
+
+    fun told(): List<String> {
+        val what = when {
+            pages == 0 && entries == 0 -> return emptyList()
+            pages == 0 -> "$entries entries"
+            entries == 0 -> "$pages pages"
+            else -> "$pages pages and $entries entries"
+        }
+        return listOf("$what of the reading history were not synced: $first")
     }
 }

@@ -181,7 +181,7 @@ pub(super) fn export_portable_reader_settings(
     if choice.typography {
         ps.typography = Some(TypographySettings {
             sans_default: reader.prefs.sans_default,
-            font_size: reader.font_size.round().clamp(12.0, 48.0) as u16,
+            font_size: lan::clamp_text_size(reader.font_size.round()) as u16,
             line_spacing_hundredths: (reader.line_height * 100.0).round().clamp(110.0, 260.0)
                 as u16,
             paragraph_spacing_hundredths: reader
@@ -195,7 +195,7 @@ pub(super) fn export_portable_reader_settings(
         ps.layout_by_form.insert(
             "desktop".to_owned(),
             lan::FormFactorLayoutSettings {
-                font_size: reader.font_size.round().clamp(12.0, 48.0) as u16,
+                font_size: lan::clamp_text_size(reader.font_size.round()) as u16,
                 margins_hundredths: (reader.prefs.margins * 100.0).round().clamp(40.0, 200.0)
                     as u16,
                 spread: reader.layout == ReaderLayoutMode::TwoPageSpread,

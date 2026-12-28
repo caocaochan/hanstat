@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -120,9 +119,10 @@ internal fun ControlGuideDialog(start: String, keys: ReaderKeymap, dismiss: () -
                 HorizontalDivider(color = p.border)
                 Row(Modifier.weight(1f)) {
                     if (rail) {
-                        LazyColumn(
-                            (if (wide) Modifier.width(222.dp) else Modifier.fillMaxWidth()).fillMaxHeight().background(p.mantle),
-                            state = categories, contentPadding = PaddingValues(12.dp),
+                        PagedLazyColumn(
+                            modifier = (if (wide) Modifier.width(222.dp) else Modifier.fillMaxWidth()).fillMaxHeight().background(p.mantle),
+                            state = categories,
+                            contentPadding = PaddingValues(12.dp),
                         ) {
                             topics.groupBy { it.section }.forEach { (heading, pages) ->
                                 item { Text(heading.uppercase(), Modifier.padding(10.dp), style = MaterialTheme.typography.labelMedium, color = p.muted) }
@@ -142,7 +142,11 @@ internal fun ControlGuideDialog(start: String, keys: ReaderKeymap, dismiss: () -
                         }
                     }
                     if (searching) {
-                        LazyColumn(Modifier.weight(1f), state = results, contentPadding = PaddingValues(16.dp)) {
+                        PagedLazyColumn(
+                            modifier = Modifier.weight(1f),
+                            state = results,
+                            contentPadding = PaddingValues(16.dp),
+                        ) {
                             item {
                                 Text(when {
                                     query.isBlank() -> "Search by name, shortcut or shape, such as “clock”."
@@ -170,7 +174,11 @@ internal fun ControlGuideDialog(start: String, keys: ReaderKeymap, dismiss: () -
                                 }
                             }
                         }
-                        LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(16.dp)) {
+                        PagedLazyColumn(
+                            modifier = Modifier.weight(1f),
+                            state = list,
+                            contentPadding = PaddingValues(16.dp),
+                        ) {
                             item {
                                 Text(sections.first().category, color = p.text, style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })

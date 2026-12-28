@@ -37,10 +37,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -555,11 +553,17 @@ private fun CardArea(
         val room = maxHeight
         val fade = remember(state, state.answered) { Animatable(if (still) 1f else 0.25f) }
         LaunchedEffect(fade) { fade.animateTo(1f, tween(120)) }
-        Column(
-            Modifier.fillMaxSize().verticalScroll(scroll).graphicsLayer { alpha = fade.value; translationX = if (still) 0f else x }
-                .heightIn(min = room).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = if (state.answered) 16.dp else room * 0.06f),
-            if (state.answered) Arrangement.Top else Arrangement.Center, Alignment.CenterHorizontally,
-        ) { content() }
+        // At the last page the page buttons show the answer or grade, as they do on a short card.
+        CompositionLocalProvider(LocalPassKeysOn provides true) {
+            PagedColumn(
+                modifier = Modifier.fillMaxSize(),
+                inner = Modifier.graphicsLayer { alpha = fade.value; translationX = if (still) 0f else x }
+                    .heightIn(min = room).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = if (state.answered) 16.dp else room * 0.06f),
+                state = scroll,
+                verticalArrangement = if (state.answered) Arrangement.Top else Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { content() }
+        }
         val part = (abs(x) / far).coerceAtMost(1f)
         val (name, color) = when {
             pull > 0 -> "Menu" to p.accentText
@@ -646,7 +650,10 @@ private fun StudyMenu(
     YeduSheet(close) {
         val p = LocalYedu.current
         val v = round.view
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+        PagedColumn(
+            modifier = Modifier,
+            inner = Modifier.padding(bottom = 12.dp),
+        ) {
             if (pickKind) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
@@ -673,7 +680,7 @@ private fun StudyMenu(
                         if (!active) round.convertKind(tag, label)
                     }
                 }
-                return@YeduSheet
+                return@PagedColumn
             }
             SheetRow(Glyph.Edit, "Edit") { close(); round.edit() }
             SheetRow(Glyph.CardType, "Change card type…") { pickKind = true }
@@ -785,9 +792,13 @@ private fun shortDay(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDe
 private fun About(round: ReviewRound) = YeduSheet({ round.toggleAbout() }) {
     val p = LocalYedu.current
     val a = round.about
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), Arrangement.spacedBy(10.dp)) {
-        Text("About this card", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-        if (a == null) return@Column Spacer(Modifier.height(240.dp))
+    PagedColumn(
+        modifier = Modifier.fillMaxWidth(),
+        inner = Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SheetTitle("About this card", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        if (a == null) return@PagedColumn Spacer(Modifier.height(240.dp))
         if (a.curve.size > 1) {
             Text("CHANCE YOU REMEMBER IT", style = kickerStyle(), color = p.accentText)
             Curve(a)
@@ -863,9 +874,11 @@ private fun Finished(tab: ReviewTab, round: ReviewRound, ways: ReviewWays, modif
         v.later?.let { " The next card comes back at ${reviewClock(it)}." }.orEmpty()
 
     Box(modifier.fillMaxSize()) {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 48.dp),
-            Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
+        PagedColumn(
+            modifier = Modifier.fillMaxSize(),
+            inner = Modifier.padding(horizontal = 20.dp, vertical = 48.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (showMascot) {
                 MascotPicture(136.dp, cheer = v.cards > 0, forceShow = true)

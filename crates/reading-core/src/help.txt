@@ -533,7 +533,9 @@ medal|Achievement emblems|Choose the appearance of achievement symbols.
 languages|Studied languages|Choose languages to prioritize in setup, fonts and resources.
 setup|Run setup wizard|Revisit languages, reading preferences, dictionaries, models and sync.|Get started and Continue advance. Back revisits a step. Start reading exits setup.
 models download|Select models|Choose optional language resources and fonts to install.|Review the download queue. Retry failed downloads repeats failures. Continue in background leaves the queue running.|curated fonts Retry download
-A:e-ink-refresh|E-ink refresh|Change screen refresh behavior on an e-reader.|Run full refresh now redraws the display.|Customize status bars & items
+A:e-ink-refresh|E-ink refresh|Change screen refresh behavior on an e-reader.|Clear ghosting now redraws the display once.|Customize status bars & items · Run full refresh now
+A:page-layout|Arrange status bars|Choose what the full-screen bars at the top and bottom show, and where.|Available in the e-reader edition.|customize bars slots
+A:-|Page number · 2 of 6|Show all pages of a list or a settings screen and jump to one.|E-reader edition: tap the number between Previous and Next. Pages instead of scrolling turns the pages off.|page list close list
 -|Interface scale (75%–150%)|Enlarge or shrink app text and controls together.
 mascot|Floating mascot|Show the reading companion on top of the interface.|Keep mascot visible in Reader includes it while reading.
 -|Auto-shuffle mascot design|Choose a different mascot design automatically.

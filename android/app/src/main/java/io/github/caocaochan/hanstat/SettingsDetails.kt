@@ -51,12 +51,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -207,7 +204,7 @@ internal fun SettingsDetail(
                 if (mascot) MascotSettings(prefs)
             }
             SettingsGroup.Dictionary -> {
-                DictionarySettings(
+                PageSection("Dictionaries") { DictionarySettings(
                     dictionaries = dictionaries,
                     collapsedDictIds = popupSettings.collapsedDictIds,
                     onImport = onImportDictionary,
@@ -235,12 +232,12 @@ internal fun SettingsDetail(
                     onUpdateAll = offlineLibrary::updateAllDictionaries,
                     onImportCollection = { uri -> offlineLibrary.importDictionaryCollection(uri) },
                     activeLangCodes = activeLangCodes,
-                )
-                PopupDictionarySettingsSection(
+                ) }
+                PageSection("Popup") { PopupDictionarySettingsSection(
                     settings = popupSettings,
                     dictionaries = dictionaries,
                     onUpdate = onUpdatePopupSettings,
-                )
+                ) }
             }
             SettingsGroup.Goals -> {
                 val reminderCtx = LocalContext.current
@@ -346,11 +343,14 @@ private fun ReaderDefaultSettings(
     if (fonts) {
         YeduSheet(
             close = { fonts = false },
+            einkShare = 1f,
+            einkTitle = "Fonts",
             color = LocalYedu.current.base,
             whole = true,
         ) {
-            Column(
-                Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
+            PagedColumn(
+                modifier = Modifier.fillMaxWidth().imePadding(),
+                inner = Modifier.padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ReaderFontPanel(
@@ -372,8 +372,9 @@ private fun ReaderDefaultSettings(
             color = LocalYedu.current.base,
             whole = true,
         ) {
-            Column(
-                Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(22.dp),
+            PagedColumn(
+                modifier = Modifier.fillMaxWidth().imePadding(),
+                inner = Modifier.padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ReaderThemePanel(
@@ -622,7 +623,7 @@ private fun ReadingGoalAndSpeedSettings(
         Text("Pause after no input", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         Text("${idleDraft.roundToInt()} min", color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
-    androidx.compose.material3.Slider(
+    YeduSlider(
         state = rememberSyncedSliderState(idleDraft, 1f..60f),
         onValueChange = { idleDraft = it.roundToInt().coerceIn(1, 60).toFloat() },
         onValueChangeFinished = { onUpdate { it.copy(idleMinutes = idleDraft.roundToInt().coerceIn(1, 60)) } },
@@ -633,7 +634,7 @@ private fun ReadingGoalAndSpeedSettings(
         Text("New reading day starts at", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         Text("%02d:00".format(dayStartDraft.roundToInt()), color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
-    androidx.compose.material3.Slider(
+    YeduSlider(
         state = rememberSyncedSliderState(dayStartDraft, 0f..23f, steps = 22),
         onValueChange = { dayStartDraft = it.roundToInt().coerceIn(0, 23).toFloat() },
         onValueChangeFinished = { onUpdate { it.copy(dayStartHour = dayStartDraft.roundToInt().coerceIn(0, 23)) } },
@@ -1298,8 +1299,8 @@ private fun DictionarySettings(
             onDismissRequest = { languageEditDict = null },
             title = { Text("Dictionary language") },
             text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                PagedColumn(
+                    modifier = Modifier,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
@@ -1652,7 +1653,7 @@ private fun VoiceSettingsScreen(
         allowDecimal = true,
         onCommit = { v -> onUpdate { it.withSpeedFor(activeLang, v.coerceIn(0.50f, 2.50f)) } },
     )
-    androidx.compose.material3.Slider(
+    YeduSlider(
         state = rememberSyncedSliderState(slotSpeed.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
         onValueChange = { v ->
             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
@@ -1929,7 +1930,7 @@ private fun VoiceSettingsScreen(
         allowDecimal = false,
         onCommit = { v -> onUpdate { it.withRateFor(activeLang, v.roundToInt().coerceIn(-50, 100)) } },
     )
-    androidx.compose.material3.Slider(
+    YeduSlider(
         state = rememberSyncedSliderState(slotRate.toFloat().coerceIn(-50f, 100f), -50f..100f),
         onValueChange = { v ->
             val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
@@ -2245,8 +2246,8 @@ private fun StorageAndModelsSettings(
                 if (copies.isEmpty()) {
                     Text("No automatic Review backups found yet.", color = p.muted)
                 } else {
-                    Column(
-                        Modifier.verticalScroll(rememberScrollState()),
+                    PagedColumn(
+                        modifier = Modifier,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -2493,6 +2494,7 @@ private fun StorageModelCard(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.surface)
             .border(1.dp, p.border, RoundedCornerShape(12.dp))
@@ -2609,6 +2611,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
             .border(1.dp, p.border, RoundedCornerShape(12.dp))
@@ -2623,7 +2626,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         Text("Size", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         Text("${m.scaleStep}×", color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
-    androidx.compose.material3.Slider(
+    YeduSlider(
         state = rememberSyncedSliderState(m.scaleStep.toFloat(), MASCOT_SCALE_MIN.toFloat()..MASCOT_SCALE_MAX.toFloat(), steps = MASCOT_SCALE_MAX - MASCOT_SCALE_MIN - 1),
         onValueChange = { save(m.copy(scaleStep = it.roundToInt().coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX))) },
     )
@@ -2700,7 +2703,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
     if (m.shuffle) {
         var step by remember { mutableFloatStateOf(shuffleStep(m.every).toFloat()) }
         Text(shuffleLabel(shuffleMinutes(step.toInt())), color = p.muted, style = MaterialTheme.typography.bodySmall)
-        androidx.compose.material3.Slider(
+        YeduSlider(
             state = rememberSyncedSliderState(step, 0f..(SHUFFLE_STEPS - 1).toFloat()),
             onValueChange = { step = it.roundToInt().toFloat() },
             onValueChangeFinished = { save(m.copy(every = shuffleMinutes(step.toInt()))) },
@@ -2852,6 +2855,7 @@ private fun HowAnalysisWorksScreen() {
         Column(
             Modifier
                 .fillMaxWidth()
+                .pageGroup()
                 .clip(RoundedCornerShape(14.dp))
                 .background(p.mantle)
                 .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
@@ -2922,6 +2926,7 @@ private fun SystemInfoScreen(
     Column(
         Modifier
             .fillMaxWidth()
+            .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
@@ -2983,6 +2988,7 @@ private fun SystemInfoScreen(
         Column(
             Modifier
                 .fillMaxWidth()
+                .pageGroup()
                 .clip(RoundedCornerShape(12.dp))
                 .background(p.mantle)
                 .border(1.dp, p.red.copy(alpha = 0.45f), RoundedCornerShape(12.dp))

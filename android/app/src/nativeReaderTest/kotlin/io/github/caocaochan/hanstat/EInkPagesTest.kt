@@ -1,0 +1,164 @@
+package io.github.caocaochan.hanstat
+
+import android.view.KeyEvent
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.random.Random
+
+/** Where the e-reader edition breaks its pages, and what the page buttons mean in menus. */
+@RunWith(AndroidJUnit4::class)
+class EInkPagesTest {
+    private fun rows(count: Int, height: Int, gap: Int = 0, from: Int = 0) =
+        List(count) { PageBlock(from + it * (height + gap), from + it * (height + gap) + height, "row $it", row = true) }
+
+    @Test
+    fun rowsAreNeverCut() {
+        val pages = breakPages(rows(10, 100), emptyList(), 1000, 350, 6)
+        assertEquals(listOf(0 to 300, 300 to 600, 600 to 900, 900 to 1000), pages.map { it.start to it.end })
+        assertEquals(listOf("row 0", "row 1", "row 2"), pages.first().labels)
+    }
+
+    @Test
+    fun everythingIsOnOnePageOnly() {
+        val random = Random(7)
+        repeat(300) {
+            var y = 0
+            val blocks = List(random.nextInt(1, 40)) {
+                val top = y + random.nextInt(0, 30)
+                y = top + random.nextInt(10, 300)
+                PageBlock(top, y, heading = random.nextInt(6) == 0, row = true)
+            }
+            val height = 400
+            val pages = breakPages(blocks, emptyList(), y, height, 6)
+            assertTrue(pages.all { it.end - it.start in 1..height })
+            assertTrue(pages.zipWithNext().all { (a, b) -> b.start >= a.start && b.end > a.end })
+            for (block in blocks) assertEquals("$block in $pages", 1, pages.count { block.top >= it.start && block.bottom <= it.end })
+        }
+    }
+
+    @Test
+    fun aHeadingGoesWithItsRows() {
+        val blocks = rows(3, 100) + PageBlock(300, 340, "Refresh", heading = true) + rows(2, 100, from = 340)
+        val pages = breakPages(blocks, emptyList(), 540, 380, 6)
+        assertEquals(listOf(0, 300), pages.map { it.start })
+    }
+
+    @Test
+    fun aHeadingWithAButtonBesideItGoesWithItsRowsToo() {
+        val line = listOf(PageBlock(210, 238, "Recently read", heading = true), PageBlock(200, 248, "See all", row = true))
+        val joined = joinBlocks(line, 5, 100).single()
+        assertTrue(joined.heading)
+        // A card that holds a heading is no heading.
+        assertEquals(false, joinBlocks(listOf(PageBlock(0, 300, row = true), PageBlock(10, 40, "Card", heading = true)), 5, 100).single().heading)
+    }
+
+    @Test
+    fun fullScreenOnAndOffStaysOnThePage() {
+        val controls = listOf(0, 90, 180, 270, 360, 450, 540)
+        val fullScreen = listOf(0, 110, 220, 330, 440, 550)
+        fun page(starts: List<Int>, place: Int): ReaderPage {
+            val i = starts.indexOfLast { it <= place }
+            return ReaderPage(i, i, starts.size, starts[i], starts.getOrNull(i - 1), starts.getOrNull(i + 1))
+        }
+        var place = 450
+        repeat(10) {
+            place = placeAfterLayout(place, page(fullScreen, place))
+            assertEquals(440, page(fullScreen, place).start)
+            place = placeAfterLayout(place, page(controls, place))
+            assertEquals(450, page(controls, place).start)
+        }
+        // Turned or jumped away, or the last page of the chapter before.
+        assertEquals(180, placeAfterLayout(450, page(controls, 200)))
+        assertEquals(540, placeAfterLayout(Int.MAX_VALUE, page(controls, Int.MAX_VALUE)))
+    }
+
+    @Test
+    fun aTabBeginsAPage() {
+        val tabs = listOf(PageTab("Screen", 0), PageTab("Refresh", 200), PageTab("Boox", 700))
+        val pages = breakPages(rows(8, 100), tabs, 800, 400, 6)
+        assertEquals(listOf(0, 1, 1, 2), pages.map { it.tab })
+        assertEquals(listOf(0, 200, 600, 700), pages.map { it.start })
+    }
+
+    @Test
+    fun whatIsTallerThanAPageGoesOn() {
+        val pages = breakPages(listOf(PageBlock(0, 1000, row = true)), emptyList(), 1000, 400, 6)
+        assertEquals(listOf(0 to 400, 400 to 800, 800 to 1000), pages.map { it.start to it.end })
+    }
+
+    @Test
+    fun textsThatTouchStayTogether() {
+        val joined = joinBlocks(listOf(PageBlock(0, 20, "Title"), PageBlock(22, 40, "Detail"), PageBlock(60, 80, "Next")), 5, 100)
+        assertEquals(listOf(0 to 40, 60 to 80), joined.map { it.top to it.bottom })
+        // A gap this big holds a picture that has no name.
+        assertEquals(3, joinBlocks(listOf(PageBlock(0, 20), PageBlock(220, 240)), 5, 100).size)
+    }
+
+    @Test
+    fun aListShowsWholeRowsOnly() {
+        assertEquals(300, visibleCut(rows(5, 100), 350))
+        assertEquals(350, visibleCut(rows(3, 100), 350))
+        // One long text fills the page.
+        assertEquals(350, visibleCut(listOf(PageBlock(0, 900, row = true)), 350))
+    }
+
+    @Test
+    fun pageButtonsInMenus() {
+        val on = EInkSettings(hardwareKeysEnabled = true, menuKeysEnabled = true, paginatedLists = true, swapHardwareKeys = false)
+        assertEquals(true, menuPageKey(KeyEvent.KEYCODE_PAGE_DOWN, on, typing = false))
+        assertEquals(false, menuPageKey(KeyEvent.KEYCODE_PAGE_UP, on, typing = false))
+        assertEquals(false, menuPageKey(KeyEvent.KEYCODE_PAGE_DOWN, on.copy(swapHardwareKeys = true), typing = false))
+        assertNull(menuPageKey(KeyEvent.KEYCODE_PAGE_DOWN, on.copy(menuKeysEnabled = false), typing = false))
+        assertNull(menuPageKey(KeyEvent.KEYCODE_PAGE_DOWN, on.copy(hardwareKeysEnabled = false), typing = false))
+        assertNull(menuPageKey(KeyEvent.KEYCODE_PAGE_DOWN, on.copy(paginatedLists = false), typing = false))
+        // The cursor keys move in a text field, and Space presses a button.
+        assertNull(menuPageKey(KeyEvent.KEYCODE_DPAD_RIGHT, on, typing = true))
+        assertNull(menuPageKey(KeyEvent.KEYCODE_SPACE, on, typing = false))
+        assertNull(menuPageKey(KeyEvent.KEYCODE_A, on, typing = false))
+    }
+
+    @Test
+    fun framesOfCutCardsGoWithTheirFirstAndLastRow() {
+        val rows = listOf(PageBlock(0, 40), PageBlock(70, 110), PageBlock(120, 160), PageBlock(200, 240))
+        val framed = withFrames(rows, listOf(56..176))
+        assertEquals(listOf(0 to 40, 56 to 110, 120 to 176, 200 to 240), framed.map { it.top to it.bottom })
+        // The page ends between the frame and the card below, not on a line of either.
+        val pages = breakPages(withFrames(rows, listOf(56..176, 184..260)), emptyList(), 260, 200, 30)
+        assertEquals(180, pages.first().end)
+        assertEquals(180, pages[1].start)
+    }
+
+    @Test
+    fun textSizesReachBothEndsAndTurnBack() {
+        val up = generateSequence(8f) { size -> nextTextSize(size, true).takeIf { it > size } }.toList()
+        val down = generateSequence(96f) { size -> nextTextSize(size, false).takeIf { it < size } }.toList()
+        assertEquals(up, down.reversed())
+        assertEquals(96f, up.last(), 0f)
+        assertTrue(up.size < 50)
+        assertEquals(52f, nextTextSize(49f, true), 0f)
+        assertEquals(48f, nextTextSize(49f, false), 0f)
+    }
+
+    @Test
+    fun textSizesOldVersionsRefuseAreSentBesideOneTheyTake() {
+        for ((size, old) in listOf(8 to 12, 22 to 22, 48 to 48, 60 to 48, 96 to 48)) {
+            val sent = LanTypographySettings(false, size, 170, null, 100).json()
+            assertEquals(old, sent.getInt("font_size"))
+            assertEquals(size, sent.textSize())
+        }
+        assertEquals(30, org.json.JSONObject().put("font_size", 30).textSize())
+        assertNull(org.json.JSONObject().put("font_size", 500).textSize())
+    }
+
+    @Test
+    fun steppersStayOnTheirSteps() {
+        assertEquals(1.85f, snapTo(1.82f + 0.05f, 1.2f..2.6f, 0.05f), 0.001f)
+        assertEquals(35f, snapTo(36f, 16f..35f, 1f), 0f)
+        assertEquals(1f, sliderStep(0f..30f, 0), 0f)
+        assertEquals(1f, sliderStep(16f..35f, 18), 0f)
+    }
+}

@@ -20,6 +20,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -358,6 +359,20 @@ class SyncHardeningTest {
                 rawDb.execSQL(
                     "INSERT INTO sessions VALUES ('legacy-1', '$bookId', '雾渡', 0, 20500, 1770000000000, 1770000400000, 360, 1200, 4, 0, 0, 0.0, 0, 'zh')",
                 )
+                rawDb.execSQL(
+                    """
+                    CREATE TABLE lookups (
+                        key TEXT PRIMARY KEY NOT NULL,
+                        word TEXT NOT NULL,
+                        book TEXT NOT NULL,
+                        korean INTEGER NOT NULL,
+                        count INTEGER NOT NULL,
+                        first_s INTEGER NOT NULL,
+                        last_s INTEGER NOT NULL,
+                        lang TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent(),
+                )
                 rawDb.version = 6
                 rawDb.close()
 
@@ -378,6 +393,40 @@ class SyncHardeningTest {
             store.close()
             ctx.deleteDatabase(dbName)
         }
+    }
+
+    /** What a computer of any version may send: the rest of the list is still used. */
+    @Test
+    fun damagedEntriesOfTheComputerAreLeftOut() {
+        fun id(c: Char) = c.toString().repeat(64)
+        fun book(id: Any, format: String = "txt") = JSONObject().put("id", id).put("title", "Book $format")
+            .put("filename", "book.txt").put("format", format).put("bytes", 10)
+        fun session(id: String, book: String) = JSONObject().put("id", id).put("book_id", book)
+            .put("book_title", "Book").put("korean", false).put("day_epoch", 20000)
+            .put("started_secs", 1_750_000_000L).put("ended_secs", 1_750_000_600L)
+            .put("read_secs", 600.0).put("read_chars", 100).put("page_turns", 3)
+        val sent = JSONObject()
+            .put("offers", JSONArray(listOf(book(id('a')), book(id('b'), "later"), book(5), "nonsense")))
+            .put("settings", JSONObject("""{"skip_hapax": true, "typography": {"font_size": 1.757595773650582e19},
+                "theme": {"id": "x", "dark": true, "paper": "red", "ink": "#000000"}, "later": {"x": 1}}"""))
+            .put("sessions", JSONArray(listOf(session("s", id('a')), session("t", "nonsense"), 7)))
+            .put("tombstones", JSONObject().put("deleted_books", JSONObject().put("nonsense", 5L).put(id('c'), 5L)))
+        // As it comes from the connection.
+        val got = JSONObject(sent.toString()).manifest()
+        assertEquals(listOf(id('a')), got.offers.map { it.id })
+        assertEquals(true, got.settings.skipHapax)
+        assertNull(got.settings.theme)
+        assertNull(got.settings.typography)
+        assertEquals(listOf("s"), got.sessions.map { it.id })
+        assertEquals(mapOf(id('c') to 5L), got.tombstones.deletedBooks)
+        assertTrue(got.notes.toString(), got.notes.size >= 6)
+
+        val receipt = JSONObject("""{"stored": ["${id('a')}", "${id('d')}"], "places": [], "errors": ["one"],
+            "sessions": 9, "settings": {"theme": true}}""").receipt(listOf(LanChoice(id('a'), file = true)))
+        assertEquals(listOf(id('a')), receipt.stored)
+        assertEquals(0, receipt.sessions)
+        assertFalse(receipt.settings.theme)
+        assertEquals(listOf("one"), receipt.errors)
     }
 
     @Test

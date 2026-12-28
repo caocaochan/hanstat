@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -435,7 +431,10 @@ internal fun ReviewCardsPage(tab: ReviewTab) {
                 Text(if (b.loading) "Searching…" else "No cards match", style = MaterialTheme.typography.titleMedium)
                 if (b.isFiltered) ReviewButton("Clear filters") { b.clearFilters() }
             }
-            else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            else -> PagedLazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
                 itemsIndexed(b.cards, key = { _, id -> id }) { idx, id ->
                     LaunchedEffect(idx, id) { b.ensureRow(idx) }
                     val row = b.rows[id]
@@ -474,8 +473,8 @@ private fun ActiveFilterChips(tab: ReviewTab, b: ReviewBrowse) {
         b.book?.let { bk -> add(Triple(tab.bookTitle(bk), Glyph.Reader to p.accentText) { b.book = null; b.refresh() }) }
     }
     if (chips.isEmpty()) return
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+    ChipRow(
+        Modifier.fillMaxWidth(), Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
         val shape = RoundedCornerShape(18.dp)
@@ -556,8 +555,8 @@ private fun BulkActionBar(tab: ReviewTab, b: ReviewBrowse, openSheet: (String) -
     val allPaused = ids.isNotEmpty() && ids.all { b.rows[it]?.state == "paused" }
     Column(Modifier.fillMaxWidth().background(if (p.isEInk) p.base else p.mantle)) {
         HorizontalDivider(color = p.border)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        ChipRow(
+            Modifier.fillMaxWidth(), Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
         ) {
             BulkChip(Glyph.Move, "Move") { openSheet("move") }
@@ -595,12 +594,13 @@ private fun BulkChip(glyph: Glyph, label: String, color: Color = LocalYedu.curre
 private fun FilterSheet(tab: ReviewTab, b: ReviewBrowse, close: () -> Unit) = YeduSheet(close) {
     val p = LocalYedu.current
     val s = tab.summary
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
-        Arrangement.spacedBy(14.dp),
+    PagedColumn(
+        modifier = Modifier.fillMaxWidth(),
+        inner = Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text("Filter cards", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            SheetTitle("Filter cards", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             if (b.isFiltered) TextButton({ b.clearFilters(); close() }) { Text("Clear all") }
         }
         PartTitle("State")
@@ -710,7 +710,7 @@ private fun FilterListRow(label: String, right: String, on: Boolean, depth: Int,
 private fun SortSheet(b: ReviewBrowse, close: () -> Unit) = YeduSheet(close) {
     val p = LocalYedu.current
     Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-        Text("Sort cards", Modifier.padding(horizontal = 24.dp, vertical = 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        SheetTitle("Sort cards", Modifier.padding(horizontal = 24.dp, vertical = 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         for ((key, name) in BROWSE_SORTS) {
             Row(
                 Modifier.fillMaxWidth().clickable { b.sort = key; b.refresh(); close() }
@@ -773,9 +773,10 @@ private fun CardLookSheet(tab: ReviewTab, b: ReviewBrowse, look: CardLookView) {
 
     YeduSheet(b::closeLook) {
         Box(Modifier.fillMaxWidth().onPlaced { corner = it.localToRoot(Offset.Zero) }) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-                Arrangement.spacedBy(12.dp),
+            PagedColumn(
+                modifier = Modifier.fillMaxWidth(),
+                inner = Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -827,7 +828,7 @@ private fun CardLookSheet(tab: ReviewTab, b: ReviewBrowse, look: CardLookView) {
         )
     }
     if (pickKind) YeduSheet({ pickKind = false }) {
-        Text("Change card type", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+        SheetTitle("Change card type", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
         Column(Modifier.padding(bottom = 16.dp)) {
             for ((tag, label) in listOf("word" to "Word", "write" to "Writing", "sides" to "Front and back", "gaps" to "Cloze")) {
                 val glyph = when (tag) {
@@ -883,8 +884,11 @@ private fun BulkSheetDialog(tab: ReviewTab, b: ReviewBrowse, which: String, clos
     val ids = b.selectedOrdered()
     when (which) {
         "move" -> YeduSheet(close) {
-            Text("Move ${many(ids.size, "card")} into", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            SheetTitle("Move ${many(ids.size, "card")} into", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            PagedColumn(
+                modifier = Modifier,
+                inner = Modifier.padding(bottom = 16.dp),
+            ) {
                 for (r in tab.summary?.decks.orEmpty()) {
                     SheetRow(null, r.name, inset = (r.depth.coerceAtMost(6) * 14).dp) {
                         close()
@@ -903,7 +907,9 @@ private fun BulkSheetDialog(tab: ReviewTab, b: ReviewBrowse, which: String, clos
                         OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Tags, apart by spaces") })
                         if (b.offered.tags.isNotEmpty()) {
                             Text("Or tap a tag to remove it:", color = p.muted, style = MaterialTheme.typography.bodySmall)
-                            Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                            PagedColumn(
+                                modifier = Modifier.heightIn(max = 160.dp),
+                            ) {
                                 for ((t, _) in b.offered.tags.take(20)) {
                                     TextButton({
                                         close()
@@ -925,7 +931,7 @@ private fun BulkSheetDialog(tab: ReviewTab, b: ReviewBrowse, which: String, clos
             )
         }
         "flag" -> YeduSheet(close) {
-            Text("Flag ${many(ids.size, "card")}", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            SheetTitle("Flag ${many(ids.size, "card")}", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
             Column(Modifier.padding(bottom = 16.dp)) {
                 for (n in 0..7) {
                     SheetRow(Glyph.Flag, FLAG_NAMES[n], if (n == 0) p.muted else flagColor(n)) {
@@ -936,7 +942,7 @@ private fun BulkSheetDialog(tab: ReviewTab, b: ReviewBrowse, which: String, clos
             }
         }
         "kind" -> YeduSheet(close) {
-            Text("Change card type (${many(ids.size, "card")})", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
+            SheetTitle("Change card type (${many(ids.size, "card")})", Modifier.padding(horizontal = 24.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
             Column(Modifier.padding(bottom = 16.dp)) {
                 for ((tag, label) in listOf("word" to "Word", "write" to "Writing", "sides" to "Front and back", "gaps" to "Cloze")) {
                     val glyph = when (tag) {

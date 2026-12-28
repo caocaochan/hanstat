@@ -154,17 +154,56 @@ impl LastingTalesSync {
 /// line/paragraph spacing, continuous scroll) so desktop, mobile, and e-reader
 /// devices don't clobber each other's screen-appropriate typography.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(from = "FormFactorLayoutWire", into = "FormFactorLayoutWire")]
 pub struct FormFactorLayoutSettings {
     pub font_size: u16,
     pub margins_hundredths: u16,
     pub spread: bool,
-    #[serde(default)]
     pub line_spacing_hundredths: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paragraph_spacing_hundredths: Option<u16>,
-    #[serde(default)]
     pub continuous_scroll: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct FormFactorLayoutWire {
+    font_size: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_size: Option<u16>,
+    margins_hundredths: u16,
+    spread: bool,
+    line_spacing_hundredths: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paragraph_spacing_hundredths: Option<u16>,
+    continuous_scroll: bool,
+}
+
+impl From<FormFactorLayoutWire> for FormFactorLayoutSettings {
+    fn from(w: FormFactorLayoutWire) -> Self {
+        Self {
+            font_size: w.text_size.unwrap_or(w.font_size),
+            margins_hundredths: w.margins_hundredths,
+            spread: w.spread,
+            line_spacing_hundredths: w.line_spacing_hundredths,
+            paragraph_spacing_hundredths: w.paragraph_spacing_hundredths,
+            continuous_scroll: w.continuous_scroll,
+        }
+    }
+}
+
+impl From<FormFactorLayoutSettings> for FormFactorLayoutWire {
+    fn from(l: FormFactorLayoutSettings) -> Self {
+        let (font_size, text_size) = super::text_size_to_wire(l.font_size);
+        Self {
+            font_size,
+            text_size,
+            margins_hundredths: l.margins_hundredths,
+            spread: l.spread,
+            line_spacing_hundredths: l.line_spacing_hundredths,
+            paragraph_spacing_hundredths: l.paragraph_spacing_hundredths,
+            continuous_scroll: l.continuous_scroll,
+        }
+    }
 }
 
 /// Timestamped boolean mark for per-book toggles (excluded from Reading Path, hidden from Recent).
@@ -1209,7 +1248,7 @@ impl BookStyleRatingsSync {
                     *cur = inc;
                     changed = true;
                 }
-            } else if self.books.len() < MAX_BOOKS {
+            } else if self.books.len() < MAX_STYLE_RATINGS {
                 self.books.insert(book_id.clone(), inc);
                 changed = true;
             }

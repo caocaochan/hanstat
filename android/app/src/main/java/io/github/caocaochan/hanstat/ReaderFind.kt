@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -126,9 +124,9 @@ internal fun ReaderContents(
         null
     }
     val eink = LocalEInkSettings.current
-    val tocPageSize = if (BuildConfig.EREADER_BUILD) 16 else 12
+    val tocPageSize = 12
     val totalTocItems = if (contents.isEmpty()) book.chapters.size else contents.size
-    val totalTocPages = if (eink.paginatedLists && totalTocItems > tocPageSize) {
+    val totalTocPages = if (!BuildConfig.EREADER_BUILD && eink.paginatedLists && totalTocItems > tocPageSize) {
         (totalTocItems + tocPageSize - 1) / tocPageSize
     } else {
         1
@@ -143,8 +141,8 @@ internal fun ReaderContents(
 
     // Account for the heading row and show two rows of context.
     val targetRow = if (totalTocPages > 1) 0 else ((if (contents.isEmpty()) currentChapter else currentEntry) - 1).coerceAtLeast(0)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetRow)
-    LaunchedEffect(targetRow, safeTocPage) { listState.scrollToItem(targetRow) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (einkPaged()) 0 else targetRow)
+    if (!einkPaged()) LaunchedEffect(targetRow, safeTocPage) { listState.scrollToItem(targetRow) }
 
     val copyScope = rememberCoroutineScope()
     fun copyToc() {
@@ -179,12 +177,16 @@ internal fun ReaderContents(
         }
     }
 
-    val tocJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
-    LazyColumn(
-        modifier = Modifier.fillMaxWidth().einkPageJumpScroll(listState, enabled = tocJumpScroll),
+    val paged = einkPaged()
+    if (BuildConfig.EREADER_BUILD) {
+        SectionHeading("Contents", "Copy", ::copyToc)
+        if (error != null) Text(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = p.red)
+    }
+    PagedLazyColumn(
+        modifier = Modifier.fillMaxWidth(),
         state = listState,
-        userScrollEnabled = !tocJumpScroll,
-        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+        itemName = { "${it + 1}" },
+        openAt = (if (contents.isEmpty()) currentChapter else currentEntry).coerceAtLeast(0).takeIf { paged },
         contentPadding = if (BuildConfig.EREADER_BUILD) {
             PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)
         } else {
@@ -192,8 +194,8 @@ internal fun ReaderContents(
         },
         verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 9.dp),
     ) {
-        item { SectionHeading("Contents", "Copy", ::copyToc) }
-        if (error != null) item { Text(error, color = p.red) }
+        if (!BuildConfig.EREADER_BUILD) item { SectionHeading("Contents", "Copy", ::copyToc) }
+        if (error != null && !BuildConfig.EREADER_BUILD) item { Text(error, color = p.red) }
         if (totalTocPages > 1) {
             item(key = "toc-pager-top") {
                 EInkPagerBar(
@@ -399,17 +401,13 @@ internal fun ReaderFind(
     val trace = performance.pendingId.takeIf { current != null }
     val statusModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     val findListState = rememberLazyListState()
-    val findJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
-    LazyColumn(
+    PagedLazyColumn(
         Modifier.fillMaxWidth()
-            .einkPageJumpScroll(findListState, enabled = findJumpScroll)
             .drawWithContent {
                 drawContent()
                 trace?.let(performance::finish)
             },
         state = findListState,
-        userScrollEnabled = !findJumpScroll,
-        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
         contentPadding = if (BuildConfig.EREADER_BUILD) {
             PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)
         } else {
