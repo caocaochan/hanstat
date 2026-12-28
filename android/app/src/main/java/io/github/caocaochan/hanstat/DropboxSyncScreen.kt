@@ -301,7 +301,7 @@ internal fun DropboxSyncScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SyncChoices(prefs, model::updatePrefs, installedDictionaries(dictionaries))
+                    SyncChoices(prefs, model::updatePrefs, installedDictionaries(dictionaries), syncing = model.job != null || busy != null)
                 }
             }
 

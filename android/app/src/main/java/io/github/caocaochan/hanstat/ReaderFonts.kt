@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -409,6 +410,12 @@ internal object ReaderTypefaces {
     fun typefaceForInstalled(info: FontFamilyInfo, bold: Boolean = false, fallbackSerif: Boolean = true): Typeface? =
         build(ChosenFont(info.name, info.faces), serif = fallbackSerif, bold = bold)
 
+    /** Returns already-cached preview typeface without disk/parse I/O, or null. */
+    fun cachedPreview(info: FontFamilyInfo): Typeface? {
+        val bw = bodyWeight(info.name)
+        return cache["${info.name}|true|false|$bw"]
+    }
+
     /** The family's own typeface (regular), for previews; null if its files can't be read. */
     fun preview(info: FontFamilyInfo): Typeface? = build(ChosenFont(info.name, info.faces), serif = true, bold = false)
 
@@ -753,12 +760,18 @@ internal fun ReaderFontPanel(
     val list = families
     val fitting = list.orEmpty().filter { fitsLanguage(it.info, selectedLang) }
     val installedRow: @Composable (InstalledFont) -> Unit = { f ->
+        val cachedTf = remember(f.name, f.info.faces, ReaderTypefaces.version) { ReaderTypefaces.cachedPreview(f.info) }
+        val asyncTf by produceState(cachedTf, f.name, f.info.faces, ReaderTypefaces.version) {
+            if (value == null) {
+                value = withContext(Dispatchers.IO) { ReaderTypefaces.preview(f.info) }
+            }
+        }
         FontOption(
             selected = chosen?.family.equals(f.name, ignoreCase = true),
             label = f.label,
             detail = null,
             sample = sample,
-            typeface = remember(f.name, f.info.faces, ReaderTypefaces.version) { ReaderTypefaces.preview(f.info) },
+            typeface = asyncTf,
             onClick = { choose(f.info) },
             onRemove = if (f.source == FontSource.System) null else {
                 {
@@ -856,7 +869,12 @@ private fun FontOption(
 private fun FontDownloadRow(font: FontDownload, onDownload: () -> Unit) {
     val p = LocalYedu.current
     val context = LocalContext.current
-    val preview = remember(font.id) { fontPreview(context, font.id) }
+    val cachedPreview = remember(font.id) { previewCache.get(font.id) }
+    val preview by produceState(cachedPreview, font.id) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) { fontPreview(context, font.id) }
+        }
+    }
     val progress = FontDownloads.progress[font.id]
     val error = FontDownloads.errors[font.id]
     val megabytes = font.files.sumOf { it.size.toLong() } / 1_000_000.0
@@ -900,11 +918,15 @@ private fun FontDownloadRow(font: FontDownload, onDownload: () -> Unit) {
     }
 }
 
-private val previewCache = ConcurrentHashMap<String, ImageBitmap>()
+private val previewCache = android.util.LruCache<String, ImageBitmap>(24)
 
-private fun fontPreview(context: Context, id: String): ImageBitmap? = previewCache[id] ?: runCatching {
+internal fun trimFontPreviewCache() {
+    previewCache.evictAll()
+}
+
+private fun fontPreview(context: Context, id: String): ImageBitmap? = previewCache.get(id) ?: runCatching {
     context.assets.open("font-previews/$id.png").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
-}.getOrNull()?.also { previewCache[id] = it }
+}.getOrNull()?.also { previewCache.put(id, it) }
 
 /** The label shown in Aa for the slot the book uses. */
 internal fun readerFontLabel(font: ReaderFont, language: BookLanguage?): String {

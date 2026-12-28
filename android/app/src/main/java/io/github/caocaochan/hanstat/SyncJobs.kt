@@ -69,7 +69,7 @@ internal data class SyncJob(
             SyncStep.Waiting -> "Waiting for another sync…"
             SyncStep.Connecting -> "Connecting with $with…"
             SyncStep.Choosing -> "Waiting for your choice…"
-            SyncStep.Preparing -> "Preparing…"
+            SyncStep.Preparing -> if (progress.name.isNotEmpty()) "${progress.name}…" else "Preparing…"
             SyncStep.Receiving -> "Receiving “${progress.name}”$far"
             SyncStep.Sending -> "Sending “${progress.name}”$far"
             SyncStep.Saving -> "Saving…"

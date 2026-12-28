@@ -151,20 +151,42 @@ internal class VocabularyStore(context: Context) {
     private val file = File(dir, "state.json")
     private val lock = Any()
 
+    private var cachedState: VocabularyState? = null
+    private var cachedStamp: Long = -1L
+    private var cachedLen: Long = -1L
+
     fun load(): VocabularyState = synchronized(lock) {
-        if (!file.isFile) return VocabularyState()
+        if (!file.isFile) {
+            cachedState = VocabularyState()
+            cachedStamp = -1L
+            cachedLen = -1L
+            return cachedState!!
+        }
+        val stamp = file.lastModified()
+        val len = file.length()
+        cachedState?.let { hit ->
+            if (stamp == cachedStamp && len == cachedLen) return hit
+        }
         val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return VocabularyState()
-        return runCatching { parseState(JSONObject(raw)) }.getOrDefault(VocabularyState())
+        val parsed = runCatching { parseState(JSONObject(raw)) }.getOrDefault(VocabularyState())
+        cachedState = parsed
+        cachedStamp = stamp
+        cachedLen = len
+        return parsed
     }
 
     fun save(state: VocabularyState) = synchronized(lock) {
         dir.mkdirs()
+        val payload = serializeState(state).toString()
         val tmp = File(dir, "state.json.tmp")
-        tmp.writeText(serializeState(state).toString(), Charsets.UTF_8)
+        tmp.writeText(payload, Charsets.UTF_8)
         if (!tmp.renameTo(file)) {
-            file.writeText(serializeState(state).toString(), Charsets.UTF_8)
+            file.writeText(payload, Charsets.UTF_8)
             tmp.delete()
         }
+        cachedState = state
+        cachedStamp = file.lastModified()
+        cachedLen = file.length()
     }
 
     fun clearAll() = save(VocabularyState())

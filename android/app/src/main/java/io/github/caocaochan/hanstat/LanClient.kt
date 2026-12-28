@@ -272,9 +272,20 @@ internal class LanClient(
         return JSONObject(bridge { syncJoinPlan(parts) }).confirmedPlan(proposal)
     }
 
-    fun exchangeProgress(mask: Int, store: ProgressHistory) {
+    fun exchangeProgress(mask: Int, store: ProgressHistory, onProgress: (String) -> Unit = {}) {
+        onProgress("Syncing progress history")
         store.drain()
         var peerOrigin = ""
+        var pages = 0L
+        var lastReport = 0L
+        fun tick() {
+            pages++
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastReport >= 250L) {
+                lastReport = now
+                onProgress("Syncing progress history ($pages pages)")
+            }
+        }
         for (category in listOf(1, 2, 4, 8).filter { (mask and it) != 0 }) {
             while (true) {
                 val chunk = read()
@@ -282,6 +293,7 @@ internal class LanClient(
                 val ack = store.receive(category, chunk)
                 if (peerOrigin.isEmpty()) peerOrigin = ack.optString("origin")
                 write(ack)
+                tick()
             }
             var cursor = 0L
             while (true) {
@@ -290,6 +302,7 @@ internal class LanClient(
                 if (chunk.optBoolean("done")) break
                 require(read().getString("ack") == chunk.getString("checksum"))
                 cursor = chunk.getLong("cursor")
+                tick()
             }
         }
     }

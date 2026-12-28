@@ -370,7 +370,7 @@ androidComponents.onVariants { variant ->
 
     // Share one Rust build task per buildType across standard and ereader flavors.
     val buildTypeKey = variant.buildType ?: "release"
-    val nativeProfile = if (buildTypeKey == "debug" && !isCiOrRelease) "android-dev" else "release"
+    val nativeProfile = if (buildTypeKey == "debug" && !isCiOrRelease) "android-dev" else "android-release"
     val nativeTask = nativeReaderTasks.getOrPut(buildTypeKey) {
         registerNativeReaderTask(buildTypeKey, nativeProfile)
     }
@@ -405,9 +405,11 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     "standardImplementation"(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
-    // Onyx/Boox official EPD, frontlight, contrast, and EAC SDK — shipped only in the ereader flavor.
+    // Onyx/Boox official EPD, frontlight, and contrast SDK — shipped only in the ereader flavor.
+    // HiddenApiBypass lets onyxsdk-device resolve Boox's View/ViewUpdateHelper hooks on Android 11+ (targetSdk 36).
     "ereaderImplementation"(files(fetchOnyxSdk.flatMap { it.output }).builtBy(fetchOnyxSdk))
     "ereaderImplementation"("com.alibaba.fastjson2:fastjson2:2.0.48.android8")
+    "ereaderImplementation"("org.lsposed.hiddenapibypass:hiddenapibypass:6.2")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

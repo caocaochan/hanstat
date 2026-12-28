@@ -28,7 +28,18 @@ internal fun StatsScreen(
     Column(Modifier.fillMaxSize()) {
         when (page) {
             StatsPage.Overview -> ProgressHome(offlineLibrary, selectedLang, active, spoke, go, passage)
-            StatsPage.Activity -> ActivityPreview(
+            StatsPage.Activity -> {
+                val memoReadBooks = androidx.compose.runtime.remember(offlineLibrary.vocabVersion, offlineLibrary.shelfSummaries) {
+                    offlineLibrary.readBooksWithLengths()
+                }
+                val memoStartedBooks = androidx.compose.runtime.remember(books, selectedLang, offlineLibrary.bookStarts) {
+                    books.filter { it.language.dictCode == selectedLang.dictCode }
+                        .mapNotNull { b -> offlineLibrary.bookStarts.days[b.id]?.let { StartedBook(b.id, b.title, it) } }
+                }
+                val memoLibraryIds = androidx.compose.runtime.remember(books) {
+                    books.mapTo(HashSet()) { it.id }
+                }
+                ActivityPreview(
                 readingGoal,
                 offlineLibrary.statsVersion,
                 offlineLibrary::loadDailyTotalsForLang,
@@ -41,17 +52,17 @@ internal fun StatsScreen(
                 },
                 onWholeDay = { offlineLibrary.vocabularyHistory = selectedLang to progressDay(it) },
                 dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
-                readBooks = offlineLibrary.readBooksWithLengths(),
-                startedBooks = books.filter { it.language.dictCode == selectedLang.dictCode }
-                    .mapNotNull { b -> offlineLibrary.bookStarts.days[b.id]?.let { StartedBook(b.id, b.title, it) } },
+                readBooks = memoReadBooks,
+                startedBooks = memoStartedBooks,
                 charGoal = offlineLibrary.trackerSettings.dailyGoalChars,
                 goalListening = offlineLibrary.trackerSettings.goalListening,
                 speedAudio = offlineLibrary.trackerSettings.speedAudio,
                 goalForDay = offlineLibrary.trackerSettings::goalForDay,
-                libraryBookIds = books.mapTo(HashSet()) { it.id },
+                libraryBookIds = memoLibraryIds,
                 syncActive = offlineLibrary.isSyncActive,
                 onDeleteBookStats = offlineLibrary::deleteBookReadingStats,
-            )
+                )
+            }
             StatsPage.Collection -> CollectionPreview(
                 books = books,
                 offlineLibrary = offlineLibrary,

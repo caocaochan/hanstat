@@ -178,7 +178,7 @@ internal fun lookupKey(word: String, language: BookLanguage): String =
 
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 7) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 8) {
 
     @Volatile private var lookupCountsLoaded = false
     private val lookupCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -248,6 +248,13 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         if (oldVersion < 5) upgradeToV5(db)
         if (oldVersion < 6) createLookupRemoved(db)
         if (oldVersion < 7) addProgressColumns(db)
+        if (oldVersion < 8) upgradeToV8(db)
+    }
+
+    private fun upgradeToV8(db: SQLiteDatabase) {
+        db.execSQL("UPDATE sessions SET lang = CASE WHEN korean != 0 THEN 'ko' ELSE 'zh' END WHERE lang = ''")
+        db.execSQL("UPDATE lookups SET lang = CASE WHEN korean != 0 THEN 'ko' ELSE 'zh' END WHERE lang = ''")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_lookups_lang_count ON lookups(lang, count DESC, last_s DESC)")
     }
 
     private fun addProgressColumns(db: SQLiteDatabase) {
@@ -322,6 +329,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             )
             """.trimIndent(),
         )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_lookups_lang_count ON lookups(lang, count DESC, last_s DESC)")
     }
 
     /** Count one lookup of [word] (as shown) under [key] (see [lookupKey]). */
@@ -395,23 +403,36 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         if (filteredIncoming.isEmpty()) return removedCount
         val existingByKey = LinkedHashMap<String, LookedUpWord>()
         val existingWire = JSONArray()
+        val candidateKeys = LinkedHashSet<String>()
         for (l in filteredIncoming) {
             val lCode = normalizeVocabLang(l.lang ?: if (l.korean) "ko" else "zh")
             val key = lookupKey(l.word, lCode)
-            if (key.isEmpty() || l.count <= 0 || key in existingByKey) continue
-            lookupOf(key)?.let { cur ->
-                existingByKey[key] = cur
-                existingWire.put(
-                    LanLookup(
-                        word = cur.word,
-                        korean = cur.lang == "ko",
-                        count = cur.count,
-                        first = cur.firstS,
-                        last = cur.lastS,
-                        book = cur.book,
-                        lang = cur.lang,
-                    ).json(),
-                )
+            if (key.isNotEmpty() && l.count > 0) candidateKeys.add(key)
+        }
+        val keyList = candidateKeys.toList()
+        for (chunkStart in keyList.indices step 400) {
+            val chunk = keyList.subList(chunkStart, minOf(chunkStart + 400, keyList.size))
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT key, word, book, korean, count, first_s, last_s, lang FROM lookups WHERE key IN ($placeholders)",
+                chunk.toTypedArray(),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val cur = c.toLookedUp()
+                    if (existingByKey.putIfAbsent(cur.key, cur) == null) {
+                        existingWire.put(
+                            LanLookup(
+                                word = cur.word,
+                                korean = cur.lang == "ko",
+                                count = cur.count,
+                                first = cur.firstS,
+                                last = cur.lastS,
+                                book = cur.book,
+                                lang = cur.lang,
+                            ).json(),
+                        )
+                    }
+                }
             }
         }
         val incomingWire = JSONArray(filteredIncoming.map(LanLookup::json))
@@ -682,39 +703,47 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             startProgressBps = s.startProgress?.takeIf { it.isFinite() }?.let { (it.coerceIn(0f, 1f) * 10_000f).roundToLong().toInt().coerceIn(0, 10_000) },
             endProgressBps = s.endProgress?.takeIf { it.isFinite() }?.let { (it.coerceIn(0f, 1f) * 10_000f).roundToLong().toInt().coerceIn(0, 10_000) },
         ).json()
+        val sessionIds = LinkedHashSet<String>(sessions.size)
         for (session in sessions) {
             incomingWire.put(toWire(session))
-            if (session.id in existingById) continue
+            sessionIds.add(session.id)
+        }
+        val idList = sessionIds.toList()
+        for (chunkStart in idList.indices step 400) {
+            val chunk = idList.subList(chunkStart, minOf(chunkStart + 400, idList.size))
+            val placeholders = chunk.joinToString(",") { "?" }
             db.rawQuery(
-                "SELECT book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang, start_progress, end_progress FROM sessions WHERE id = ?",
-                arrayOf(session.id),
+                "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars, lang, start_progress, end_progress FROM sessions WHERE id IN ($placeholders)",
+                chunk.toTypedArray(),
             ).use { c ->
-                if (c.moveToFirst()) {
-                    val ko = c.getInt(2) != 0
-                    val rowLang = c.getString(13).ifBlank { if (ko) "ko" else "zh" }
-                    val sp = if (c.isNull(14)) null else c.getDouble(14).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-                    val ep = if (c.isNull(15)) null else c.getDouble(15).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    val ko = c.getInt(3) != 0
+                    val rowLang = c.getString(14).ifBlank { if (ko) "ko" else "zh" }
+                    val sp = if (c.isNull(15)) null else c.getDouble(15).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                    val ep = if (c.isNull(16)) null else c.getDouble(16).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f)
                     val rec = ReadingSessionRecord(
-                        id = session.id,
-                        bookId = c.getString(0),
-                        bookTitle = c.getString(1),
+                        id = id,
+                        bookId = c.getString(1),
+                        bookTitle = c.getString(2),
                         korean = rowLang == "ko",
-                        dayEpoch = c.getLong(3),
-                        startedMs = c.getLong(4),
-                        endedMs = c.getLong(5),
-                        seconds = c.getInt(6),
-                        chars = c.getInt(7),
-                        pageTurns = c.getInt(8),
-                        listenSeconds = c.getInt(9),
-                        listenChars = c.getInt(10),
-                        audioSeconds = c.getDouble(11),
-                        audioChars = c.getInt(12),
+                        dayEpoch = c.getLong(4),
+                        startedMs = c.getLong(5),
+                        endedMs = c.getLong(6),
+                        seconds = c.getInt(7),
+                        chars = c.getInt(8),
+                        pageTurns = c.getInt(9),
+                        listenSeconds = c.getInt(10),
+                        listenChars = c.getInt(11),
+                        audioSeconds = c.getDouble(12),
+                        audioChars = c.getInt(13),
                         lang = rowLang,
                         startProgress = sp,
                         endProgress = ep,
                     )
-                    existingById[session.id] = rec
-                    existingWire.put(toWire(rec))
+                    if (existingById.putIfAbsent(id, rec) == null) {
+                        existingWire.put(toWire(rec))
+                    }
                 }
             }
         }
@@ -866,11 +895,29 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
 
     private fun sessionLangClause(langCode: String): Pair<String, Array<String>> {
         val code = normalizeVocabLang(langCode)
-        return when (code) {
-            "zh" -> "(lang = 'zh' OR (lang = '' AND korean = 0))" to emptyArray()
-            "ko" -> "(lang = 'ko' OR (lang = '' AND korean = 1))" to emptyArray()
-            else -> "lang = ?" to arrayOf(code)
+        return "lang = ?" to arrayOf(code)
+    }
+
+    /** Single-query 30-day measured reading speeds across all languages. */
+    fun measuredSpeedsByLang(
+        speedAudio: Boolean,
+        todayEpoch: Long = LocalDate.now().toEpochDay(),
+    ): Map<String, Int?> {
+        val cutoff = todayEpoch - 29L
+        val out = LinkedHashMap<String, Int?>()
+        for (code in listOf("zh", "ko", "ja", "en", "de", "fr", "es")) out[code] = null
+        readableDatabase.rawQuery(
+            "SELECT lang, COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE day_epoch >= ? AND book_id NOT LIKE 'comic:%' GROUP BY lang",
+            arrayOf(cutoff.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val code = normalizeVocabLang(c.getString(0))
+                val secs = c.getInt(1).toDouble() + if (speedAudio) c.getDouble(3) else 0.0
+                val chars = c.getInt(2) + if (speedAudio) c.getInt(4) else 0
+                out[code] = computeSpeedCpm(chars, secs, minSeconds = 60.0)
+            }
         }
+        return out
     }
 
     fun measuredSpeedCpm(

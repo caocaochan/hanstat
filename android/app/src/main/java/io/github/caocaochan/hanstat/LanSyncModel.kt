@@ -111,6 +111,8 @@ internal class LanSyncModel(
     private var connection: LanClient? = null
     private var operation: Job? = null
     private var pairingChoice: CompletableDeferred<PairingChoice>? = null
+    private var pairingSavedId: String? = null
+    private var pairingSavedName: String? = null
     private var nsd: NsdDiscovery? = null
     private var foregrounded = false
     private var lastAppDark = false
@@ -417,6 +419,8 @@ internal class LanSyncModel(
                                 app = review.app,
                             ),
                         )
+                        pairingSavedId = grant.desktopId
+                        pairingSavedName = grant.desktopName
                         withContext(Dispatchers.Main) { pairedDesktops = updated }
                     }
                 },
@@ -1007,10 +1011,16 @@ internal class LanSyncModel(
             pairing?.second ?: 0L,
             prefs.reviewMask(library.review.enabled),
         )
+        progress(key, SyncProgress(SyncStep.Preparing, "Waiting for the computer"))
         val plan = session.confirm(proposal)
         onConfirmed()
-        if (plan.progress != 0) session.exchangeProgress(plan.progress, library.history)
+        if (plan.progress != 0) {
+            session.exchangeProgress(plan.progress, library.history) { label ->
+                progress(key, SyncProgress(SyncStep.Preparing, label))
+            }
+        }
         val (reviewItems, reviewMedia) = if (plan.review != 0) {
+            progress(key, SyncProgress(SyncStep.Preparing, "Syncing review cards"))
             session.exchangeReview(plan.review, appContext.filesDir)
         } else 0 to 0
         if (plan.review != 0) {
@@ -1290,24 +1300,37 @@ internal class LanSyncModel(
 
     private fun fail(session: LanClient, error: Exception) {
         if (connection !== session) return
+        val savedId = pairingSavedId
+        val savedName = pairingSavedName ?: "the computer"
         closeSession()
-        val known = (error as? LanRejected)?.text("the computer")
-        state = LanState.Failed(
-            known ?: when (error) {
-                is LanUnreachable, is SocketTimeoutException ->
-                    "The computer did not answer. Check that both are on the same Wi-Fi, and use a new code."
-                is SSLException -> error.message?.takeIf { it.isNotBlank() }
-                    ?: "Could not verify the computer. Use a new code and try again."
-                is EOFException, is SocketException -> "The connection to the computer was lost. Use a new code to try again."
-                else -> bookError(error)
-            },
-        )
+        val known = (error as? LanRejected)?.text(savedName)
+        val message = known ?: when (error) {
+            is LanUnreachable, is SocketTimeoutException ->
+                "The computer did not answer. Check that both are on the same Wi-Fi, and use a new code."
+            is SSLException -> error.message?.takeIf { it.isNotBlank() }
+                ?: "Could not verify the computer. Use a new code and try again."
+            is EOFException, is SocketException -> "The connection to the computer was lost. Use a new code to try again."
+            else -> bookError(error)
+        }
+        if (savedId != null) {
+            scope.launch(Dispatchers.IO) {
+                SyncResults.failed(
+                    appContext,
+                    savedId,
+                    message,
+                    needsUser = (error as? LanRejected)?.needsUser ?: (error is SSLHandshakeException),
+                )
+            }
+        }
+        state = LanState.Failed(message)
     }
 
     private fun closeSession() {
         runCatching { connection?.close() }
         connection = null
         pairingChoice = null
+        pairingSavedId = null
+        pairingSavedName = null
     }
 
     private sealed interface AutoSyncOutcome {

@@ -98,9 +98,9 @@ internal class LookupPanelSize private constructor(context: Context) {
  * Where one lookup's popup is and how it is being dragged. Lengths are px along the side that
  * changes: the height, or the width of a side panel.
  */
-internal class LookupResize {
+internal class LookupResize(initialAtStart: Boolean = false) {
     /** The popup is at the top of the screen (or at the left, for a side panel). */
-    var atStart by mutableStateOf(false)
+    var atStart by mutableStateOf(initialAtStart)
 
     /** Once dragged, the popup stays on its side until the next lookup. */
     var placed = false
@@ -238,7 +238,11 @@ internal fun LookupStrip(
                     LookupStripButton(Glyph.Replay, "Replay sentence", playback.onReplay)
                     if (playback.loading) {
                         Box(Modifier.size(40.dp, 24.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = p.text, strokeWidth = 2.dp)
+                            if (BuildConfig.EREADER_BUILD) {
+                                Symbol(Glyph.Duration, p.muted, 15)
+                            } else {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = p.text, strokeWidth = 2.dp)
+                            }
                         }
                     } else {
                         LookupStripButton(

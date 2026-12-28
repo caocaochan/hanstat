@@ -245,6 +245,7 @@ fn choices(
     app: &YeduApp,
     key: &str,
     prefs: PeerSyncPrefs,
+    syncing: bool,
     set: impl Fn(&mut YeduApp, PeerSyncPrefs, &mut Context<YeduApp>) + Clone + 'static,
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
@@ -284,6 +285,12 @@ fn choices(
         );
     if !open {
         return out.child(note(names.join(" · "), th));
+    }
+    if syncing {
+        out = out.child(ask(
+            "Changes apply to the next sync. Cancel the running sync to apply them now.",
+            th,
+        ));
     }
     let mut group = "";
     let mut row = div();
@@ -547,6 +554,7 @@ fn phone(
         app,
         &peer.id,
         peer.prefs,
+        active.is_some(),
         move |this, prefs, cx| this.update_lan_peer_prefs(id.clone(), prefs, cx),
         th,
         cx,
@@ -828,10 +836,12 @@ fn dropbox(app: &YeduApp, body: Div, th: &YeduTheme, cx: &mut Context<YeduApp>) 
     if !connected {
         return body.child(top);
     }
+    let dropbox_busy = app.dropbox_syncing || crate::sync_backend::dropbox_activity().is_some();
     top = top.child(choices(
         app,
         DROPBOX,
         cfg.prefs,
+        dropbox_busy,
         |this, prefs, cx| this.update_dropbox_prefs(prefs, cx),
         th,
         cx,
@@ -1120,26 +1130,39 @@ fn report(app: &YeduApp) -> String {
         })
     };
     let peers = app.lan_server.as_ref().map(|s| s.paired_peers());
+    let active_lan = app.lan_server.as_ref().and_then(|s| s.activity.as_ref());
     let mut links: Vec<_> = peers
         .unwrap_or_default()
         .into_iter()
         .enumerate()
-        .map(|(i, p)| sync_report::Link {
-            alias: format!("Phone {}", i + 1),
-            result: last(&p.id),
-            name: p.name,
-            app: p.app,
-            wire: p.wire,
-            auto: true,
-            prefs: p.prefs,
+        .map(|(i, p)| {
+            let active = active_lan
+                .filter(|a| a.peer_id == p.id)
+                .map(crate::sync_backend::SyncActivity::text)
+                .unwrap_or_default();
+            sync_report::Link {
+                alias: format!("Phone {}", i + 1),
+                result: last(&p.id),
+                name: p.name,
+                app: p.app,
+                wire: p.wire,
+                auto: true,
+                prefs: p.prefs,
+                active,
+                error: String::new(),
+            }
         })
         .collect();
     if is_dropbox_connected() {
+        let active = crate::sync_backend::dropbox_activity()
+            .map(|(text, _)| text)
+            .unwrap_or_default();
         links.push(sync_report::Link {
             alias: "Dropbox".to_owned(),
             auto: app.dropbox_config.auto_sync,
             prefs: app.dropbox_config.prefs,
             result: last(DROPBOX),
+            active,
             ..Default::default()
         });
     }

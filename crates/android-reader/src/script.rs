@@ -217,11 +217,12 @@ impl ReaderBook {
         let mut chapters = match path.as_deref().and_then(|p| read_cache(p, &originals)) {
             Some(chapters) => chapters,
             None => {
-                let conv = hanconv::Converter::embedded().map_err(|e| ReaderError::Open {
-                    detail: format!("Could not load the script converter: {e}"),
-                })?;
+                let conv =
+                    hanconv::Converter::embedded_shared().map_err(|e| ReaderError::Open {
+                        detail: format!("Could not load the script converter: {e}"),
+                    })?;
                 let converted =
-                    hanconv::reader::convert_lines(&conv, &originals, direction, style(official));
+                    hanconv::reader::convert_lines(conv, &originals, direction, style(official));
                 if let Some(path) = &path {
                     write_cache(&dir, &key, path, &converted);
                 }

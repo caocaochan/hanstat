@@ -96,6 +96,10 @@ private val covers = object : LruCache<String, ImageBitmap>(if (BuildConfig.EREA
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
 }
 
+internal fun trimComicCoverCache() {
+    covers.evictAll()
+}
+
 private fun readCover(path: String): ImageBitmap? {
     if (!File(path).isFile) return null
     // Kept by the graphics chip: nothing is uploaded while the shelf scrolls.

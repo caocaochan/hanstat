@@ -236,7 +236,12 @@ internal object EastAsianTypography {
             (if (justify) 4 else 0) or
             (if (japanese) 8 else 0)
         val out = NativeTypeset.compose(
-            cps.copyOf(n), ws.copyOf(n), ems.copyOf(n), punctL.copyOf(n), punctR.copyOf(n), keepArr,
+            if (n == cps.size) cps else cps.copyOf(n),
+            if (n == ws.size) ws else ws.copyOf(n),
+            if (n == ems.size) ems else ems.copyOf(n),
+            if (n == punctL.size) punctL else punctL.copyOf(n),
+            if (n == punctR.size) punctR else punctR.copyOf(n),
+            keepArr,
             width, indent, em, korean, flags, 0,
         )
         val lineCount = out[0].toInt()
@@ -360,9 +365,9 @@ internal object EastAsianTypography {
                 (if (latinOpticalMargins) 2 else 0) or
                 (if (frCanadian) 4 else 0)
             val outArr = NativeTypeset.composeLatin(
-                cps.copyOf(n),
-                ws.copyOf(n),
-                ems.copyOf(n),
+                if (n == cps.size) cps else cps.copyOf(n),
+                if (n == ws.size) ws else ws.copyOf(n),
+                if (n == ems.size) ems else ems.copyOf(n),
                 availWidth.coerceAtLeast(em * 2f),
                 firstLineIndent,
                 em,
@@ -413,11 +418,6 @@ internal object EastAsianTypography {
             val count = end - start
             if (count <= 0) continue
             val f = c.fits
-            val lSqL = FloatArray(count) { f[(start + it) * 5 + 1] }
-            val lSqR = FloatArray(count) { f[(start + it) * 5 + 2] }
-            val lSpace = FloatArray(count) { f[(start + it) * 5 + 3] }
-            val gaps = FloatArray(count) { f[(start + it) * 5 + 4] }
-
             val lineUStart = uStart[start]
             val lineUEnd = uEnd[end - 1]
             val lineULen = lineUEnd - lineUStart
@@ -425,7 +425,8 @@ internal object EastAsianTypography {
 
             var needsPieces = false
             for (i in 0 until count) {
-                if (lSqL[i] != 0f || lSqR[i] != 0f || lSpace[i] != 0f || gaps[i] != 0f) {
+                val fb = (start + i) * 5
+                if (f[fb + 1] != 0f || f[fb + 2] != 0f || f[fb + 3] != 0f || f[fb + 4] != 0f) {
                     needsPieces = true
                     break
                 }
@@ -440,7 +441,7 @@ internal object EastAsianTypography {
                 val pGaps = FloatArray(count + 1)
                 var pCount = 0
                 pStarts[0] = 0
-                pShifts[0] = lSqL[0]
+                pShifts[0] = f[start * 5 + 1]
                 pGaps[0] = 0f
                 pCount = 1
                 var pieceAtomCount = 1
@@ -448,11 +449,17 @@ internal object EastAsianTypography {
 
                 var acc = 0f
                 for (i in 0 until count) {
+                    val fb = (start + i) * 5
+                    val sqL = f[fb + 1]
+                    val sqR = f[fb + 2]
+                    val space = f[fb + 3]
+                    val gap = f[fb + 4]
                     val localU = uStart[start + i] - lineUStart
                     val localUEnd = uEnd[start + i] - lineUStart
                     if (i > 0) {
-                        val prevGap = gaps[i - 1]
-                        val hardBreak = lSqR[i - 1] != 0f || lSpace[i] != 0f || lSqL[i] != 0f ||
+                        val pfb = fb - 5
+                        val prevGap = f[pfb + 4]
+                        val hardBreak = f[pfb + 2] != 0f || space != 0f || sqL != 0f ||
                             (styleBoundaries != null && styleBoundaries[uStart[start + i]])
                         val canBatchGap = !hardBreak && prevGap != 0f &&
                             isBatchableJustifyChar(cps[start + i - 1]) &&
@@ -467,7 +474,7 @@ internal object EastAsianTypography {
                             pieceAtomCount++
                         } else if (hardBreak || prevGap != 0f || zeroGapAfterBatched) {
                             pStarts[pCount] = localU
-                            pShifts[pCount] = lSqL[i]
+                            pShifts[pCount] = sqL
                             pGaps[pCount] = 0f
                             pCount++
                             pieceAtomCount = 1
@@ -475,8 +482,8 @@ internal object EastAsianTypography {
                             pieceAtomCount++
                         }
                     }
-                    val nextLeading = if (i + 1 < count) lSpace[i + 1] else 0f
-                    val adv = (ws[start + i] - lSqL[i] - lSqR[i] + gaps[i] + nextLeading).coerceAtLeast(0f)
+                    val nextLeading = if (i + 1 < count) f[fb + 8] else 0f
+                    val adv = (ws[start + i] - sqL - sqR + gap + nextLeading).coerceAtLeast(0f)
                     acc += adv
                     for (u in localU + 1..localUEnd) offsets[u] = acc
                 }

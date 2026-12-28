@@ -244,13 +244,14 @@ internal class ReviewBrowse(private val tab: ReviewTab, private val scope: Corou
         }.toString()
     }
 
-    fun refresh() {
+    fun refresh(reloadFilters: Boolean = !loaded, debounceMs: Long = 0L) {
         val desk = tab.desk ?: return
         val json = filterJson()
         val turn = ++findTurn
         loading = true
         findJob?.cancel()
         findJob = scope.launch {
+            if (debounceMs > 0L) kotlinx.coroutines.delay(debounceMs)
             val timed = android.util.Log.isLoggable("Review", android.util.Log.DEBUG)
             val since = if (timed) System.nanoTime() else 0L
             val res = withContext(Dispatchers.IO) {
@@ -262,7 +263,7 @@ internal class ReviewBrowse(private val tab: ReviewTab, private val scope: Corou
                         val arr = JSONArray(desk.cardRows(firstIds))
                         List(arr.length()) { BrowseRow.of(arr.getJSONObject(it)) }
                     }
-                    val off = OfferedFilters.of(JSONObject(desk.offeredFilters()))
+                    val off = if (reloadFilters) OfferedFilters.of(JSONObject(desk.offeredFilters())) else null
                     Triple(found, ids to firstRows, off)
                 }
             }
@@ -285,7 +286,7 @@ internal class ReviewBrowse(private val tab: ReviewTab, private val scope: Corou
                     }
                 }
                 deckCounts = dm
-                offered = off
+                if (off != null) offered = off
                 rows.clear()
                 fetching.clear()
                 for (r in firstRows) rows[r.card] = r
@@ -336,7 +337,7 @@ internal class ReviewBrowse(private val tab: ReviewTab, private val scope: Corou
         if (clearSel) clearSelection()
         tab.change({
             tab.notice = label to tab::undoLast
-            refresh()
+            refresh(reloadFilters = true)
             tab.syncKnownWords()
             tab.syncProgress()
             look?.let { l -> if (l.id in ids) openLook(l.id) }
@@ -376,7 +377,7 @@ internal fun ReviewCardsPage(tab: ReviewTab) {
         ) {
             OutlinedTextField(
                 value = b.text,
-                onValueChange = { b.text = it; b.refresh() },
+                onValueChange = { b.text = it; b.refresh(reloadFilters = false, debounceMs = 200L) },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 placeholder = { Text("Word, meaning, tag or book", maxLines = 1, overflow = TextOverflow.Ellipsis) },

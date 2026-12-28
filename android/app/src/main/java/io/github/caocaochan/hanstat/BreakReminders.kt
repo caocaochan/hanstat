@@ -151,7 +151,11 @@ private data class ReminderIconKey(
     val dark: Boolean,
 )
 
-private val reminderIconCache = ConcurrentHashMap<ReminderIconKey, ImageBitmap>()
+private val reminderIconCache = android.util.LruCache<ReminderIconKey, ImageBitmap>(16)
+
+internal fun trimReminderIconCache() {
+    reminderIconCache.evictAll()
+}
 
 private fun applyDarkSilhouetteRim(src: Bitmap, density: Float): Bitmap {
     val w = src.width
@@ -223,7 +227,7 @@ internal fun loadReminderIconCached(
 ): ImageBitmap? {
     val target = physPx.coerceIn(16, 256)
     val key = ReminderIconKey(cat, kind, target, dark)
-    reminderIconCache[key]?.let { return it }
+    reminderIconCache.get(key)?.let { return it }
     val opts = BitmapFactory.Options().apply {
         inScaled = false
         inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -241,7 +245,7 @@ internal fun loadReminderIconCached(
         scaled
     }
     val img = finalBmp.asImageBitmap()
-    reminderIconCache[key] = img
+    reminderIconCache.put(key, img)
     return img
 }
 
@@ -258,7 +262,7 @@ internal fun ReminderCatIcon(
     val cat = ReminderCat.fromId(catId) ?: ReminderCat.Ginger
     val physPx = with(density) { sizeDp.roundToPx().coerceIn(16, 256) }
     val key = ReminderIconKey(cat, kind, physPx, dark)
-    val cached = reminderIconCache[key]
+    val cached = reminderIconCache.get(key)
     var bitmap by remember(key) { mutableStateOf(cached) }
     LaunchedEffect(key) {
         if (bitmap == null) {
@@ -513,9 +517,14 @@ internal fun BreakReminderOverlay(
         val current = active ?: return@LaunchedEffect
         val start = current.startedAtNano
         val limitNanos = current.durationMs * 1_000_000L
-        while ((System.nanoTime() - start) < limitNanos) {
-            tick = System.nanoTime()
-            delay(if (current.withMascot && current.speakingAloud) 40L else 120L)
+        if (BuildConfig.EREADER_BUILD || !current.withMascot) {
+            val remMs = ((limitNanos - (System.nanoTime() - start)) / 1_000_000L).coerceAtLeast(0L)
+            if (remMs > 0L) delay(remMs)
+        } else {
+            while ((System.nanoTime() - start) < limitNanos) {
+                tick = System.nanoTime()
+                delay(if (current.speakingAloud) 40L else 120L)
+            }
         }
         if (controller.active?.id == current.id) {
             controller.dismiss()

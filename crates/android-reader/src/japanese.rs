@@ -238,6 +238,86 @@ pub fn japanese_generate_furigana_utf16(
         .collect()
 }
 
+/// Batched chapter-level furigana span for one paragraph (`para_index`).
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ChapterFuriganaSpan {
+    pub para_index: u32,
+    pub start: u32,
+    pub end: u32,
+    pub reading: String,
+}
+
+/// Generate furigana for an entire chapter in one FFI call, reusing `VocabMatcher`
+/// (or building `Knowledge` once for all paragraphs) instead of O(P x W) JNA serialization.
+#[uniffi::export]
+pub fn japanese_generate_furigana_chapter_utf16(
+    paragraphs: Vec<String>,
+    matcher: Option<std::sync::Arc<crate::vocab::VocabMatcher>>,
+    known_words: Vec<String>,
+    mode: String,
+    book_ruby_paras: Vec<u32>,
+    book_ruby_starts: Vec<u32>,
+    book_ruby_ends: Vec<u32>,
+) -> Vec<ChapterFuriganaSpan> {
+    let mode = FuriganaMode::from_pref(Some(&mode));
+    if mode == FuriganaMode::Off || paragraphs.is_empty() {
+        return Vec::new();
+    }
+    let Some(an) = analyzer() else {
+        return Vec::new();
+    };
+    let mut fallback_knowledge = None;
+    let knowledge: &Knowledge = if let Some(ref m) = matcher {
+        m.table(hanstat_reading_core::lang::Lang::Ja)
+    } else {
+        let mut k = Knowledge::new(false);
+        k.add_listed(known_words.iter().map(String::as_str));
+        fallback_knowledge.insert(k)
+    };
+    let mut book_by_para: std::collections::HashMap<usize, (Vec<u32>, Vec<u32>)> =
+        std::collections::HashMap::new();
+    let n_ruby = book_ruby_paras
+        .len()
+        .min(book_ruby_starts.len())
+        .min(book_ruby_ends.len());
+    for i in 0..n_ruby {
+        let e = book_by_para.entry(book_ruby_paras[i] as usize).or_default();
+        e.0.push(book_ruby_starts[i]);
+        e.1.push(book_ruby_ends[i]);
+    }
+    let mut out = Vec::new();
+    for (pi, text) in paragraphs.iter().enumerate() {
+        if text.is_empty() {
+            continue;
+        }
+        let Ok(tokens) = an.tokens(text) else {
+            continue;
+        };
+        let book_ruby = if let Some((starts, ends)) = book_by_para.get(&pi) {
+            utf16_to_byte_ranges(text, starts, ends)
+        } else {
+            Vec::new()
+        };
+        let spans = generate_furigana(&tokens, knowledge, mode, &book_ruby);
+        if spans.is_empty() {
+            continue;
+        }
+        let ranges: Vec<Range<usize>> = spans.iter().map(|s| s.bytes.clone()).collect();
+        let u16s = byte_to_utf16_ranges(text, &ranges);
+        for (sp, (start, end)) in spans.into_iter().zip(u16s) {
+            if end > start {
+                out.push(ChapterFuriganaSpan {
+                    para_index: pi as u32,
+                    start,
+                    end,
+                    reading: sp.reading,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Find UTF-16 spans in `text` whose Sudachi lemma matches `query`
 /// (`食べる` finds `食べた`, `食べていた`, etc.).
 #[uniffi::export]

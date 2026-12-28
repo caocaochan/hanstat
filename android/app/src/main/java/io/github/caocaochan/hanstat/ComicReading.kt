@@ -346,6 +346,9 @@ private class ComicPictures(
 
     fun close() = synchronized(held) {
         wants = emptyList()
+        for (h in held.values) {
+            runCatching { h.regions?.recycle() }
+        }
         held.clear()
     }
 }
@@ -757,10 +760,17 @@ internal class ComicReading(
         return placesOf(group, 0f).firstOrNull { it.page == page }?.let { it.x1 - it.x0 } ?: area.width
     }
 
+    private var lastMemCheckMs = 0L
+    private var cachedLowMemory = false
+
     private fun memoryIsLow(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastMemCheckMs < 2_000L) return cachedLowMemory
+        lastMemCheckMs = now
         val info = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
-        return info.lowMemory
+        cachedLowMemory = info.lowMemory
+        return cachedLowMemory
     }
 
     /** Goes to a page at once. */
@@ -947,7 +957,7 @@ internal class ComicReading(
     /** The visible pages, then two more and the last one, unless the phone should rest. */
     private fun textOrder(): List<Int> {
         val shown = shown.toList()
-        if (shown.isEmpty()) return shown
+        if (shown.isEmpty() || BuildConfig.EREADER_BUILD) return shown
         val power = context.getSystemService(PowerManager::class.java)
         val rest = power != null && (power.isPowerSaveMode || power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE)
         return if (rest) shown else shown + (shown.last() + 1 until count).take(2) + (0 until shown.first()).reversed().take(1)

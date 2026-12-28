@@ -527,7 +527,8 @@ private fun VnScene(
 ) {
     val frame = Triple(bitmap, chapter, if (fit) ContentScale.Fit else ContentScale.Crop)
     val draw: @Composable (Triple<Bitmap?, String, ContentScale>) -> Unit = { (art, _, scale) ->
-        if (art != null && !art.isRecycled) Image(art.asImageBitmap(), null, Modifier.fillMaxSize(),
+        val img = remember(art) { art?.takeUnless { it.isRecycled }?.asImageBitmap() }
+        if (img != null) Image(img, null, Modifier.fillMaxSize(),
             contentScale = scale, alignment = alignment)
     }
     if (animate) {
@@ -653,9 +654,12 @@ internal fun VisualNovelViewport(
     }
     val toggleAuto: () -> Unit = { controller?.autoRunning = !running }
     val animate = settings.transitions && !BuildConfig.EREADER_BUILD && android.animation.ValueAnimator.areAnimatorsEnabled()
-    val speaker = if (settings.nameplates && current is VnSlide.Text && current.fragments.isEmpty()) {
-        vnSpeaker(current.text, (slides.getOrNull(safeIndex - 1) as? VnSlide.Text)?.text)
-    } else null
+    val prevSlideText = (slides.getOrNull(safeIndex - 1) as? VnSlide.Text)?.text
+    val speaker = remember(settings.nameplates, current, prevSlideText) {
+        if (settings.nameplates && current is VnSlide.Text && current.fragments.isEmpty()) {
+            vnSpeaker(current.text, prevSlideText)
+        } else null
+    }
     val plate = speaker ?: chapter.title
 
     SideEffect {
@@ -758,10 +762,13 @@ internal fun VisualNovelViewport(
             }
         }
         if (current is VnSlide.Text && stageImage != null && subtitles && !cardHidden) {
-            val fade = if (settings.placement == VnPlacement.Bottom && !compact && current.text.length < 65) {
-                Brush.verticalGradient(0f to Color.Transparent, 0.34f to Color.Transparent,
-                    0.66f to palette.base.copy(alpha = 0.90f), 1f to palette.base)
-            } else Brush.verticalGradient(listOf(palette.base.copy(alpha = .77f), palette.base))
+            val shortBottom = settings.placement == VnPlacement.Bottom && !compact && current.text.length < 65
+            val fade = remember(shortBottom, palette.base) {
+                if (shortBottom) {
+                    Brush.verticalGradient(0f to Color.Transparent, 0.34f to Color.Transparent,
+                        0.66f to palette.base.copy(alpha = 0.90f), 1f to palette.base)
+                } else Brush.verticalGradient(listOf(palette.base.copy(alpha = .77f), palette.base))
+            }
             Box(Modifier.fillMaxSize().background(fade))
         }
 
@@ -795,10 +802,12 @@ internal fun VisualNovelViewport(
         when (current) {
             is VnSlide.Image -> Unit
             is VnSlide.Text -> {
-                val contextSlides = if (settings.contextLines > 0) {
-                    ((safeIndex - settings.contextLines).coerceAtLeast(0) until safeIndex)
-                        .mapNotNull { slides.getOrNull(it) as? VnSlide.Text }
-                } else emptyList()
+                val contextSlides = remember(slides, safeIndex, settings.contextLines) {
+                    if (settings.contextLines > 0) {
+                        ((safeIndex - settings.contextLines).coerceAtLeast(0) until safeIndex)
+                            .mapNotNull { slides.getOrNull(it) as? VnSlide.Text }
+                    } else emptyList()
+                }
                 val centered = subtitles && !layout.vertical
                 // Lay out the full slide once up front; typewriter reveals via paint cutoff so lines never jump.
                 val slicedChapter = remember(chapter, current, centered) {

@@ -27,10 +27,10 @@ internal sealed interface LtpModelState {
  * the desktop; until then it falls back to jieba through the same pipeline.
  */
 internal class LtpModelStore(context: Context) {
-    private val spec = ltpModelSpec()
+    private val spec by lazy { ltpModelSpec() }
     private val dir = File(context.filesDir, "models")
-    val file = File(dir, spec.fileName)
-    val sizeBytes: Long = spec.size.toLong()
+    val file: File by lazy { File(dir, spec.fileName) }
+    val sizeBytes: Long get() = spec.size.toLong()
 
     fun isDownloaded(): Boolean = file.isFile && file.length() == sizeBytes
 

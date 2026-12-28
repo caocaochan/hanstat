@@ -184,10 +184,11 @@ pub(super) fn sync_review_cloud(
 pub(super) fn sync_progress_cloud(client: &Client, mask: u8) -> Result<(), String> {
     hanstat::progress_history::flush();
     let paths = client.list("/progress-v1")?;
+    let mut session = hanstat::progress_history::Session::open().map_err(|e| e.to_string())?;
     sync_progress_pages(
         mask,
         paths.into_iter().map(|f| f.path).collect(),
-        |v| hanstat::progress_history::request(v).map_err(|e| e.to_string()),
+        |v| session.request(v).map_err(|e| e.to_string()),
         |path| client.get(path, 1 << 20),
         |path, bytes| client.put(path, bytes),
     )

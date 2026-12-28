@@ -601,7 +601,7 @@ pub struct VocabMatcher {
     zh_cutter: std::sync::Mutex<
         Option<(
             hanstat_reading_core::script::Variant,
-            reader_words::ChineseCutter,
+            Arc<reader_words::ChineseCutter>,
         )>,
     >,
     seg_digest: String,
@@ -1178,17 +1178,38 @@ impl VocabMatcher {
             };
             let mut guard = self.zh_cutter.lock().unwrap_or_else(|e| e.into_inner());
             let need_build = !matches!(&*guard, Some((v, _)) if *v == variant);
-            if need_build
-                && let Ok(cutter) = reader_words::ChineseCutter::new(
+            if need_build {
+                static SHARED_LTP_CUTTER: std::sync::Mutex<
+                    Option<(
+                        String,
+                        hanstat_reading_core::script::Variant,
+                        Arc<reader_words::ChineseCutter>,
+                    )>,
+                > = std::sync::Mutex::new(None);
+                let reused = {
+                    let g = SHARED_LTP_CUTTER.lock().unwrap_or_else(|e| e.into_inner());
+                    match g.as_ref() {
+                        Some((d, v, c)) if *d == self.seg_digest && *v == variant => {
+                            Some(c.clone())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(cutter) = reused {
+                    *guard = Some((variant, cutter));
+                } else if let Ok(cutter) = reader_words::ChineseCutter::new(
                     SegmenterKind::Ltp,
                     &self.seg_user[Lang::Zh],
                     &self.seg_known_zh,
                     None,
                     &[],
                     variant,
-                )
-            {
-                *guard = Some((variant, cutter));
+                ) {
+                    let arc = Arc::new(cutter);
+                    *SHARED_LTP_CUTTER.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((self.seg_digest.clone(), variant, arc.clone()));
+                    *guard = Some((variant, arc));
+                }
             }
             if let Some((_, cutter)) = guard.as_ref() {
                 marks_opt = Some(cutter.highlight(
@@ -1434,10 +1455,11 @@ pub(crate) fn anki_words(per_lang: &PerLang<LangVocabInput>) -> Arc<AnkiWords> {
     let sudachi = crate::japanese::analyzer_with_names(&per_lang[Lang::Ja].names)
         .or_else(crate::japanese::analyzer);
     let key = {
-        let mut buf: Vec<u8> = Vec::new();
+        use std::hash::Hasher;
+        let mut h = rustc_hash::FxHasher::default();
         let mut put = |s: &str| {
-            buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
-            buf.extend_from_slice(s.as_bytes());
+            h.write_u64(s.len() as u64);
+            h.write(s.as_bytes());
         };
         for lang in Lang::ALL {
             for (list, _) in lists(lang) {
@@ -1450,7 +1472,7 @@ pub(crate) fn anki_words(per_lang: &PerLang<LangVocabInput>) -> Arc<AnkiWords> {
         put(kind.label());
         put(if kiwi.is_some() { "kiwi" } else { "-" });
         put(if sudachi.is_some() { "sudachi" } else { "-" });
-        hanstat_reading_core::xxh64::xxh64(&buf, 0)
+        h.finish()
     };
     let mut cache = ANKI_WORDS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((k, words)) = cache.as_ref()

@@ -30,6 +30,10 @@ pub struct Link {
     pub auto: bool,
     pub prefs: PeerSyncPrefs,
     pub result: Option<LastResult>,
+    /// What a currently running sync is doing, if any.
+    pub active: String,
+    /// Ephemeral connection error not recorded in `result` (e.g. unreachable).
+    pub error: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -80,6 +84,12 @@ pub fn text(r: &Report, now_ms: u64) -> String {
             if !names.is_empty() {
                 out.push_str(&format!("{state:?}: {}\n", names.join(", ")));
             }
+        }
+        if !l.active.is_empty() {
+            out.push_str(&format!("Running now: {}\n", clean(&l.active)));
+        }
+        if !l.error.is_empty() {
+            out.push_str(&format!("Current error: {}\n", clean(&l.error)));
         }
         let Some(last) = &l.result else {
             out.push_str("Never synced\n");
@@ -167,6 +177,8 @@ mod tests {
                     failures: 3,
                     ..LastResult::default()
                 }),
+                active: "Syncing progress history with LEI-PC…".into(),
+                error: "LEI-PC did not answer.".into(),
                 ..Link::default()
             }],
         };
@@ -175,6 +187,8 @@ mod tests {
         for part in [
             "Version 2026.12.23.01 on Android 16",
             "Books: 12",
+            "Running now: Syncing progress history with Computer 1…",
+            "Current error: Computer 1 did not answer.",
             "Last sync 5 min ago: FAILED. Sync with Computer 1 stopped: no answer",
             "Failed in a row: 3, last good one: never",
             "- “…” is damaged.",

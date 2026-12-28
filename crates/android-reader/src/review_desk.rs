@@ -60,13 +60,6 @@ impl ReviewDesk {
         self.desk.write(move |s| s.act(label, f)).map_err(error)
     }
 
-    fn quietly(
-        &self,
-        f: impl FnOnce(&Act) -> hanstat_review::Result<()> + Send + 'static,
-    ) -> Result<(), ReaderError> {
-        self.desk.write(move |s| s.quietly(f)).map_err(error)
-    }
-
     fn change(
         &self,
         label: &'static str,
@@ -178,12 +171,16 @@ impl ReviewDesk {
     }
 
     pub fn fold_deck(&self, id: i64, open: bool) -> Result<(), ReaderError> {
-        self.quietly(move |act| today::fold(act, id, open))
+        self.desk
+            .write(move |s| s.write(move |act| today::fold(act, id, open)))
+            .map_err(error)
     }
 
     /// So many more new cards on this day.
     pub fn more_new(&self, day: i32, n: u32) -> Result<(), ReaderError> {
-        self.quietly(move |act| today::more_new(act, day, n))
+        self.desk
+            .write(move |s| s.write(move |act| today::more_new(act, day, n)))
+            .map_err(error)
     }
 
     /// The rules as `start_page` gives them, changed.

@@ -154,20 +154,27 @@ private fun glossLineCharCount(line: GlossLine): Int {
     return total
 }
 
+/** O(1) identity key wrapper to avoid deep structural `List<GlossLine>` hashing on every cache lookup. */
+private class IdentityListKey(val list: List<GlossLine>) {
+    override fun hashCode(): Int = System.identityHashCode(list)
+    override fun equals(other: Any?): Boolean = other is IdentityListKey && other.list === list
+}
+
 private data class GlossBatchCacheKey(
-    val lines: List<GlossLine>,
+    val lines: IdentityListKey,
     val depth: Int,
     val kind: GlossLineKind,
     val palette: YeduPalette,
 )
 
 private val glossBatchCache = android.util.LruCache<GlossBatchCacheKey, BuiltGlossText>(128)
-private val defaultChunksCache = android.util.LruCache<List<GlossLine>, List<GlossChunk>>(128)
+private val defaultChunksCache = android.util.LruCache<IdentityListKey, List<GlossChunk>>(128)
 
 internal fun cachedDefaultGlossChunks(lines: List<GlossLine>): List<GlossChunk> {
-    defaultChunksCache.get(lines)?.let { return it }
+    val key = IdentityListKey(lines)
+    defaultChunksCache.get(key)?.let { return it }
     val shown = visibleGlossLines(lines) { _, open -> open }
-    return chunkGlossLines(shown).also { defaultChunksCache.put(lines, it) }
+    return chunkGlossLines(shown).also { defaultChunksCache.put(key, it) }
 }
 
 /** Renders a row of standalone tag pills (e.g. Jitendex `[exp] [adjective]`) as compact rounded chips. */
@@ -244,9 +251,16 @@ internal fun GlossPillRow(
                         }
                         .padding(horizontal = 6.dp, vertical = 1.5.dp),
                 ) {
+                    var hasMorePills = false
+                    for (k in j until spans.size) {
+                        if (spans[k].pill != GlossPill.NONE && spans[k].text.isNotBlank()) {
+                            hasMorePills = true
+                            break
+                        }
+                    }
                     PopupText(
                         text = label,
-                        end = if (spans.drop(j).none { it.pill != GlossPill.NONE && it.text.isNotBlank() }) CopyLine else CopySpace,
+                        end = if (!hasMorePills) CopyLine else CopySpace,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Medium,
                             lineHeight = 14.sp,
@@ -279,7 +293,7 @@ internal fun GlossBatchBlock(
     val effectiveDepth = if (allMarkerless) 0 else depth
     val indent = ((if (depth > 1) (depth - 1) * 14 else 0) + (if (allMarkerless) 18 else 0)).dp
     val built = remember(lines, effectiveDepth, kind, palette) {
-        val key = GlossBatchCacheKey(lines, effectiveDepth, kind, palette)
+        val key = GlossBatchCacheKey(IdentityListKey(lines), effectiveDepth, kind, palette)
         glossBatchCache.get(key) ?: glossBatchText(lines, effectiveDepth, palette).also { glossBatchCache.put(key, it) }
     }
     val textStyle = if (baseFontSizeSp != null) {
@@ -746,6 +760,18 @@ internal fun LookupText(
     )
 }
 
+private class PrecomputedPillBox(
+    val color: Color,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
+private class PillBoxHolder {
+    var boxes: List<PrecomputedPillBox> = emptyList()
+}
+
 /** Styled glossary text. Explicit dictionary links take precedence over word lookup. */
 @Composable
 internal fun PillText(
@@ -763,30 +789,20 @@ internal fun PillText(
     end: String = CopyLine,
 ) {
     val borderColor = LocalYedu.current.border
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val layoutHolder = remember { TextLayoutHolder() }
-    var finalModifier: Modifier = if (pills.isEmpty()) modifier else modifier.drawBehind {
-        val l = layoutHolder.result ?: return@drawBehind
-        if (!l.layoutInput.text.startsWith(text)) return@drawBehind
-        val inset = 1.5.dp.toPx()
+    val pillBoxHolder = remember { PillBoxHolder() }
+    val finalModifier: Modifier = if (pills.isEmpty()) modifier else modifier.drawBehind {
+        val boxes = pillBoxHolder.boxes
+        if (boxes.isEmpty()) return@drawBehind
         val radius = CornerRadius(4.dp.toPx())
         val einkStroke = if (BuildConfig.EREADER_BUILD) Stroke(width = 1.dp.toPx()) else null
-        for (pill in pills) {
-            if (pill.end <= pill.start || pill.end > text.length) continue
-            if (pill.color == Color.Transparent) continue
-            val firstLine = l.getLineForOffset(pill.start)
-            val lastLine = l.getLineForOffset(pill.end - 1)
-            for (line in firstLine..lastLine) {
-                val left = if (line == firstLine) l.getBoundingBox(pill.start).left else l.getLineLeft(line)
-                val right = if (line == lastLine) l.getBoundingBox(pill.end - 1).right else l.getLineRight(line)
-                val top = l.getLineTop(line) + inset
-                val bottom = l.getLineBottom(line) - inset
-                if (right > left) {
-                    if (einkStroke != null) {
-                        drawRoundRect(borderColor, Offset(left, top), Size(right - left, bottom - top), radius, style = einkStroke)
-                    } else {
-                        drawRoundRect(pill.color, Offset(left, top), Size(right - left, bottom - top), radius)
-                    }
-                }
+        for (i in boxes.indices) {
+            val b = boxes[i]
+            if (einkStroke != null) {
+                drawRoundRect(borderColor, Offset(b.left, b.top), Size(b.width, b.height), radius, style = einkStroke)
+            } else {
+                drawRoundRect(b.color, Offset(b.left, b.top), Size(b.width, b.height), radius)
             }
         }
     }
@@ -797,7 +813,33 @@ internal fun PillText(
         style = style,
         color = color,
         end = end,
-        onTextLayout = { layoutHolder.result = it },
+        onTextLayout = { l ->
+            layoutHolder.result = l
+            if (pills.isEmpty()) {
+                pillBoxHolder.boxes = emptyList()
+            } else {
+                val inset = with(density) { 1.5.dp.toPx() }
+                val boxes = ArrayList<PrecomputedPillBox>(pills.size)
+                val maxLen = minOf(text.length, l.layoutInput.text.length)
+                for (i in pills.indices) {
+                    val pill = pills[i]
+                    if (pill.end <= pill.start || pill.end > maxLen) continue
+                    if (pill.color == Color.Transparent) continue
+                    val firstLine = l.getLineForOffset(pill.start)
+                    val lastLine = l.getLineForOffset(pill.end - 1)
+                    for (line in firstLine..lastLine) {
+                        val left = if (line == firstLine) l.getBoundingBox(pill.start).left else l.getLineLeft(line)
+                        val right = if (line == lastLine) l.getBoundingBox(pill.end - 1).right else l.getLineRight(line)
+                        val top = l.getLineTop(line) + inset
+                        val bottom = l.getLineBottom(line) - inset
+                        if (right > left) {
+                            boxes.add(PrecomputedPillBox(pill.color, left, top, right - left, bottom - top))
+                        }
+                    }
+                }
+                pillBoxHolder.boxes = boxes
+            }
+        },
         onTap = if (onLinkTap == null || onToggle != null && links.isEmpty()) null else ({ pos ->
             val idx = layoutHolder.result?.glyphAt(pos)?.takeIf { it < text.length }
             val link = idx?.let { i -> links.firstOrNull { i in it.start until it.end } }

@@ -171,7 +171,8 @@ internal fun ReviewWritingPad(
     // Preserve drawn strokes & progress per character when switching slots.
     val slots = remember(sessionKey) { mutableStateMapOf<Int, CharPadState>() }
     val slot = slots.getOrPut(charIdx) { CharPadState() }
-    var activeStroke by remember(sessionKey, charIdx) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    val activeStroke = remember(sessionKey, charIdx) { ArrayList<Pair<Float, Float>>(64) }
+    var activeStrokeVersion by remember(sessionKey, charIdx) { mutableIntStateOf(0) }
 
     LaunchedEffect(currentChar, preferJa, slot) {
         if (slot.loaded) return@LaunchedEffect
@@ -566,28 +567,80 @@ internal fun ReviewWritingPad(
                 .pointerInput(sessionKey, charIdx, expected, doneStrokes, snapStrokes) {
                     detectDragGestures(
                         onDragStart = { start ->
-                            activeStroke = listOf(toGrid(start))
+                            activeStroke.clear()
+                            activeStroke.add(toGrid(start))
+                            activeStrokeVersion++
                         },
                         onDrag = { change, _ ->
                             change.consume()
                             val pt = toGrid(change.position)
                             val last = activeStroke.lastOrNull()
                             if (last == null || (pt.first - last.first) * (pt.first - last.first) + (pt.second - last.second) * (pt.second - last.second) >= 36f) {
-                                activeStroke = activeStroke + pt
+                                activeStroke.add(pt)
+                                activeStrokeVersion++
                             }
                         },
                         onDragEnd = {
-                            val finished = activeStroke
-                            activeStroke = emptyList()
+                            val finished = activeStroke.toList()
+                            activeStroke.clear()
+                            activeStrokeVersion++
                             submitStroke(finished)
                         },
                         onDragCancel = {
-                            activeStroke = emptyList()
+                            activeStroke.clear()
+                            activeStrokeVersion++
                         },
                     )
                 },
         ) {
+            fun buildSmoothedPath(pts: List<Pair<Float, Float>>, w: Float, h: Float): Path? {
+                if (pts.size < 2 || w <= 0f || h <= 0f) return null
+                val clean = ArrayList<Pair<Float, Float>>(pts.size)
+                for ((gx, gy) in pts) {
+                    val sx = gx / GRID * w
+                    val sy = gy / GRID * h
+                    val last = clean.lastOrNull()
+                    if (last == null || (sx - last.first) * (sx - last.first) + (sy - last.second) * (sy - last.second) >= 1.5f) {
+                        clean.add(sx to sy)
+                    }
+                }
+                if (clean.size < 2) return null
+                val path = Path()
+                path.moveTo(clean[0].first, clean[0].second)
+                if (clean.size == 2) {
+                    path.lineTo(clean[1].first, clean[1].second)
+                } else {
+                    for (k in 1 until clean.size - 1) {
+                        val prev = clean[k - 1]
+                        val curr = clean[k]
+                        val next = clean[k + 1]
+                        val ux = curr.first - prev.first
+                        val uy = curr.second - prev.second
+                        val vx = next.first - curr.first
+                        val vy = next.second - curr.second
+                        val ulen = kotlin.math.hypot(ux, uy).coerceAtLeast(1e-4f)
+                        val vlen = kotlin.math.hypot(vx, vy).coerceAtLeast(1e-4f)
+                        val cosTurn = (ux * vx + uy * vy) / (ulen * vlen)
+                        if (cosTurn < 0.30f) {
+                            path.lineTo(curr.first, curr.second)
+                        } else {
+                            val tx = if (k == clean.size - 2) next.first else (curr.first + next.first) * 0.5f
+                            val ty = if (k == clean.size - 2) next.second else (curr.second + next.second) * 0.5f
+                            path.quadraticTo(curr.first, curr.second, tx, ty)
+                        }
+                    }
+                    path.lineTo(clean.last().first, clean.last().second)
+                }
+                return path
+            }
+            val padW = padSize.width.toFloat()
+            val padH = padSize.height.toFloat()
+            val remainingPaths = remember(remaining, padW, padH) { remaining.mapNotNull { buildSmoothedPath(it, padW, padH) } }
+            val drawnPaths = remember(drawn, drawn.size, padW, padH) { drawn.mapNotNull { buildSmoothedPath(it, padW, padH) } }
+            val hintPath = remember(hintStroke, padW, padH) { hintStroke?.let { buildSmoothedPath(it, padW, padH) } }
             Canvas(Modifier.fillMaxSize()) {
+                @Suppress("UNUSED_EXPRESSION")
+                activeStrokeVersion // subscribe Canvas draw pass to in-place activeStroke appends
                 val w = size.width
                 val h = size.height
                 val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx()))
@@ -596,50 +649,12 @@ internal fun ReviewWritingPad(
 
                 val strokePx = (w * 0.034f).coerceIn(6.5.dp.toPx(), 13.dp.toPx())
                 val style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                fun drawPoly(pts: List<Pair<Float, Float>>, col: Color) {
-                    if (pts.size < 2) return
-                    val clean = ArrayList<Pair<Float, Float>>(pts.size)
-                    for ((gx, gy) in pts) {
-                        val sx = gx / GRID * w
-                        val sy = gy / GRID * h
-                        val last = clean.lastOrNull()
-                        if (last == null || (sx - last.first) * (sx - last.first) + (sy - last.second) * (sy - last.second) >= 1.5f) {
-                            clean.add(sx to sy)
-                        }
-                    }
-                    if (clean.size < 2) return
-                    val path = Path()
-                    path.moveTo(clean[0].first, clean[0].second)
-                    if (clean.size == 2) {
-                        path.lineTo(clean[1].first, clean[1].second)
-                    } else {
-                        for (k in 1 until clean.size - 1) {
-                            val prev = clean[k - 1]
-                            val curr = clean[k]
-                            val next = clean[k + 1]
-                            val ux = curr.first - prev.first
-                            val uy = curr.second - prev.second
-                            val vx = next.first - curr.first
-                            val vy = next.second - curr.second
-                            val ulen = kotlin.math.hypot(ux, uy).coerceAtLeast(1e-4f)
-                            val vlen = kotlin.math.hypot(vx, vy).coerceAtLeast(1e-4f)
-                            val cosTurn = (ux * vx + uy * vy) / (ulen * vlen)
-                            if (cosTurn < 0.30f) {
-                                path.lineTo(curr.first, curr.second)
-                            } else {
-                                val tx = if (k == clean.size - 2) next.first else (curr.first + next.first) * 0.5f
-                                val ty = if (k == clean.size - 2) next.second else (curr.second + next.second) * 0.5f
-                                path.quadraticTo(curr.first, curr.second, tx, ty)
-                            }
-                        }
-                        path.lineTo(clean.last().first, clean.last().second)
-                    }
-                    drawPath(path, col, style = style)
+                for (path in remainingPaths) drawPath(path, ghost, style = style)
+                for (path in drawnPaths) drawPath(path, ink, style = style)
+                hintPath?.let { drawPath(it, accent, style = style) }
+                if (activeStroke.size >= 2) {
+                    buildSmoothedPath(activeStroke, w, h)?.let { drawPath(it, accent, style = style) }
                 }
-                for (g in remaining) drawPoly(g, ghost)
-                for (s in drawn) drawPoly(s, ink)
-                hintStroke?.let { drawPoly(it, accent) }
-                if (activeStroke.size >= 2) drawPoly(activeStroke, accent)
             }
 
             hintStroke?.firstOrNull()?.let { (gx, gy) ->

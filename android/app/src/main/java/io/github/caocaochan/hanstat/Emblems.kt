@@ -63,8 +63,11 @@ internal object Emblems {
     fun load(ctx: Context): EmblemStyle = style ?: (EmblemStyle.entries.firstOrNull { it.name == ctx.getSharedPreferences("progress", 0).getString(KEY, null) } ?: EmblemStyle.MoonGates).also { style = it }
     fun choose(ctx: Context, to: EmblemStyle) { style = to; ctx.getSharedPreferences("progress", 0).edit { putString(KEY, to.name) } }
 
-    private val drawn = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+    private val drawn = object : LruCache<String, ImageBitmap>(if (BuildConfig.EREADER_BUILD) 6 * 1024 * 1024 else 12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    fun trimMemory() {
+        drawn.evictAll()
     }
     private fun key(style: EmblemStyle, name: String, px: Int) = "${style.folder}/$name@$px"
     fun ready(style: EmblemStyle, name: String, px: Int): ImageBitmap? = drawn.get(key(style, name, px))

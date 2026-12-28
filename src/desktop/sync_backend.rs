@@ -535,6 +535,17 @@ impl LanSyncServer {
                 }
                 PairingEvent::Done => self.end_pairing(),
                 PairingEvent::Error(err) => {
+                    if let Some(a) = &self.activity
+                        && !a.peer_id.is_empty()
+                        && self.paired_peers().iter().any(|p| p.id == a.peer_id)
+                    {
+                        sync_status::failed(
+                            &a.peer_id,
+                            format!("Sync with {} stopped: {err}", a.name),
+                            false,
+                            false,
+                        );
+                    }
                     self.end_pairing();
                     self.status = format!("Pairing stopped: {err}");
                     out.toast = Some(format!("Pairing stopped: {err}"));

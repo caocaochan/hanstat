@@ -617,6 +617,9 @@ impl Store {
         // answer that was saved.
         let _mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         // After an import the journal shrinks again.
+        #[cfg(target_os = "android")]
+        db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16777216;")?;
+        #[cfg(not(target_os = "android"))]
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_size_limit=16777216;")?;
         undo::listen(&db)?;
         Ok(Self(db))
@@ -654,14 +657,20 @@ impl Store {
 
     pub(crate) fn roomy<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let usual: i64 = self.0.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-        self.0.pragma_update(None, "cache_size", -131_072)?;
+        #[cfg(target_os = "android")]
+        const ROOMY_CACHE_KIB: i64 = -16_384; // 16 MB cap on mobile / E-Ink RAM
+        #[cfg(not(target_os = "android"))]
+        const ROOMY_CACHE_KIB: i64 = -131_072; // 128 MB on desktop
+        self.0.pragma_update(None, "cache_size", ROOMY_CACHE_KIB)?;
         let done = f(self);
         self.0.pragma_update(None, "cache_size", usual)?;
         self.0.execute_batch("PRAGMA shrink_memory;")?;
         done
     }
 
-    pub(crate) fn write<T>(&mut self, f: impl FnOnce(&Act) -> Result<T>) -> Result<T> {
+    /// Lightweight non-undoable transaction (UI toggles like fold_deck/more_new)
+    /// without bumping SQLite cache_size.
+    pub fn write<T>(&mut self, f: impl FnOnce(&Act) -> Result<T>) -> Result<T> {
         let act = Act(self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?);

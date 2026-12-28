@@ -89,10 +89,11 @@ impl Live {
             far = format!(" · nothing has moved for {s} s");
         }
         match p.step {
-            Step::Preparing => format!("Preparing the sync with {name}…"),
+            Step::Preparing if !p.name.is_empty() => format!("{}…{far}", p.name),
+            Step::Preparing => format!("Preparing the sync with {name}…{far}"),
             Step::Sending => format!("Sending “{}” to {name}{far}", p.name),
             Step::Receiving => format!("Receiving “{}” from {name}{far}", p.name),
-            Step::Saving => format!("Saving what {name} sent…"),
+            Step::Saving => format!("Saving what {name} sent…{far}"),
         }
     }
 }
@@ -237,6 +238,18 @@ mod tests {
         assert_eq!(
             live.text("Dropbox"),
             "Sending “A” to Dropbox · nothing has moved for 12 s"
+        );
+        live.set(Progress {
+            step: Step::Preparing,
+            name: "Syncing progress history (12 pages)".into(),
+            done: 0,
+            total: 0,
+        });
+        assert_eq!(live.text("Phone"), "Syncing progress history (12 pages)…");
+        live.heard = Some(Instant::now() - std::time::Duration::from_secs(15));
+        assert_eq!(
+            live.text("Phone"),
+            "Syncing progress history (12 pages)… · nothing has moved for 15 s"
         );
     }
 

@@ -90,6 +90,10 @@ private val coverCache = object : LruCache<String, ImageBitmap>(
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
 }
 
+internal fun trimBookCoverCache() {
+    coverCache.evictAll()
+}
+
 /**
  * State for `Slider(state = …)` that follows [value] the way Material's deprecated `Slider(value = …)` did:
  * one state per [steps]/[valueRange] pair, re-synced to [value] on every recomposition, so the thumb tracks

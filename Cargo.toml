@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1227.1"
+version = "2026.1228.0"
 edition = "2024"
 description = "夜读 (Yedu) — ebook reader and vocabulary analyser for language learners"
 license = "MIT OR Apache-2.0"
@@ -164,6 +164,28 @@ winresource = "0.1.34"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# Shipped and benchmark Android native libraries: optimize cold crates for size
+# (smaller APK/mmap and less icache pressure) while keeping hot text/dict/codec
+# crates at opt-level 3. Symbols are stripped via NDK llvm-strip after uniffi-bindgen.
+[profile.android-release]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+
+[profile.android-release.package.hanconv]
+opt-level = 3
+[profile.android-release.package.hanstat-comics]
+opt-level = 3
+[profile.android-release.package.rav1d]
+opt-level = 3
+[profile.android-release.package.hanstat-analysis]
+opt-level = 3
+[profile.android-release.package.hanstat-reading-core]
+opt-level = 3
+[profile.android-release.package.hanstat-dict]
+opt-level = 3
 
 # Local checks before a push: optimised like `release`, without its ThinLTO, which
 # is two thirds of a release build. Shipped builds and CI use `release`.

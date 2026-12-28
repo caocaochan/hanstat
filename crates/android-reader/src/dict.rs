@@ -132,6 +132,8 @@ pub struct DictSense {
     /// Where the glossary sits, for `DictionaryEngine::gloss_lines` once the
     /// sense scrolls into view.
     pub deferred: Option<GlossRef>,
+    /// Glossary slot for on-demand Anki HTML rendering (`DictionaryEngine::anki_html`).
+    pub gloss_ref: Option<GlossRef>,
 }
 
 /// A sense's glossary in its dictionary's store: `block` is its slot there
@@ -395,10 +397,17 @@ impl DictionaryEngine {
             let t = s.trim();
             (!t.is_empty()).then(|| t.to_owned())
         });
+        let lang = {
+            let l = self.loaded.lock().unwrap();
+            if l.freq_sort == normalized {
+                return;
+            }
+            l.book_lang
+        };
+        let rebuilt = Loaded::load(&self.root, lang, normalized.clone());
         let mut l = self.loaded.lock().unwrap();
         if l.freq_sort != normalized {
-            let lang = l.book_lang;
-            *l = Loaded::load(&self.root, lang, normalized);
+            *l = rebuilt;
         }
     }
 
@@ -785,6 +794,19 @@ impl DictionaryEngine {
         lines
     }
 
+    /// On-demand Anki-safe structured-content HTML for one sense (computed only
+    /// when adding a card instead of eagerly on every popup lookup).
+    pub fn anki_html(&self, gloss: GlossRef) -> String {
+        let mut l = self.loaded.lock().unwrap();
+        let Some(pos) = l.position(&gloss.dictionary_id) else {
+            return String::new();
+        };
+        let Some(json) = l.engine.glossary(pos, gloss.block) else {
+            return String::new();
+        };
+        hanstat_dict::sc::glossary_for_anki(&json).unwrap_or_default()
+    }
+
     /// On-demand Korean conjugation & grammar breakdown combining curated
     /// offline explanations with live KRDICT/STDICT ending excerpts from the
     /// user's enabled Korean dictionaries.
@@ -866,11 +888,18 @@ impl DictionaryEngine {
         f(&self.loaded.lock().unwrap().engine)
     }
 
+    pub(crate) fn with_engine_mut<T>(&self, f: impl FnOnce(&mut Engine) -> T) -> T {
+        f(&mut self.loaded.lock().unwrap().engine)
+    }
+
     pub(crate) fn reload(&self) {
+        let (lang, freq_sort) = {
+            let l = self.loaded.lock().unwrap();
+            (l.book_lang, l.freq_sort.clone())
+        };
+        let rebuilt = Loaded::load(&self.root, lang, freq_sort);
         let mut l = self.loaded.lock().unwrap();
-        let lang = l.book_lang;
-        let freq_sort = l.freq_sort.clone();
-        *l = Loaded::load(&self.root, lang, freq_sort);
+        *l = rebuilt;
     }
 
     fn install(&self, zip: &Path, replace: Option<&str>) -> Result<DictInfo, DictError> {
@@ -1046,7 +1075,7 @@ fn convert_with_paragraph(
                             )));
                         }
                     }
-                    let anki_html = hanstat_dict::sc::glossary_for_anki(json).unwrap_or_default();
+                    let gref = gloss_ref();
                     styled += 1;
                     senses.push(DictSense {
                         dictionary_id: dict.id.clone(),
@@ -1054,10 +1083,11 @@ fn convert_with_paragraph(
                         reading: g.reading.clone(),
                         tags,
                         glosses: Vec::new(),
-                        anki_html,
+                        anki_html: String::new(),
                         lines: Vec::new(),
                         score: gl.score,
-                        deferred: Some(gloss_ref()),
+                        deferred: Some(gref.clone()),
+                        gloss_ref: Some(gref),
                     });
                     continue;
                 }
@@ -1073,7 +1103,7 @@ fn convert_with_paragraph(
                 if glosses.is_empty() && lines.is_empty() {
                     continue;
                 }
-                let anki_html = hanstat_dict::sc::glossary_for_anki(json).unwrap_or_default();
+                let gref = gloss_ref();
                 styled += 1;
                 if lines.is_empty() && whole {
                     lines = crate::gloss::plain_lines(&glosses);
@@ -1084,10 +1114,11 @@ fn convert_with_paragraph(
                     reading: g.reading.clone(),
                     tags,
                     glosses,
-                    anki_html,
+                    anki_html: String::new(),
                     lines,
                     score: gl.score,
-                    deferred: (!whole).then(gloss_ref),
+                    deferred: (!whole).then(|| gref.clone()),
+                    gloss_ref: Some(gref),
                 });
             }
         }

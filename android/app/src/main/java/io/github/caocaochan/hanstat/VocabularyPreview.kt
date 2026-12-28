@@ -303,6 +303,11 @@ internal fun VocabularyScreen(
         val takenBackSet = remember(state, selectedLangCode) {
             state.takenBack(selectedLangCode).toSet()
         }
+        val cardMaker = LocalCardMaker.current
+        val localZoneId = remember { java.time.ZoneId.systemDefault() }
+        val langCurricula = remember(selectedLangCode) { CurriculumChoice.entries.filter { it.langCode == selectedLangCode } }
+        val activeCurriculum = if (curriculum in langCurricula) curriculum else langCurricula.firstOrNull() ?: CurriculumChoice.Hsk2025
+        val activeCurriculumMetas = remember(activeCurriculum.kind) { curriculumLevelMetas(activeCurriculum.kind) }
         val readBooksInLang = remember(state, selectedLangCode) {
             state.readBooks.filter { it.lang == selectedLangCode }.sortedByDescending { it.markedAt }
         }
@@ -332,6 +337,27 @@ internal fun VocabularyScreen(
         val lookupsVersion = offlineLibrary.lookupsVersion
         val lookedUp by produceState<List<LookedUpWord>?>(null, tab, selectedLang, lookupsVersion) {
             value = if (tab == VocabularyTab.LookedUp) offlineLibrary.lookedUpWords(selectedLang) else null
+        }
+        val filteredLookedUp by produceState<List<Pair<LookedUpWord, Boolean>>?>(
+            null, tab, lookedUp, query, lookedUpMinCount, lookedUpHideKnown, selectedLang, vocabVersion,
+        ) {
+            val all = lookedUp
+            if (tab != VocabularyTab.LookedUp || all == null) {
+                value = null
+                return@produceState
+            }
+            val q = query.trim()
+            value = withContext(Dispatchers.Default) {
+                val out = ArrayList<Pair<LookedUpWord, Boolean>>(all.size.coerceAtMost(256))
+                for (row in all) {
+                    if (row.count < lookedUpMinCount) continue
+                    if (q.isNotEmpty() && !row.word.contains(q, ignoreCase = true)) continue
+                    val known = offlineLibrary.isWordKnown(row.word, selectedLang)
+                    if (lookedUpHideKnown && known) continue
+                    out.add(row to known)
+                }
+                out
+            }
         }
         val activeNamesList = state.names(selectedLangCode)
         val parsedBatchNames = remember(termInput) { parseBatchNamesInput(termInput) }
@@ -610,15 +636,10 @@ internal fun VocabularyScreen(
                         }
                     }
                     val all = lookedUp
-                    if (all == null) {
+                    val rows = filteredLookedUp
+                    if (all == null || rows == null) {
                         item(key = "lookedup-loading") { Text("Loading…", color = p.muted) }
                     } else {
-                        val q = query.trim()
-                        val rows = all.filter { row ->
-                            row.count >= lookedUpMinCount &&
-                                (q.isEmpty() || row.word.contains(q, ignoreCase = true)) &&
-                                (!lookedUpHideKnown || !offlineLibrary.isWordKnown(row.word, selectedLang))
-                        }
                         if (rows.isEmpty()) {
                             item(key = "lookedup-empty") {
                                 Text(
@@ -628,27 +649,25 @@ internal fun VocabularyScreen(
                                 )
                             }
                         }
-                        items(rows, key = { "lookedup/${it.key}" }) { row ->
-                            val known = remember(row.word, selectedLang, vocabVersion) { offlineLibrary.isWordKnown(row.word, selectedLang) }
-                            val maker = LocalCardMaker.current
-                            val cardScope = rememberCoroutineScope()
+                        items(rows, key = { "lookedup/${it.first.key}" }, contentType = { "lookedup-row" }) { (row, known) ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(row.word, style = MaterialTheme.typography.titleMedium)
-                                    val last = java.time.Instant.ofEpochSecond(row.lastS)
-                                        .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                                    val last = remember(row.lastS, localZoneId) {
+                                        java.time.Instant.ofEpochSecond(row.lastS).atZone(localZoneId).toLocalDate().toString()
+                                    }
                                     Text(
                                         "Looked up ${formatCount(row.count)}× · last $last",
                                         color = p.muted,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }
-                                if (maker != null) {
+                                if (cardMaker != null) {
                                     GlyphButton(Glyph.AddCard, "Make a card") {
-                                        cardScope.launch {
+                                        scope.launch {
                                             val group = offlineLibrary.lookupWord(row.word, selectedLang)
                                                 .firstOrNull { it.term == row.word }
-                                            maker.make(
+                                            cardMaker.make(
                                                 AnkiCardContext(
                                                     word = row.word,
                                                     language = selectedLang,
@@ -675,13 +694,7 @@ internal fun VocabularyScreen(
                 }
 
                 VocabularyTab.Levels -> {
-                    val langCurricula = CurriculumChoice.entries.filter { it.langCode == selectedLangCode }
-                    val activeCurriculum = if (curriculum in langCurricula) {
-                        curriculum
-                    } else {
-                        langCurricula.firstOrNull() ?: CurriculumChoice.Hsk2025
-                    }
-                    val metas = curriculumLevelMetas(activeCurriculum.kind)
+                    val metas = activeCurriculumMetas
                     val activeLevels = state.levelsFor(activeCurriculum.kind)
                     val allLevels = metas.mapTo(hashSetOf()) { it.level.toInt() }
                     val allSelected = allLevels.isNotEmpty() && allLevels.all { it in activeLevels }

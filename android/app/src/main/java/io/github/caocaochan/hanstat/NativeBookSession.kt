@@ -174,13 +174,29 @@ internal class ImportedChapter(
 
     private val sourceLength = raw.length
     // At and beyond each low surrogate, the UTF-16 offset exceeds the Rust offset by one.
-    private val lowSurrogates = raw.indices.filter { raw[it].isLowSurrogate() }.toIntArray()
+    private val lowSurrogates: IntArray = run {
+        var count = 0
+        for (i in 0 until raw.length) {
+            if (raw[i].isLowSurrogate()) count++
+        }
+        if (count == 0) EMPTY_INT_ARRAY else IntArray(count).also { arr ->
+            var k = 0
+            for (i in 0 until raw.length) {
+                if (raw[i].isLowSurrogate()) arr[k++] = i
+            }
+        }
+    }
 
     fun sourceOffset(utf16: Int): UInt {
         val offset = utf16.coerceIn(0, sourceLength)
+        if (lowSurrogates.isEmpty()) return offset.toUInt()
         val found = lowSurrogates.binarySearch(offset)
         val extra = if (found >= 0) found + 1 else -found - 1
         return (offset - extra).toUInt()
+    }
+
+    companion object {
+        private val EMPTY_INT_ARRAY = IntArray(0)
     }
 }
 

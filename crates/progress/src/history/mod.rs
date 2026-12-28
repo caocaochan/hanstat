@@ -166,15 +166,17 @@ fn migrate(db: &mut Connection, sql: &[&str]) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     // Keep SQLite temp B-trees on disk rather than native heap, and bound
     // page cache + mmap on mobile so large queries never trigger SQLITE_NOMEM.
+    // On Android WAL mode, synchronous=NORMAL avoids full fsync stalls per
+    // commit and skipping secure_delete avoids double-writing freed flash pages.
     #[cfg(target_os = "android")]
     db.execute_batch(
-        "PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;PRAGMA secure_delete=ON;\
+        "PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;PRAGMA synchronous=NORMAL;\
          PRAGMA temp_store=FILE;PRAGMA cache_size=-4000;PRAGMA mmap_size=0;",
     )?;
     #[cfg(not(target_os = "android"))]
     db.execute_batch(
         "PRAGMA foreign_keys=ON;PRAGMA trusted_schema=OFF;PRAGMA secure_delete=ON;\
-         PRAGMA temp_store=FILE;PRAGMA cache_size=-16000;",
+         PRAGMA synchronous=NORMAL;PRAGMA temp_store=FILE;PRAGMA cache_size=-16000;",
     )?;
     // A second connection may be serving a snapshot while the writer is busy.
     if db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == APP

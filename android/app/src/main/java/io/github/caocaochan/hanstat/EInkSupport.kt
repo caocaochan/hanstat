@@ -1010,7 +1010,11 @@ internal fun EInkSettingsScreen(
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
-    val booxCaps = remember(context) { EInkEpdBridge.probe(context) }
+    val booxCaps by androidx.compose.runtime.produceState(BooxCapabilities(), context) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            EInkEpdBridge.probe(context)
+        }
+    }
     var editingStatusBars by rememberSaveable { mutableStateOf(false) }
 
     if (editingStatusBars) {
@@ -1313,6 +1317,7 @@ private fun BooxHardwareControls(
 
         if (caps.supportsGlobalContrast) {
             var contrastState by remember { mutableStateOf(BooxPlatform.readContrast()) }
+            var contrastLockedBySystem by remember { mutableStateOf(false) }
             contrastState?.let { st ->
                 HorizontalDivider(color = p.border)
                 var contrastDraft by remember(st.level) { mutableIntStateOf(st.level) }
@@ -1326,7 +1331,16 @@ private fun BooxHardwareControls(
                             BooxPlatform.setContrast(next)
                         }
                     },
-                    onValueChangeFinished = { contrastState = BooxPlatform.readContrast() },
+                    onValueChangeFinished = {
+                        val applied = BooxPlatform.readContrast()
+                        contrastState = applied
+                        if (applied != null && applied.level != contrastDraft) {
+                            contrastDraft = applied.level
+                            contrastLockedBySystem = true
+                        } else {
+                            contrastLockedBySystem = false
+                        }
+                    },
                 )
                 EInkToggleRow(
                     title = "Boox high-contrast mode",
@@ -1335,9 +1349,20 @@ private fun BooxHardwareControls(
                     onCheckedChange = { v ->
                         if (BooxPlatform.setHighContrast(v)) {
                             contrastState = st.copy(highContrast = v)
+                            contrastLockedBySystem = false
+                        } else {
+                            contrastState = BooxPlatform.readContrast() ?: st
+                            contrastLockedBySystem = true
                         }
                     },
                 )
+                if (contrastLockedBySystem) {
+                    Text(
+                        "Display contrast is managed by Boox EinkWise on this firmware — adjust it in Boox's swipe-down EinkWise menu.",
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
 
@@ -1404,36 +1429,8 @@ private fun BooxHardwareControls(
             }
         }
 
-        if (caps.supportsEacControl) {
-            var eacState by remember(context) { mutableStateOf(BooxPlatform.readEacState(context)) }
-            eacState?.let { eac ->
-                HorizontalDivider(color = p.border)
-                Text("Boox App Optimization (E-Ink Center)", style = MaterialTheme.typography.titleSmall, color = p.text)
-                EInkToggleRow(
-                    title = "Enable Boox App Optimization",
-                    detail = "Turn off if Boox's E-Ink Center overrides Yedu's native contrast or refresh modes",
-                    checked = eac.appOptimizationEnabled,
-                    onCheckedChange = { v ->
-                        if (BooxPlatform.setAppEacEnabled(context, v)) {
-                            eacState = BooxPlatform.readEacState(context) ?: eac.copy(appOptimizationEnabled = v)
-                        }
-                    },
-                )
-                EInkToggleRow(
-                    title = "Let Boox E-Ink Center override refresh",
-                    detail = "Turn off so Yedu's Boox refresh mode selector takes priority",
-                    checked = eac.refreshConfigEnabled,
-                    onCheckedChange = { v ->
-                        if (BooxPlatform.setEacRefreshConfigEnabled(context, v)) {
-                            eacState = BooxPlatform.readEacState(context) ?: eac.copy(refreshConfigEnabled = v)
-                        }
-                    },
-                )
-            }
-        }
-
         Text(
-            "Tip: Leave Boox's system Bold Font off when using Yedu's 0–30 Bold enhancement to avoid double-bolding.",
+            "Tip: On Boox OS 4+, per-app optimization is controlled in Boox's swipe-down EinkWise menu. Leave Boox's system Bold Font off when using Yedu's 0–30 Bold enhancement to avoid double-bolding.",
             color = p.muted,
             style = MaterialTheme.typography.bodySmall,
         )

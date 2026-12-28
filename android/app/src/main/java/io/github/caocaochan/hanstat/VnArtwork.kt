@@ -87,18 +87,34 @@ internal fun importVnScene(context: Context, uri: Uri): String {
     }
 }
 
+private val vnArtCache = android.util.LruCache<Pair<String, Int>, Bitmap>(3)
+
+internal fun trimVnArtworkCache() {
+    vnArtCache.evictAll()
+}
+
 @Composable
-internal fun rememberVnArt(id: String, maxSide: Int = 2560): Bitmap? {
+internal fun rememberVnArt(id: String, maxSide: Int = if (BuildConfig.EREADER_BUILD) 1024 else 1600): Bitmap? {
     val context = LocalContext.current
-    return key(id, maxSide) {
-        produceState<Bitmap?>(null) {
+    val dm = context.resources.displayMetrics
+    val cappedSide = minOf(maxSide, maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1024))
+    val cacheKey = id to cappedSide
+    val cached = remember(cacheKey) { vnArtCache.get(cacheKey)?.takeUnless { it.isRecycled } }
+    return key(id, cappedSide) {
+        produceState<Bitmap?>(cached) {
+            if (value != null) return@produceState
             value = withContext(Dispatchers.IO) {
+                vnArtCache.get(cacheKey)?.takeUnless { it.isRecycled }?.let { return@withContext it }
                 val source = when {
                     id in vnScenes -> ImageDecoder.createSource(context.assets, "vn/$id.webp")
                     io.github.caocaochan.hanstat.readerbridge.vnIsValidLocalSceneId(id) -> ImageDecoder.createSource(File(context.artFolder(), "$id.jpg"))
                     else -> return@withContext null
                 }
-                try { decodeScene(source, maxSide) } catch (_: java.io.IOException) { null }
+                try {
+                    decodeScene(source, cappedSide).also { vnArtCache.put(cacheKey, it) }
+                } catch (_: java.io.IOException) {
+                    null
+                }
             }
         }.value
     }

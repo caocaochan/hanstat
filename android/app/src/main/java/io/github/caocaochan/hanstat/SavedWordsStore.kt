@@ -51,36 +51,57 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    @Synchronized
-    fun isSaved(word: String, lang: String? = null): Boolean {
-        val clean = word.trim()
-        if (clean.isEmpty()) return false
-        if (lang.isNullOrBlank()) {
-            readableDatabase.rawQuery(
-                "SELECT 1 FROM saved_words WHERE word = ? LIMIT 1",
-                arrayOf(clean),
-            ).use { c -> return c.moveToFirst() }
-        }
-        readableDatabase.rawQuery(
-            "SELECT fields_json FROM saved_words WHERE word = ? LIMIT 1",
-            arrayOf(clean),
-        ).use { c ->
-            if (!c.moveToFirst()) return false
-            val savedLang = parseFields(c.getString(0))["language"]
-            return savedLang.isNullOrBlank() || savedLang == lang
-        }
+    private class CacheSnapshot(
+        val wordLangs: Map<String, String>,
+        val bookCounts: Map<String, Int>,
+        val total: Int,
+    )
+
+    @Volatile
+    private var cache: CacheSnapshot? = null
+
+    fun warmCache() {
+        if (cache == null) ensureCache()
     }
 
     @Synchronized
+    private fun ensureCache(): CacheSnapshot {
+        cache?.let { return it }
+        val wordLangs = HashMap<String, String>()
+        val bookCounts = HashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT word, book_id, fields_json FROM saved_words",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val word = c.getString(0)
+                val bid = c.getString(1)
+                val lang = parseFields(c.getString(2))["language"].orEmpty()
+                wordLangs[word] = lang
+                if (bid.isNotEmpty()) {
+                    bookCounts[bid] = (bookCounts[bid] ?: 0) + 1
+                }
+            }
+        }
+        return CacheSnapshot(wordLangs, bookCounts, wordLangs.size).also { cache = it }
+    }
+
+    private fun invalidateCache() {
+        cache = null
+    }
+
+    fun isSaved(word: String, lang: String? = null): Boolean {
+        val clean = word.trim()
+        if (clean.isEmpty()) return false
+        val snap = cache ?: ensureCache()
+        val savedLang = snap.wordLangs[clean] ?: return false
+        if (lang.isNullOrBlank()) return true
+        return savedLang.isEmpty() || savedLang == lang
+    }
+
     fun count(bookId: String? = null): Int {
-        val (sql, args) = if (bookId.isNullOrBlank()) {
-            "SELECT COUNT(*) FROM saved_words" to null
-        } else {
-            "SELECT COUNT(*) FROM saved_words WHERE book_id = ?" to arrayOf(bookId)
-        }
-        readableDatabase.rawQuery(sql, args).use { c ->
-            return if (c.moveToFirst()) c.getInt(0) else 0
-        }
+        val snap = cache ?: ensureCache()
+        return if (bookId.isNullOrBlank()) snap.total else (snap.bookCounts[bookId] ?: 0)
     }
 
     @Synchronized
@@ -134,6 +155,7 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
         } finally {
             db.endTransaction()
         }
+        invalidateCache()
         return true
     }
 
@@ -160,6 +182,7 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
         } finally {
             db.endTransaction()
         }
+        if (removed) invalidateCache()
         return removed
     }
 
@@ -174,6 +197,7 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
         } finally {
             db.endTransaction()
         }
+        cache = CacheSnapshot(emptyMap(), emptyMap(), 0)
     }
 
     @Synchronized
@@ -184,6 +208,7 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
             put("updated_at", System.currentTimeMillis().coerceAtLeast(1L))
         }
         writableDatabase.update("saved_words", cv, "book_id = ?", arrayOf(oldId))
+        invalidateCache()
     }
 
     /** Export saved words as RFC 4180 UTF-8 CSV with BOM (matching Desktop's `saved_words::csv`). */
@@ -291,6 +316,7 @@ internal class SavedWordsStore(context: Context, name: String = "saved_words.db"
         } finally {
             db.endTransaction()
         }
+        invalidateCache()
         return true
     }
 

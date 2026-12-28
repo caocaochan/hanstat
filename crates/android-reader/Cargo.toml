@@ -22,7 +22,6 @@ hanstat-reading-core = { path = "../reading-core" }
 hanstat-review = { path = "../review" }
 hanstat-stats = { path = "../stats" }
 hanstat-sync = { path = "../sync" }
-jieba-rs = "0.11.0"
 jni-sys = "0.4.1"
 memchr = "2.8.3"
 memmap2 = "0.9"

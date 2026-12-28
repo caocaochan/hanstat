@@ -15,11 +15,11 @@ import java.io.File
  * dictionary lookups use it once loaded.
  */
 internal class SudachiModelStore(context: Context) {
-    private val spec = sudachiModelSpec()
+    private val spec by lazy { sudachiModelSpec() }
     private val dir = File(context.filesDir, "models/sudachidict-core-20261015")
-    val file = File(dir, spec.dicName)
-    val zipSizeBytes: Long = spec.zipSize.toLong()
-    val unpackedSizeBytes: Long = spec.dicSize.toLong()
+    val file: File by lazy { File(dir, spec.dicName) }
+    val zipSizeBytes: Long get() = spec.zipSize.toLong()
+    val unpackedSizeBytes: Long get() = spec.dicSize.toLong()
 
     fun isDownloaded(): Boolean = file.isFile && file.length() == unpackedSizeBytes
 

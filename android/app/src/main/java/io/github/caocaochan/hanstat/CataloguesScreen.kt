@@ -652,7 +652,7 @@ internal fun CataloguesScreen(
                             }
                             Text("${filteredDu.size} shown", color = p.muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        if (duLoading && duCourses.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (duLoading && duCourses.isEmpty() && !BuildConfig.EREADER_BUILD) LinearProgressIndicator(Modifier.fillMaxWidth())
                         duError?.let { OperationStatus(it, failed = true) }
                     }
 
@@ -701,7 +701,7 @@ internal fun CataloguesScreen(
                             }
                             Text("${filteredSlow.size} episodes", color = p.muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        if (slowLoading && slowEpisodes.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (slowLoading && slowEpisodes.isEmpty() && !BuildConfig.EREADER_BUILD) LinearProgressIndicator(Modifier.fillMaxWidth())
                         slowError?.let { OperationStatus(it, failed = true) }
                     }
 

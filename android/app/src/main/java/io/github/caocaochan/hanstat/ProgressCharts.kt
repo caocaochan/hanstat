@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,8 +45,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -129,6 +133,9 @@ internal fun BarsBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false, h
                 val top = head.toPx()
                 ticks.forEach { val y = top + (1 - it.frac("at")) * high.toPx(); drawLine(p.border.copy(alpha = .55f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx()) }
             }) {
+                val selectedBarIndices = remember(bars) {
+                    buildList { for (idx in bars.indices) if (bars[idx].yes("on")) add(idx) }
+                }
                 bars.forEachIndexed { i, b ->
                     val on = b.yes("on")
                     val color = b.str("tone").takeIf(String::isNotEmpty)?.let { p.tone(it) } ?: if (on) p.accent else p.tone("lavender")
@@ -150,7 +157,8 @@ internal fun BarsBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false, h
                                 if (words.isNotEmpty()) Say(words, 12.5f, if (state) p.muted else p.text,
                                     Modifier.padding(bottom = if (state) 3.dp else (b.frac("n") * high.value + 3).dp).wrapContentWidth(unbounded = true), lines = 1)
                             }
-                            val told = on || (bars.size - 1 - i) % step == 0 && bars.withIndex().none { (k, o) -> o.yes("on") && k != i && kotlin.math.abs(k - i) < step }
+                            val nearSelected = selectedBarIndices.any { k -> k != i && kotlin.math.abs(k - i) < step }
+                            val told = on || (bars.size - 1 - i) % step == 0 && !nearSelected
                             Say(if (told) b.str("label") else "", 13f, if (on) p.accentText else p.muted, Modifier.padding(top = 5.dp).wrapContentWidth(unbounded = true),
                                 weight = if (on) FontWeight.SemiBold else null, lines = 1)
                         }
@@ -172,6 +180,57 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
     val xs = v.parts("xs")
     val side = widest(ticks.map { it.str("label") }, 12.5f)
     val eink = LocalYeduSurface.current.eink
+    val parsedSeries = remember(series, p, eink) {
+        series.mapIndexed { i, s ->
+            val dim = s.obj("button")?.let { !it.yes("on") } == true
+            val color = p.tone(s.str("tone")).copy(alpha = if (dim) .35f else 1f)
+            val rawParts = s.values("parts").filterIsInstance<JSONArray>().map { a -> a.values().filterIsInstance<JSONArray>() }
+                .ifEmpty { listOf(s.values("points").filterIsInstance<JSONArray>()) }
+            val parts = rawParts.map { part ->
+                val xsArr = FloatArray(part.size) { part[it].at(0) }
+                val ysArr = FloatArray(part.size) { part[it].at(1) }
+                xsArr to ysArr
+            }
+            val rawBand = s.values("band").filterIsInstance<JSONArray>()
+            val band = if (rawBand.size > 1) {
+                Triple(
+                    FloatArray(rawBand.size) { rawBand[it].at(0) },
+                    FloatArray(rawBand.size) { rawBand[it].at(1) },
+                    FloatArray(rawBand.size) { rawBand[it].at(2) },
+                )
+            } else null
+            val rawDots = s.values("dots").filterIsInstance<JSONArray>()
+            val dots = if (rawDots.isNotEmpty()) {
+                FloatArray(rawDots.size) { rawDots[it].at(0) } to FloatArray(rawDots.size) { rawDots[it].at(1) }
+            } else null
+            val dashKind = when {
+                s.yes("dash") -> 1
+                eink && i % 3 == 1 -> 2
+                eink && i % 3 == 2 -> 3
+                else -> 0
+            }
+            object {
+                val color = color
+                val parts = parts
+                val band = band
+                val dots = dots
+                val dashKind = dashKind
+                val step = s.yes("step")
+                val area = s.yes("area")
+                val dotLast = s.str("dot") == "last"
+            }
+        }
+    }
+    val parsedTicks = remember(ticks) { FloatArray(ticks.size) { ticks[it].frac("at") } }
+    val activeStopIdx = remember(stops) { stops.indexOfFirst { it.yes("on") } }
+    val activeStopReach = remember(stops, activeStopIdx) {
+        if (activeStopIdx >= 0 && stops[activeStopIdx].num("y") == null) reach(stops, activeStopIdx) else null
+    }
+    val activeStopXY = remember(stops, activeStopIdx) {
+        if (activeStopIdx >= 0) stops[activeStopIdx].num("y")?.let { y -> stops[activeStopIdx].frac("x") to y.toFloat().coerceIn(0f, 1f) } else null
+    }
+    val scratchPath = remember { Path() }
+    val scratchFill = remember { Path() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (v.str("title").isNotEmpty()) Say(v.str("title"), 13.5f, p.muted)
         if (v.yes("legend")) LegendBlock(series.map { s -> json("label" to s.str("label"), "tone" to s.str("tone").ifEmpty { "lavender" }, "button" to s.opt("button")).also { if (s.obj("button") != null) it.put("on", s.obj("button")!!.yes("on")) } }, x)
@@ -181,58 +240,86 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
                 Box(Modifier.fillMaxWidth().height(high)) {
                     val words = v.str("empty")
                     Canvas(Modifier.fillMaxSize()) {
-                        lines(ticks, size.height, p.border.copy(alpha = .55f))
-                        val on = stops.indexOfFirst { it.yes("on") }
-                        if (on >= 0 && stops[on].num("y") == null) {
-                            val (a, z) = reach(stops, on)
+                        val gridColor = p.border.copy(alpha = .55f)
+                        val gridStroke = 1.dp.toPx()
+                        for (t in parsedTicks) {
+                            val y = (1f - t) * size.height
+                            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), gridStroke)
+                        }
+                        if (activeStopReach != null) {
+                            val (a, z) = activeStopReach
                             drawRoundRect(mix(p.accent, p.base, .16f), Offset(a * size.width, 0f), Size((z - a) * size.width, size.height), CornerRadius(6.dp.toPx()))
                         }
-                        fun spot(q: JSONArray) = Offset(q.at(0) * size.width, (1 - q.at(1)) * size.height)
-                        series.forEachIndexed { i, s ->
-                            val dim = s.obj("button")?.let { !it.yes("on") } == true
-                            val color = p.tone(s.str("tone")).copy(alpha = if (dim) .35f else 1f)
-                            val parts = s.values("parts").filterIsInstance<JSONArray>().map { a -> a.values().filterIsInstance<JSONArray>() }
-                                .ifEmpty { listOf(s.values("points").filterIsInstance<JSONArray>()) }
-                            s.values("band").filterIsInstance<JSONArray>().takeIf { it.size > 1 }?.let { b ->
-                                val path = Path()
-                                b.forEachIndexed { k, q -> val o = Offset(q.at(0) * size.width, (1 - q.at(2)) * size.height); if (k == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y) }
-                                b.asReversed().forEach { q -> path.lineTo(q.at(0) * size.width, (1 - q.at(1)) * size.height) }
-                                path.close()
-                                drawPath(path, color.copy(alpha = .16f))
+                        val strokeW = 2.4.dp.toPx()
+                        val dash1 = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+                        val dash2 = PathEffect.dashPathEffect(floatArrayOf(9.dp.toPx(), 4.dp.toPx()))
+                        val dash3 = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx()))
+                        val dotR = 3.dp.toPx()
+                        val lastR = 5.dp.toPx()
+                        val lastInnerR = 3.dp.toPx()
+                        for (s in parsedSeries) {
+                            val color = s.color
+                            s.band?.let { (bx, byLo, byHi) ->
+                                scratchPath.reset()
+                                for (k in bx.indices) {
+                                    val px = bx[k] * size.width
+                                    val py = (1f - byHi[k]) * size.height
+                                    if (k == 0) scratchPath.moveTo(px, py) else scratchPath.lineTo(px, py)
+                                }
+                                for (k in bx.lastIndex downTo 0) {
+                                    scratchPath.lineTo(bx[k] * size.width, (1f - byLo[k]) * size.height)
+                                }
+                                scratchPath.close()
+                                drawPath(scratchPath, color.copy(alpha = .16f))
                             }
-                            val dash = when {
-                                s.yes("dash") -> PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
-                                // Greys alone do not tell many series apart.
-                                eink && i % 3 == 1 -> PathEffect.dashPathEffect(floatArrayOf(9.dp.toPx(), 4.dp.toPx()))
-                                eink && i % 3 == 2 -> PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx()))
+                            val dash = when (s.dashKind) {
+                                1 -> dash1
+                                2 -> dash2
+                                3 -> dash3
                                 else -> null
                             }
-                            for (part in parts) {
-                                if (part.isEmpty()) continue
-                                val path = Path()
-                                part.forEachIndexed { k, q ->
-                                    val o = spot(q)
-                                    if (k == 0) path.moveTo(o.x, o.y) else {
-                                        if (s.yes("step")) path.lineTo(o.x, spot(part[k - 1]).y)
-                                        path.lineTo(o.x, o.y)
+                            val lineStyle = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dash)
+                            var lastNonEmptyIdx = -1
+                            for (pi in s.parts.indices) {
+                                val (pxs, pys) = s.parts[pi]
+                                if (pxs.isEmpty()) continue
+                                lastNonEmptyIdx = pi
+                                scratchPath.reset()
+                                for (k in pxs.indices) {
+                                    val px = pxs[k] * size.width
+                                    val py = (1f - pys[k]) * size.height
+                                    if (k == 0) scratchPath.moveTo(px, py) else {
+                                        if (s.step) scratchPath.lineTo(px, (1f - pys[k - 1]) * size.height)
+                                        scratchPath.lineTo(px, py)
                                     }
                                 }
-                                if (s.yes("area")) {
-                                    val fill = Path().apply { addPath(path); lineTo(spot(part.last()).x, size.height); lineTo(spot(part.first()).x, size.height); close() }
-                                    drawPath(fill, color.copy(alpha = .12f))
+                                if (s.area) {
+                                    scratchFill.reset()
+                                    scratchFill.addPath(scratchPath)
+                                    scratchFill.lineTo(pxs[pxs.lastIndex] * size.width, size.height)
+                                    scratchFill.lineTo(pxs[0] * size.width, size.height)
+                                    scratchFill.close()
+                                    drawPath(scratchFill, color.copy(alpha = .12f))
                                 }
-                                if (part.size == 1) drawCircle(color, 2.4.dp.toPx(), spot(part[0]))
-                                else drawPath(path, color, style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dash))
+                                if (pxs.size == 1) drawCircle(color, strokeW, Offset(pxs[0] * size.width, (1f - pys[0]) * size.height))
+                                else drawPath(scratchPath, color, style = lineStyle)
                             }
-                            s.values("dots").filterIsInstance<JSONArray>().forEach { drawCircle(color, 3.dp.toPx(), spot(it)) }
-                            if (s.str("dot") == "last") parts.lastOrNull { it.isNotEmpty() }?.last()?.let {
-                                drawCircle(color, 5.dp.toPx(), spot(it)); drawCircle(p.base, 3.dp.toPx(), spot(it))
+                            s.dots?.let { (dxs, dys) ->
+                                for (k in dxs.indices) {
+                                    drawCircle(color, dotR, Offset(dxs[k] * size.width, (1f - dys[k]) * size.height))
+                                }
+                            }
+                            if (s.dotLast && lastNonEmptyIdx >= 0) {
+                                val (pxs, pys) = s.parts[lastNonEmptyIdx]
+                                val lastPt = Offset(pxs[pxs.lastIndex] * size.width, (1f - pys[pys.lastIndex]) * size.height)
+                                drawCircle(color, lastR, lastPt)
+                                drawCircle(p.base, lastInnerR, lastPt)
                             }
                         }
-                        if (on >= 0) stops[on].num("y")?.let { y ->
-                            val at = stops[on].frac("x") * size.width
-                            drawLine(mix(p.text, p.base, .4f), Offset(at, 0f), Offset(at, size.height), 1.dp.toPx())
-                            val o = Offset(at, (1 - y.toFloat().coerceIn(0f, 1f)) * size.height)
+                        if (activeStopXY != null) {
+                            val at = activeStopXY.first * size.width
+                            drawLine(mix(p.text, p.base, .4f), Offset(at, 0f), Offset(at, size.height), gridStroke)
+                            val o = Offset(at, (1f - activeStopXY.second) * size.height)
                             drawCircle(p.base, 6.dp.toPx(), o); drawCircle(p.accent, 4.5.dp.toPx(), o)
                         }
                     }
@@ -386,9 +473,31 @@ internal fun YeduPalette.heat(n: Int): Color {
 @Composable
 internal fun HeatBlock(v: JSONObject, x: ProgressPanel) {
     val p = LocalYedu.current
-    val cols = v.values("cols").filterIsInstance<JSONArray>()
+    val cols = remember(v) { v.values("cols").filterIsInstance<JSONArray>() }
     val days = v.yes("days")
-    val months = v.values("months").filterIsInstance<JSONArray>()
+    val months = remember(v) { v.values("months").filterIsInstance<JSONArray>() }
+    val maxRows = remember(cols) { cols.maxOfOrNull { it.length() } ?: 7 }
+    val heatShades = remember(p) { Array(5) { p.heat(it) } }
+    // Pre-extract grid cells once so scrolling renders a single Canvas instead of 371 Box composables.
+    val grid = remember(cols, maxRows) {
+        val nCols = cols.size
+        val total = nCols * maxRows
+        val levels = IntArray(total) { -2 } // -2 = spacer, -1 = outlined empty, 0..4 = heat level
+        val selected = BooleanArray(total)
+        val cells = arrayOfNulls<JSONObject>(total)
+        for (cIdx in 0 until nCols) {
+            val week = cols[cIdx]
+            val rCount = minOf(week.length(), maxRows)
+            for (rIdx in 0 until rCount) {
+                val c = week.opt(rIdx) as? JSONObject ?: continue
+                val flat = cIdx * maxRows + rIdx
+                cells[flat] = c
+                levels[flat] = c.num("n")?.toInt()?.coerceIn(0, 4) ?: -1
+                selected[flat] = c.yes("on")
+            }
+        }
+        Triple(levels, selected, cells)
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (v.str("title").isNotEmpty()) Pair2(v.str("title"), v.str("right"))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -398,6 +507,8 @@ internal fun HeatBlock(v: JSONObject, x: ProgressPanel) {
             val one = (room - gap).coerceIn(11.dp, if (v.yes("big")) 26.dp else 20.dp)
             val low = if (v.yes("big") && !days) one * .72f else one
             val scroll = rememberScrollState(Int.MAX_VALUE)
+            val totalW = if (cols.isEmpty()) 0.dp else one * cols.size + gap * (cols.size - 1)
+            val totalH = if (maxRows <= 0) 0.dp else low * maxRows + gap * (maxRows - 1)
             Row {
                 if (days) Column(Modifier.width(side).padding(top = if (months.isEmpty()) 0.dp else 20.dp)) {
                     repeat(7) { d -> Box(Modifier.height(one + gap), Alignment.CenterStart) { Say(listOf("M", "", "W", "", "F", "", "S")[d], 12f, p.muted, lines = 1) } }
@@ -413,18 +524,51 @@ internal fun HeatBlock(v: JSONObject, x: ProgressPanel) {
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        cols.forEach { week ->
-                            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                                week.values().forEach { d ->
-                                    val c = d as? JSONObject
-                                    if (c == null) { Spacer(Modifier.size(one, low)); return@forEach }
-                                    val n = c.num("n")?.toInt()
-                                    val shape = RoundedCornerShape(3.dp)
-                                    Press(c, x, Modifier.size(one, low), c.str("say"), quiet = true) {
-                                        Box(Modifier.fillMaxSize().then(if (n == null) Modifier.border(1.dp, p.border, shape) else Modifier.background(p.heat(n), shape))
-                                            .then(if (c.yes("on")) Modifier.border(2.dp, p.text, shape) else Modifier))
+                    Canvas(
+                        Modifier
+                            .size(totalW, totalH)
+                            .semantics { contentDescription = v.str("title").ifEmpty { "Activity heatmap" } }
+                            .pointerInput(grid, cols.size, maxRows, one, low, gap) {
+                                val stepX = (one + gap).toPx()
+                                val stepY = (low + gap).toPx()
+                                detectTapGestures { offset ->
+                                    if (stepX <= 0f || stepY <= 0f) return@detectTapGestures
+                                    val cIdx = (offset.x / stepX).toInt()
+                                    val rIdx = (offset.y / stepY).toInt()
+                                    if (cIdx in 0 until cols.size && rIdx in 0 until maxRows) {
+                                        val cell = grid.third[cIdx * maxRows + rIdx] ?: return@detectTapGestures
+                                        if (cell.acts()) x.activate(cell)
                                     }
+                                }
+                            },
+                    ) {
+                        val cw = one.toPx()
+                        val ch = low.toPx()
+                        val g = gap.toPx()
+                        val strideX = cw + g
+                        val strideY = ch + g
+                        val cellSize = Size(cw, ch)
+                        val radius = CornerRadius(3.dp.toPx())
+                        val borderStroke = Stroke(width = 1.dp.toPx())
+                        val selectedStroke = Stroke(width = 2.dp.toPx())
+                        val levels = grid.first
+                        val selected = grid.second
+                        val nCols = cols.size
+                        for (cIdx in 0 until nCols) {
+                            val left = cIdx * strideX
+                            val colBase = cIdx * maxRows
+                            for (rIdx in 0 until maxRows) {
+                                val flat = colBase + rIdx
+                                val lvl = levels[flat]
+                                if (lvl == -2) continue
+                                val tl = Offset(left, rIdx * strideY)
+                                if (lvl == -1) {
+                                    drawRoundRect(p.border, tl, cellSize, radius, style = borderStroke)
+                                } else {
+                                    drawRoundRect(heatShades[lvl], tl, cellSize, radius)
+                                }
+                                if (selected[flat]) {
+                                    drawRoundRect(p.text, tl, cellSize, radius, style = selectedStroke)
                                 }
                             }
                         }

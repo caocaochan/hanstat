@@ -393,8 +393,12 @@ internal class BiliTab(private val context: Context, private val web: ComicWebTa
 internal object BiliPictures {
     private const val DISK = 60L shl 20
     private const val LIMIT = 12 shl 20
-    private val kept = object : LruCache<String, ImageBitmap>(48 shl 20) {
+    private val kept = object : LruCache<String, ImageBitmap>(if (BuildConfig.EREADER_BUILD) 16 shl 20 else 48 shl 20) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+
+    fun trimMemory() {
+        kept.evictAll()
     }
 
     /** More at once would only slow each other down. */

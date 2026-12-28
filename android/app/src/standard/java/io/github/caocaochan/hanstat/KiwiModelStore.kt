@@ -21,11 +21,11 @@ import java.io.File
  * analysis. Until it is ready, Korean books use the eojeol approximation.
  */
 internal class KiwiModelStore(context: Context) {
-    private val spec = kiwiModelSpec()
+    private val spec by lazy { kiwiModelSpec() }
     private val models = File(context.filesDir, "models")
     val dir = File(models, "kiwi-cong-0.24.1")
-    val sizeBytes: Long = spec.size.toLong()
-    val unpackedBytes: Long = spec.unpackedSize.toLong()
+    val sizeBytes: Long get() = spec.size.toLong()
+    val unpackedBytes: Long get() = spec.unpackedSize.toLong()
 
     fun isDownloaded(): Boolean = kiwiModelComplete(dir.path)
 

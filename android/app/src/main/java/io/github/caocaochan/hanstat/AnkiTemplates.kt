@@ -122,8 +122,9 @@ internal fun ankiInput(ctx: AnkiCardContext): AnkiTemplateInput {
                     styled.map { line -> line.spans.joinToString("") { it.text }.trim() }.filter { it.isNotBlank() }
                 }
                 plainLines.addAll(lines)
-                if (sense.ankiHtml.isNotBlank()) {
-                    htmlGlossaries.add(sense.ankiHtml)
+                val html = sense.ankiHtml.ifBlank { sense.loadAnkiHtml?.invoke().orEmpty() }
+                if (html.isNotBlank()) {
+                    htmlGlossaries.add(html)
                     glossTags.add(sense.tags)
                 }
             }

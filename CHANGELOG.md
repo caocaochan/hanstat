@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.28.00] - 2026-12-28
+
+### Changed
+
+- **Faster Progress history sync on desktop.** LAN and Dropbox Progress history exchanges now reuse a single SQLite session with WAL `synchronous=NORMAL` instead of reopening, re-configuring, and checkpointing `progress.sqlite` on every 256-row chunk.
+- **Clearer sync progress and diagnostics on desktop and Android.** Both apps now show what is happening during preparation (*Waiting for the phone/computer…*, *Syncing progress history (N pages)…*, *Syncing review cards…*), surface elapsed stall time on desktop if nothing moves, note that *What to sync* edits apply to the next sync while one is running, and include live sync activity, connection errors, and post-pairing failures in *Copy sync report*.
+- **Faster, lighter Android and E-Ink builds.** Added a size-optimized, stripped Android native release profile with tighter R8 shrinking and updated baseline profiles; shared process-wide Jieba, LTP, and Hanconv instances; moved dictionary reloads and Boox probes off locks/main thread; rendered Anki structured HTML on demand; batched horizontal vocabulary underlines and cached page RenderNodes, ruby layouts, and Review writing-pad paths; and tuned Android SQLite WAL settings for Progress and Review.
+- Your Library's books are analysed again once after this update.
+
+### Fixed
+
+- **Sync: reading on Android during automatic sync could trigger false reading-position conflicts.** Sync acknowledgements now update active in-reader positions (`livePlaces`) and keep acknowledged revisions in ancestor history if you turn pages while a sync is in flight.
+- **Onyx Boox (E-Ink edition): hardware EPD refresh, Regal repaint, contrast, and frontlight controls on Android 11+.** Initialized `HiddenApiBypass` before Boox SDK setup so native EPD hooks resolve on modern firmware, verified contrast changes with an EinkWise notice when managed by the system, and removed unsupported EAC override toggles.
+
 ## [2026.12.27.01] - 2026-12-27
 
 ### Added

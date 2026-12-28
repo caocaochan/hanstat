@@ -838,7 +838,7 @@ private fun Finished(tab: ReviewTab, round: ReviewRound, ways: ReviewWays, modif
     val v = round.view
     val s = tab.summary
     val left = s?.counts?.all ?: 0
-    val showMascot = s?.mascot ?: true
+    val showMascot = !BuildConfig.EREADER_BUILD && (s?.mascot ?: true)
     val showMedals = s?.medals ?: true
     val showConfetti = (s?.confetti ?: true) && !still && v.cards > 0
     val newMedals = if (showMedals) v.newMedals else emptyList()

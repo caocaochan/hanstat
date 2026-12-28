@@ -9,6 +9,9 @@ import com.onyx.android.sdk.api.device.eac.SimpleEACManage
 import com.onyx.android.sdk.api.device.epd.EpdController
 import com.onyx.android.sdk.api.device.epd.UpdateMode
 import com.onyx.android.sdk.api.device.epd.UpdateOption
+import com.onyx.android.sdk.device.BaseDevice
+import com.onyx.android.sdk.device.Device
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 /**
  * Onyx / Boox hardware controller backed by the pinned `onyxsdk-device` AAR (ereader flavor only).
@@ -23,6 +26,75 @@ internal object BooxPlatform {
             .joinToString(" ")
             .lowercase()
         signature.contains("onyx") || signature.contains("boox")
+    }
+
+    init {
+        // Must run BEFORE any com.onyx.android.sdk.* class initializes Device.currentDevice / SDMDevice,
+        // because onyxsdk-device's built-in Android 9/10 double-reflection bypass fails on Android 11+
+        // when targetSdk >= 30, causing View.invalidate(int), ViewUpdateHelper, and DeviceController
+        // methods to resolve as null and silently no-op.
+        if (isBooxDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
+        }
+    }
+
+    private val hasNativeEpdDriver: Boolean by lazy {
+        if (!isBooxDevice) return@lazy false
+        runCatching {
+            val dev = Device.currentDevice()
+            dev != null && dev.javaClass != BaseDevice::class.java
+        }.getOrDefault(false)
+    }
+
+    private val viewUpdateHelperClass: Class<*>? by lazy {
+        if (!isBooxDevice) return@lazy null
+        runCatching { Class.forName("android.onyx.ViewUpdateHelper") }.getOrNull()
+    }
+
+    private val hasViewInvalidate: Boolean by lazy {
+        if (!hasNativeEpdDriver) return@lazy false
+        runCatching {
+            View::class.java.getMethod("invalidate", Int::class.javaPrimitiveType)
+            true
+        }.getOrElse {
+            runCatching {
+                View::class.java.getMethod("invalidateWithUpdateMode", Int::class.javaPrimitiveType)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private val hasRepaintEverything: Boolean by lazy {
+        val cls = viewUpdateHelperClass ?: return@lazy false
+        if (!hasNativeEpdDriver) return@lazy false
+        runCatching {
+            cls.getMethod("repaintEverything", Int::class.javaPrimitiveType)
+            true
+        }.getOrElse {
+            runCatching {
+                cls.getMethod("repaintEverything")
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private val hasApplyGcOnce: Boolean by lazy {
+        val cls = viewUpdateHelperClass ?: return@lazy false
+        if (!hasNativeEpdDriver) return@lazy false
+        runCatching {
+            cls.getMethod("applyGCOnce")
+            true
+        }.getOrDefault(false)
+    }
+
+    private val hasAppScopeUpdate: Boolean by lazy {
+        val cls = viewUpdateHelperClass ?: return@lazy false
+        if (!hasNativeEpdDriver) return@lazy false
+        runCatching {
+            cls.methods.any { m ->
+                m.name == "applyAppScopeUpdate" || m.name == "applyApplicationFastMode"
+            }
+        }.getOrDefault(false)
     }
 
     val deviceLabel: String by lazy {
@@ -42,17 +114,30 @@ internal object BooxPlatform {
                 deviceLabel = deviceLabel,
             )
         }
-        val supportsRegal = runCatching { EpdController.supportRegal() }.getOrDefault(false)
-        val supportsRefreshMode = runCatching {
-            EpdController.getAppScopeRefreshMode()
-            true
-        }.getOrDefault(false) || supportsRegal
+        val supportsRegal = hasNativeEpdDriver && runCatching { EpdController.supportRegal() }.getOrDefault(false)
+        val supportsRefreshMode = hasNativeEpdDriver && (
+            hasAppScopeUpdate ||
+                hasViewInvalidate ||
+                supportsRegal ||
+                runCatching {
+                    EpdController.getAppScopeRefreshMode()
+                    true
+                }.getOrDefault(false)
+            )
 
-        val maxContrast = runCatching { GlobalContrastController.getMaxContrastLevel() }.getOrDefault(0)
-        val curContrast = runCatching { GlobalContrastController.getGlobalContrast() }.getOrDefault(-1)
+        val maxContrast = if (hasNativeEpdDriver) {
+            runCatching { GlobalContrastController.getMaxContrastLevel() }.getOrDefault(0)
+        } else {
+            0
+        }
+        val curContrast = if (maxContrast > 0) {
+            runCatching { GlobalContrastController.getGlobalContrast() }.getOrDefault(-1)
+        } else {
+            -1
+        }
         val supportsContrast = maxContrast > 0 && curContrast >= 0
 
-        val hasCtm = runCatching { FrontLightController.hasCTMBrightness(context) }.getOrDefault(false)
+        val hasCtm = hasNativeEpdDriver && runCatching { FrontLightController.hasCTMBrightness(context) }.getOrDefault(false)
         val coldValues = if (hasCtm) {
             runCatching { FrontLightController.getColdLightValues(context)?.toList().orEmpty() }.getOrDefault(emptyList())
         } else {
@@ -65,7 +150,7 @@ internal object BooxPlatform {
         }
         val supportsCtm = hasCtm && (coldValues.isNotEmpty() || warmValues.isNotEmpty())
 
-        val hasFl = !supportsCtm && runCatching { FrontLightController.hasFLBrightness(context) }.getOrDefault(false)
+        val hasFl = hasNativeEpdDriver && !supportsCtm && runCatching { FrontLightController.hasFLBrightness(context) }.getOrDefault(false)
         val flMin = if (hasFl) runCatching { FrontLightController.getBrightnessMinimum(context) }.getOrDefault(0) else 0
         val flMax = if (hasFl) runCatching { FrontLightController.getBrightnessMaximum(context) }.getOrDefault(0) else 0
         val supportsFl = hasFl && flMax > flMin
@@ -74,7 +159,7 @@ internal object BooxPlatform {
             SimpleEACManage.getInstance().isSupportEAC(context.packageName)
         }.getOrDefault(false)
 
-        val supportsNight = runCatching { EpdController.isSupportNightMode() }.getOrDefault(false)
+        val supportsNight = hasNativeEpdDriver && runCatching { EpdController.isSupportNightMode() }.getOrDefault(false)
 
         return BooxCapabilities(
             isBooxDevice = true,
@@ -96,83 +181,101 @@ internal object BooxPlatform {
     }
 
     fun applyRefreshMode(view: View?, mode: BooxRefreshMode): Boolean {
-        if (!isBooxDevice) return false
+        if (!hasNativeEpdDriver) return false
+        val pkg = view?.context?.packageName ?: BuildConfig.APPLICATION_ID
         return runCatching {
             when (mode) {
                 BooxRefreshMode.SystemDefault -> {
-                    runCatching { EpdController.clearAppScopeUpdate() }
+                    runCatching { EpdController.clearAppScopeUpdate(true) }
                     if (view != null) runCatching { EpdController.resetViewUpdateMode(view) }
                     true
                 }
                 BooxRefreshMode.Normal -> {
+                    val scopeOk = hasAppScopeUpdate && runCatching {
+                        EpdController.applyAppScopeUpdate(pkg, true, true, UpdateMode.GU, Int.MAX_VALUE)
+                    }.getOrDefault(false)
                     val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.NORMAL) }.getOrDefault(false)
                     val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.GU) }.getOrDefault(false)
-                    appOk || viewOk
+                    scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.Regal -> {
-                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.REGAL) }.getOrDefault(false)
                     val targetMode = if (runCatching { EpdController.supportRegal() }.getOrDefault(true)) {
                         UpdateMode.REGAL
                     } else {
                         UpdateMode.GU
                     }
+                    val scopeOk = hasAppScopeUpdate && runCatching {
+                        EpdController.applyAppScopeUpdate(pkg, true, true, targetMode, Int.MAX_VALUE)
+                    }.getOrDefault(false)
+                    val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.REGAL) }.getOrDefault(false)
                     val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, targetMode) }.getOrDefault(false)
-                    appOk || viewOk
+                    scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.Balanced -> {
+                    val scopeOk = hasAppScopeUpdate && runCatching {
+                        EpdController.applyAppScopeUpdate(pkg, true, false, UpdateMode.DU_QUALITY, Int.MAX_VALUE)
+                    }.getOrDefault(false)
                     val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_QUALITY) }.getOrDefault(false)
                     val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.DU_QUALITY) }.getOrDefault(false)
-                    appOk || viewOk
+                    scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.A2 -> {
+                    val scopeOk = hasAppScopeUpdate && runCatching {
+                        EpdController.applyAppScopeUpdate(pkg, true, false, UpdateMode.DU, Int.MAX_VALUE)
+                    }.getOrDefault(false)
                     val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST) }.getOrDefault(false)
                     val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.DU) }.getOrDefault(false)
-                    appOk || viewOk
+                    scopeOk || appOk || viewOk
                 }
                 BooxRefreshMode.XMode -> {
+                    val scopeOk = hasAppScopeUpdate && runCatching {
+                        EpdController.applyAppScopeUpdate(pkg, true, false, UpdateMode.ANIMATION_X, Int.MAX_VALUE)
+                    }.getOrDefault(false)
                     val appOk = runCatching { EpdController.setAppScopeRefreshMode(UpdateOption.FAST_X) }.getOrDefault(false)
                     val viewOk = view != null && runCatching { EpdController.setViewDefaultUpdateMode(view, UpdateMode.ANIMATION_X) }.getOrDefault(false)
-                    appOk || viewOk
+                    scopeOk || appOk || viewOk
                 }
             }
         }.getOrDefault(false)
     }
 
     fun clearRefreshMode(view: View?) {
-        if (!isBooxDevice) return
-        runCatching { EpdController.clearAppScopeUpdate() }
+        if (!hasNativeEpdDriver) return
+        runCatching { EpdController.clearAppScopeUpdate(true) }
         if (view != null) {
             runCatching { EpdController.resetViewUpdateMode(view) }
         }
     }
 
     fun requestFullRefresh(view: View?, deep: Boolean): Boolean {
-        if (!isBooxDevice) return false
+        if (!hasNativeEpdDriver) return false
         val mode = if (deep) UpdateMode.DEEP_GC else UpdateMode.GC
         return runCatching {
-            if (view != null) {
-                EpdController.invalidate(view, mode)
-                runCatching { EpdController.applyGCOnce() }
-                true
-            } else {
-                EpdController.repaintEveryThing(mode)
-                true
+            when {
+                view != null && hasViewInvalidate -> {
+                    EpdController.invalidate(view, mode)
+                    true
+                }
+                hasRepaintEverything -> {
+                    EpdController.repaintEveryThing(mode)
+                    true
+                }
+                hasApplyGcOnce -> {
+                    EpdController.applyGCOnce()
+                    true
+                }
+                else -> false
             }
-        }.getOrElse {
-            runCatching {
-                EpdController.applyGCOnce()
-                true
-            }.getOrDefault(false)
-        }
+        }.getOrDefault(false)
     }
 
     fun applyDither(enabled: Boolean) {
-        if (!isBooxDevice) return
+        if (!hasNativeEpdDriver) return
         runCatching { EpdController.enableDither(enabled) }
     }
 
     fun requestRegalRepaint(view: View?): Boolean {
-        if (!isBooxDevice || view == null) return false
+        if (!hasNativeEpdDriver || view == null || !hasViewInvalidate) return false
         return runCatching {
             val mode = if (runCatching { EpdController.supportRegal() }.getOrDefault(true)) {
                 UpdateMode.REGAL
@@ -185,7 +288,7 @@ internal object BooxPlatform {
     }
 
     fun readContrast(): BooxContrastState? {
-        if (!isBooxDevice) return null
+        if (!hasNativeEpdDriver) return null
         return runCatching {
             val max = GlobalContrastController.getMaxContrastLevel()
             val cur = GlobalContrastController.getGlobalContrast()
@@ -196,20 +299,23 @@ internal object BooxPlatform {
     }
 
     fun setContrast(level: Int): Boolean {
-        if (!isBooxDevice) return false
-        return runCatching { GlobalContrastController.setGlobalContrast(level) }.getOrDefault(false)
+        if (!hasNativeEpdDriver) return false
+        return runCatching {
+            if (!GlobalContrastController.setGlobalContrast(level)) return@runCatching false
+            GlobalContrastController.getGlobalContrast() == level
+        }.getOrDefault(false)
     }
 
     fun setHighContrast(enabled: Boolean): Boolean {
-        if (!isBooxDevice) return false
+        if (!hasNativeEpdDriver) return false
         return runCatching {
             GlobalContrastController.setHighContrastEnabled(enabled)
-            true
+            GlobalContrastController.isHighContrastEnabled() == enabled
         }.getOrDefault(false)
     }
 
     fun readFrontLight(context: Context, caps: BooxCapabilities): BooxFrontLightState? {
-        if (!isBooxDevice) return null
+        if (!hasNativeEpdDriver) return null
         if (caps.supportsCtmFrontLight) {
             return runCatching {
                 val coldVal = FrontLightController.getColdLightConfigValue(context)
@@ -248,7 +354,7 @@ internal object BooxPlatform {
     }
 
     fun setColdLightIndex(context: Context, caps: BooxCapabilities, index: Int): Boolean {
-        if (!isBooxDevice || !caps.supportsCtmFrontLight || caps.coldValues.isEmpty()) return false
+        if (!hasNativeEpdDriver || !caps.supportsCtmFrontLight || caps.coldValues.isEmpty()) return false
         val value = caps.coldValues[index.coerceIn(0, caps.coldValues.lastIndex)]
         return runCatching {
             if (value > 0) runCatching { FrontLightController.openColdLight() }
@@ -257,7 +363,7 @@ internal object BooxPlatform {
     }
 
     fun setWarmLightIndex(context: Context, caps: BooxCapabilities, index: Int): Boolean {
-        if (!isBooxDevice || !caps.supportsCtmFrontLight || caps.warmValues.isEmpty()) return false
+        if (!hasNativeEpdDriver || !caps.supportsCtmFrontLight || caps.warmValues.isEmpty()) return false
         val value = caps.warmValues[index.coerceIn(0, caps.warmValues.lastIndex)]
         return runCatching {
             if (value > 0) runCatching { FrontLightController.openWarmLight() }
@@ -266,7 +372,7 @@ internal object BooxPlatform {
     }
 
     fun setSingleBrightness(context: Context, caps: BooxCapabilities, value: Int): Boolean {
-        if (!isBooxDevice || !caps.supportsSingleFrontLight) return false
+        if (!hasNativeEpdDriver || !caps.supportsSingleFrontLight) return false
         val clamped = value.coerceIn(caps.brightnessMin, caps.brightnessMax)
         return runCatching {
             if (clamped > caps.brightnessMin) runCatching { FrontLightController.turnOn(context) }
@@ -287,21 +393,9 @@ internal object BooxPlatform {
         }.getOrNull()
     }
 
-    fun setAppEacEnabled(context: Context, enabled: Boolean): Boolean {
-        if (!isBooxDevice) return false
-        return runCatching {
-            SimpleEACManage.getInstance().setAppEACEnable(context, enabled)
-            true
-        }.getOrDefault(false)
-    }
+    fun setAppEacEnabled(context: Context, enabled: Boolean): Boolean = false
 
-    fun setEacRefreshConfigEnabled(context: Context, enabled: Boolean): Boolean {
-        if (!isBooxDevice) return false
-        return runCatching {
-            SimpleEACManage.getInstance().setEACRefreshConfigEnable(context, enabled)
-            true
-        }.getOrDefault(false)
-    }
+    fun setEacRefreshConfigEnabled(context: Context, enabled: Boolean): Boolean = false
 
     private fun nearestIndex(values: List<Int>, target: Int): Int {
         if (values.isEmpty()) return 0

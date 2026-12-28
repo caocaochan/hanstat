@@ -23,16 +23,21 @@ internal object CardArt {
     private data class PictureKey(val file: String, val width: Int, val blurred: Boolean)
     private class Made(val formula: Formula?)
 
-    private val formulas = object : LruCache<FormulaKey, Made>(6 shl 20) {
+    private val formulas = object : LruCache<FormulaKey, Made>(if (BuildConfig.EREADER_BUILD) 3 shl 20 else 6 shl 20) {
         override fun sizeOf(key: FormulaKey, value: Made) = 200 + (value.formula?.let { it.width * it.height * 4 } ?: 0)
     }
-    private val pictures = object : LruCache<PictureKey, Bitmap>(16 shl 20) {
+    private val pictures = object : LruCache<PictureKey, Bitmap>(if (BuildConfig.EREADER_BUILD) 8 shl 20 else 16 shl 20) {
         override fun sizeOf(key: PictureKey, value: Bitmap) = value.allocationByteCount
     }
 
     /** Releases cached card bitmaps when leaving a study round to keep memory low. */
     fun clearPictures() {
         pictures.evictAll()
+    }
+
+    fun trimAll() {
+        pictures.evictAll()
+        formulas.evictAll()
     }
 
     private fun bitmap(p: ReviewPicture): Bitmap =

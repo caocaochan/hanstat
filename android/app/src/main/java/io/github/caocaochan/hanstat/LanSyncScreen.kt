@@ -214,7 +214,7 @@ private fun SyncHomeScreen(
                 onPreview = onPreview,
             )
         }
-        item(key = "report") { CopySyncReport(books) }
+        item(key = "report") { CopySyncReport(books, model.peerErrors) }
     }
 }
 
@@ -295,7 +295,7 @@ private fun PairedDesktopCard(
         }
 
         HorizontalDivider(color = p.border.copy(alpha = 0.45f))
-        SyncChoices(desktop.prefs, onUpdatePrefs, dictionaries)
+        SyncChoices(desktop.prefs, onUpdatePrefs, dictionaries, syncing = job != null)
         TextButton(
             onClick = onForget,
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),

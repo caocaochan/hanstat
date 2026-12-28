@@ -81,6 +81,41 @@ pub fn path() -> std::path::PathBuf {
 pub fn request(v: Value) -> Result<Value> {
     view(v, None)
 }
+/// Reusable SQLite handle for multi-page Progress sync exchanges so we don't
+/// reopen `progress.sqlite`, re-run PRAGMAs, and force a WAL checkpoint on
+/// every 256-row chunk.
+pub struct Session {
+    store: Store,
+    incoming: bool,
+}
+impl Session {
+    pub fn open() -> Result<Self> {
+        let p = path();
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        Ok(Self {
+            store: Store::open(&p)?,
+            incoming: false,
+        })
+    }
+    pub fn request(&mut self, v: Value) -> Result<Value> {
+        let incoming = v["op"] == "receive" && matches!(v["category"].as_u64(), Some(1 | 4 | 8));
+        let result = self.store.view(v, None)?;
+        if incoming {
+            self.incoming = true;
+        }
+        Ok(result)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.incoming {
+            GOAL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Ok(detail) = self.store.detail() {
+            DETAIL.store(detail, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
 /// A request that can use the Library's saved analysis.
 pub fn view(v: Value, shelf: Option<&hanstat_progress::history::shelf::Shelf>) -> Result<Value> {
     let p = path();

@@ -185,6 +185,19 @@ impl Converter {
         Converter::from_bundle(crate::EMBEDDED)
     }
 
+    /// Process-wide cached instance of [`Converter::embedded`], avoiding
+    /// repeated zstd decompression and GRU weight parsing (~95 ms desktop /
+    /// ~250–350 ms mobile per call).
+    #[cfg(feature = "embedded")]
+    pub fn embedded_shared() -> Result<&'static Converter, Error> {
+        static SHARED: std::sync::OnceLock<Converter> = std::sync::OnceLock::new();
+        if let Some(conv) = SHARED.get() {
+            return Ok(conv);
+        }
+        let built = Converter::embedded()?;
+        Ok(SHARED.get_or_init(|| built))
+    }
+
     fn from_parts(model: Model, opencc: [OpenCC; 2]) -> Result<Converter, Error> {
         let policy = [
             Policy::from_json(&model.config["policy"]["s2tw"])?,

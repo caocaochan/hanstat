@@ -1251,6 +1251,7 @@ internal fun LibraryScreen(
     }
 
     val libListState = rememberLazyListState()
+    val tableHScroll = rememberScrollState()
     val libJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -1519,7 +1520,9 @@ internal fun LibraryScreen(
                             }
                             if (analysisProgress != null) {
                                 Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                            if (!BuildConfig.EREADER_BUILD) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
                             }
                         }
                     }
@@ -1553,98 +1556,86 @@ internal fun LibraryScreen(
                         }
                     }
                     if (wideTableEligible && tableView && displayedBooks.isNotEmpty()) {
-                        item(key = "lib-table-view") {
-                            val activeCols = remember(columns) {
-                                val list = ShelfColumn.entries.filter { it in columns && it != ShelfColumn.Title }
-                                if (list.isEmpty()) listOf(ShelfColumn.Language, ShelfColumn.Coverage, ShelfColumn.Difficulty, ShelfColumn.Progress) else list
-                            }
-                            val hScroll = rememberScrollState()
-                            Column(
+                        val activeCols = run {
+                            val list = ShelfColumn.entries.filter { it in columns && it != ShelfColumn.Title }
+                            if (list.isEmpty()) listOf(ShelfColumn.Language, ShelfColumn.Coverage, ShelfColumn.Difficulty, ShelfColumn.Progress) else list
+                        }
+                        val shownCustomCols = customColumns.columns.filter { it.showOnShelf }
+                        item(key = "lib-table-header", contentType = "lib-table-header") {
+                            Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(p.mantle)
-                                    .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                                    .horizontalScroll(hScroll),
+                                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                                    .background(p.surface)
+                                    .border(1.dp, p.border, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                                    .horizontalScroll(tableHScroll)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Text("Book", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(220.dp))
+                                activeCols.forEach { col ->
+                                    Text(col.label, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                shownCustomCols.forEach { cc ->
+                                    Text(cc.name, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        items(displayedBooks, key = { "tbl/${it.id}" }, contentType = { "lib-table-row" }) { book ->
+                            val summary = summaries[book.id]
+                            val secs = bookSeconds[book.id] ?: 0
+                            Column(Modifier.fillMaxWidth().background(p.mantle)) {
                                 Row(
-                                    Modifier.background(p.surface).padding(horizontal = 12.dp, vertical = 9.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onBook(book) }
+                                        .horizontalScroll(tableHScroll)
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Book", style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(220.dp))
+                                    Text(
+                                        book.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = p.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.width(220.dp),
+                                    )
                                     activeCols.forEach { col ->
-                                        Text(col.label, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    customColumns.columns.filter { it.showOnShelf }.forEach { cc ->
-                                        Text(cc.name, style = MaterialTheme.typography.labelMedium, color = p.muted, modifier = Modifier.width(110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                HorizontalDivider(color = p.border)
-                                displayedBooks.forEach { book ->
-                                    val summary = summaries[book.id]
-                                    val secs = bookSeconds[book.id] ?: 0
-                                    Row(
-                                        Modifier
-                                            .clickable { onBook(book) }
-                                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            book.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = p.text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.width(220.dp),
-                                        )
-                                        activeCols.forEach { col ->
-                                            val cell = formatShelfColumnValue(
-                                                col = col,
-                                                book = book,
-                                                summary = summary,
-                                                secs = secs,
-                                                seriesLabel = series[book.id],
-                                                styleInfo = bookStyleRatings[book.id],
-                                                styleWeight = styleWeight,
-                                                place = places[book.id],
-                                                trackerSettings = trackerSettings,
-                                                measuredCpmByLang = measuredCpmByLang,
-                                            ) ?: "—"
-                                            if (col == ShelfColumn.ReadStatus && book.imported?.read == true) {
-                                                Row(
-                                                    modifier = Modifier.width(110.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                ) {
-                                                    Symbol(Glyph.Confirm, p.tealText, 13)
-                                                    Text(
-                                                        cell,
-                                                        style = MaterialTheme.typography.bodySmall.tabular(),
-                                                        color = p.tealText,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            } else {
+                                        val cell = formatShelfColumnValue(
+                                            col = col,
+                                            book = book,
+                                            summary = summary,
+                                            secs = secs,
+                                            seriesLabel = series[book.id],
+                                            styleInfo = bookStyleRatings[book.id],
+                                            styleWeight = styleWeight,
+                                            place = places[book.id],
+                                            trackerSettings = trackerSettings,
+                                            measuredCpmByLang = measuredCpmByLang,
+                                        ) ?: "—"
+                                        if (col == ShelfColumn.ReadStatus && book.imported?.read == true) {
+                                            Row(
+                                                modifier = Modifier.width(110.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Symbol(Glyph.Confirm, p.tealText, 13)
                                                 Text(
                                                     cell,
                                                     style = MaterialTheme.typography.bodySmall.tabular(),
-                                                    color = p.text,
+                                                    color = p.tealText,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.width(110.dp),
                                                 )
                                             }
-                                        }
-                                        customColumns.columns.filter { it.showOnShelf }.forEach { cc ->
-                                            val raw = customColumns.valueFor(book.id, cc.id)
-                                            val formatted = if (raw.isBlank()) "—" else cc.type.formatValue(raw)
+                                        } else {
                                             Text(
-                                                formatted,
-                                                style = MaterialTheme.typography.bodySmall,
+                                                cell,
+                                                style = MaterialTheme.typography.bodySmall.tabular(),
                                                 color = p.text,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1652,11 +1643,23 @@ internal fun LibraryScreen(
                                             )
                                         }
                                     }
-                                    HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                                    shownCustomCols.forEach { cc ->
+                                        val raw = customColumns.valueFor(book.id, cc.id)
+                                        val formatted = if (raw.isBlank()) "—" else cc.type.formatValue(raw)
+                                        Text(
+                                            formatted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = p.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(110.dp),
+                                        )
+                                    }
                                 }
+                                HorizontalDivider(color = p.border.copy(alpha = 0.45f))
                             }
                         }
-                    } else items(displayedBooks, key = { it.id }) { book ->
+                    } else items(displayedBooks, key = { it.id }, contentType = { "lib-book-card" }) { book ->
                         val shape = RoundedCornerShape(if (surface.eink) 8.dp else 14.dp)
                         val summary = summaries[book.id]
                         val secs = bookSeconds[book.id] ?: 0

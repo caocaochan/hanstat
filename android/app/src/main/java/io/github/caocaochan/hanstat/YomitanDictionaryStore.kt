@@ -165,8 +165,10 @@ internal data class DictionarySense(
     val lines: List<GlossLine> = emptyList(),
     /** All of [lines], when the lookup sent only some: past the popup's first senses, or closed folds. */
     val loadLines: (() -> List<GlossLine>)? = null,
-    /** Pre-rendered Anki-safe structured-content HTML. */
+    /** Pre-rendered Anki-safe structured-content HTML (or empty if lazily loaded via [loadAnkiHtml]). */
     val ankiHtml: String = "",
+    /** On-demand Anki-safe structured-content HTML loader (invoked only when creating an Anki card). */
+    val loadAnkiHtml: (() -> String)? = null,
 )
 
 internal data class DictionaryFreqBadge(
@@ -373,6 +375,16 @@ internal class YomitanDictionaryStore(
         return synchronized(lookupCache) { lookupCache.get(key) }
     }
 
+    fun cachedLookupInParagraphContext(
+        paragraph: String,
+        utf16Offset: Int,
+        language: BookLanguage,
+    ): List<DictionaryLookupGroup>? {
+        if (paragraph.isEmpty()) return emptyList()
+        val cacheKey = "ctx:${language.dictCode}@$utf16Offset:$paragraph"
+        return synchronized(lookupCache) { lookupCache.get(cacheKey) }
+    }
+
     /**
      * Look up [rawText]. With [matcher] (the reader's word cut), Chinese
      * words written apart (说了梦话) and doubled forms (高高兴兴) are found
@@ -468,6 +480,10 @@ internal class YomitanDictionaryStore(
         return lines
     }
 
+    /** On-demand Anki-safe structured-content HTML for a sense (invoked only on Add to Anki). */
+    fun ankiHtml(ref: GlossRef): String =
+        runCatching { openEngine().ankiHtml(ref) }.getOrDefault("")
+
     fun reload() {
         close()
     }
@@ -514,6 +530,7 @@ internal class YomitanDictionaryStore(
                 it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score, it.lines,
                 it.deferred?.let { ref -> { glossLines(ref) } },
                 ankiHtml = it.ankiHtml,
+                loadAnkiHtml = it.glossRef?.let { ref -> { ankiHtml(ref) } },
             )
         },
         forms = forms,

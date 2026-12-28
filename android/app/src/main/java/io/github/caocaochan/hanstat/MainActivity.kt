@@ -139,13 +139,13 @@ internal class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            offlineLibrary.trimProgressMemory(releaseShelf = true)
+            offlineLibrary.trimAllMemory(releaseShelf = true)
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        offlineLibrary.trimProgressMemory(releaseShelf = true)
+        offlineLibrary.trimAllMemory(releaseShelf = true)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -174,14 +174,12 @@ internal class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashScreen = installSplashScreen()
-        splashScreen.setKeepOnScreenCondition { !initialPrefsLoaded }
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         CrashLogStore.install(applicationContext)
         if (savedInstanceState == null && intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
             receiveIntent(intent)
         }
-        ReaderTypefaces.init(this)
         val activityCallback = window.callback
         // Let reader commands reach both the Compose controls and the focused WebView.
         window.callback = object : Window.Callback by activityCallback {
@@ -199,18 +197,30 @@ internal class MainActivity : ComponentActivity() {
                 putString("app_appearance", Appearance.saved(null, existingInstall = wizardDone).name)
             }
         }
+        // SharedPreferences XML is already loaded by firstRunWizardCompleted above;
+        // read initial UI prefs directly instead of blocking the splash screen for an extra frame.
+        val initAppearance = Appearance.saved(readerPreferences.getString("app_appearance", null))
+        val initUiScale = readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 2.00f)
+        val initTapToToggle = readerPreferences.getBoolean("tap_to_toggle_controls", false)
+        val initDefaultVertical = readerPreferences.getBoolean("default_vertical", false)
+        val initReadingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
+        val initShowSamples = readerPreferences.getBoolean("show_sample_books", false)
+        val initShortcuts = loadReaderKeymap(readerPreferences)
+        initialPrefsLoaded = true
         setContent {
-            var showFirstRunWizard by rememberSaveable { mutableStateOf(!wizardDone) }
-            var appearance by rememberSaveable { mutableStateOf(Appearance.YeduSystem) }
-            var uiScale by rememberSaveable {
-                mutableFloatStateOf(readerPreferences.getFloat("ui_scale", 1f).coerceIn(0.75f, 2.00f))
+            LaunchedEffect(Unit) {
+                withContext(Dispatchers.IO) { ReaderTypefaces.init(applicationContext) }
             }
-            var tapToToggle by remember { mutableStateOf(false) }
-            var defaultVertical by remember { mutableStateOf(false) }
-            var readingGoal by remember { mutableIntStateOf(25) }
-            var showSamples by remember { mutableStateOf(false) }
-            var shortcuts by remember { mutableStateOf(DefaultReaderKeymap) }
+            var showFirstRunWizard by rememberSaveable { mutableStateOf(!wizardDone) }
+            var appearance by rememberSaveable { mutableStateOf(initAppearance) }
+            var uiScale by rememberSaveable { mutableFloatStateOf(initUiScale) }
+            var tapToToggle by remember { mutableStateOf(initTapToToggle) }
+            var defaultVertical by remember { mutableStateOf(initDefaultVertical) }
+            var readingGoal by remember { mutableIntStateOf(initReadingGoal) }
+            var showSamples by remember { mutableStateOf(initShowSamples) }
+            var shortcuts by remember { mutableStateOf(initShortcuts) }
             LaunchedEffect(offlineLibrary.settingsVersion) {
+                if (offlineLibrary.settingsVersion == 0) return@LaunchedEffect
                 val (savedToggle, savedShortcuts, savedAppearance) = withContext(Dispatchers.IO) {
                     val theme = readerPreferences.getString("app_appearance", null)
                     Triple(
@@ -226,7 +236,6 @@ internal class MainActivity : ComponentActivity() {
                 defaultVertical = readerPreferences.getBoolean("default_vertical", false)
                 readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
-                initialPrefsLoaded = true
             }
             YeduTheme(appearance, offlineLibrary.einkSettings, uiScale) {
                 val dark = LocalYedu.current.dark
@@ -854,6 +863,7 @@ private fun YeduApp(
     val appHostView = androidx.compose.ui.platform.LocalView.current
     val einkNow = offlineLibrary.einkSettings
     val inBookReader = detail == DetailScreen.Reader
+    val inBookReaderState = androidx.compose.runtime.rememberUpdatedState(inBookReader)
     LifecycleStartEffect(inBookReader, einkNow.useOnyxEpd, einkNow.booxRefreshMode, einkNow.booxUiRefreshMode, appHostView) {
         if (EInkEpdBridge.isOnyxAvailable && !inBookReader) {
             if (einkNow.useOnyxEpd) {
@@ -868,7 +878,8 @@ private fun YeduApp(
             }
         }
         onStopOrDispose {
-            if (EInkEpdBridge.isOnyxAvailable) {
+            // Do not clear EPD mode when transitioning into ReaderScreen (which owns its own EPD mode).
+            if (EInkEpdBridge.isOnyxAvailable && !inBookReaderState.value) {
                 EInkEpdBridge.clearRefreshMode(appHostView)
             }
         }
@@ -967,17 +978,23 @@ private fun YeduApp(
             jjwxcOpen ||
             lastingTalesModal != null,
     )
-    LaunchedEffect(reminderLifecycle, offlineLibrary) {
+    val breakRemindersOn = offlineLibrary.trackerSettings.remindOn
+    LaunchedEffect(reminderLifecycle, offlineLibrary, breakRemindersOn) {
         reminderLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             ReadAloudEngine.setAppInFront(true)
             try {
+                if (!breakRemindersOn) {
+                    kotlinx.coroutines.awaitCancellation()
+                }
                 while (true) {
-                    offlineLibrary.breakReminders.tick(
-                        context = context,
-                        settings = offlineLibrary.trackerSettings,
-                        inReadingScreen = inReadingScreenNow,
-                        extraBlocked = reminderExtraBlocked,
-                    )
+                    if (inReadingScreenNow || ReadAloudEngine.state.value.playing || offlineLibrary.breakReminders.active != null) {
+                        offlineLibrary.breakReminders.tick(
+                            context = context,
+                            settings = offlineLibrary.trackerSettings,
+                            inReadingScreen = inReadingScreenNow,
+                            extraBlocked = reminderExtraBlocked,
+                        )
+                    }
                     kotlinx.coroutines.delay(1_000)
                 }
             } finally {
@@ -1067,6 +1084,7 @@ private fun YeduApp(
                     onKnownWord = setKnown,
                     cards = sampleCards,
                     vocabVersion = offlineLibrary.vocabVersion,
+                    vocabMatcher = offlineLibrary.currentVocabMatcher(),
                     ankiState = offlineLibrary.anki,
                     onRefreshAnki = offlineLibrary::refreshAnkiConnection,
                     onCheckAnkiDuplicate = { word, lang -> offlineLibrary.hasAnkiDuplicate(word, lang) },
@@ -1125,6 +1143,7 @@ private fun YeduApp(
                     popupSettings = offlineLibrary.popupSettings,
                     dictionaries = offlineLibrary.dictionaries,
                     cachedLookup = { offlineLibrary.cachedLookup(it, selectedBook.language) },
+                    cachedLookupContext = { para, off -> offlineLibrary.cachedLookupContext(para, off, selectedBook.language) },
                     lookupWord = { offlineLibrary.lookupWord(it, selectedBook.language) },
                     lookupLatinContext = { para, off -> offlineLibrary.lookupLatinContext(para, off, selectedBook.language) },
                     lookupInPopup = { req, lang -> offlineLibrary.lookupInPopup(req, lang) },
@@ -2032,11 +2051,18 @@ private fun YeduApp(
                             DetailScreen.ComicDetails -> ComicDetailsScreen(offlineLibrary.comics, comicId.orEmpty(), back)
                             DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili -> Unit
                             null -> when (tab) {
-                                Destination.Home -> Box(Modifier.fillMaxSize()) {
+                                Destination.Home -> screenState.SaveableStateProvider("tab/home") {
+                                Box(Modifier.fillMaxSize()) {
                                     val showMascot = remember { mascotEnabled(context) }
                                     val currentBook = visibleLibrary.books.firstOrNull { it.id !in offlineLibrary.hiddenRecentIds }
                                         ?: visibleLibrary.continuingBook?.takeIf { it.id !in offlineLibrary.hiddenRecentIds }
                                     val sourcePosition = currentBook?.let { offlineLibrary.places[it.id]?.position }
+                                    val memoReadBooks = remember(offlineLibrary.vocabVersion, offlineLibrary.shelfSummaries) {
+                                        offlineLibrary.readBooksWithLengths()
+                                    }
+                                    val homeStyleRatings by produceState(emptyMap<String, BookStyleRatingInfo>(), offlineLibrary.statsVersion) {
+                                        value = withContext(Dispatchers.IO) { offlineLibrary.loadBookStyleRatingInfos() }
+                                    }
                                     HomeScreen(
                                         visibleLibrary, currentBook?.let { book ->
                                             if (book.imported == null) positions[book.id]
@@ -2047,7 +2073,7 @@ private fun YeduApp(
                                         { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
                                         trackerSettings = offlineLibrary.trackerSettings,
                                         allTimeTotals = offlineLibrary.allTimeTotals,
-                                        readBooks = offlineLibrary.readBooksWithLengths(),
+                                        readBooks = memoReadBooks,
                                         places = offlineLibrary.places,
                                         hiddenRecentIds = offlineLibrary.hiddenRecentIds,
                                         shelfSummaries = offlineLibrary.shelfSummaries,
@@ -2106,7 +2132,7 @@ private fun YeduApp(
                                             statsLangName = BookLanguage.languageGroups.firstOrNull { it.dictCode == lang.dictCode }?.name
                                             offlineLibrary.vocabularyHistory = lang to progressDay(day.toLong())
                                         },
-                                        bookStyleRatings = remember(offlineLibrary.statsVersion) { offlineLibrary.loadBookStyleRatingInfos() },
+                                        bookStyleRatings = homeStyleRatings,
                                         styleWeight = remember(offlineLibrary.statsVersion) { offlineLibrary.styleWeight() },
                                         onEditGoal = {
                                             settingsGroup = SettingsGroup.Goals
@@ -2121,6 +2147,7 @@ private fun YeduApp(
                                     if (showMascot) {
                                         MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
                                     }
+                                }
                                 }
                                 Destination.Library -> {
                                     val activeBook = selectedBook ?: visibleLibrary.books.firstOrNull()

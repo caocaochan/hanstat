@@ -40,9 +40,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.caocaochan.hanstat.readerbridge.RubyRunInput
+import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.typesetIsPinyinReading
 import io.github.caocaochan.hanstat.readerbridge.typesetPlaceRuby
 import io.github.caocaochan.hanstat.readerbridge.typesetRubySize
+import java.util.IdentityHashMap
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
@@ -124,6 +126,7 @@ internal fun ReaderViewport(
     lookupHighlights: List<IntRange> = emptyList(),
     knownJapaneseWords: List<String> = emptyList(),
     knownJapaneseVersion: Int = 0,
+    vocabMatcher: VocabMatcher? = null,
     savedHighlights: List<IntRange>,
     spokenHighlight: IntRange?,
     vocabulary: VocabularyOverlay,
@@ -206,6 +209,7 @@ internal fun ReaderViewport(
                     layout = layout,
                     knownJapaneseWords = knownJapaneseWords,
                     knownJaVersion = knownJapaneseVersion,
+                    vocabMatcher = vocabMatcher,
                 )
             }
         }
@@ -229,6 +233,7 @@ internal fun ReaderViewport(
                     layout = layout,
                     knownJapaneseWords = knownJapaneseWords,
                     knownJaVersion = knownJapaneseVersion,
+                    vocabMatcher = vocabMatcher,
                 )
             }
         }
@@ -497,6 +502,8 @@ internal class NativePageView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
     }
 
+    private val reedPathCache = IdentityHashMap<androidx.compose.ui.graphics.Path, android.graphics.Path>()
+
     private fun drawReedOnCanvas(
         canvas: Canvas,
         glyph: Glyph,
@@ -511,7 +518,7 @@ internal class NativePageView(context: Context) : View(context) {
         canvas.translate(x, y)
         canvas.scale(factor, factor)
         for (part in glyph.paths) {
-            val androidPath = part.path.asAndroidPath()
+            val androidPath = reedPathCache.getOrPut(part.path) { part.path.asAndroidPath() }
             if (part.width == 0f) {
                 reedPaint.style = Paint.Style.FILL
                 canvas.drawPath(androidPath, reedPaint)
@@ -569,7 +576,8 @@ internal class NativePageView(context: Context) : View(context) {
             node.endRecording()
         }
         pageRenderNodes[pIdx] = node
-        if (pageRenderNodes.size > 6) {
+        val maxPageNodes = if (BuildConfig.EREADER_BUILD) 3 else 6
+        if (pageRenderNodes.size > maxPageNodes) {
             val oldestKey = pageRenderNodes.keys.firstOrNull { it != pIdx }
             if (oldestKey != null) pageRenderNodes.remove(oldestKey)?.discardDisplayList()
         }
@@ -577,7 +585,7 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun prewarmAdjacentPageNode() {
-        if (BuildConfig.EREADER_BUILD || !presenting || !isAttachedToWindow || !isHardwareAccelerated) return
+        if (!presenting || !isAttachedToWindow || !isHardwareAccelerated) return
         val chapter = laidOut ?: return
         if (chapter.continuous || chapter.pages.isEmpty()) return
         val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
@@ -585,6 +593,10 @@ internal class NativePageView(context: Context) : View(context) {
         val nextIdx = last + 1
         if (nextIdx in chapter.pages.indices && pageRenderNodes[nextIdx]?.hasDisplayList() != true) {
             recordPageRenderNode(chapter, nextIdx)
+        }
+        val prevIdx = first - 1
+        if (prevIdx in chapter.pages.indices && pageRenderNodes[prevIdx]?.hasDisplayList() != true) {
+            recordPageRenderNode(chapter, prevIdx)
         }
     }
 
@@ -1151,7 +1163,7 @@ internal class NativePageView(context: Context) : View(context) {
         val lookupHls = lookupHighlightRanges
         val activeSel = hasSelection()
         val hasDynamic = hasSaved || spoken != null || match != null || lookupHls.isNotEmpty() || activeSel
-        val useRenderNode = revealEndOffset == Int.MAX_VALUE && !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
+        val useRenderNode = revealEndOffset == Int.MAX_VALUE && canvas.isHardwareAccelerated
 
         for (slot in 0..(last - first)) {
             val pIdx = first + slot
@@ -1187,7 +1199,11 @@ internal class NativePageView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        if (useRenderNode && last + 1 in chapter.pages.indices && pageRenderNodes[last + 1]?.hasDisplayList() != true) {
+        if (useRenderNode && (
+                (last + 1 in chapter.pages.indices && pageRenderNodes[last + 1]?.hasDisplayList() != true) ||
+                (first - 1 in chapter.pages.indices && pageRenderNodes[first - 1]?.hasDisplayList() != true)
+            )
+        ) {
             removeCallbacks(prewarmAdjacentPageRunnable)
             postDelayed(prewarmAdjacentPageRunnable, 24L)
         }
@@ -1316,8 +1332,12 @@ internal class NativePageView(context: Context) : View(context) {
         val hasLinks = links.isNotEmpty()
         if (firstLine >= 0 && lastLine >= firstLine) {
             if (hasVocab) {
-                if (vocabUnderline && !BuildConfig.EREADER_BUILD && page.lines[firstLine].let { !it.vertical }) {
-                    drawBatchedHorizontalVocabUnderlines(canvas, page.lines, firstLine, lastLine, vocabRanges)
+                if (vocabUnderline && page.lines[firstLine].let { !it.vertical }) {
+                    if (BuildConfig.EREADER_BUILD) {
+                        drawBatchedHorizontalMonochromeVocabUnderlines(canvas, page.lines, firstLine, lastLine, vocabRanges)
+                    } else {
+                        drawBatchedHorizontalVocabUnderlines(canvas, page.lines, firstLine, lastLine, vocabRanges)
+                    }
                 } else {
                     for (i in firstLine..lastLine) {
                         val line = page.lines[i]
@@ -1388,58 +1408,27 @@ internal class NativePageView(context: Context) : View(context) {
                         }
                     }
                     if (line.ruby.isNotEmpty()) {
-                        val gap = (line.height - line.fontSize).coerceAtLeast(line.fontSize * 0.55f)
-                        val rSize = typesetRubySize(line.fontSize, gap) ?: (line.fontSize * 0.45f)
+                        val placed = getOrBuildHorizontalRuby(line, regularTf)
+                        val rSize = placed.fontSize
                         if (rSize != lastRubySize) {
                             rubyPaint.textSize = rSize
                             applyBoldStroke(rubyPaint, rSize, ruby = true)
                             lastRubySize = rSize
                         }
                         val rubyBaseline = line.baseline - line.fontSize * 0.96f
-                        val orderedRuns = line.ruby.sortedBy { it.baseStart }
-                        val charLists = ArrayList<List<String>>(orderedRuns.size)
-                        val runInputs = ArrayList<RubyRunInput>(orderedRuns.size)
-                        for (run in orderedRuns) {
-                            val b0 = line.x + line.charOffsets[run.baseStart]
-                            val b1 = line.x + line.charOffsets[run.baseEnd]
-                            val chars = buildList {
-                                var ci = 0
-                                while (ci < run.reading.length) {
-                                    val cp = run.reading.codePointAt(ci)
-                                    val cc = Character.charCount(cp)
-                                    add(run.reading.substring(ci, ci + cc))
-                                    ci += cc
-                                }
-                            }
-                            charLists.add(chars)
-                            val adv = chars.map { ch -> rubyPaint.measureText(ch) }
-                            val solid = typesetIsPinyinReading(run.reading)
-                            val maxL = if (run.baseStart > 0) {
-                                val prevCp = line.text.codePointBefore(run.baseStart)
-                                if (isHanIdeograph(prevCp)) 0f else rSize
-                            } else -1f
-                            val maxR = if (run.baseEnd < line.text.length) {
-                                val nextCp = line.text.codePointAt(run.baseEnd)
-                                if (isHanIdeograph(nextCp)) 0f else rSize
-                            } else -1f
-                            runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
-                        }
-                        val lineLo = line.x
-                        val lineHi = line.x + (line.charOffsets.lastOrNull() ?: 0f)
-                        val placed = typesetPlaceRuby(runInputs, lineLo, lineHi)
                         val prevAlign = rubyPaint.textAlign
                         rubyPaint.textAlign = Paint.Align.LEFT
                         val bookRubyArgb = if (BuildConfig.EREADER_BUILD) textArgb else withAlpha(textArgb, 0.90f)
                         val genRubyArgb = if (BuildConfig.EREADER_BUILD) mutedArgb else withAlpha(mutedArgb, 0.90f)
-                        for (ri in orderedRuns.indices) {
-                            val run = orderedRuns[ri]
+                        val runs = placed.runs
+                        for (ri in runs.indices) {
+                            val run = runs[ri]
                             if (run.baseEnd > visEnd) continue
-                            val xs = placed.getOrNull(ri) ?: continue
-                            val chars = charLists[ri]
                             rubyPaint.color = if (run.generated) genRubyArgb else bookRubyArgb
+                            val chars = run.chars
+                            val xs = run.positions
                             for (ci in chars.indices) {
-                                val rx = xs.getOrNull(ci) ?: continue
-                                canvas.drawText(chars[ci], rx, rubyBaseline, rubyPaint)
+                                canvas.drawText(chars[ci], xs[ci], rubyBaseline, rubyPaint)
                             }
                         }
                         rubyPaint.textAlign = prevAlign
@@ -1524,6 +1513,398 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
+    /** Batches horizontal e-ink monochrome vocab underlines per mark kind via `canvas.drawLines`. */
+    private fun drawBatchedHorizontalMonochromeVocabUnderlines(
+        canvas: Canvas,
+        lines: List<NativeTextLine>,
+        firstLine: Int,
+        lastLine: Int,
+        vocabRanges: Map<VocabularyMark, List<IntRange>>,
+    ) {
+        einkPatternPaint.color = textArgb
+        val doubleOffsetPx = 2.4f * density
+        for ((kind, spans) in vocabRanges) {
+            if (spans.isEmpty()) continue
+            val isDouble = kind == VocabularyMark.Young
+            when (kind) {
+                VocabularyMark.Unseen -> {
+                    einkPatternPaint.pathEffect = null
+                    einkPatternPaint.strokeWidth = 1.7f * density
+                }
+                VocabularyMark.New -> {
+                    einkPatternPaint.pathEffect = einkDottedEffect
+                    einkPatternPaint.strokeWidth = 1.7f * density
+                }
+                VocabularyMark.Learning -> {
+                    einkPatternPaint.pathEffect = einkDashedEffect
+                    einkPatternPaint.strokeWidth = 1.5f * density
+                }
+                VocabularyMark.Young -> {
+                    einkPatternPaint.pathEffect = null
+                    einkPatternPaint.strokeWidth = 1.05f * density
+                }
+                VocabularyMark.Mature -> {
+                    einkPatternPaint.pathEffect = einkLongDashEffect
+                    einkPatternPaint.strokeWidth = 1.1f * density
+                }
+            }
+            val halfStroke = if (isDouble) 0f else einkPatternPaint.strokeWidth / 2f
+            var count = 0
+            for (i in firstLine..lastLine) {
+                val line = lines[i]
+                if (line.utf16End <= line.utf16Start || unrevealedSpoilerFor(line) != null) continue
+                val visEnd = visibleLocalEnd(line)
+                if (visEnd <= 0) continue
+                var lo = 0
+                var hi = spans.size
+                while (lo < hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (spans[mid].last + 1 <= line.utf16Start) lo = mid + 1 else hi = mid
+                }
+                val gap = max(2f * density, line.fontSize * 0.08f) / 2f
+                val inset = gap + halfStroke
+                val uy = line.baseline + line.fontSize * (if (isDouble) 0.13f else 0.16f)
+                var idx = lo
+                while (idx < spans.size) {
+                    val span = spans[idx]
+                    if (span.first >= line.utf16End) break
+                    val localStart = (span.first - line.utf16Start).coerceIn(0, visEnd)
+                    val localEnd = (span.last + 1 - line.utf16Start).coerceIn(localStart, visEnd)
+                    if (localEnd > localStart) {
+                        val left = line.x + line.charOffsets[localStart] + inset
+                        val right = max(left, line.x + line.charOffsets[localEnd] - inset)
+                        val needed = if (isDouble) 8 else 4
+                        if (count + needed > underlineBuf.size) {
+                            underlineBuf = underlineBuf.copyOf(max(underlineBuf.size * 2, count + needed))
+                        }
+                        underlineBuf[count] = left
+                        underlineBuf[count + 1] = uy
+                        underlineBuf[count + 2] = right
+                        underlineBuf[count + 3] = uy
+                        count += 4
+                        if (isDouble) {
+                            underlineBuf[count] = left
+                            underlineBuf[count + 1] = uy + doubleOffsetPx
+                            underlineBuf[count + 2] = right
+                            underlineBuf[count + 3] = uy + doubleOffsetPx
+                            count += 4
+                        }
+                    }
+                    idx++
+                }
+            }
+            if (count > 0) {
+                canvas.drawLines(underlineBuf, 0, count, einkPatternPaint)
+            }
+        }
+        einkPatternPaint.pathEffect = null
+    }
+
+    private fun getOrBuildHorizontalRuby(line: NativeTextLine, regularTf: Typeface): PlacedRubyLine {
+        val cached = line.cachedPlacedRuby
+        if (cached != null && !cached.vertical && cached.typeface === regularTf && cached.language == language) {
+            return cached
+        }
+        val gap = (line.height - line.fontSize).coerceAtLeast(line.fontSize * 0.55f)
+        val rSize = typesetRubySize(line.fontSize, gap) ?: (line.fontSize * 0.45f)
+        rubyPaint.typeface = regularTf
+        rubyPaint.textSize = rSize
+        val orderedRuns = if (line.ruby.size > 1) line.ruby.sortedBy { it.baseStart } else line.ruby
+        val charArrays = Array(orderedRuns.size) { emptyArray<String>() }
+        val runInputs = ArrayList<RubyRunInput>(orderedRuns.size)
+        for (ri in orderedRuns.indices) {
+            val run = orderedRuns[ri]
+            val b0 = line.x + line.charOffsets[run.baseStart]
+            val b1 = line.x + line.charOffsets[run.baseEnd]
+            val charsList = ArrayList<String>(run.reading.length)
+            var ci = 0
+            while (ci < run.reading.length) {
+                val cp = run.reading.codePointAt(ci)
+                val cc = Character.charCount(cp)
+                charsList.add(run.reading.substring(ci, ci + cc))
+                ci += cc
+            }
+            val charsArr = charsList.toTypedArray()
+            charArrays[ri] = charsArr
+            val adv = ArrayList<Float>(charsArr.size)
+            for (ch in charsArr) adv.add(rubyPaint.measureText(ch))
+            val solid = typesetIsPinyinReading(run.reading)
+            val maxL = if (run.baseStart > 0) {
+                val prevCp = line.text.codePointBefore(run.baseStart)
+                if (isHanIdeograph(prevCp)) 0f else rSize
+            } else -1f
+            val maxR = if (run.baseEnd < line.text.length) {
+                val nextCp = line.text.codePointAt(run.baseEnd)
+                if (isHanIdeograph(nextCp)) 0f else rSize
+            } else -1f
+            runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
+        }
+        val lineLo = line.x
+        val lineHi = line.x + (line.charOffsets.lastOrNull() ?: 0f)
+        val placed = typesetPlaceRuby(runInputs, lineLo, lineHi)
+        val builtRuns = ArrayList<PlacedRubyRun>(orderedRuns.size)
+        for (ri in orderedRuns.indices) {
+            val run = orderedRuns[ri]
+            val xs = placed.getOrNull(ri) ?: continue
+            val chars = charArrays[ri]
+            val count = min(chars.size, xs.size)
+            if (count <= 0) continue
+            val posArr = FloatArray(count) { xs[it] }
+            val trimmedChars = if (count == chars.size) chars else Array(count) { chars[it] }
+            builtRuns.add(PlacedRubyRun(run.baseEnd, run.generated, trimmedChars, posArr, null))
+        }
+        val result = PlacedRubyLine(rSize, regularTf, language, vertical = false, runs = builtRuns.toTypedArray())
+        line.cachedPlacedRuby = result
+        return result
+    }
+
+    private fun getOrBuildVerticalRuby(line: NativeTextLine, rubyTf: Typeface): PlacedRubyLine {
+        val cached = line.cachedPlacedRuby
+        if (cached != null && cached.vertical && cached.typeface === rubyTf && cached.language == language) {
+            return cached
+        }
+        val rSize = typesetRubySize(line.fontSize, line.fontSize * 0.55f) ?: (line.fontSize * 0.44f)
+        rubyPaint.typeface = rubyTf
+        rubyPaint.textSize = rSize
+        val text = line.text
+        val orderedRuns = if (line.ruby.size > 1) line.ruby.sortedBy { it.baseStart } else line.ruby
+        val charArrays = Array(orderedRuns.size) { emptyArray<String>() }
+        val runInputs = ArrayList<RubyRunInput>(orderedRuns.size)
+        for (ri in orderedRuns.indices) {
+            val run = orderedRuns[ri]
+            val b0 = line.y + line.charOffsets[run.baseStart]
+            val b1 = line.y + line.charOffsets[run.baseEnd]
+            val charsList = ArrayList<String>(run.reading.length)
+            var ci = 0
+            while (ci < run.reading.length) {
+                val rcp = run.reading.codePointAt(ci)
+                val rlen = Character.charCount(rcp)
+                charsList.add(run.reading.substring(ci, ci + rlen))
+                ci += rlen
+            }
+            val charsArr = charsList.toTypedArray()
+            charArrays[ri] = charsArr
+            val solid = typesetIsPinyinReading(run.reading)
+            val adv = ArrayList<Float>(charsArr.size)
+            for (ch in charsArr) {
+                val rcp = ch.codePointAt(0)
+                adv.add(
+                    if (solid || NativeTypeset.verticalOrientation(rcp) == 1) {
+                        rubyPaint.measureText(ch).coerceAtLeast(rSize * 0.5f)
+                    } else {
+                        rSize
+                    },
+                )
+            }
+            val maxL = if (run.baseStart > 0) {
+                val prevCp = text.codePointBefore(run.baseStart)
+                if (isHanIdeograph(prevCp)) 0f else rSize
+            } else -1f
+            val maxR = if (run.baseEnd < text.length) {
+                val nextCp = text.codePointAt(run.baseEnd)
+                if (isHanIdeograph(nextCp)) 0f else rSize
+            } else -1f
+            runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
+        }
+        val colLo = line.y
+        val colHi = line.y + maxOf(line.height, line.fontSize)
+        val placed = typesetPlaceRuby(runInputs, colLo, colHi)
+        val builtRuns = ArrayList<PlacedRubyRun>(orderedRuns.size)
+        for (ri in orderedRuns.indices) {
+            val run = orderedRuns[ri]
+            val ys = placed.getOrNull(ri) ?: continue
+            val chars = charArrays[ri]
+            val advs = runInputs[ri].advances
+            val count = min(chars.size, ys.size)
+            if (count <= 0) continue
+            val posArr = FloatArray(count)
+            val modeArr = ByteArray(count)
+            for (ci in 0 until count) {
+                val ch = chars[ci]
+                posArr[ci] = ys[ci] + (advs.getOrNull(ci) ?: rSize) * 0.5f
+                val rcp = ch.codePointAt(0)
+                val rvo = NativeTypeset.verticalOrientation(rcp)
+                modeArr[ci] = when {
+                    rvo == 2 -> 1
+                    rvo == 3 && hasVertSubstitution(rubyPaint, rcp) -> 1
+                    rvo == 1 || rvo == 3 -> 2
+                    else -> 0
+                }.toByte()
+            }
+            val trimmedChars = if (count == chars.size) chars else Array(count) { chars[it] }
+            builtRuns.add(PlacedRubyRun(run.baseEnd, run.generated, trimmedChars, posArr, modeArr))
+        }
+        val result = PlacedRubyLine(rSize, rubyTf, language, vertical = true, runs = builtRuns.toTypedArray())
+        line.cachedPlacedRuby = result
+        return result
+    }
+
+    private fun getOrBuildVerticalPlan(line: NativeTextLine, baseTf: Typeface): VerticalGlyphPlan {
+        val cached = line.cachedVerticalPlan
+        if (cached != null && cached.typeface === baseTf && cached.language == language && cached.font == font) {
+            return cached
+        }
+        val text = line.text
+        val n = text.length
+        val runs = line.runs
+        val centerOffsets = line.verticalCenterOffsets
+        val sidewaysAt = line.verticalSideways
+        val across = line.verticalAcross
+        val anyEmphasis = line.emphasis.isNotEmpty() || (runs != null && runs.any { it.emphasis.isNotEmpty() })
+
+        val starts = IntArray(n)
+        val ends = IntArray(n)
+        val midYs = FloatArray(n)
+        val modes = ByteArray(n)
+        var altTexts: Array<String?>? = null
+        var tcySizes: FloatArray? = null
+        val runIndices = if (runs != null) IntArray(n) else null
+
+        var count = 0
+        var runCursor = 0
+        var i = 0
+        while (i < n) {
+            var runIdx = -1
+            var run: NativeStyleRun? = null
+            if (runs != null) {
+                while (runCursor < runs.size && runs[runCursor].end <= i) runCursor++
+                if (runCursor < runs.size && i >= runs[runCursor].start && i < runs[runCursor].end) {
+                    runIdx = runCursor
+                    run = runs[runCursor]
+                }
+            }
+            val effFontSize = run?.fontSize ?: line.fontSize
+            val tf = if (run == null) baseTf else NativeReaderLayoutEngine.typefaceFor(font, run.bold, run.italic, language, run.family)
+            val acrossEnd = when {
+                run != null && run.combine && run.start == i && run.end - run.start in 1..4 -> run.end
+                across != null -> {
+                    var e = -1
+                    var k = 0
+                    while (k + 1 < across.size) {
+                        if (across[k] == i) {
+                            e = across[k + 1]
+                            break
+                        }
+                        k += 2
+                    }
+                    e
+                }
+                else -> -1
+            }
+            if (acrossEnd > i) {
+                val top = line.y + line.charOffsets[i]
+                val bot = line.y + line.charOffsets[acrossEnd]
+                val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
+                val sub = text.substring(i, acrossEnd)
+                val bangQ = when (sub) {
+                    "！！", "!!" -> "‼" to "!!"
+                    "？？", "??" -> "⁇" to "??"
+                    "？！", "?!" -> "⁈" to "?!"
+                    "！？", "!?" -> "⁉" to "!?"
+                    else -> null
+                }
+                textPaint.typeface = tf
+                textPaint.fontFeatureSettings = null
+                val drawSub: String
+                val drawSize: Float
+                if (bangQ != null && textPaint.hasGlyph(bangQ.first)) {
+                    drawSub = bangQ.first
+                    drawSize = effFontSize
+                } else {
+                    drawSub = bangQ?.second ?: sub
+                    var sz = (effFontSize * (if (drawSub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
+                    textPaint.textSize = sz
+                    val measured = textPaint.measureText(drawSub)
+                    if (measured > effFontSize) {
+                        sz = (sz * effFontSize / measured).coerceAtLeast(8f)
+                    }
+                    drawSize = sz
+                }
+                starts[count] = i
+                ends[count] = acrossEnd
+                midYs[count] = midY
+                modes[count] = VerticalGlyphPlan.MODE_TCY.toByte()
+                if (altTexts == null) altTexts = arrayOfNulls(n)
+                altTexts[count] = drawSub
+                if (tcySizes == null) tcySizes = FloatArray(n)
+                tcySizes[count] = drawSize
+                if (runIndices != null) runIndices[count] = runIdx
+                count++
+                i = acrossEnd
+                continue
+            }
+
+            val cp = text.codePointAt(i)
+            val len = Character.charCount(cp)
+            val top = line.y + line.charOffsets[i]
+            val bot = line.y + line.charOffsets[i + len]
+            val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
+            val isSideways = sidewaysAt?.getOrNull(i) == true
+            var modeInt: Int
+            var altStr: String? = null
+            if (isSideways) {
+                modeInt = VerticalGlyphPlan.MODE_ROTATE_90
+            } else {
+                val vo = NativeTypeset.verticalOrientation(cp)
+                val isJoiningDash = cp == 0x2014 || cp == 0x2015 || cp == 0x2500
+                textPaint.typeface = tf
+                val vertForm = if (isJoiningDash) null else EastAsianTypography.verticalForm(cp, textPaint, language)
+                modeInt = when {
+                    vertForm != null -> {
+                        altStr = vertForm
+                        VerticalGlyphPlan.MODE_ALT_FORM
+                    }
+                    isJoiningDash && hasVertSubstitution(textPaint, cp) -> VerticalGlyphPlan.MODE_VERT
+                    vo == 2 -> VerticalGlyphPlan.MODE_VERT
+                    vo == 3 -> {
+                        if (language == BookLanguage.Traditional &&
+                            (cp == '：'.code || cp == '；'.code) &&
+                            EastAsianTypography.inkCentred(textPaint, cp.toChar())
+                        ) {
+                            VerticalGlyphPlan.MODE_UPRIGHT
+                        } else if (hasVertSubstitution(textPaint, cp)) {
+                            VerticalGlyphPlan.MODE_VERT
+                        } else {
+                            VerticalGlyphPlan.MODE_ROTATE_90
+                        }
+                    }
+                    vo == 1 && !(cp in 0x21..0x7E && (Character.isLetterOrDigit(cp) || cp == '!'.code || cp == '?'.code)) ->
+                        VerticalGlyphPlan.MODE_ROTATE_90
+                    else -> VerticalGlyphPlan.MODE_UPRIGHT
+                }
+            }
+            if (anyEmphasis && NativeTypeset.takesEmphasis(cp)) {
+                modeInt = modeInt or VerticalGlyphPlan.FLAG_TAKES_EMPHASIS
+            }
+            starts[count] = i
+            ends[count] = i + len
+            midYs[count] = midY
+            modes[count] = modeInt.toByte()
+            if (altStr != null) {
+                if (altTexts == null) altTexts = arrayOfNulls(n)
+                altTexts[count] = altStr
+            }
+            if (runIndices != null) runIndices[count] = runIdx
+            count++
+            i += len
+        }
+        val plan = VerticalGlyphPlan(
+            typeface = baseTf,
+            language = language,
+            font = font,
+            count = count,
+            starts = if (count == n) starts else starts.copyOf(count),
+            ends = if (count == n) ends else ends.copyOf(count),
+            midYs = if (count == n) midYs else midYs.copyOf(count),
+            modes = if (count == n) modes else modes.copyOf(count),
+            altTexts = altTexts?.let { if (count == n) it else it.copyOf(count) },
+            tcySizes = tcySizes?.let { if (count == n) it else it.copyOf(count) },
+            runIndices = runIndices?.let { if (count == n) it else it.copyOf(count) },
+        )
+        line.cachedVerticalPlan = plan
+        return plan
+    }
+
     private fun drawContinuous(canvas: Canvas, chapter: LaidOutChapter) {
         val page = chapter.pages.firstOrNull() ?: return
         val viewH = continuousViewportHeight(chapter)
@@ -1568,21 +1949,22 @@ internal class NativePageView(context: Context) : View(context) {
         }
 
         // 2. Static content tiled into 1024px vertical RenderNode bands for ~0.3ms 120Hz scrolling.
-        val useBands = revealEndOffset == Int.MAX_VALUE && !BuildConfig.EREADER_BUILD && canvas.isHardwareAccelerated
+        val useBands = revealEndOffset == Int.MAX_VALUE && canvas.isHardwareAccelerated
         if (useBands) {
             val bandH = CONTINUOUS_BAND_HEIGHT_PX
             val padX = CONTINUOUS_BAND_PAD_X_PX
             val nodeW = kotlin.math.ceil(chapter.pageWidth).toInt().coerceAtLeast(1) + padX * 2
             val firstBand = kotlin.math.floor(minY / bandH).toInt().coerceAtLeast(0)
             val lastBand = kotlin.math.floor(maxVisibleY / bandH).toInt().coerceAtLeast(firstBand)
+            val maxBandNodes = if (BuildConfig.EREADER_BUILD) 4 else 8
             for (b in firstBand..lastBand) {
                 var node = bandRenderNodes[b]
                 if (node == null || !node.hasDisplayList()) {
                     val bandTop = b * bandH.toFloat()
                     val bandBot = bandTop + bandH
-                    val bFirst = chapter.firstVisibleLineIndex((bandTop - 64f).coerceAtLeast(0f))
+                    val bFirst = chapter.firstVisibleLineIndex(bandTop, padPx = 64f)
                     val bLast = if (bFirst >= 0) {
-                        chapter.lastVisibleLineIndex(bFirst, (bandTop - 64f).coerceAtLeast(0f), bandH + 128f)
+                        chapter.lastVisibleLineIndex(bFirst, bandTop, bandH.toFloat(), padPx = 64f)
                     } else -1
                     node = (node ?: RenderNode("YeduBand-$b")).apply {
                         setClipToBounds(true)
@@ -1596,7 +1978,7 @@ internal class NativePageView(context: Context) : View(context) {
                         node.endRecording()
                     }
                     bandRenderNodes[b] = node
-                    if (bandRenderNodes.size > 8) {
+                    if (bandRenderNodes.size > maxBandNodes) {
                         val oldestKey = bandRenderNodes.keys.firstOrNull { it < firstBand || it > lastBand }
                         if (oldestKey != null) bandRenderNodes.remove(oldestKey)?.discardDisplayList()
                     }
@@ -1976,17 +2358,15 @@ internal class NativePageView(context: Context) : View(context) {
         textPaint.textAlign = Paint.Align.CENTER
         val text = line.text
         val runs = line.runs
-        fun runAt(index: Int): NativeStyleRun? = runs?.firstOrNull { index in it.start until it.end }
         val lineHasLinks = links.isNotEmpty() && links.any { it.start < line.utf16End && it.end > line.utf16Start }
         val baseTf = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
         val baseColor = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
         val chinese = isChineseLanguage()
         val baseMark = resolveEmphasisMark(line.emphasis, vertical = true, chinese = chinese)
-        val centerOffsets = line.verticalCenterOffsets
-        val sidewaysAt = line.verticalSideways
-        val across = line.verticalAcross
+        val plan = getOrBuildVerticalPlan(line, baseTf)
 
         textPaint.textSize = line.fontSize
+        applyBoldStroke(textPaint, line.fontSize)
         textPaint.typeface = baseTf
         textPaint.color = baseColor
         textPaint.fontFeatureSettings = null
@@ -2007,318 +2387,228 @@ internal class NativePageView(context: Context) : View(context) {
             }
         }
 
-        var i = 0
-        while (i < visEnd) {
-            val run = if (runs != null) runAt(i) else null
-            val effFontSize = run?.fontSize ?: line.fontSize
-            val effBold = run?.bold ?: line.bold
-            val effItalic = run?.italic ?: line.italic
-            val effFamily = run?.family ?: line.family
-            val effAlpha = run?.alpha ?: line.alpha
-            val effColor = run?.colorArgb ?: line.colorArgb
-            val effUnderline = run?.underline ?: line.underline
-            val effUnderlineWavy = run?.underlineWavy ?: line.underlineWavy
-            val effStrike = run?.strike ?: line.strike
-            val effEmphasis = run?.emphasis ?: line.emphasis
-            val effEmphasisColor = run?.emphasisColorArgb ?: line.emphasisColorArgb
-            val effValign = run?.valign ?: line.valign
-            val drawSize = if (effValign != 0) (effFontSize * 0.68f).coerceAtLeast(8f) else effFontSize
-            val xShift = when (effValign) {
-                1 -> effFontSize * 0.24f
-                2 -> -effFontSize * 0.24f
-                else -> 0f
-            }
+        val starts = plan.starts
+        val ends = plan.ends
+        val midYs = plan.midYs
+        val modes = plan.modes
+        val altTexts = plan.altTexts
+        val tcySizes = plan.tcySizes
+        val runIndices = plan.runIndices
+        val hasAnyStyle = runs != null || line.underline || line.strike || baseMark.isNotEmpty() || line.valign != 0 || lineHasLinks
 
-            var metricsDirty = false
-            if (drawSize != curSize) {
-                textPaint.textSize = drawSize
-                applyBoldStroke(textPaint, drawSize)
-                curSize = drawSize
-                metricsDirty = true
-            }
-            val tf = if (run == null) baseTf else NativeReaderLayoutEngine.typefaceFor(font, effBold, effItalic, language, effFamily)
-            if (tf !== curTf) {
-                textPaint.typeface = tf
-                curTf = tf
-                metricsDirty = true
-            }
-            if (metricsDirty) {
-                fm = textPaint.fontMetrics
-                centerOffset = -(fm.ascent + fm.descent) * 0.5f
-            }
-            val isLinked = lineHasLinks && links.any { it.start <= line.utf16Start + i && it.end > line.utf16Start + i }
-            val nextColor = if (isLinked && effColor == null) {
-                faded(accentArgb, effAlpha)
-            } else if (run == null) {
-                baseColor
-            } else {
-                resolveBookTextColor(effColor, line.muted, effAlpha)
-            }
-            if (nextColor != curColor) {
-                textPaint.color = nextColor
-                curColor = nextColor
-            }
+        for (idx in 0 until plan.count) {
+            val i = starts[idx]
+            val end = ends[idx]
+            if (i >= visEnd) break
+            val modeByte = modes[idx].toInt()
+            val mode = modeByte and VerticalGlyphPlan.MODE_MASK
+            if (mode == VerticalGlyphPlan.MODE_TCY && end > visEnd) break
 
-            // Tate-chu-yoko (the book's `text-combine-upright`, or the shared rule's short
-            // numbers and `!?`): draw the run upright and across in one cell.
-            val acrossEnd = when {
-                run != null && run.combine && run.start == i && run.end - run.start in 1..4 -> run.end
-                across != null -> {
-                    var e = -1
-                    var k = 0
-                    while (k + 1 < across.size) {
-                        if (across[k] == i) e = across[k + 1]
-                        k += 2
-                    }
-                    e
+            val run = if (runs != null && runIndices != null) {
+                val ri = runIndices[idx]
+                if (ri >= 0) runs[ri] else null
+            } else null
+
+            val effFontSize: Float
+            val xShift: Float
+            if (hasAnyStyle) {
+                effFontSize = run?.fontSize ?: line.fontSize
+                val effBold = run?.bold ?: line.bold
+                val effItalic = run?.italic ?: line.italic
+                val effFamily = run?.family ?: line.family
+                val effAlpha = run?.alpha ?: line.alpha
+                val effColor = run?.colorArgb ?: line.colorArgb
+                val effValign = run?.valign ?: line.valign
+                val drawSize = if (effValign != 0) (effFontSize * 0.68f).coerceAtLeast(8f) else effFontSize
+                xShift = when (effValign) {
+                    1 -> effFontSize * 0.24f
+                    2 -> -effFontSize * 0.24f
+                    else -> 0f
                 }
-                else -> -1
-            }
-            if (acrossEnd > i) {
-                if (acrossEnd > visEnd) break
-                setVert(false)
-                val top = line.y + line.charOffsets[i]
-                val bot = line.y + line.charOffsets[acrossEnd]
-                val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
-                val sub = text.substring(i, acrossEnd)
-                // CLREQ §5.1.1.3 / JLREQ: paired `！？`/`！！`/`？？`/`？！` use the native 1-em
-                // Unicode ligature (`⁉`/`‼`/`⁇`/`⁈`) at full body size when available, else halfwidth.
-                val bangQ = when (sub) {
-                    "！！", "!!" -> "‼" to "!!"
-                    "？？", "??" -> "⁇" to "??"
-                    "？！", "?!" -> "⁈" to "?!"
-                    "！？", "!?" -> "⁉" to "!?"
-                    else -> null
+                var metricsDirty = false
+                if (drawSize != curSize) {
+                    textPaint.textSize = drawSize
+                    applyBoldStroke(textPaint, drawSize)
+                    curSize = drawSize
+                    metricsDirty = true
                 }
-                val drawSub: String
-                val drawSize: Float
-                if (bangQ != null && textPaint.hasGlyph(bangQ.first)) {
-                    drawSub = bangQ.first
-                    drawSize = effFontSize
+                val tf = if (run == null) baseTf else NativeReaderLayoutEngine.typefaceFor(font, effBold, effItalic, language, effFamily)
+                if (tf !== curTf) {
+                    textPaint.typeface = tf
+                    curTf = tf
+                    metricsDirty = true
+                }
+                if (metricsDirty) {
+                    fm = textPaint.fontMetrics
+                    centerOffset = -(fm.ascent + fm.descent) * 0.5f
+                }
+                val isLinked = lineHasLinks && links.any { it.start <= line.utf16Start + i && it.end > line.utf16Start + i }
+                val nextColor = if (isLinked && effColor == null) {
+                    faded(accentArgb, effAlpha)
+                } else if (run == null) {
+                    baseColor
                 } else {
-                    drawSub = bangQ?.second ?: sub
-                    var sz = (effFontSize * (if (drawSub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
-                    textPaint.textSize = sz
-                    val measured = textPaint.measureText(drawSub)
-                    if (measured > effFontSize) {
-                        sz = (sz * effFontSize / measured).coerceAtLeast(8f)
-                    }
-                    drawSize = sz
+                    resolveBookTextColor(effColor, line.muted, effAlpha)
                 }
-                textPaint.textSize = drawSize
-                curSize = drawSize
-                val cfm = textPaint.fontMetrics
-                val cCenter = -(cfm.ascent + cfm.descent) * 0.5f
-                canvas.drawText(drawSub, line.x + xShift, midY + cCenter, textPaint)
-                i = acrossEnd
-                continue
+                if (nextColor != curColor) {
+                    textPaint.color = nextColor
+                    curColor = nextColor
+                }
+            } else {
+                effFontSize = line.fontSize
+                xShift = 0f
+                if (curSize != effFontSize) {
+                    textPaint.textSize = effFontSize
+                    applyBoldStroke(textPaint, effFontSize)
+                    curSize = effFontSize
+                    fm = textPaint.fontMetrics
+                    centerOffset = -(fm.ascent + fm.descent) * 0.5f
+                }
             }
 
-            val cp = text.codePointAt(i)
-            val len = Character.charCount(cp)
-            val top = line.y + line.charOffsets[i]
-            val bot = line.y + line.charOffsets[i + len]
-            val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
+            val midY = midYs[idx]
             val drawX = line.x + xShift
+            when (mode) {
+                VerticalGlyphPlan.MODE_UPRIGHT -> {
+                    setVert(false)
+                    canvas.drawText(text, i, end, drawX, midY + centerOffset, textPaint)
+                }
+                VerticalGlyphPlan.MODE_VERT -> {
+                    setVert(true)
+                    canvas.drawText(text, i, end, drawX, midY + centerOffset, textPaint)
+                }
+                VerticalGlyphPlan.MODE_ROTATE_90 -> {
+                    setVert(false)
+                    canvas.save()
+                    canvas.translate(drawX, midY)
+                    canvas.rotate(90f)
+                    canvas.drawText(text, i, end, 0f, centerOffset, textPaint)
+                    canvas.restore()
+                }
+                VerticalGlyphPlan.MODE_ALT_FORM -> {
+                    setVert(false)
+                    val form = altTexts?.get(idx)
+                    if (form != null) {
+                        canvas.drawText(form, drawX, midY + centerOffset, textPaint)
+                    }
+                }
+                VerticalGlyphPlan.MODE_TCY -> {
+                    setVert(false)
+                    val drawSub = altTexts?.get(idx) ?: text.substring(i, end)
+                    val drawSz = tcySizes?.get(idx) ?: effFontSize
+                    if (curSize != drawSz) {
+                        textPaint.textSize = drawSz
+                        curSize = drawSz
+                        fm = textPaint.fontMetrics
+                        centerOffset = -(fm.ascent + fm.descent) * 0.5f
+                    }
+                    canvas.drawText(drawSub, drawX, midY + centerOffset, textPaint)
+                    continue
+                }
+            }
 
-            // Check `sidewaysAt` BEFORE `verticalForm` so ASCII `()[]`, accented Latin, etc.
-            // inside sideways runs rotate cleanly at their proportional advance (UAX #50 §3.1).
-            val isSideways = sidewaysAt?.getOrNull(i) == true
-            if (isSideways) {
-                setVert(false)
-                canvas.save()
-                canvas.translate(drawX, midY)
-                canvas.rotate(90f)
-                canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
-                canvas.restore()
-            } else {
-                val vo = NativeTypeset.verticalOrientation(cp) // 0=U, 1=R, 2=Tu, 3=Tr
-                val isJoiningDash = cp == 0x2014 || cp == 0x2015 || cp == 0x2500
-                // For connecting dashes (`—`, `―`, `─`), skip gapped `︱` (`U+FE31`) and prefer
-                // native OpenType `vert` or 90° CW rotation so `——` / `――` join seamlessly.
-                val vertForm = if (isJoiningDash) null else EastAsianTypography.verticalForm(cp, textPaint, language)
-                when {
-                    vertForm != null -> {
-                        setVert(false)
-                        canvas.drawText(vertForm, drawX, midY + centerOffset, textPaint)
-                    }
-                    isJoiningDash && hasVertSubstitution(textPaint, cp) -> {
-                        setVert(true)
-                        canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
-                    }
-                    // UAX #50 Tu (small kana, `、。，`, squared words): apply OpenType `vert` natively.
-                    vo == 2 -> {
-                        setVert(true)
-                        canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
-                    }
-                    // UAX #50 Tr (`ー`, `〜`, `～`, `〰`, `゠`, `〝〟`, `：`, `；`):
-                    // Traditional Chinese centered `：`/`；` stay upright centered (CLREQ §5.1.1);
-                    // otherwise use OpenType `vert` if the font actually substitutes it, else 90° CW!
-                    vo == 3 -> {
-                        if (language == BookLanguage.Traditional &&
-                            (cp == '：'.code || cp == '；'.code) &&
-                            EastAsianTypography.inkCentred(textPaint, cp.toChar())
-                        ) {
-                            setVert(false)
-                            canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
-                        } else if (hasVertSubstitution(textPaint, cp)) {
-                            setVert(true)
-                            canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
-                        } else {
-                            setVert(false)
-                            canvas.save()
-                            canvas.translate(drawX, midY)
-                            canvas.rotate(90f)
-                            canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
-                            canvas.restore()
+            if (hasAnyStyle) {
+                val effUnderline = run?.underline ?: line.underline
+                val effUnderlineWavy = run?.underlineWavy ?: line.underlineWavy
+                val effStrike = run?.strike ?: line.strike
+                val effEmphasis = run?.emphasis ?: line.emphasis
+                val effEmphasisColor = run?.emphasisColorArgb ?: line.emphasisColorArgb
+                val top = line.y + line.charOffsets[i]
+                val bot = line.y + line.charOffsets[end]
+                if (effUnderline) {
+                    rulePaint.color = textPaint.color
+                    val sw = maxOf(1f * density, effFontSize * 0.06f)
+                    rulePaint.strokeWidth = sw
+                    val ux = line.x - effFontSize * 0.54f
+                    val adjT = run != null && i == run.start && runs != null &&
+                        runs.any { it !== run && it.underline && it.end == run.start }
+                    val adjB = run != null && end == run.end && runs != null &&
+                        runs.any { it !== run && it.underline && it.start == run.end }
+                    val trimT = if (adjT) maxOf(1f * density, effFontSize * 0.0625f) else 0f
+                    val trimB = if (adjB) maxOf(1f * density, effFontSize * 0.0625f) else 0f
+                    val uy0 = top + trimT
+                    val uy1 = maxOf(uy0 + 2f, bot - trimB)
+                    if (effUnderlineWavy) {
+                        val step = (effFontSize * 0.16f).coerceIn(3f, 6f)
+                        val amp = (sw * 1.1f).coerceIn(1f, 2.5f)
+                        var wy = uy0
+                        var leftS = false
+                        while (wy < uy1) {
+                            val ny = min(wy + step, uy1)
+                            val x0 = if (leftS) ux - amp else ux + amp * 0.5f
+                            val x1 = if (leftS) ux + amp * 0.5f else ux - amp
+                            canvas.drawLine(x0, wy, x1, ny, rulePaint)
+                            wy = ny
+                            leftS = !leftS
                         }
+                    } else {
+                        canvas.drawLine(ux, uy0, ux, uy1, rulePaint)
                     }
-                    // UAX #50 R (not marked sideways: e.g. lone ASCII letter/digit stays upright
-                    // per JLREQ §3.2.3; non-alnum R rotates 90° CW).
-                    vo == 1 && !(cp in 0x21..0x7E && (Character.isLetterOrDigit(cp) || cp == '!'.code || cp == '?'.code)) -> {
-                        setVert(false)
-                        canvas.save()
-                        canvas.translate(drawX, midY)
-                        canvas.rotate(90f)
-                        canvas.drawText(text, i, i + len, 0f, centerOffset, textPaint)
-                        canvas.restore()
-                    }
-                    else -> {
-                        setVert(false)
-                        canvas.drawText(text, i, i + len, drawX, midY + centerOffset, textPaint)
-                    }
+                    rulePaint.strokeWidth = 1f * density
+                }
+                if (effStrike) {
+                    rulePaint.color = textPaint.color
+                    rulePaint.strokeWidth = maxOf(1f * density, effFontSize * 0.06f)
+                    canvas.drawLine(line.x, top, line.x, bot, rulePaint)
+                    rulePaint.strokeWidth = 1f * density
+                }
+                val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true, chinese = chinese)
+                if (mark.isNotEmpty() && (modeByte and VerticalGlyphPlan.FLAG_TAKES_EMPHASIS) != 0) {
+                    val emSize = typesetRubySize(effFontSize, effFontSize * 0.55f) ?: (effFontSize * 0.45f)
+                    rubyPaint.textSize = emSize
+                    rubyPaint.typeface = rubyTf
+                    rubyPaint.fontFeatureSettings = null
+                    rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
+                    val rfm = rubyPaint.fontMetrics
+                    val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+                    val hasRuby = line.ruby.any { i in it.baseStart until it.baseEnd }
+                    val empLeft = (run?.emphasisLeft ?: line.emphasisLeft) || hasRuby
+                    val ex = if (empLeft) line.x - effFontSize * 0.66f else line.x + effFontSize * 0.66f
+                    canvas.drawText(mark, ex, midY + rCenter, rubyPaint)
                 }
             }
-            if (effUnderline) {
-                rulePaint.color = textPaint.color
-                val sw = maxOf(1f * density, effFontSize * 0.06f)
-                rulePaint.strokeWidth = sw
-                val ux = line.x - effFontSize * 0.54f
-                val adjT = run != null && i == run.start && runs != null &&
-                    runs.any { it !== run && it.underline && it.end == run.start }
-                val adjB = run != null && i + len == run.end && runs != null &&
-                    runs.any { it !== run && it.underline && it.start == run.end }
-                val trimT = if (adjT) maxOf(1f * density, effFontSize * 0.0625f) else 0f
-                val trimB = if (adjB) maxOf(1f * density, effFontSize * 0.0625f) else 0f
-                val uy0 = top + trimT
-                val uy1 = maxOf(uy0 + 2f, bot - trimB)
-                if (effUnderlineWavy) {
-                    val step = (effFontSize * 0.16f).coerceIn(3f, 6f)
-                    val amp = (sw * 1.1f).coerceIn(1f, 2.5f)
-                    var wy = uy0
-                    var leftS = false
-                    while (wy < uy1) {
-                        val ny = min(wy + step, uy1)
-                        val x0 = if (leftS) ux - amp else ux + amp * 0.5f
-                        val x1 = if (leftS) ux + amp * 0.5f else ux - amp
-                        canvas.drawLine(x0, wy, x1, ny, rulePaint)
-                        wy = ny
-                        leftS = !leftS
-                    }
-                } else {
-                    canvas.drawLine(ux, uy0, ux, uy1, rulePaint)
-                }
-                rulePaint.strokeWidth = 1f * density
-            }
-            if (effStrike) {
-                rulePaint.color = textPaint.color
-                rulePaint.strokeWidth = maxOf(1f * density, effFontSize * 0.06f)
-                canvas.drawLine(line.x, top, line.x, bot, rulePaint)
-                rulePaint.strokeWidth = 1f * density
-            }
-            val mark = if (run == null) baseMark else resolveEmphasisMark(effEmphasis, vertical = true, chinese = chinese)
-            if (mark.isNotEmpty() && NativeTypeset.takesEmphasis(cp)) {
-                val emSize = typesetRubySize(effFontSize, effFontSize * 0.55f) ?: (effFontSize * 0.45f)
-                rubyPaint.textSize = emSize
-                rubyPaint.typeface = rubyTf
-                rubyPaint.fontFeatureSettings = null
-                rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
-                val rfm = rubyPaint.fontMetrics
-                val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
-                val hasRuby = line.ruby.any { i in it.baseStart until it.baseEnd }
-                val empLeft = (run?.emphasisLeft ?: line.emphasisLeft) || hasRuby
-                val ex = if (empLeft) line.x - effFontSize * 0.66f else line.x + effFontSize * 0.66f
-                canvas.drawText(mark, ex, midY + rCenter, rubyPaint)
-            }
-            i += len
         }
         setVert(false)
         if (runs != null) applyLineLook(line)
-        if (line.ruby.isNotEmpty()) {
-            val rSize = typesetRubySize(line.fontSize, line.fontSize * 0.55f) ?: (line.fontSize * 0.44f)
+        if (line.ruby.isNotEmpty() && rubyTf != null) {
+            val placed = getOrBuildVerticalRuby(line, rubyTf)
+            val rSize = placed.fontSize
             rubyPaint.textSize = rSize
             applyBoldStroke(rubyPaint, rSize, ruby = true)
             rubyPaint.typeface = rubyTf
-            rubyPaint.color = mutedArgb
             val rfm = rubyPaint.fontMetrics
             val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
             val rx = line.x + line.fontSize * 0.66f
-            val orderedRuns = line.ruby.sortedBy { it.baseStart }
-            val charLists = ArrayList<List<String>>(orderedRuns.size)
-            val runInputs = ArrayList<RubyRunInput>(orderedRuns.size)
-            for (run in orderedRuns) {
-                val b0 = line.y + line.charOffsets[run.baseStart]
-                val b1 = line.y + line.charOffsets[run.baseEnd]
-                val chars = buildList {
-                    var ci = 0
-                    while (ci < run.reading.length) {
-                        val rcp = run.reading.codePointAt(ci)
-                        val rlen = Character.charCount(rcp)
-                        add(run.reading.substring(ci, ci + rlen))
-                        ci += rlen
-                    }
-                }
-                charLists.add(chars)
-                val solid = typesetIsPinyinReading(run.reading)
-                val adv = chars.map { ch ->
-                    val rcp = ch.codePointAt(0)
-                    if (solid || NativeTypeset.verticalOrientation(rcp) == 1) {
-                        rubyPaint.measureText(ch).coerceAtLeast(rSize * 0.5f)
-                    } else {
-                        rSize
-                    }
-                }
-                val maxL = if (run.baseStart > 0) {
-                    val prevCp = text.codePointBefore(run.baseStart)
-                    if (isHanIdeograph(prevCp)) 0f else rSize
-                } else -1f
-                val maxR = if (run.baseEnd < text.length) {
-                    val nextCp = text.codePointAt(run.baseEnd)
-                    if (isHanIdeograph(nextCp)) 0f else rSize
-                } else -1f
-                runInputs.add(RubyRunInput(b0, b1, adv, solid, maxL, maxR))
-            }
-            val colLo = line.y
-            val colHi = line.y + maxOf(line.height, line.fontSize)
-            val placed = typesetPlaceRuby(runInputs, colLo, colHi)
             val prevAlign = rubyPaint.textAlign
             rubyPaint.textAlign = Paint.Align.CENTER
             val bookRubyArgb = if (BuildConfig.EREADER_BUILD) textArgb else withAlpha(textArgb, 0.90f)
             val genRubyArgb = if (BuildConfig.EREADER_BUILD) mutedArgb else withAlpha(mutedArgb, 0.90f)
-            for (ri in orderedRuns.indices) {
-                val run = orderedRuns[ri]
+            var rubyVertOn = false
+            val rubyRuns = placed.runs
+            for (ri in rubyRuns.indices) {
+                val run = rubyRuns[ri]
                 if (run.baseEnd > visEnd) continue
                 rubyPaint.color = if (run.generated) genRubyArgb else bookRubyArgb
-                val ys = placed.getOrNull(ri) ?: continue
-                val chars = charLists[ri]
-                val advs = runInputs[ri].advances
+                val chars = run.chars
+                val ys = run.positions
+                val runModes = run.modes
                 for (ci in chars.indices) {
                     val ch = chars[ci]
-                    val ryTop = ys.getOrNull(ci) ?: continue
-                    val ryMid = ryTop + (advs.getOrNull(ci) ?: rSize) * 0.5f
-                    val rcp = ch.codePointAt(0)
-                    val rvo = NativeTypeset.verticalOrientation(rcp)
-                    when {
-                        rvo == 2 -> {
-                            rubyPaint.fontFeatureSettings = "'vert' 1"
+                    val ryMid = ys[ci]
+                    val rm = runModes?.get(ci)?.toInt() ?: 0
+                    when (rm) {
+                        1 -> {
+                            if (!rubyVertOn) {
+                                rubyPaint.fontFeatureSettings = "'vert' 1"
+                                rubyVertOn = true
+                            }
                             canvas.drawText(ch, rx, ryMid + rCenter, rubyPaint)
                         }
-                        rvo == 3 && hasVertSubstitution(rubyPaint, rcp) -> {
-                            rubyPaint.fontFeatureSettings = "'vert' 1"
-                            canvas.drawText(ch, rx, ryMid + rCenter, rubyPaint)
-                        }
-                        rvo == 1 || rvo == 3 -> {
-                            rubyPaint.fontFeatureSettings = null
+                        2 -> {
+                            if (rubyVertOn) {
+                                rubyPaint.fontFeatureSettings = null
+                                rubyVertOn = false
+                            }
                             canvas.save()
                             canvas.translate(rx, ryMid)
                             canvas.rotate(90f)
@@ -2326,13 +2616,16 @@ internal class NativePageView(context: Context) : View(context) {
                             canvas.restore()
                         }
                         else -> {
-                            rubyPaint.fontFeatureSettings = null
+                            if (rubyVertOn) {
+                                rubyPaint.fontFeatureSettings = null
+                                rubyVertOn = false
+                            }
                             canvas.drawText(ch, rx, ryMid + rCenter, rubyPaint)
                         }
                     }
                 }
             }
-            rubyPaint.fontFeatureSettings = null
+            if (rubyVertOn) rubyPaint.fontFeatureSettings = null
             rubyPaint.textAlign = prevAlign
         }
     }

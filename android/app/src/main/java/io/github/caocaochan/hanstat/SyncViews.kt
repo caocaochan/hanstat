@@ -135,6 +135,7 @@ internal fun SyncChoices(
     onChange: ((LanPeerSyncPrefs) -> LanPeerSyncPrefs) -> Unit,
     dictionaries: String? = null,
     startOpen: Boolean = false,
+    syncing: Boolean = false,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -186,6 +187,9 @@ internal fun SyncChoices(
             color = p.muted,
         )
         return
+    }
+    if (syncing) {
+        SyncAsk("Changes apply to the next sync. Cancel the running sync to apply them now.")
     }
     for ((group, inGroup) in shown.groupBy { it.group }) {
         Text(group, style = MaterialTheme.typography.labelMedium, color = p.muted)
@@ -264,12 +268,12 @@ internal fun syncAge(atMs: Long): String {
 
 /** For a bug report: versions, choices, counts and errors, without book titles. */
 @Composable
-internal fun CopySyncReport(books: Int) {
+internal fun CopySyncReport(books: Int, peerErrors: Map<String, String> = emptyMap()) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     OutlinedButton(onClick = {
         scope.launch {
-            val text = withContext(Dispatchers.IO) { syncReport(context.applicationContext, books) }
+            val text = withContext(Dispatchers.IO) { syncReport(context.applicationContext, books, peerErrors) }
             context.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("Sync report", text))
             // Newer Androids show what was copied.
@@ -278,7 +282,11 @@ internal fun CopySyncReport(books: Int) {
     }) { Text("Copy sync report") }
 }
 
-internal fun syncReport(context: Context, books: Int): String {
+internal fun syncReport(
+    context: Context,
+    books: Int,
+    peerErrors: Map<String, String> = emptyMap(),
+): String {
     fun last(key: String): Any = SyncResults.all[key]?.let {
         JSONObject().put("at", it.atMs).put("ok", it.ok).put("text", it.text).put("problems", JSONArray(it.problems))
             .put("failures", it.failures).put("last_good", it.lastGoodMs)
@@ -288,14 +296,17 @@ internal fun syncReport(context: Context, books: Int): String {
     LanPeerStore(context).list().forEachIndexed { i, d ->
         links.put(
             JSONObject().put("name", d.desktopName).put("alias", "Computer ${i + 1}").put("app", d.app)
-                .put("wire", d.wire).put("auto", d.autoSync).put("prefs", d.prefs.json()).put("result", last(d.desktopId)),
+                .put("wire", d.wire).put("auto", d.autoSync).put("prefs", d.prefs.json()).put("result", last(d.desktopId))
+                .put("active", SyncJobs.of(d.desktopId)?.text.orEmpty())
+                .put("error", peerErrors[d.desktopId].orEmpty()),
         )
     }
     val dropbox = DropboxSyncStore(context).load()
     if (dropbox.connected) {
         links.put(
             JSONObject().put("name", dropbox.accountLabel).put("alias", "Dropbox").put("auto", dropbox.autoSync)
-                .put("prefs", dropbox.prefs.json()).put("result", last(SyncJob.DropboxKey)),
+                .put("prefs", dropbox.prefs.json()).put("result", last(SyncJob.DropboxKey))
+                .put("active", SyncJobs.of(SyncJob.DropboxKey)?.text.orEmpty()),
         )
     }
     val folders = File(context.filesDir, "dictionaries").listFiles().orEmpty().filter { File(it, "meta.json").isFile }

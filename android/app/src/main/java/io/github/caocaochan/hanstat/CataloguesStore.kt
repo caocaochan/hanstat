@@ -195,7 +195,11 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
     private val duLessonsCacheDir = File(duEstimateCacheDir, "lessons").apply { mkdirs() }
     private val duCrdCacheDir = File(duEstimateCacheDir, "crd").apply { mkdirs() }
     private val duEstimatesFile = File(duEstimateCacheDir, "estimates.json")
-    private val coverMemCache = LruCache<String, Bitmap>(48)
+    private val coverMemCache = LruCache<String, Bitmap>(if (BuildConfig.EREADER_BUILD) 16 else 48)
+
+    fun trimMemory() {
+        coverMemCache.evictAll()
+    }
     private val accountPrefs = appContext.getSharedPreferences(accountPrefsName, Context.MODE_PRIVATE)
     private val cataloguePrefs = appContext.getSharedPreferences("catalogue_prefs", Context.MODE_PRIVATE)
     private val editionsFile = File(dir, "editions.json")

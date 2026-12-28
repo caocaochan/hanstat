@@ -23,19 +23,16 @@ use hanstat_reading_core::chars::is_han;
 use hanstat_reading_core::hangul::is_syllable as is_hangul_syllable;
 use hanstat_reading_core::knowledge::{Knowledge, Names, Status};
 use hanstat_reading_core::script::{self, Variant, fold_t2s_char};
-use jieba_rs::Jieba;
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
 
 const JOIN_TOKENS: usize = 4;
 const JOIN_CHARS: usize = 8;
 
-static SHARED_JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
-
 /// Pre-initialize the shared Jieba dictionary on a background thread so the
-/// first reader frame never stalls.
+/// first reader frame never stalls. Reuses `lexicon::jieba()` so only one
+/// prefix trie lives in RAM.
 pub fn prewarm_jieba() {
-    let _ = SHARED_JIEBA.cut("测试一下", false);
+    let _ = crate::lexicon::jieba().cut("测试一下", false);
 }
 
 /// One segmented word in a text, with UTF-8 byte offsets.
@@ -318,7 +315,7 @@ pub fn chinese_jieba_word_len_at(para: &str, byte_start: usize) -> usize {
     let orig_chars: Vec<(usize, char)> = run.char_indices().collect();
     let folded: String = orig_chars.iter().map(|&(_, c)| fold_t2s_char(c)).collect();
     let mut char_cursor = 0usize;
-    for tok in SHARED_JIEBA.cut(&folded, false) {
+    for tok in crate::lexicon::jieba().cut(&folded, false) {
         let count = tok.word.chars().count();
         if count == 0 {
             continue;
@@ -345,7 +342,7 @@ pub fn segment_chinese_run_jieba<'a>(
         return Vec::new();
     }
     let folded: String = orig_chars.iter().map(|&(_, c)| fold_t2s_char(c)).collect();
-    let raw_tokens = SHARED_JIEBA.cut(&folded, false);
+    let raw_tokens = crate::lexicon::jieba().cut(&folded, false);
 
     let mut spans: Vec<(usize, usize)> = Vec::with_capacity(raw_tokens.len());
     let mut char_cursor = 0usize;

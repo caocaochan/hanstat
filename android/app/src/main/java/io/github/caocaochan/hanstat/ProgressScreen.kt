@@ -174,7 +174,7 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
             }
             Hairline()
         }
-        if (x.working) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "Working" })
+        if (x.working && !BuildConfig.EREADER_BUILD) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "Working" })
     }
 }
 private fun titleOf(tab: String, language: BookLanguage) =

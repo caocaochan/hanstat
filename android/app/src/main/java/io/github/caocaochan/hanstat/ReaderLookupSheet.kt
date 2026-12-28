@@ -197,9 +197,26 @@ internal fun ReaderLookupSheet(
     val sideDocked = windowSize.isExpanded
     val panelSize = remember(ctx) { LookupPanelSize.of(ctx) }
     val panelShare = panelSize.share(sideDocked)
-    val resize = remember(root, sideDocked) { LookupResize() }
-    val selection = rememberLookupSelection()
     val baseDensity = LocalDensity.current
+    val resize = remember(root, sideDocked) {
+        val approxAtStart = if (sideDocked) {
+            !wordX.isNaN() && wordX > with(baseDensity) { windowSize.widthDp.toPx() } * 0.55f
+        } else {
+            val winH = with(baseDensity) { windowSize.heightDp.toPx() }
+            val estSpan = with(baseDensity) { lookupPanelHeight(windowSize.heightDp.value, panelShare).dp.toPx() }
+            val gapPx = with(baseDensity) { 6.dp.toPx() }
+            wordSpan?.takeIf { !it.start.isNaN() && !it.endInclusive.isNaN() }?.let { word ->
+                val estBottom = winH - estSpan
+                when {
+                    word.endInclusive + gapPx <= estBottom -> false
+                    word.start - gapPx >= estSpan -> true
+                    else -> word.start + word.endInclusive > winH
+                }
+            } ?: false
+        }
+        LookupResize(initialAtStart = approxAtStart)
+    }
+    val selection = rememberLookupSelection()
     val popupDensity = remember(baseDensity, popupSettings.popupFontSizeSp) {
         if (popupSettings.popupFontSizeSp == null) baseDensity
         else Density(baseDensity.density, baseDensity.fontScale * popupSettings.fontScale)
@@ -820,7 +837,8 @@ internal fun ReaderLookupSheet(
                             )
                         }
                         // Keeps the last line clear of the mark, which is at the bottom here.
-                        if (resize.atStart && !sideDocked) Spacer(Modifier.height(12.dp))
+                        // Isolated in its own leaf composable so a placement-time atStart flip never recomposes the sheet.
+                        if (!sideDocked) LookupHandleClearance(resize)
                     }
                 }
                 LookupMark(
@@ -972,6 +990,19 @@ internal fun DictionaryLookupGroup.ankiMeaning(): String = buildString {
 
 private val levelBadgesCache = android.util.LruCache<String, List<String>>(512)
 private val pinyinSpansCache = android.util.LruCache<String, List<io.github.caocaochan.hanstat.readerbridge.PinyinToneSpan>>(512)
+private val pitchContourCache = android.util.LruCache<String, io.github.caocaochan.hanstat.readerbridge.JaPitchContour>(256)
+
+@Composable
+private fun LookupHandleClearance(resize: LookupResize) {
+    if (resize.atStart) Spacer(Modifier.height(12.dp))
+}
+
+private fun cachedJaPitchContour(kana: String, downstep: Int): io.github.caocaochan.hanstat.readerbridge.JaPitchContour {
+    val clamped = downstep.coerceIn(0, 255)
+    val key = "$kana#$clamped"
+    pitchContourCache.get(key)?.let { return it }
+    return jaPitchContour(kana, clamped.toUByte()).also { pitchContourCache.put(key, it) }
+}
 
 private data class ToneHeadwordKey(
     val headword: String,
@@ -1044,7 +1075,7 @@ private fun LookupTerm(
     val contours = remember(group.pitch, group.readings, group.term, language) {
         if (language != BookLanguage.Japanese) emptyList() else {
             val kana = group.readings.firstOrNull().orEmpty().ifBlank { group.term }
-            group.pitch.distinct().take(4).map { jaPitchContour(kana, it.coerceIn(0, 255).toUByte()) }
+            group.pitch.distinct().take(4).map { cachedJaPitchContour(kana, it) }
         }
     }
     val showPitch = contours.isNotEmpty() && (popupSettings.pitchLine || popupSettings.pitchColors || popupSettings.showPitchAccent)
@@ -1402,41 +1433,44 @@ private fun genderArticle(language: BookLanguage, gender: String): String? = whe
 @Composable
 private fun LookupInfoLine(levels: String, ranks: List<Pair<String, Int?>>, trace: List<String>, info: String?) {
     val palette = LocalYedu.current
-    val pills = ArrayList<Pill>()
-    val text = buildAnnotatedString {
-        fun next() {
-            if (length > 0) append(" · ")
-        }
-        if (levels.isNotEmpty()) append(AnnotatedString(levels, SpanStyle(color = palette.tealText)))
-        for ((label, slot) in ranks) {
-            if (slot == null) {
+    val (text, pills) = remember(levels, ranks, trace, info, palette) {
+        val pillList = ArrayList<Pill>()
+        val built = buildAnnotatedString {
+            fun next() {
+                if (length > 0) append(" · ")
+            }
+            if (levels.isNotEmpty()) append(AnnotatedString(levels, SpanStyle(color = palette.tealText)))
+            for ((label, slot) in ranks) {
+                if (slot == null) {
+                    next()
+                    append(label)
+                } else {
+                    // Each list has its own colour.
+                    if (length > 0) append("  ")
+                    val (tint, ink) = if (BuildConfig.EREADER_BUILD) palette.border to palette.text else palette.frequencyBadgeColors(slot)
+                    val start = length
+                    append(AnnotatedString("\u2009$label\u2009", SpanStyle(color = ink)))
+                    pillList += Pill(start, length, tint.copy(alpha = if (palette.dark) 0.2f else 0.15f))
+                }
+            }
+            if (trace.isNotEmpty()) {
                 next()
-                append(label)
-            } else {
-                // Each list has its own colour.
-                if (length > 0) append("  ")
-                val (tint, ink) = if (BuildConfig.EREADER_BUILD) palette.border to palette.text else palette.frequencyBadgeColors(slot)
-                val start = length
-                append(AnnotatedString("\u2009$label\u2009", SpanStyle(color = ink)))
-                pills += Pill(start, length, tint.copy(alpha = if (palette.dark) 0.2f else 0.15f))
+                append(trace.joinToString(" · "))
+            }
+            if (info != null) {
+                // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
+                val shown = info.substringBefore(HiddenInfo)
+                if (shown.isNotEmpty()) {
+                    next()
+                    append(shown)
+                }
+                if (shown.length < info.length) {
+                    val held = (if (shown.isEmpty() && length > 0) " · " else "") + info.substringAfter(HiddenInfo)
+                    append(AnnotatedString(uncopied(held), SpanStyle(color = Color.Transparent)))
+                }
             }
         }
-        if (trace.isNotEmpty()) {
-            next()
-            append(trace.joinToString(" · "))
-        }
-        if (info != null) {
-            // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
-            val shown = info.substringBefore(HiddenInfo)
-            if (shown.isNotEmpty()) {
-                next()
-                append(shown)
-            }
-            if (shown.length < info.length) {
-                val held = (if (shown.isEmpty() && length > 0) " · " else "") + info.substringAfter(HiddenInfo)
-                append(AnnotatedString(uncopied(held), SpanStyle(color = Color.Transparent)))
-            }
-        }
+        built to pillList
     }
     if (text.isEmpty()) return
     PillText(

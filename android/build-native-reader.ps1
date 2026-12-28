@@ -12,8 +12,10 @@ $toolchains = Join-Path (Resolve-Path -LiteralPath $Ndk).Path 'toolchains/llvm/p
 $hostTag = if ($IsWindows) { 'windows-x86_64' } elseif ($IsLinux) { 'linux-x86_64' } else { 'darwin-x86_64' }
 $clangName = if ($IsWindows) { 'clang.exe' } else { 'clang' }
 $arName = if ($IsWindows) { 'llvm-ar.exe' } else { 'llvm-ar' }
+$stripName = if ($IsWindows) { 'llvm-strip.exe' } else { 'llvm-strip' }
 $clang = (Resolve-Path -LiteralPath (Join-Path $toolchains "$hostTag/bin/$clangName")).Path
 $llvmAr = (Resolve-Path -LiteralPath (Join-Path $toolchains "$hostTag/bin/$arName")).Path
+$llvmStrip = (Resolve-Path -LiteralPath (Join-Path $toolchains "$hostTag/bin/$stripName")).Path
 $library = 'libhanstat_android_reader.so'
 $targets = @{
     'arm64-v8a' = @('aarch64-linux-android', 'aarch64-linux-android')
@@ -55,7 +57,12 @@ try {
         $artifact = Join-Path $targetDir "$rustTarget/$Profile/$library"
         $runtimePath = Join-Path $JniOutput $abi
         New-Item -ItemType Directory -Force $runtimePath | Out-Null
-        Copy-Item -LiteralPath $artifact -Destination $runtimePath
+        $destSo = Join-Path $runtimePath $library
+        Copy-Item -LiteralPath $artifact -Destination $destSo
+        if ($Profile -ne 'android-dev') {
+            & $llvmStrip --strip-unneeded $destSo
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         if (!$bindingInput) { $bindingInput = $artifact }
     }
     New-Item -ItemType Directory -Force $KotlinOutput | Out-Null

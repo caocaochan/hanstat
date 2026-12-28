@@ -363,10 +363,28 @@ internal class LibraryMetadataStore(context: Context) {
         }
     }
 
+    private var cachedColumns: CustomColumnsState? = null
+    private var cachedColumnsStamp: Long = -1L
+    private var cachedColumnsLen: Long = -1L
+
     fun loadCustomColumns(): CustomColumnsState = synchronized(lock) {
-        if (!columnsFile.isFile) return CustomColumnsState()
+        if (!columnsFile.isFile) {
+            cachedColumns = CustomColumnsState()
+            cachedColumnsStamp = -1L
+            cachedColumnsLen = -1L
+            return cachedColumns!!
+        }
+        val stamp = columnsFile.lastModified()
+        val len = columnsFile.length()
+        cachedColumns?.let { hit ->
+            if (stamp == cachedColumnsStamp && len == cachedColumnsLen) return hit
+        }
         val raw = runCatching { columnsFile.readText(Charsets.UTF_8) }.getOrNull() ?: return CustomColumnsState()
-        return runCatching { parseCustomColumns(JSONObject(raw)) }.getOrDefault(CustomColumnsState())
+        val parsed = runCatching { parseCustomColumns(JSONObject(raw)) }.getOrDefault(CustomColumnsState())
+        cachedColumns = parsed
+        cachedColumnsStamp = stamp
+        cachedColumnsLen = len
+        return parsed
     }
 
     private fun saveCustomColumns(state: CustomColumnsState) {
@@ -378,6 +396,9 @@ internal class LibraryMetadataStore(context: Context) {
             columnsFile.writeText(payload, Charsets.UTF_8)
             tmp.delete()
         }
+        cachedColumns = state
+        cachedColumnsStamp = columnsFile.lastModified()
+        cachedColumnsLen = columnsFile.length()
     }
 
     fun addColumn(name: String, type: CustomColumnType): CustomColumnsState = synchronized(lock) {

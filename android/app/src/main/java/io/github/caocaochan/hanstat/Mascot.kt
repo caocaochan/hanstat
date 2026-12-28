@@ -287,11 +287,11 @@ private fun DrawScope.drawCheerSparks(tSeconds: Double) {
     }
 }
 
-private val mascotRmsCache = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
+private val mascotRmsCache = android.util.LruCache<Int, FloatArray>(16)
 
 /** Decodes a mascot raw audio resource into 50 Hz (20 ms) RMS buckets for real PCM lip-sync. */
 internal fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
-    mascotRmsCache[resId]?.let { return it }
+    mascotRmsCache.get(resId)?.let { return it }
     val buckets = runCatching {
         val extractor = android.media.MediaExtractor()
         val afd = context.resources.openRawResourceFd(resId)
@@ -324,7 +324,7 @@ internal fun decodeMascotRmsBuckets(context: Context, resId: Int): FloatArray? {
         if (count > 0) rmsList.add(kotlin.math.sqrt(sumSq / count).toFloat())
         if (rmsList.isEmpty()) null else FloatArray(rmsList.size) { rmsList[it] }
     }.getOrNull()
-    if (buckets != null) mascotRmsCache[resId] = buckets
+    if (buckets != null) mascotRmsCache.put(resId, buckets)
     return buckets
 }
 
@@ -446,13 +446,13 @@ private fun lineResource(context: Context, design: Int, i: Int): Int {
 private fun sheetResource(context: Context, design: Int, night: Boolean): Int =
     context.resources.getIdentifier("mascot_d${design}_${if (night) "night" else "day"}", "drawable", context.packageName)
 
-private val mascotSheetCache = java.util.concurrent.ConcurrentHashMap<Pair<Int, Boolean>, ImageBitmap>()
+private val mascotSheetCache = android.util.LruCache<Pair<Int, Boolean>, ImageBitmap>(4)
 
 private fun loadMascotSheetCached(context: Context, design: Int, night: Boolean): ImageBitmap? {
     val key = design to night
-    mascotSheetCache[key]?.let { return it }
+    mascotSheetCache.get(key)?.let { return it }
     val bmp = loadMascotSheet(context, design, night)?.asImageBitmap() ?: return null
-    mascotSheetCache[key] = bmp
+    mascotSheetCache.put(key, bmp)
     return bmp
 }
 
@@ -462,20 +462,26 @@ private fun loadMascotSheet(context: Context, design: Int, night: Boolean): andr
     return BitmapFactory.decodeResource(context.resources, resource)
 }
 
-private val mascotThumbCache = java.util.concurrent.ConcurrentHashMap<Int, ImageBitmap>()
+private val mascotThumbCache = android.util.LruCache<Int, ImageBitmap>(16)
+
+internal fun trimMascotMemory() {
+    mascotSheetCache.evictAll()
+    mascotThumbCache.evictAll()
+    mascotRmsCache.evictAll()
+}
 
 /** Already-decoded day-look thumbnails for `designs`, for instant tab switching. */
 internal fun mascotCachedThumbnailsFor(designs: IntRange): Map<Int, ImageBitmap> =
-    designs.mapNotNull { d -> mascotThumbCache[d]?.let { d to it } }.toMap()
+    designs.mapNotNull { d -> mascotThumbCache.get(d)?.let { d to it } }.toMap()
 
 /** Cached day-look thumbnails for `designs` (one language tab at a time). */
 internal fun mascotThumbnailsFor(context: Context, designs: IntRange): Map<Int, ImageBitmap> =
     designs.mapNotNull { d ->
-        val bmp = mascotThumbCache[d] ?: run {
+        val bmp = mascotThumbCache.get(d) ?: run {
             val sheet = loadMascotSheet(context, d, false) ?: return@mapNotNull null
             val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X, THUMB_Y, THUMB_W, THUMB_H)
             if (thumb !== sheet) sheet.recycle()
-            thumb.asImageBitmap().also { mascotThumbCache[d] = it }
+            thumb.asImageBitmap().also { mascotThumbCache.put(d, it) }
         }
         d to bmp
     }.toMap()
@@ -507,7 +513,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     var prefs by remember { mutableStateOf(MascotPrefs.load(context)) }
     var design by remember { mutableIntStateOf(shuffleDue(context, prefs) ?: prefs.design) }
     var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
-    val cachedSheet = remember(design, night) { mascotSheetCache[design to night] }
+    val cachedSheet = remember(design, night) { mascotSheetCache.get(design to night) }
     val loadedSheet by androidx.compose.runtime.produceState(cachedSheet, design, night) {
         if (value == null) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -529,7 +535,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     DisposableEffect(Unit) { onDispose { player?.release() } }
     LaunchedEffect(speech?.third) {
         val resId = speech?.third ?: run { speechRms = null; return@LaunchedEffect }
-        speechRms = mascotRmsCache[resId] ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        speechRms = mascotRmsCache.get(resId) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             decodeMascotRmsBuckets(context, resId)
         }
     }
@@ -558,7 +564,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 speech != null -> 40L // 25 fps for crisp 50 Hz PCM lip-sync
                 hopActive || lingerBubble != null -> 100L
                 quiet > FLUTE_AFTER -> 100L
-                night -> 160L // gentle firefly pulse (~6 fps) when in night mode
+                night && quiet < 15.0 -> 250L // gentle firefly pulse (~4 fps) briefly, then sleep until next blink
                 else -> minOf(nextIdleChangeMs(quiet), ((FLUTE_AFTER - quiet) * 1000.0).toLong().coerceAtLeast(100L))
             }
             kotlinx.coroutines.delay(sleepMs)
@@ -712,7 +718,7 @@ internal fun MascotPopupOverlay(
     val prefs = remember(visible) { MascotPrefs.load(context) }
     val hat = rememberHat(prefs.design)
     val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }
-    val cachedSheet = remember(prefs.design, night) { mascotSheetCache[prefs.design to night] }
+    val cachedSheet = remember(prefs.design, night) { mascotSheetCache.get(prefs.design to night) }
     val sheet by androidx.compose.runtime.produceState(cachedSheet, prefs.design, night) {
         if (value == null) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -908,7 +914,7 @@ internal fun MascotPicture(height: Dp, cheer: Boolean = false, modifier: Modifie
     val context = LocalContext.current
     if (!forceShow && !remember { mascotEnabled(context) }) return
     val look = remember { MascotPrefs.load(context).let { it.design to isNight(it.nightStart, it.nightEnd) } }
-    val sheet by androidx.compose.runtime.produceState(mascotSheetCache[look]) {
+    val sheet by androidx.compose.runtime.produceState(mascotSheetCache.get(look)) {
         if (value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loadMascotSheetCached(context, look.first, look.second) }
     }
     Canvas(modifier.size(height * THUMB_W / THUMB_H, height)) {

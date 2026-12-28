@@ -421,6 +421,7 @@ internal fun ReaderScreen(
     onKnownWord: (PreviewWord, Boolean) -> Unit,
     cards: List<PreviewAnkiCard>,
     vocabVersion: Int = 0,
+    vocabMatcher: io.github.caocaochan.hanstat.readerbridge.VocabMatcher? = null,
     ankiState: AnkiDroidState = AnkiDroidState(),
     onRefreshAnki: () -> Unit = {},
     onCheckAnkiDuplicate: suspend (String, BookLanguage) -> Boolean = { _, _ -> false },
@@ -466,6 +467,7 @@ internal fun ReaderScreen(
     popupSettings: PopupSettings = PopupSettings(),
     dictionaries: List<InstalledDictionary> = emptyList(),
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
+    cachedLookupContext: ((String, Int) -> List<DictionaryLookupGroup>?)? = null,
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
     lookupLatinContext: (suspend (String, Int) -> List<DictionaryLookupGroup>)? = null,
     lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
@@ -739,8 +741,8 @@ internal fun ReaderScreen(
         else -> null
     }
     val entry = currentChapter?.chapter ?: shelfEntry
-    val charPrefixIndex = remember(entry, book.language) {
-        ChapterCharPrefixIndex(entry, book.language)
+    val charPrefixIndex by produceState(ChapterCharPrefixIndex.Empty, entry, book.language) {
+        value = withContext(Dispatchers.Default) { ChapterCharPrefixIndex(entry, book.language) }
     }
     val forwardTarget = remember(book.id, sessionId, layout) { ForwardPageTarget() }
     fun recordForward(start: Int, end: Int, commit: ProgressHistory.Commit): Int {
@@ -1216,37 +1218,46 @@ internal fun ReaderScreen(
     val einkSettings = LocalEInkSettings.current
     val hostView = LocalView.current
     val einkRefresh = remember { EInkRefreshState() }
-    val readerOverlayOpen = panel != null || lookupState.visible || guideOpen || mascotCheerVisible || selectedText.isNotEmpty()
-    val desiredBooxMode = when {
-        !einkSettings.useOnyxEpd -> BooxRefreshMode.SystemDefault
-        readerOverlayOpen && einkSettings.booxUiRefreshMode != BooxRefreshMode.SystemDefault -> einkSettings.booxUiRefreshMode
-        else -> einkSettings.booxRefreshMode
-    }
-    var prevReaderOverlayOpen by remember { mutableStateOf(false) }
-    val desiredBooxModeState = rememberUpdatedState(desiredBooxMode)
-    val useOnyxState = rememberUpdatedState(einkSettings.useOnyxEpd)
-    LaunchedEffect(desiredBooxMode, einkSettings.useOnyxEpd, readerOverlayOpen) {
+    // Observe lookupState.visible via snapshotFlow instead of reading it in ReaderScreen composition,
+    // so tapping/dismissing a word never recomposes the 4,290-line ReaderScreen body.
+    val nonLookupOverlayOpen by rememberUpdatedState(panel != null || guideOpen || mascotCheerVisible || selectedText.isNotEmpty())
+    val einkSettingsState by rememberUpdatedState(einkSettings)
+    LaunchedEffect(hostView) {
         if (!EInkEpdBridge.isOnyxAvailable) return@LaunchedEffect
-        val targetView = viewportController.view ?: hostView
-        if (einkSettings.useOnyxEpd) {
-            EInkEpdBridge.applyRefreshMode(targetView, desiredBooxMode)
-            if (prevReaderOverlayOpen && !readerOverlayOpen && einkSettings.booxUiRefreshMode != BooxRefreshMode.SystemDefault) {
-                // Cleanly repaint the page with Regal/GU right after a popup or menu closes to erase ghosting.
-                EInkEpdBridge.requestRegalRepaint(targetView)
+        var prevOverlay = false
+        androidx.compose.runtime.snapshotFlow {
+            val es = einkSettingsState
+            val overlay = nonLookupOverlayOpen || lookupState.visible
+            val mode = when {
+                !es.useOnyxEpd -> BooxRefreshMode.SystemDefault
+                overlay && es.booxUiRefreshMode != BooxRefreshMode.SystemDefault -> es.booxUiRefreshMode
+                else -> es.booxRefreshMode
             }
-        } else {
-            EInkEpdBridge.clearRefreshMode(targetView)
+            Triple(mode, es.useOnyxEpd, overlay)
+        }.collect { (mode, useOnyx, overlay) ->
+            val targetView = viewportController.view ?: hostView
+            if (useOnyx) {
+                EInkEpdBridge.applyRefreshMode(targetView, mode)
+                if (prevOverlay && !overlay && einkSettingsState.booxUiRefreshMode != BooxRefreshMode.SystemDefault) {
+                    EInkEpdBridge.requestRegalRepaint(targetView)
+                }
+            } else {
+                EInkEpdBridge.clearRefreshMode(targetView)
+            }
+            prevOverlay = overlay
         }
-        prevReaderOverlayOpen = readerOverlayOpen
     }
     DisposableEffect(lifecycle, hostView) {
         val observer = LifecycleEventObserver { _, event ->
             if (!EInkEpdBridge.isOnyxAvailable) return@LifecycleEventObserver
             val targetView = viewportController.view ?: hostView
+            val es = einkSettingsState
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    if (useOnyxState.value) {
-                        EInkEpdBridge.applyRefreshMode(targetView, desiredBooxModeState.value)
+                    if (es.useOnyxEpd) {
+                        val overlay = nonLookupOverlayOpen || lookupState.visible
+                        val mode = if (overlay && es.booxUiRefreshMode != BooxRefreshMode.SystemDefault) es.booxUiRefreshMode else es.booxRefreshMode
+                        EInkEpdBridge.applyRefreshMode(targetView, mode)
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> EInkEpdBridge.clearRefreshMode(targetView)
@@ -1560,10 +1571,17 @@ internal fun ReaderScreen(
             hud.readingSeconds = cur
         }
     }
-    val readerBlockedForReminders = guideOpen || panel != null || peek != null || lookupState.visible ||
-        selectedText.isNotEmpty() || mascotCheerVisible || glowStart != null
-    LaunchedEffect(breakReminders, readerBlockedForReminders) {
-        breakReminders?.reportScreenBlocked(readerBlockedForReminders)
+    val nonLookupBlockedForReminders by rememberUpdatedState(
+        guideOpen || panel != null || peek != null ||
+            selectedText.isNotEmpty() || mascotCheerVisible || glowStart != null,
+    )
+    LaunchedEffect(breakReminders) {
+        if (breakReminders == null) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            nonLookupBlockedForReminders || lookupState.visible
+        }.collect { blocked ->
+            breakReminders.reportScreenBlocked(blocked)
+        }
     }
     DisposableEffect(breakReminders) {
         onDispose { breakReminders?.reportScreenBlocked(false) }
@@ -1625,7 +1643,11 @@ internal fun ReaderScreen(
         }.coerceIn(0f, 1f)
         ((visible.chapter + chFrac) / totalChapters).coerceIn(0f, 1f)
     }
-    currentProgressRef[0] = currentBookProgressFraction()
+    // Sync currentProgressRef via SideEffect instead of reading hud.page during ReaderScreen composition
+    // so page turns only recompose ReaderBottomProgressRow instead of the entire 4,290-line screen.
+    SideEffect {
+        currentProgressRef[0] = currentBookProgressFraction()
+    }
     val toggleControls = { onFullscreen(!fullscreen) }
     val finishSession: (Boolean) -> Unit = { leavingReader ->
         if (leavingReader) {
@@ -2056,7 +2078,7 @@ internal fun ReaderScreen(
                     spoken != null && spoken.position.chapter == visible.chapter -> spoken.range
                     else -> null
                 }
-                val handleWordTap: (ViewportSelection, Int?) -> Unit = { shownTap, performanceId ->
+                val handleWordTap: (ViewportSelection, Int?) -> Unit = labelWordTap@{ shownTap, performanceId ->
                     // Lookups read the book's own script, not the 简/繁 view.
                     val tapped = shownTap.copy(
                         text = entry.source?.originalAt(shownTap.offset, shownTap.text.length, shownTap.text) ?: shownTap.text,
@@ -2095,8 +2117,51 @@ internal fun ReaderScreen(
                         val useParagraphContext = (book.language.isLatin ||
                             book.language == BookLanguage.Japanese ||
                             book.language == BookLanguage.Korean) && lookupLatinContext != null
-                        val cached = if (useParagraphContext) null else cachedLookup(tapped.text)
-                        if (cached != null) showLookup(cached)
+                        if (useParagraphContext) {
+                            val raw = entry.source?.original
+                            if (raw != null && raw.isNotEmpty()) {
+                                val off = tapped.offset.coerceIn(0, raw.length)
+                                val prevNl = if (off > 0) raw.lastIndexOf('\n', off - 1) else -1
+                                val sliceStart = maxOf(if (prevNl >= 0) prevNl + 1 else 0, off - 512)
+                                val nextNl = raw.indexOf('\n', off)
+                                val sliceEnd = minOf(if (nextNl >= 0) nextNl else raw.length, off + 512)
+                                val localSlice = raw.substring(sliceStart, sliceEnd)
+                                val localOff = (off - sliceStart).coerceAtLeast(0)
+                                val cachedCtx = cachedLookupContext?.invoke(localSlice, localOff)
+                                if (cachedCtx != null) {
+                                    if (book.language.isLatin) {
+                                        val resolvedHighlights = resolveLatinHighlightRanges(
+                                            primary = cachedCtx.firstOrNull(),
+                                            sliceStart = sliceStart,
+                                            chapterLength = raw.length,
+                                        )
+                                        val primarySpan = resolvedHighlights.firstOrNull()
+                                        if (primarySpan != null) {
+                                            val spanStart = primarySpan.first
+                                            val spanEnd = primarySpan.last + 1
+                                            showLookup(
+                                                results = cachedCtx,
+                                                resolvedText = raw.substring(spanStart, spanEnd),
+                                                resolvedLocation = visible.copy(offset = spanStart),
+                                                resolvedEndOffset = spanEnd,
+                                                resolvedHighlights = resolvedHighlights,
+                                            )
+                                        } else {
+                                            showLookup(cachedCtx)
+                                        }
+                                        return@labelWordTap
+                                    } else if (cachedCtx.isNotEmpty()) {
+                                        showLookup(cachedCtx)
+                                        return@labelWordTap
+                                    }
+                                }
+                            }
+                        }
+                        val cached = cachedLookup(tapped.text)
+                        if (!useParagraphContext && cached != null) {
+                            showLookup(cached)
+                            if (!popupSettings.showUnlisted && cached.isNotEmpty()) return@labelWordTap
+                        }
                         // Dispatch immediately on Main.immediate instead of waiting two Choreographer VSyncs on AndroidUiDispatcher.
                         lookupState.pendingJob = lookupScope.launch(Dispatchers.Main.immediate) {
                             if (useParagraphContext) {
@@ -2140,6 +2205,7 @@ internal fun ReaderScreen(
                                 }
                             }
                             val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
+                            if (!popupSettings.showUnlisted && results.isNotEmpty()) return@launch
                             val raw = entry.source?.original ?: return@launch
                             val wordLookup = bookWordAt?.takeIf { hasDictionaries } ?: return@launch
                             // Pass only the enclosing paragraph window (~200-512 chars) across JNI instead of the whole chapter.
@@ -2268,8 +2334,8 @@ internal fun ReaderScreen(
                         } else null
                     }
                 }
-                val knownJaWords = remember(book.language, knownWords, vocabVersion) {
-                    if (book.language == BookLanguage.Japanese) knownWords.toList() else emptyList()
+                val knownJaWords = remember(book.language, knownWords, vocabVersion, vocabMatcher) {
+                    if (book.language == BookLanguage.Japanese && vocabMatcher == null) knownWords.toList() else emptyList()
                 }
                 ReaderViewport(
                     language = book.language,
@@ -2280,6 +2346,7 @@ internal fun ReaderScreen(
                     lookupHighlights = emptyList(),
                     knownJapaneseWords = knownJaWords,
                     knownJapaneseVersion = vocabVersion,
+                    vocabMatcher = vocabMatcher,
                     savedHighlights = highlights,
                     spokenHighlight = spokenHighlightRange,
                     vocabulary = wordMarks,
@@ -2390,7 +2457,13 @@ internal fun ReaderScreen(
                     loading = {
                         if (native != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             val failure = currentChapter?.error
-                            if (failure == null) CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading chapter" })
+                            if (failure == null) {
+                                if (BuildConfig.EREADER_BUILD) {
+                                    Text("Loading…", color = pagePalette.muted, style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading chapter" })
+                                }
+                            }
                             else Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(failure, color = p.red)
                                 TextButton(onClick = { retryChapter++ }) { Text("Retry") }
@@ -2399,38 +2472,17 @@ internal fun ReaderScreen(
                     }
                 )
                 }
-                val atChapterEnd = onPrepareNextChapter != null &&
-                    visible.chapter < book.chapters.lastIndex &&
-                    peek == null &&
-                    !lookupState.visible &&
-                    isPageReady &&
-                    when {
-                        layout.visualNovel -> vnSlides.isNotEmpty() && vnSlideIndex >= vnSlides.lastIndex
-                        isContinuous -> hud.scrollPercent >= 95
-                        else -> hud.page != null && hud.page?.next == null
-                    }
-                if (atChapterEnd) {
-                    val pillShape = RoundedCornerShape(999.dp)
-                    Row(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 14.dp)
-                            .clip(pillShape)
-                            .background(if (p.isEInk) p.base else p.surface.copy(alpha = 0.96f))
-                            .border(1.dp, if (p.isEInk) p.text else p.accent.copy(alpha = 0.5f), pillShape)
-                            .clickable(role = Role.Button) { onPrepareNextChapter(visible.chapter + 1) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Symbol(Glyph.Review, if (p.isEInk) p.text else p.accentText, 16)
-                        Text(
-                            "Prepare next chapter",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (p.isEInk) p.text else p.accentText,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+                if (onPrepareNextChapter != null && visible.chapter < book.chapters.lastIndex && peek == null && isPageReady) {
+                    PrepareNextChapterPill(
+                        hud = hud,
+                        lookupState = lookupState,
+                        visualNovel = layout.visualNovel,
+                        vnAtEnd = vnSlides.isNotEmpty() && vnSlideIndex >= vnSlides.lastIndex,
+                        isContinuous = isContinuous,
+                        palette = p,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                        onClick = { onPrepareNextChapter(visible.chapter + 1) },
+                    )
                 }
                 }
                 SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
@@ -3440,17 +3492,28 @@ private fun SlidingReaderControls(
  * Precomputed per-paragraph cumulative reading character counts so every page turn computes
  * `chapterCharsReadNow` in O(log P + partial-line) with zero `substring` allocations.
  */
-private class ChapterCharPrefixIndex(
-    private val entry: ReaderChapter,
-    private val language: BookLanguage,
-) {
+private class ChapterCharPrefixIndex {
+    private val entry: ReaderChapter?
+    private val language: BookLanguage
     private val pStarts: IntArray
     private val pEnds: IntArray
     private val prefix: IntArray
     private val uncounted: BooleanArray
     val total: Int
 
-    init {
+    private constructor() {
+        entry = null
+        language = BookLanguage.Simplified
+        pStarts = IntArray(0)
+        pEnds = IntArray(0)
+        prefix = IntArray(1)
+        uncounted = BooleanArray(0)
+        total = 0
+    }
+
+    constructor(entry: ReaderChapter, language: BookLanguage) {
+        this.entry = entry
+        this.language = language
         val n = entry.paragraphs.size
         pStarts = IntArray(n)
         pEnds = IntArray(n)
@@ -3476,6 +3539,10 @@ private class ChapterCharPrefixIndex(
         total = acc
     }
 
+    companion object {
+        val Empty = ChapterCharPrefixIndex()
+    }
+
     fun countBefore(endOffset: Int): Int {
         if (endOffset <= 0 || pStarts.isEmpty()) return 0
         if (endOffset >= pEnds[pEnds.lastIndex]) return total
@@ -3487,7 +3554,7 @@ private class ChapterCharPrefixIndex(
         }
         var res = prefix[lo]
         if (lo < pStarts.size && !uncounted[lo] && endOffset > pStarts[lo]) {
-            val para = entry.paragraphs[lo]
+            val para = entry?.paragraphs?.getOrNull(lo) ?: return res
             val to = (endOffset - pStarts[lo]).coerceIn(0, para.length)
             res += countReadingCharsRange(para, 0, to, language)
         }
@@ -3595,6 +3662,58 @@ private fun GoalGlow(start: Long, onDone: () -> Unit) {
     }
 }
 
+/** Isolated composable so reading `hud.page`, `hud.scrollPercent`, and `lookupState.visible` never recomposes `ReaderScreen`. */
+@Composable
+private fun PrepareNextChapterPill(
+    hud: ReaderHudState,
+    lookupState: ReaderLookupState,
+    visualNovel: Boolean,
+    vnAtEnd: Boolean,
+    isContinuous: Boolean,
+    palette: YeduPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val atChapterEnd = !lookupState.visible && when {
+        visualNovel -> vnAtEnd
+        isContinuous -> hud.scrollPercent >= 95
+        else -> hud.page != null && hud.page?.next == null
+    }
+    if (!atChapterEnd) return
+    val pillShape = RoundedCornerShape(999.dp)
+    Row(
+        modifier
+            .clip(pillShape)
+            .background(if (palette.isEInk) palette.base else palette.surface.copy(alpha = 0.96f))
+            .border(1.dp, if (palette.isEInk) palette.text else palette.accent.copy(alpha = 0.5f), pillShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Symbol(Glyph.Review, if (palette.isEInk) palette.text else palette.accentText, 16)
+        Text(
+            "Prepare next chapter",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (palette.isEInk) palette.text else palette.accentText,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+private class GlowBandBuffers {
+    var verts = FloatArray(0)
+    var colours = IntArray(0)
+    var indices = ShortArray(0)
+    val hsv = floatArrayOf(0f, 0.85f, 1f)
+    val ox = FloatArray(4)
+    val oy = FloatArray(4)
+    val ix = FloatArray(4)
+    val iy = FloatArray(4)
+}
+
+private val glowBuffers = ThreadLocal.withInitial { GlowBandBuffers() }
+
 /**
  * A band [width] wide inside the edge of a [w]×[h] area, its hue going once round
  * the edge (turned by [spin]), [outer]/[inner] its opacity at each side.
@@ -3610,47 +3729,72 @@ private fun glowBand(
     spin: Float,
     step: Float,
 ) {
+    val buf = glowBuffers.get()!!
     val bw = minOf(width, w / 2f, h / 2f)
-    val ox = floatArrayOf(0f, w, w, 0f)
-    val oy = floatArrayOf(0f, 0f, h, h)
-    val ix = floatArrayOf(bw, w - bw, w - bw, bw)
-    val iy = floatArrayOf(bw, bw, h - bw, h - bw)
+    buf.ox[0] = 0f; buf.ox[1] = w; buf.ox[2] = w; buf.ox[3] = 0f
+    buf.oy[0] = 0f; buf.oy[1] = 0f; buf.oy[2] = h; buf.oy[3] = h
+    buf.ix[0] = bw; buf.ix[1] = w - bw; buf.ix[2] = w - bw; buf.ix[3] = bw
+    buf.iy[0] = bw; buf.iy[1] = bw; buf.iy[2] = h - bw; buf.iy[3] = h - bw
     val perimeter = 2f * (w + h)
-    val hsv = floatArrayOf(0f, 0.85f, 1f)
+    val hsv = buf.hsv
     fun colour(hue: Float, alpha: Float): Int {
         hsv[0] = ((hue + spin) % 1f + 1f) % 1f * 360f
         return android.graphics.Color.HSVToColor((alpha * 255f).toInt().coerceIn(0, 255), hsv)
     }
-    val verts = ArrayList<Float>()
-    val colours = ArrayList<Int>()
-    val indices = ArrayList<Short>()
+    var totalVertPairs = 0
+    var totalQuads = 0
+    for (side in 0 until 4) {
+        val next = (side + 1) and 3
+        val len = kotlin.math.hypot(buf.ox[next] - buf.ox[side], buf.oy[next] - buf.oy[side])
+        val n = kotlin.math.ceil(len / step).toInt().coerceAtLeast(1)
+        totalVertPairs += n + 1
+        totalQuads += n
+    }
+    val vCount = totalVertPairs * 4
+    val cCount = totalVertPairs * 2
+    val iCount = totalQuads * 6
+    if (buf.verts.size < vCount) buf.verts = FloatArray(vCount)
+    if (buf.colours.size < cCount) buf.colours = IntArray(cCount)
+    if (buf.indices.size < iCount) buf.indices = ShortArray(iCount)
+    val verts = buf.verts
+    val colours = buf.colours
+    val indices = buf.indices
+    var vi = 0
+    var ci = 0
+    var ii = 0
     var along = 0f
     for (side in 0 until 4) {
-        val next = (side + 1) % 4
-        val len = kotlin.math.hypot(ox[next] - ox[side], oy[next] - oy[side])
+        val next = (side + 1) and 3
+        val ox0 = buf.ox[side]; val oy0 = buf.oy[side]
+        val dxO = buf.ox[next] - ox0; val dyO = buf.oy[next] - oy0
+        val ix0 = buf.ix[side]; val iy0 = buf.iy[side]
+        val dxI = buf.ix[next] - ix0; val dyI = buf.iy[next] - iy0
+        val len = kotlin.math.hypot(dxO, dyO)
         val n = kotlin.math.ceil(len / step).toInt().coerceAtLeast(1)
+        val invN = 1f / n
         for (k in 0..n) {
-            val f = k.toFloat() / n
+            val f = k * invN
             val hue = (along + len * f) / perimeter
-            val base = colours.size
-            verts += ox[side] + (ox[next] - ox[side]) * f
-            verts += oy[side] + (oy[next] - oy[side]) * f
-            colours += colour(hue, outer)
-            verts += ix[side] + (ix[next] - ix[side]) * f
-            verts += iy[side] + (iy[next] - iy[side]) * f
-            colours += colour(hue, inner)
+            val base = ci
+            verts[vi++] = ox0 + dxO * f
+            verts[vi++] = oy0 + dyO * f
+            colours[ci++] = colour(hue, outer)
+            verts[vi++] = ix0 + dxI * f
+            verts[vi++] = iy0 + dyI * f
+            colours[ci++] = colour(hue, inner)
             if (k > 0) {
-                indices += (base - 2).toShort(); indices += (base - 1).toShort(); indices += base.toShort()
-                indices += (base - 1).toShort(); indices += (base + 1).toShort(); indices += base.toShort()
+                indices[ii++] = (base - 2).toShort()
+                indices[ii++] = (base - 1).toShort()
+                indices[ii++] = base.toShort()
+                indices[ii++] = (base - 1).toShort()
+                indices[ii++] = (base + 1).toShort()
+                indices[ii++] = base.toShort()
             }
         }
         along += len
     }
-    val v = verts.toFloatArray()
-    val c = colours.toIntArray()
-    val i = indices.toShortArray()
     canvas.drawVertices(
-        android.graphics.Canvas.VertexMode.TRIANGLES, v.size, v, 0, null, 0, c, 0, i, 0, i.size, paint,
+        android.graphics.Canvas.VertexMode.TRIANGLES, vi, verts, 0, null, 0, colours, 0, indices, 0, ii, paint,
     )
 }
 

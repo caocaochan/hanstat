@@ -863,11 +863,13 @@ fn run_exchange(
         write_frame(stream, &manifest)?;
     }
 
+    step(Step::Preparing, "Waiting for the phone", 0, 0);
     let mut proposal: Proposal = if new {
         wire::read_parts(stream)?
     } else {
         read_frame(stream)?
     };
+    step(Step::Preparing, "", 0, 0);
     if new {
         let (kept, bad) = wire::valid_offers(proposal.upload, limits.books);
         proposal.upload = kept;
@@ -959,10 +961,24 @@ fn run_exchange(
         if plan.progress & !proposal.progress != 0 {
             return Err(io::Error::other("Unselected progress transfer"));
         }
-        crate::progress_history::flush();
-        exchange_progress(stream, plan.progress, |v| {
-            crate::progress_history::request(v).map_err(io::Error::other)
-        })?;
+        step(Step::Preparing, "Syncing progress history", 0, 0);
+        working(stream, new, "preparing", crate::progress_history::flush)?;
+        let mut session = crate::progress_history::Session::open().map_err(io::Error::other)?;
+        exchange_progress_with(
+            stream,
+            plan.progress,
+            |v| session.request(v).map_err(io::Error::other),
+            |pages| {
+                if due() {
+                    step(
+                        Step::Preparing,
+                        &format!("Syncing progress history ({pages} pages)"),
+                        0,
+                        0,
+                    );
+                }
+            },
+        )?;
     }
     let mut review_items = 0u32;
     let mut review_media = 0u32;
@@ -970,6 +986,7 @@ fn run_exchange(
         if plan.review & !proposal.review != 0 {
             return Err(io::Error::other("Unselected review transfer"));
         }
+        step(Step::Preparing, "Syncing review cards", 0, 0);
         let places = hanstat_review::desk::Places::within(&crate::models::app_dir());
         if let Some(parent) = places.cards.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -1762,13 +1779,24 @@ fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io
     Ok(())
 }
 
+#[cfg(test)]
 fn exchange_progress(
     stream: &mut (impl Read + Write),
     mask: u8,
+    apply: impl FnMut(serde_json::Value) -> io::Result<serde_json::Value>,
+) -> io::Result<()> {
+    exchange_progress_with(stream, mask, apply, |_| {})
+}
+
+fn exchange_progress_with(
+    stream: &mut (impl Read + Write),
+    mask: u8,
     mut apply: impl FnMut(serde_json::Value) -> io::Result<serde_json::Value>,
+    mut on_page: impl FnMut(u64),
 ) -> io::Result<()> {
     use serde_json::{Value, json};
     let mut peer_origin: Option<String> = None;
+    let mut pages = 0u64;
     for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
         let mut cursor = 0;
         loop {
@@ -1785,6 +1813,8 @@ fn exchange_progress(
             if ack["ack"] != page["checksum"] {
                 return Err(io::Error::other("Missing Progress receipt"));
             }
+            pages += 1;
+            on_page(pages);
             cursor = page["cursor"]
                 .as_i64()
                 .ok_or_else(|| io::Error::other("Bad cursor"))?;
@@ -1801,6 +1831,8 @@ fn exchange_progress(
                 peer_origin = Some(o.to_owned());
             }
             write_frame(stream, &ack)?;
+            pages += 1;
+            on_page(pages);
         }
     }
     Ok(())

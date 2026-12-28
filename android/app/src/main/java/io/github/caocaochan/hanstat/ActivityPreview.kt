@@ -931,16 +931,48 @@ internal fun ActivityYearHeatmap(
     val first = days.first()
     val lead = first.dayOfWeek.value - 1
     val weeks = (lead + days.size + 6) / 7
-    val shades = listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
+    val shades = remember(p) {
+        listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
+    }
+    val futureShade = remember(shades) { shades[0].copy(alpha = .2f) }
     val hasGoal = goal > 0 || charGoal > 0
-    val goalDays = if (hasGoal) {
-        days.count { d ->
-            val (gMin, gChar) = goalForDay(d.toEpochDay())
-            !d.isAfter(today) && dailyGoalMet(recordOf(d), gMin, gChar, goalListening)
+    val precomputed = remember(days, today, goal, charGoal, recordOf, goalListening, goalForDay) {
+        val n = days.size
+        val levels = IntArray(n)
+        val goalMet = BooleanArray(n)
+        val isFuture = BooleanArray(n)
+        var todayIdx = -1
+        var activeCount = 0
+        var goalCount = 0
+        for (i in 0 until n) {
+            val d = days[i]
+            if (d == today) todayIdx = i
+            val future = d.isAfter(today)
+            isFuture[i] = future
+            if (!future) {
+                val rec = recordOf(d)
+                val lvl = heatLevel(rec, goalListening).coerceIn(0, 4)
+                levels[i] = lvl
+                if (lvl > 0) activeCount++
+                if (hasGoal) {
+                    val (gMin, gChar) = goalForDay(d.toEpochDay())
+                    if (dailyGoalMet(rec, gMin, gChar, goalListening)) {
+                        goalMet[i] = true
+                        goalCount++
+                    }
+                }
+            }
         }
-    } else 0
-    val active = days.count { !it.isAfter(today) && heatLevel(recordOf(it), goalListening) > 0 }
-    val heatmapSummary = if (hasGoal) "$active reading days · $goalDays goal days" else "$active reading days"
+        object {
+            val levels = levels
+            val goalMet = goalMet
+            val isFuture = isFuture
+            val todayIdx = todayIdx
+            val active = activeCount
+            val goalDays = goalCount
+        }
+    }
+    val heatmapSummary = if (hasGoal) "${precomputed.active} reading days · ${precomputed.goalDays} goal days" else "${precomputed.active} reading days"
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
     val locale = LocalConfiguration.current.locales[0]
@@ -977,28 +1009,33 @@ internal fun ActivityYearHeatmap(
         ) {
             val c = cell.toPx()
             val g = gap.toPx()
+            val stride = c + g
             val top = labelHeight.toPx()
+            val cellSize = Size(c, c)
             val radius = CornerRadius(c * .22f)
+            val goalStroke = Stroke(width = 1.2.dp.toPx())
+            val todayStroke = Stroke(width = 1.dp.toPx())
             // Month names over the week column holding each month's first day (pre-measured outside onDraw).
             for ((col, layout) in monthLayouts) {
-                val x = col * (c + g)
+                val x = col * stride
                 if (x + layout.size.width <= size.width) drawText(layout, topLeft = Offset(x, 0f))
             }
-            days.forEachIndexed { i, day ->
+            val levels = precomputed.levels
+            val goalMet = precomputed.goalMet
+            val isFuture = precomputed.isFuture
+            val todayIdx = precomputed.todayIdx
+            for (i in levels.indices) {
                 val slot = i + lead
-                val topLeft = Offset((slot / 7) * (c + g), top + (slot % 7) * (c + g))
-                val record = recordOf(day)
-                val future = day.isAfter(today)
+                val topLeft = Offset((slot / 7) * stride, top + (slot % 7) * stride)
                 drawRoundRect(
-                    if (future) shades[0].copy(alpha = .2f) else shades[heatLevel(record, goalListening)],
-                    topLeft, Size(c, c), radius,
+                    if (isFuture[i]) futureShade else shades[levels[i]],
+                    topLeft, cellSize, radius,
                 )
-                val (gMin, gChar) = goalForDay(day.toEpochDay())
-                if (!future && dailyGoalMet(record, gMin, gChar, goalListening)) {
-                    drawRoundRect(p.accent, topLeft, Size(c, c), radius, style = Stroke(width = 1.2.dp.toPx()))
+                if (goalMet[i]) {
+                    drawRoundRect(p.accent, topLeft, cellSize, radius, style = goalStroke)
                 }
-                if (day == today) {
-                    drawRoundRect(p.text, topLeft, Size(c, c), radius, style = Stroke(width = 1.dp.toPx()))
+                if (i == todayIdx) {
+                    drawRoundRect(p.text, topLeft, cellSize, radius, style = todayStroke)
                 }
             }
         }

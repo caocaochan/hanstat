@@ -299,52 +299,86 @@ internal fun LookupHeadword(
     }
 }
 
+private class PitchSegment(
+    val color: Color,
+    val x0: Float,
+    val y0: Float,
+    val x1: Float,
+    val y1: Float,
+)
+
+private class PitchLayoutCache {
+    var segments: List<PitchSegment> = emptyList()
+}
+
 /** A Japanese reading with its pitch drawn over it, once for every accent. */
 @Composable
 internal fun PitchReading(contours: List<JaPitchContour>, reading: String, settings: PopupSettings) {
     val palette = LocalYedu.current
-    fun color(contour: JaPitchContour): Color =
-        if (BuildConfig.EREADER_BUILD || !settings.pitchColors) palette.muted else settings.pitchColor(contour.kind, palette)
-    val ranges = ArrayList<List<IntRange>>()
-    val text = buildAnnotatedString {
-        contours.forEachIndexed { n, contour ->
-            if (n > 0) append("  ")
-            val tint = color(contour)
-            pushStyle(SpanStyle(color = if (!BuildConfig.EREADER_BUILD && settings.pitchColors) tint else palette.text))
-            ranges += contour.morae.map { mora ->
-                val start = length
-                append(mora)
-                start until length
+    val (text, ranges) = remember(contours, reading, settings.pitchColors, palette) {
+        val outRanges = ArrayList<List<IntRange>>(contours.size)
+        val built = buildAnnotatedString {
+            contours.forEachIndexed { n, contour ->
+                if (n > 0) append("  ")
+                val tint = if (BuildConfig.EREADER_BUILD || !settings.pitchColors) palette.muted else settings.pitchColor(contour.kind, palette)
+                pushStyle(SpanStyle(color = if (!BuildConfig.EREADER_BUILD && settings.pitchColors) tint else palette.text))
+                outRanges += contour.morae.map { mora ->
+                    val start = length
+                    append(mora)
+                    start until length
+                }
+                if (contour.morae.isEmpty()) append(reading)
+                pop()
+                pushStyle(SpanStyle(color = tint))
+                append(" [${contour.downstep}] ${contour.patternName}".trimEnd())
+                pop()
             }
-            if (contour.morae.isEmpty()) append(reading)
-            pop()
-            pushStyle(SpanStyle(color = tint))
-            append(" [${contour.downstep}] ${contour.patternName}".trimEnd())
-            pop()
         }
+        built to outRanges
     }
-    val laid = remember { TextLayoutHolder() }
+    val pitchCache = remember { PitchLayoutCache() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
     PopupText(
         text,
         Modifier.drawBehind {
-            val lines = laid.result?.takeIf { settings.pitchLine } ?: return@drawBehind
+            if (!settings.pitchLine) return@drawBehind
+            val segs = pitchCache.segments
+            if (segs.isEmpty()) return@drawBehind
             val stroke = 1.5.dp.toPx()
-            contours.forEachIndexed { n, contour ->
-                val tint = color(contour)
-                ranges[n].forEachIndexed { i, range ->
-                    if (range.isEmpty() || range.last >= lines.layoutInput.text.length) return@forEachIndexed
-                    val first = lines.getBoundingBox(range.first)
-                    val end = lines.getBoundingBox(range.last).right
-                    val y = first.top + stroke / 2
-                    if (contour.high.getOrElse(i) { false }) drawLine(tint, Offset(first.left, y), Offset(end, y), stroke)
-                    if (contour.downstep.toInt() == i + 1) {
-                        drawLine(tint, Offset(end, y), Offset(end, first.top + first.height * 0.5f), stroke)
-                    }
-                }
+            for (i in segs.indices) {
+                val s = segs[i]
+                drawLine(s.color, Offset(s.x0, s.y0), Offset(s.x1, s.y1), stroke)
             }
         },
         style = ReadingStyle,
-        onTextLayout = { laid.result = it },
+        onTextLayout = { lines ->
+            if (!settings.pitchLine) {
+                pitchCache.segments = emptyList()
+            } else {
+                val stroke = with(density) { 1.5.dp.toPx() }
+                val segs = ArrayList<PitchSegment>()
+                val maxLen = lines.layoutInput.text.length
+                for (n in contours.indices) {
+                    val contour = contours[n]
+                    val tint = if (BuildConfig.EREADER_BUILD || !settings.pitchColors) palette.muted else settings.pitchColor(contour.kind, palette)
+                    val moraeRanges = ranges[n]
+                    for (i in moraeRanges.indices) {
+                        val range = moraeRanges[i]
+                        if (range.isEmpty() || range.last >= maxLen) continue
+                        val first = lines.getBoundingBox(range.first)
+                        val end = lines.getBoundingBox(range.last).right
+                        val y = first.top + stroke / 2f
+                        if (contour.high.getOrElse(i) { false }) {
+                            segs.add(PitchSegment(tint, first.left, y, end, y))
+                        }
+                        if (contour.downstep.toInt() == i + 1) {
+                            segs.add(PitchSegment(tint, end, y, end, first.top + first.height * 0.5f))
+                        }
+                    }
+                }
+                pitchCache.segments = segs
+            }
+        },
     )
 }
 

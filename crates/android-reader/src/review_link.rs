@@ -39,13 +39,13 @@ struct ReadBookRef {
     current_offset: u32,
 }
 
-fn tokenize_for_lang(matcher: &VocabMatcher, lang: Lang, text_in: &str) -> Vec<(String, u32)> {
-    let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
-    let zh = lang
-        .is_zh()
-        .then(|| matcher.chinese_cutter_for_text(text_in))
-        .flatten();
-    encounters::words(text_in, lang, zh.as_ref(), ja.as_deref(), |t| {
+fn tokenize_with_analyzers(
+    lang: Lang,
+    text_in: &str,
+    zh: Option<&hanstat_analysis::reader_words::ChineseCutter>,
+    ja: Option<&hanstat_analysis::japanese::Analyzer>,
+) -> Vec<(String, u32)> {
+    encounters::words(text_in, lang, zh, ja, |t| {
         let m = crate::korean::morphology()?;
         let mut items = crate::korean::analyzer(m, &[])(&[t.to_owned()]).ok()?;
         items.pop()
@@ -53,15 +53,38 @@ fn tokenize_for_lang(matcher: &VocabMatcher, lang: Lang, text_in: &str) -> Vec<(
     .unwrap_or_default()
 }
 
-fn byte_index_at_utf16(s: &str, utf16_target: u32) -> usize {
+fn tokenize_for_lang(matcher: &VocabMatcher, lang: Lang, text_in: &str) -> Vec<(String, u32)> {
+    let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
+    let zh = lang
+        .is_zh()
+        .then(|| matcher.chinese_cutter_for_text(text_in))
+        .flatten();
+    tokenize_with_analyzers(lang, text_in, zh.as_ref(), ja.as_deref())
+}
+
+/// Resolves a batch of UTF-16 code-unit offsets to UTF-8 byte offsets in one linear scan.
+fn resolve_utf16_bytes(s: &str, targets: &[u32]) -> HashMap<u32, usize> {
+    let mut sorted: Vec<u32> = targets.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut out = HashMap::with_capacity(sorted.len());
+    let mut ti = 0usize;
     let mut acc = 0u32;
     for (bi, ch) in s.char_indices() {
-        if acc >= utf16_target {
-            return bi;
+        while ti < sorted.len() && acc >= sorted[ti] {
+            out.insert(sorted[ti], bi);
+            ti += 1;
+        }
+        if ti >= sorted.len() {
+            break;
         }
         acc += ch.len_utf16() as u32;
     }
-    s.len()
+    while ti < sorted.len() {
+        out.insert(sorted[ti], s.len());
+        ti += 1;
+    }
+    out
 }
 
 fn utf16_offset_at_byte(s: &str, byte_idx: usize) -> u64 {
@@ -73,7 +96,12 @@ fn utf16_offset_at_byte(s: &str, byte_idx: usize) -> u64 {
     s[..end].encode_utf16().count() as u64
 }
 
-fn find_sentence_around(chapter_text: &str, byte_pos: usize, word: &str) -> (String, u64) {
+fn find_sentence_around(
+    chapter_text: &str,
+    byte_pos: usize,
+    base_u16: u32,
+    word: &str,
+) -> (String, u64) {
     // Isolate paragraph containing `byte_pos`.
     let clamped = byte_pos.min(chapter_text.len());
     let p_start = chapter_text[..clamped].rfind('\n').map_or(0, |i| i + 1);
@@ -82,15 +110,18 @@ fn find_sentence_around(chapter_text: &str, byte_pos: usize, word: &str) -> (Str
         .map_or(chapter_text.len(), |i| clamped + i);
     let para = &chapter_text[p_start..p_end];
     let rel = clamped.saturating_sub(p_start);
+    let delta_to_p_start = chapter_text[p_start..clamped].encode_utf16().count() as u64;
+    let p_start_u16 = (base_u16 as u64).saturating_sub(delta_to_p_start);
     for (s_off, sent) in fresh::split_sentences(para) {
         let s_end = s_off + sent.len();
         if (rel >= s_off && rel <= s_end) || sent.contains(word) {
             let trimmed = sent.chars().take(240).collect::<String>();
-            return (trimmed, utf16_offset_at_byte(chapter_text, p_start + s_off));
+            let s_u16 = p_start_u16 + para[..s_off].encode_utf16().count() as u64;
+            return (trimmed, s_u16);
         }
     }
     let fallback = para.trim().chars().take(200).collect::<String>();
-    (fallback, utf16_offset_at_byte(chapter_text, p_start))
+    (fallback, p_start_u16)
 }
 
 #[uniffi::export]
@@ -150,11 +181,17 @@ impl ReviewDesk {
         let mut next_chapter: HashMap<String, u32> = HashMap::new();
         let mut rest_of_book: HashMap<String, u32> = HashMap::new();
         let fold_zh = lang.is_zh() && matcher.matches_script_variants();
+        // Build segmenters once for all chapters instead of once per chapter.
+        let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
+        let zh = lang
+            .is_zh()
+            .then(|| matcher.chinese_cutter_for_text(""))
+            .flatten();
 
         if next_ch < total
             && let Ok(txt) = book.chapter_plain_text(next_ch)
         {
-            for (word, _) in tokenize_for_lang(&matcher, lang, &txt) {
+            for (word, _) in tokenize_with_analyzers(lang, &txt, zh.as_ref(), ja.as_deref()) {
                 let key = hanstat_reading_core::knowledge::fold(word.trim(), fold_zh);
                 if !key.is_empty() {
                     *next_chapter.entry(key).or_default() += 1;
@@ -165,7 +202,7 @@ impl ReviewDesk {
         let end_ch = total.min(next_ch.saturating_add(13));
         for ch in next_ch.saturating_add(1)..end_ch {
             if let Ok(txt) = book.chapter_plain_text(ch) {
-                for (word, _) in tokenize_for_lang(&matcher, lang, &txt) {
+                for (word, _) in tokenize_with_analyzers(lang, &txt, zh.as_ref(), ja.as_deref()) {
                     let key = hanstat_reading_core::knowledge::fold(word.trim(), fold_zh);
                     if !key.is_empty() && !next_chapter.contains_key(&key) {
                         *rest_of_book.entry(key).or_default() += 1;
@@ -201,11 +238,19 @@ impl ReviewDesk {
             return;
         }
         let books = Arc::new(books);
+        // Reuse recently opened EPUBs (cap 3) so study cards don't reopen ZIP/OPF on every lookup.
+        let open_cache: Arc<std::sync::Mutex<Vec<(String, Arc<ReaderBook>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         self.desk.set_sentence_finder(Some(Arc::new(
             move |lang, word, current_sentence, limit| {
                 let mut found = Vec::new();
                 let knowledge = matcher.table(lang);
                 let cur_trim = current_sentence.trim();
+                let ja = lang.is_ja().then(crate::japanese::analyzer).flatten();
+                let zh = lang
+                    .is_zh()
+                    .then(|| matcher.chinese_cutter_for_text(""))
+                    .flatten();
                 for b in books.iter() {
                     if found.len() >= limit {
                         break;
@@ -213,12 +258,29 @@ impl ReviewDesk {
                     if Lang::from_code(&b.lang) != Some(lang) {
                         continue;
                     }
-                    let Ok(reader) = ReaderBook::open(
-                        b.path.clone(),
-                        crate::TextEncoding::Auto,
-                        crate::TextLanguage::Auto,
-                    ) else {
-                        continue;
+                    let reader = {
+                        let mut cache = open_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(pos) = cache.iter().position(|(p, _)| p == &b.path) {
+                            let entry = cache.remove(pos);
+                            let book_arc = entry.1.clone();
+                            cache.push(entry);
+                            book_arc
+                        } else {
+                            drop(cache);
+                            let Ok(opened) = ReaderBook::open(
+                                b.path.clone(),
+                                crate::TextEncoding::Auto,
+                                crate::TextLanguage::Auto,
+                            ) else {
+                                continue;
+                            };
+                            let mut cache = open_cache.lock().unwrap_or_else(|e| e.into_inner());
+                            if cache.len() >= 3 {
+                                cache.remove(0);
+                            }
+                            cache.push((b.path.clone(), opened.clone()));
+                            opened
+                        }
                     };
                     let mut chapters: Vec<(u32, Option<u32>)> =
                         b.read_chapters.iter().map(|&c| (c, None)).collect();
@@ -265,7 +327,8 @@ impl ReviewDesk {
                             if found.iter().any(|f: &FreshSentence| f.sentence == sent) {
                                 continue;
                             }
-                            let toks = tokenize_for_lang(&matcher, lang, sent);
+                            let toks =
+                                tokenize_with_analyzers(lang, sent, zh.as_ref(), ja.as_deref());
                             let token_strs = toks.iter().map(|(w, _)| w.as_str());
                             if fresh::is_mostly_known(token_strs, word, knowledge) {
                                 found.push(FreshSentence {
@@ -352,24 +415,52 @@ impl ReviewDesk {
             .match_existing_cards(lang, word_strings, fold_zh)
             .map_err(error)?;
 
+        let target_u16s: Vec<u32> = list.iter().map(|a| a.first_u16).collect();
+        let byte_by_u16 = resolve_utf16_bytes(&chapter_text, &target_u16s);
+        let brief_glosses: Vec<(String, String)> = if let Some(d) = &dict {
+            d.with_engine_mut(|engine| {
+                list.iter()
+                    .map(|acc| {
+                        let found = engine.lookup_limit(&acc.word, 1, false);
+                        if let Some(g) = found.groups.first() {
+                            let reading = g.reading.clone();
+                            let meaning = g
+                                .parts
+                                .first()
+                                .and_then(|p| p.glossaries.first())
+                                .and_then(|gl| gl.json.as_deref().ok())
+                                .map(|json| {
+                                    let mut plain = hanstat_dict::gloss::gloss_lines_with_plain(
+                                        json.as_bytes(),
+                                        None,
+                                    )
+                                    .1;
+                                    if plain
+                                        .first()
+                                        .and_then(|t| hanstat_dict::gloss::bracket_forms(t))
+                                        .is_some()
+                                    {
+                                        plain.remove(0);
+                                    }
+                                    plain.into_iter().take(2).collect::<Vec<_>>().join("; ")
+                                })
+                                .unwrap_or_default();
+                            (reading, meaning)
+                        } else {
+                            (String::new(), String::new())
+                        }
+                    })
+                    .collect()
+            })
+        } else {
+            vec![(String::new(), String::new()); list.len()]
+        };
+
         let mut words = Vec::with_capacity(list.len());
-        for acc in list {
-            let first_byte = byte_index_at_utf16(&chapter_text, acc.first_u16);
-            let (sentence, offset) = find_sentence_around(&chapter_text, first_byte, &acc.word);
-            let (mut reading, mut meaning) = (String::new(), String::new());
-            if let Some(d) = &dict
-                && let Some(group) = d.lookup(acc.word.clone()).into_iter().next()
-            {
-                reading = group.readings.into_iter().next().unwrap_or_default();
-                if let Some(sense) = group.senses.into_iter().next() {
-                    meaning = sense
-                        .glosses
-                        .into_iter()
-                        .take(2)
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                }
-            }
+        for (acc, (reading, meaning)) in list.into_iter().zip(brief_glosses) {
+            let first_byte = byte_by_u16.get(&acc.first_u16).copied().unwrap_or(0);
+            let (sentence, offset) =
+                find_sentence_around(&chapter_text, first_byte, acc.first_u16, &acc.word);
             let existing = existing_map.get(&acc.word).cloned();
             words.push(ChapterWord {
                 word: acc.word,
@@ -465,6 +556,7 @@ impl ReviewDesk {
             .map_err(error)?;
         let identity = digest(format!("yedu-review:{}", lang_enum.tag()));
         let path = Path::new(&progress_dir).join("progress.sqlite");
+        let mut opened_store: Option<ProgressStore> = None;
         if snap.cards.is_empty() && snap.reviews.is_empty() {
             if !path.is_file() {
                 return Ok(false);
@@ -482,6 +574,7 @@ impl ReviewDesk {
             if !sources.contains(&identity) {
                 return Ok(false);
             }
+            opened_store = Some(store);
         }
         let mut batch = Batch {
             version: 1,
@@ -537,11 +630,15 @@ impl ReviewDesk {
 
         let raw = serde_json::to_string(&batch).map_err(error)?;
         let clock: serde_json::Value = serde_json::from_str(&clock_json).map_err(error)?;
-        let path = Path::new(&progress_dir).join("progress.sqlite");
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut store = ProgressStore::open(&path).map_err(error)?;
+        let mut store = match opened_store {
+            Some(s) => s,
+            None => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                ProgressStore::open(&path).map_err(error)?
+            }
+        };
         let preview = store
             .apply(json!({
                 "op": "reviews",
