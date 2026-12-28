@@ -3207,16 +3207,42 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_cropped_image(bounds, bounds, corner_radii, data, frame_index, grayscale)
+    }
+
+    /// Paint the part of an image that lies within `frame`, whose corners are rounded.
+    /// `bounds` is the place of the whole image.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_cropped_image(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        frame: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
-        let bounds = bounds.scale(scale_factor);
+        let snap = |bounds: Bounds<Pixels>| {
+            bounds
+                .scale(scale_factor)
+                .map_origin(|origin| origin.floor())
+                .map_size(|size| size.ceil())
+        };
+        let whole = snap(bounds);
+        let bounds = whole.intersect(&snap(frame));
+        if bounds.is_empty() {
+            return Ok(());
+        }
         let params = RenderImageParams {
             image_id: data.id,
             frame_index,
         };
 
-        let tile = self
+        let mut tile = self
             .sprite_atlas
             .get_or_insert_with(&params.into(), &mut || {
                 Ok(Some((
@@ -3228,6 +3254,23 @@ impl Window {
                 )))
             })?
             .expect("Callback above only returns Some");
+        if bounds != whole {
+            // The visible part of the image, in whole pixels of it.
+            let part = |all: DevicePixels, before: ScaledPixels, shown: ScaledPixels, of: ScaledPixels| {
+                let size = all.0 as f32;
+                let start = (size * before.0 / of.0).round().clamp(0.0, (size - 1.0).max(0.0));
+                let length = (size * shown.0 / of.0).round().clamp(1.0, (size - start).max(1.0));
+                (DevicePixels(start as i32), DevicePixels(length as i32))
+            };
+            let size = tile.bounds.size;
+            let before = bounds.origin - whole.origin;
+            let (x, width) = part(size.width, before.x, bounds.size.width, whole.size.width);
+            let (y, height) = part(size.height, before.y, bounds.size.height, whole.size.height);
+            tile.bounds.origin.x += x;
+            tile.bounds.origin.y += y;
+            tile.bounds.size.width = width;
+            tile.bounds.size.height = height;
+        }
         let content_mask = self.content_mask().scale(scale_factor);
         let corner_radii = corner_radii.scale(scale_factor);
         let opacity = self.element_opacity();
@@ -3236,9 +3279,7 @@ impl Window {
             order: 0,
             pad: 0,
             grayscale,
-            bounds: bounds
-                .map_origin(|origin| origin.floor())
-                .map_size(|size| size.ceil()),
+            bounds,
             content_mask,
             corner_radii,
             tile,

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hanstat_reading_core::mascot as core_mascot;
+use hanstat_reading_core::seasonal::Season;
 
 const FRAME_W: u32 = core_mascot::FRAME_W;
 const FRAME_H: u32 = core_mascot::FRAME_H;
@@ -1976,7 +1977,8 @@ struct RenderKey {
 pub struct MascotState {
     loaded_key: Option<(MascotDesign, bool, u32)>,
     sheet: Option<RgbaImage>,
-    hat: Option<Arc<RenderImage>>,
+    /// With the season it is for.
+    hat: Option<(Season, Arc<RenderImage>)>,
     idle_frames: Vec<Arc<RenderImage>>,
     blink_frames: Option<Vec<Arc<RenderImage>>>,
     talk_rows: Option<[Vec<Arc<RenderImage>>; 3]>,
@@ -2194,7 +2196,7 @@ impl MascotState {
         for img in self
             .idle_frames
             .drain(..)
-            .chain(self.hat.take())
+            .chain(self.hat.take().map(|(_, image)| image))
             .chain(self.blink_frames.take().into_iter().flatten())
             .chain(talk_iter)
             .chain(cheer_iter)
@@ -2836,7 +2838,7 @@ impl gpui::Render for MascotOverlayView {
             };
             (
                 settings.clone(),
-                app.seasonal_effects().hat,
+                app.season(),
                 app.reduce_motion,
                 mascot_th,
                 hanstat::reading_stats::with(|st| st.settings.remind_cat),
@@ -3076,7 +3078,7 @@ fn paint_sparks(window: &mut Window, ox: f32, oy: f32, sprite_px: f32, t: f64, c
 fn render_mascot_overlay_inner(
     mascot: &mut MascotState,
     settings: &Settings,
-    hat: bool,
+    hat: Option<Season>,
     reduce_motion: bool,
     remind_cat: hanstat_reading_core::reminders::ReminderCat,
     web_mascot_above: crate::web_tab::Above,
@@ -3351,19 +3353,21 @@ fn render_mascot_overlay_inner(
             .object_fit(ObjectFit::Fill),
     );
 
-    if hat {
-        use hanstat_reading_core::seasonal::{HAT_HEIGHT, HAT_WIDTH, hat_origin, hat_rgba};
-        let (x, y) = hat_origin(settings.mascot_design.number(), mascot.frame);
-        let width = HAT_WIDTH as u32;
-        let height = HAT_HEIGHT as u32;
-        let image = mascot.hat.get_or_insert_with(|| {
-            let art = RgbaImage::from_raw(width, height, hat_rgba()).unwrap();
-            crate::quote_export::rgba_to_render_image(image::imageops::resize(
+    if let Some(season) = hat {
+        let (x, y) = season.hat_origin(settings.mascot_design.number(), mascot.frame);
+        let (width, height) = season.hat_size();
+        if let Some((_, old)) = mascot.hat.take_if(|(kept, _)| *kept != season) {
+            let _ = window.drop_image(old);
+        }
+        let (_, image) = mascot.hat.get_or_insert_with(|| {
+            let art = RgbaImage::from_raw(width as u32, height as u32, season.hat_rgba()).unwrap();
+            let image = crate::quote_export::rgba_to_render_image(image::imageops::resize(
                 &art,
-                width * phys_scale,
-                height * phys_scale,
+                width as u32 * phys_scale,
+                height as u32 * phys_scale,
                 image::imageops::FilterType::Nearest,
-            ))
+            ));
+            (season, image)
         });
         sprite_box = sprite_box.child(
             img(image.clone())

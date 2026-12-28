@@ -887,6 +887,7 @@ pub fn render_quote_modal(
                     .w(px(400.0))
                     .flex_none()
                     .h_full()
+                    .rounded_bl(px(crate::components::CARD_INNER_RADIUS))
                     .bg(th.mantle)
                     .border_r_1()
                     .border_color(th.hairline)

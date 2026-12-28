@@ -558,7 +558,7 @@ pub(super) fn render_settings_appearance(
                 ))
                 .child(setting_row(
                     "Seasonal effects",
-                    "Snow on Home and a Santa hat for the mascot throughout December",
+                    "Decorations on Home and for the mascot that change through the year",
                     toggle_switch("set-seasonal-effects", app.store.settings.seasonal_effects, th)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let settings = &mut this.store.settings;

@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Seasonal effects through the year** on desktop and Android. Besides December's snow, Home and the mascot now dress up for the Spring Festival (red lanterns, firecracker paper, sky lanterns on the last night), spring blossom, summer (fireflies in dark themes, dandelion seeds in light ones), the Mid-Autumn Festival (a moon that fills day by day, with the jade rabbit on the festival itself), autumn (maple and ginkgo leaves), Halloween (pumpkins, bats, a spider, a shy ghost) and New Year's Eve (fireworks). *Settings → Appearance → Seasonal effects* turns all of them off; with *Reduced motion* they stand still. The E-Ink edition stays plain.
+- **A seasonal greeting beside the date on Home**, such as *Happy Halloween!* or *Mid-Autumn Festival is tomorrow*.
+
+### Fixed
+
+- **Desktop: seasonal effects froze while Settings or another dialog was open** and jumped ahead when the mouse moved over it.
+- **Desktop: square corners on rounded cards.** The light edge and tint of cards, book covers and pictures, table headings, and the side lists and footers of dialogs now follow the round corners.
+
 ## [2026.12.28.00] - 2026-12-28
 
 ### Changed

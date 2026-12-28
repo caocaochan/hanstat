@@ -142,7 +142,7 @@ pub struct YeduApp {
     pub reduce_motion: bool,
     pub mascot_last_shuffle: Instant,
     pub local_date: jiff::civil::Date,
-    pub home_snow: Option<home::Snow>,
+    pub home_scenery: Option<home::Scenery>,
     pub route: Route,
     pub progress: crate::views::progress::ProgressState,
     pub reader_return_route: Route,
@@ -1777,7 +1777,7 @@ impl YeduApp {
             reduce_motion: init_reduce_motion,
             mascot_last_shuffle: Instant::now(),
             local_date: hanstat::reading_stats::local_now().date(),
-            home_snow: None,
+            home_scenery: None,
             route: initial_route,
             progress: crate::views::progress::ProgressState::new(library_lang, cx),
             reader_return_route: Route::Home,
@@ -2354,8 +2354,8 @@ impl Render for YeduApp {
             self.focus_handle.focus(window);
         }
 
-        if self.route != Route::Home || !self.seasonal_effects().snow {
-            self.home_snow = None;
+        if self.route != Route::Home || self.season().is_none() {
+            self.home_scenery = None;
         }
         let body: AnyElement = match self.route {
             Route::Home => home::render_home(self, window, cx),

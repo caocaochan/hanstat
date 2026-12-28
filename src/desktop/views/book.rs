@@ -8,9 +8,9 @@ use crate::charts::{
     BarItem, CoverageCurveProps, bar_chart_interactive, coverage_curve, stacked_bar,
 };
 use crate::components::{
-    ButtonVariant, book_cover, button, card, difficulty_pill, divider_h, icon_button,
-    inline_banner, kicker, pill_badge, placeholder_message, popover_surface, progress_bar,
-    rich_tip, segmented_item, segmented_track, sub_tab, tip,
+    ButtonVariant, CARD_INNER_RADIUS, book_cover, button, card, difficulty_pill, divider_h,
+    icon_button, inline_banner, kicker, pill_badge, placeholder_message, popover_surface,
+    progress_bar, rich_tip, segmented_item, segmented_track, sub_tab, tip, top_light,
 };
 use crate::icons::{Icon, icon};
 use crate::stats_engine::FullBookAnalysis;
@@ -524,15 +524,7 @@ pub fn render_book(
         .border_color(th.card_border)
         .rounded(px(14.0))
         .shadow(th.card_shadow())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(14.0))
-                .right(px(14.0))
-                .h(px(1.0))
-                .bg(th.card_top_highlight),
-        )
+        .child(top_light(CARD_INNER_RADIUS, th.card_top_highlight))
         .p(px(20.0))
         .flex()
         .flex_wrap()
@@ -2060,6 +2052,7 @@ fn render_full_words(
 
     let mut table = card(th).flex().flex_col().child(
         div()
+            .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
             .px(th.sz(16.0))
@@ -2517,6 +2510,7 @@ fn render_full_chars(
 
     let mut table = card(th).flex().flex_col().child(
         div()
+            .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
             .px(px(16.0))
@@ -2673,6 +2667,7 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
     };
     let mut table = card(th).flex().flex_col().child(
         div()
+            .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
             .px(px(16.0))
@@ -2836,6 +2831,7 @@ fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
         .max(1);
     let mut table = card(th).flex().flex_col().child(
         div()
+            .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
             .px(px(16.0))
@@ -3224,6 +3220,7 @@ fn render_name_suggestions(
     let limit = app.book_sug_limit.max(80);
     let mut table = card(th).flex().flex_col().child(
         div()
+            .rounded_t(px(CARD_INNER_RADIUS))
             .flex()
             .items_center()
             .px(px(16.0))

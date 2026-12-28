@@ -8,8 +8,8 @@
 
 use crate::app::{ActiveModal, SyncTab, YeduApp};
 use crate::components::{
-    ButtonVariant, button, card, choice_card, divider_h, inline_banner, kicker, pill_badge,
-    progress_bar, segmented_item, segmented_track, toggle_switch,
+    ButtonVariant, CARD_INNER_RADIUS, button, card, choice_card, divider_h, inline_banner, kicker,
+    pill_badge, progress_bar, segmented_item, segmented_track, toggle_switch,
 };
 use crate::icons::{FONT_LITERARY, Icon, icon};
 use crate::mascot;
@@ -706,6 +706,7 @@ pub fn render_wizard_modal(
         .w(th.sz(216.0))
         .flex_none()
         .h_full()
+        .rounded_l(px(CARD_INNER_RADIUS))
         .bg(th.mantle)
         .border_r_1()
         .border_color(th.hairline)
@@ -864,13 +865,7 @@ pub fn render_wizard_modal(
 
     let footer = render_wizard_footer(app, &installed_dict_titles, th, cx);
 
-    let mut right = div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .flex()
-        .flex_col()
-        .bg(th.base);
+    let mut right = div().flex_1().min_w_0().h_full().flex().flex_col();
 
     // Subtle close X on Rerun / AddLanguages (FirstRun uses Skip setup in footer)
     if !matches!(app.wizard.mode, WizardMode::FirstRun) && !app.wizard.downloads_started {

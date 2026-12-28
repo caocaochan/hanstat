@@ -527,7 +527,7 @@ theme|Theme|Choose an app palette or follow the system.|Reader page themes can b
 app-icon|App icon|Choose the launcher artwork for 夜读.
 ui-scale type|Interface scale|Adjust the size of app text and controls.|Choose Chinese UI font to change the typeface used for Chinese labels.
 reduced-motion|Reduced motion|Limit transitions and seasonal animation.
-seasonal|Seasonal effects|Enable or disable seasonal decoration.
+seasonal|Seasonal effects|Decorations on Home, a greeting beside the date and something for the mascot to wear, which change through the year.
 mascot|Reading companion|Choose the mascot, position and reactions.|Reset Home position moves it back. Preview cheer or Play tests the celebration. Use built-in cheer restores the original.|preview sound
 medal|Achievement emblems|Choose the appearance of achievement symbols.
 languages|Studied languages|Choose languages to prioritize in setup, fonts and resources.

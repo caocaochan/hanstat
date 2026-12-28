@@ -296,6 +296,7 @@ pub fn render_vocab_modal(
         .flex_none()
         .h_full()
         .overflow_y_scroll()
+        .rounded_l(px(crate::components::CARD_INNER_RADIUS))
         .bg(th.mantle)
         .border_r_1()
         .border_color(th.hairline)

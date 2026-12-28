@@ -57,6 +57,14 @@
 11. `src/path_builder.rs`: re-exports `LineCap` and `LineJoin` alongside
    `StrokeOptions` so the Review writing pad can draw smooth rounded stroke
    caps and joins through Lyon's tessellator.
+12. `src/scene.rs` (`path_copy_bounds`) and the three renderers: paths that share
+   a layer and overlap are copied from the path texture once, together.
+   Upstream takes paths of one draw order for disjoint and copies each area by
+   itself, so translucent parts and smooth edges were blended twice.
+13. `src/window.rs` (`Window::paint_cropped_image`) and `src/elements/img.rs`: a
+   picture with `ObjectFit::Cover` is cut to its place before its corners are
+   rounded. Upstream rounds the corners of the whole picture, which lie outside
+   the place, so the visible corners stayed square.
 
 ## Updating
 

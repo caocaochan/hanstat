@@ -1207,6 +1207,7 @@ pub(super) fn render_aa_popover(
                                             img(art.clone())
                                                 .h(px(47.0))
                                                 .w_full()
+                                                .rounded_t(px(6.0))
                                                 .object_fit(ObjectFit::Cover),
                                         )
                                         .child(

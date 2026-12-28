@@ -448,37 +448,179 @@ pub fn reminder_cat_valid_id(id: String) -> Option<String> {
 // Seasonal Home decorations
 // ---------------------------------------------------------------------------
 
-#[derive(uniffi::Record)]
-pub struct SeasonalEffects {
-    pub snow: bool,
-    pub hat: bool,
+/// The season of a day, or none.
+#[derive(Clone, uniffi::Record)]
+pub struct SeasonNow {
+    pub kind: u8,
+    pub step: u8,
+    /// Something on the cards moves in a dark or a light theme.
+    pub live_dark: bool,
+    pub live_light: bool,
+    /// The scene behind the cards depends on where they are.
+    pub follows_cards: bool,
+    /// For the line under the greeting on Home.
+    pub greeting: String,
 }
 
-#[uniffi::export]
-pub fn seasonal_effects(month: u8, day: u8, enabled: bool) -> SeasonalEffects {
-    let active = seasonal::Effects::on(month, day, enabled);
-    SeasonalEffects {
-        snow: active.snow,
-        hat: active.hat,
+impl SeasonNow {
+    fn season(&self) -> seasonal::Season {
+        seasonal::Season::from_code(self.kind, self.step)
     }
 }
 
 #[uniffi::export]
-pub fn snow_ridge(width: f32, card: u8) -> Vec<f32> {
-    seasonal::ridge(width, card)
+pub fn season_on(year: i16, month: u8, day: u8) -> Option<SeasonNow> {
+    let season = seasonal::Season::on(year, month, day)?;
+    let (kind, step) = season.code();
+    Some(SeasonNow {
+        kind,
+        step,
+        live_dark: season.lives_on_cards(true),
+        live_light: season.lives_on_cards(false),
+        follows_cards: season.follows_cards(),
+        greeting: season.greeting(month, day),
+    })
 }
 
-/// One packed transfer per draw, avoiding a list and a JVM object per flake.
-#[uniffi::export]
-pub fn snow_frame(width: f32, height: f32, seconds: f32) -> Vec<u8> {
-    let flakes = seasonal::flakes(width, height, seconds);
-    let mut bytes = Vec::with_capacity(flakes.len() * 16);
-    for flake in flakes {
-        for value in flake {
-            bytes.extend_from_slice(&value.to_le_bytes());
+/// [`seasonal::Stage`]; `cards` has x, y, width and height of each, NaN for one not laid out.
+#[derive(uniffi::Record)]
+pub struct SeasonStage {
+    pub width: f32,
+    pub height: f32,
+    pub dark: bool,
+    pub animate: bool,
+    pub margin: f32,
+    pub bar: f32,
+    pub header: f32,
+    pub cards: Vec<f32>,
+    pub seconds: f32,
+}
+
+/// One packed transfer per draw, avoiding lists and a JVM object for each mark.
+/// Little endian: the numbers of glows, dots, shapes and points, then
+/// x, y, radius, ARGB of each glow and dot; top ARGB, bottom ARGB, line width
+/// (negative fills), number of contours and their ends of each shape; x, y of each point.
+fn pack(drawing: &seasonal::Drawing) -> Vec<u8> {
+    fn argb((rgb, alpha): (u32, f32)) -> u32 {
+        ((alpha * 255.0).round() as u32) << 24 | rgb
+    }
+    let marks = drawing.glows.len() + drawing.dots.len();
+    let mut out = Vec::with_capacity(16 + marks * 16 + drawing.points.len() * 9);
+    let mut put = |bits: u32| out.extend_from_slice(&bits.to_le_bytes());
+    for count in [
+        drawing.glows.len(),
+        drawing.dots.len(),
+        drawing.shapes.len(),
+        drawing.points.len(),
+    ] {
+        put(count as u32);
+    }
+    let glows = drawing
+        .glows
+        .iter()
+        .map(|g| (g.at, g.radius, g.rgb, g.alpha));
+    let dots = drawing
+        .dots
+        .iter()
+        .map(|d| (d.at, d.radius, d.rgb, d.alpha));
+    for ([x, y], radius, rgb, alpha) in glows.chain(dots) {
+        for bits in [
+            x.to_bits(),
+            y.to_bits(),
+            radius.to_bits(),
+            argb((rgb, alpha)),
+        ] {
+            put(bits);
         }
     }
-    bytes
+    for shape in &drawing.shapes {
+        put(argb(shape.paint.top));
+        put(argb(shape.paint.bottom));
+        put(shape.stroke.unwrap_or(-1.0).to_bits());
+        put(shape.ends.len() as u32);
+        for &end in &shape.ends {
+            put(end);
+        }
+    }
+    for point in &drawing.points {
+        put(point[0].to_bits());
+        put(point[1].to_bits());
+    }
+    out
+}
+
+/// What is drawn behind the cards.
+#[uniffi::export]
+pub fn season_behind(season: SeasonNow, stage: SeasonStage) -> Vec<u8> {
+    let cards = std::array::from_fn(|i| {
+        let card = stage.cards.get(i * 4..i * 4 + 4)?;
+        card.iter()
+            .all(|value| value.is_finite())
+            .then(|| seasonal::Card {
+                x: card[0],
+                y: card[1],
+                width: card[2],
+                height: card[3],
+            })
+    });
+    pack(&seasonal::behind(
+        season.season(),
+        &seasonal::Stage {
+            width: stage.width,
+            height: stage.height,
+            dark: stage.dark,
+            animate: stage.animate,
+            margin: stage.margin,
+            // Only the link to the Library is up there, on the right.
+            free_corner: true,
+            bar: stage.bar,
+            header: stage.header,
+            cards,
+            seconds: stage.seconds,
+        },
+    ))
+}
+
+/// What lies on a card, relative to it.
+#[uniffi::export]
+pub fn season_top(season: SeasonNow, card: u8, width: f32, dark: bool) -> Vec<u8> {
+    pack(&seasonal::tops(season.season(), card, width, dark))
+}
+
+/// What moves on a card, relative to it, so that it scrolls along exactly.
+#[uniffi::export]
+pub fn season_live(
+    season: SeasonNow,
+    card: u8,
+    width: f32,
+    seconds: f32,
+    dark: bool,
+    animate: bool,
+) -> Vec<u8> {
+    let mut cards = [None; 4];
+    if let Some(slot) = cards.get_mut(usize::from(card)) {
+        *slot = Some(seasonal::Card {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: 0.0,
+        });
+    }
+    pack(&seasonal::live(
+        season.season(),
+        &seasonal::Stage {
+            width,
+            height: 0.0,
+            dark,
+            animate,
+            margin: 0.0,
+            free_corner: true,
+            bar: 0.0,
+            header: 0.0,
+            cards,
+            seconds,
+        },
+    ))
 }
 
 #[derive(uniffi::Record)]
@@ -491,14 +633,16 @@ pub struct MascotHat {
 }
 
 #[uniffi::export]
-pub fn mascot_hat(design: u8) -> MascotHat {
+pub fn mascot_hat(season: SeasonNow, design: u8) -> MascotHat {
+    let season = season.season();
+    let (width, height) = season.hat_size();
     MascotHat {
-        width: seasonal::HAT_WIDTH as i32,
-        height: seasonal::HAT_HEIGHT as i32,
-        rgba: seasonal::hat_rgba(),
-        left: seasonal::hat_origin(design, 0).0.into(),
+        width: width as i32,
+        height: height as i32,
+        rgba: season.hat_rgba(),
+        left: season.hat_origin(design, 0).0.into(),
         tops: (0..mascot::FRAMES)
-            .map(|frame| seasonal::hat_origin(design, frame).1.into())
+            .map(|frame| season.hat_origin(design, frame).1.into())
             .collect(),
     }
 }

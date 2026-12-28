@@ -254,7 +254,7 @@ internal fun SettingsPreview(
                         Box(Modifier.weight(1f)) {
                             PreferenceRow(
                                 title = "Seasonal effects",
-                                detail = "Snow on Home and a Santa hat all December",
+                                detail = "Decorations on Home and for the mascot that change through the year",
                                 glyph = Glyph.Seasonal,
                             )
                         }

@@ -36,6 +36,22 @@ pub enum ButtonVariant {
     Danger,
 }
 
+/// A one pixel line of light along the top edge of a surface, which follows its round corners.
+/// `radius` is that of the surface inside its border. GPUI clips children to a rectangle only,
+/// so whatever lies on a rounded surface has to be round itself.
+pub fn top_light(radius: f32, color: Hsla) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        // Radii are limited to half of the height.
+        .h(px(radius * 2.0))
+        .rounded_t(px(radius))
+        .border_t_1()
+        .border_color(color)
+}
+
 /// Tactile button with inner top-edge sheen (on Primary), subtle borders, and active depression.
 pub fn button(
     id: impl Into<ElementId>,
@@ -115,15 +131,10 @@ pub fn button(
     }
 
     if top_sheen && !disabled {
-        el = el.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(1.0))
-                .bg(with_alpha(gpui::white(), if th.dark { 0.32 } else { 0.24 })),
-        );
+        el = el.child(top_light(
+            7.0,
+            with_alpha(gpui::white(), if th.dark { 0.32 } else { 0.24 }),
+        ));
     }
 
     if let Some(ic) = leading {
@@ -256,6 +267,9 @@ pub fn icon_button(
     el
 }
 
+/// The radius of a [`card`] inside its border.
+pub const CARD_INNER_RADIUS: f32 = 13.0;
+
 /// Raised Level-2 Catppuccin card with hairline border, ambient shadow, and subtle top-edge highlight.
 pub fn card(th: &YeduTheme) -> Div {
     div()
@@ -266,15 +280,7 @@ pub fn card(th: &YeduTheme) -> Div {
         .border_color(th.card_border)
         .rounded(px(14.0))
         .shadow(th.card_shadow())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(1.0))
-                .bg(th.card_top_highlight),
-        )
+        .child(top_light(CARD_INNER_RADIUS, th.card_top_highlight))
 }
 
 /// Subtle underline sub-tab with glowing Mauve active indicator.
@@ -550,6 +556,8 @@ pub fn book_cover(
     th: &YeduTheme,
 ) -> Div {
     let radius = (width_px * 0.06).clamp(6.0, 12.0);
+    // Inside the border.
+    let inner = radius - 1.0;
     let mut frame = div()
         .relative()
         .flex_none()
@@ -564,8 +572,8 @@ pub fn book_cover(
     if let Some(image) = cover_img {
         frame = frame.child(
             img(image)
-                .w(px(width_px))
-                .h(px(height_px))
+                .size_full()
+                .rounded(px(inner))
                 .object_fit(ObjectFit::Cover),
         );
     } else {
@@ -613,29 +621,26 @@ pub fn book_cover(
     }
 
     // Subtle bound-book left spine crease + specular highlight
-    frame = frame
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(px(8.0))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(with_alpha(gpui::black(), 0.28), 0.0),
-                    linear_color_stop(with_alpha(gpui::white(), 0.10), 0.55),
-                )),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(1.0))
-                .bg(with_alpha(gpui::white(), 0.18)),
-        );
+    frame =
+        frame
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(8.0))
+                    .overflow_hidden()
+                    // Wide enough for the whole round corner; the crease ends after 8 pixels.
+                    .child(div().w(px(inner * 2.0)).h_full().rounded_l(px(inner)).bg(
+                        linear_gradient(
+                            90.0,
+                            linear_color_stop(with_alpha(gpui::black(), 0.28), 0.0),
+                            linear_color_stop(with_alpha(gpui::white(), 0.10), 2.2 / inner),
+                        ),
+                    )),
+            )
+            .child(top_light(inner, with_alpha(gpui::white(), 0.18)));
 
     frame
 }
@@ -976,6 +981,7 @@ pub fn modal_frame(
                 .py(th.sz(12.0))
                 .border_t_1()
                 .border_color(th.hairline)
+                .rounded_b(px(CARD_INNER_RADIUS))
                 .bg(th.mantle)
                 .flex()
                 .items_center()

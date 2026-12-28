@@ -703,9 +703,9 @@ impl BladeRenderer {
                     encoder.draw(0, 4, 0, shadows.len() as u32);
                 }
                 PrimitiveBatch::Paths(paths) => {
-                    let Some(first_path) = paths.first() else {
+                    if paths.is_empty() {
                         continue;
-                    };
+                    }
                     drop(pass);
                     self.draw_paths_to_intermediate(
                         paths,
@@ -724,27 +724,10 @@ impl BladeRenderer {
                         },
                     );
                     let mut encoder = pass.with(&self.pipelines.paths);
-                    // When copying paths from the intermediate texture to the drawable,
-                    // each pixel must only be copied once, in case of transparent paths.
-                    //
-                    // If all paths have the same draw order, then their bounds are all
-                    // disjoint, so we can copy each path's bounds individually. If this
-                    // batch combines different draw orders, we perform a single copy
-                    // for a minimal spanning rect.
-                    let sprites = if paths.last().unwrap().order == first_path.order {
-                        paths
-                            .iter()
-                            .map(|path| PathSprite {
-                                bounds: path.clipped_bounds(),
-                            })
-                            .collect()
-                    } else {
-                        let mut bounds = first_path.clipped_bounds();
-                        for path in paths.iter().skip(1) {
-                            bounds = bounds.union(&path.clipped_bounds());
-                        }
-                        vec![PathSprite { bounds }]
-                    };
+                    let sprites = crate::scene::path_copy_bounds(paths)
+                        .into_iter()
+                        .map(|bounds| PathSprite { bounds })
+                        .collect::<Vec<_>>();
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
                     encoder.bind(

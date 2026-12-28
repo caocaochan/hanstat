@@ -6,8 +6,8 @@ use crate::app::{
 };
 use crate::charts::{activity_heatmap_interactive, progress_ring};
 use crate::components::{
-    ButtonVariant, book_cover, button, card, difficulty_pill, dropzone_card, icon_button, kicker,
-    progress_bar, rich_tip, tip,
+    ButtonVariant, CARD_INNER_RADIUS, book_cover, button, card, difficulty_pill, dropzone_card,
+    icon_button, kicker, progress_bar, rich_tip, tip,
 };
 use crate::icons::{Icon, icon};
 use crate::motion;
@@ -20,8 +20,8 @@ use gpui::{
 use hanstat_comics::home::{From, Going};
 use hanstat_reading_core::lang::Lang;
 
-mod snow;
-pub use snow::{Snow, render_home};
+mod seasonal;
+pub use seasonal::{Scenery, render_home};
 
 fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>) -> Stateful<Div> {
     let th = app.theme();
@@ -38,7 +38,10 @@ fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>
         .flex_1()
         .size_full()
         .overflow_y_scroll()
-        .when(app.home_snow.is_none(), |page| page.bg(th.mantle))
+        .map(|page| match &app.home_scenery {
+            Some(scenery) => page.track_scroll(&scenery.scroll),
+            None => page.bg(th.mantle),
+        })
         .px(px(32.0))
         .py(px(28.0));
 
@@ -72,9 +75,19 @@ fn dashboard(app: &mut YeduApp, window: &gpui::Window, cx: &mut Context<YeduApp>
                 )
                 .child(
                     div()
+                        .flex()
+                        .flex_wrap()
                         .text_size(gpui::rems(13.5 / 16.0))
                         .text_color(th.muted)
-                        .child(date_str),
+                        .child(date_str)
+                        .when_some(app.season_greeting(), |d, words| {
+                            d.child(div().px(px(6.0)).child("·")).child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.mauve_ink)
+                                    .child(words),
+                            )
+                        }),
                 ),
         )
         .when(total_books > 0, |row| {
@@ -222,7 +235,7 @@ fn render_hero_card(
         .is_some_and(|m| m.book_id == book.id);
 
     card(th)
-        .map(|card| snow::track(app, card, 0))
+        .map(|card| seasonal::track(app, card, 0))
         .flex_1()
         .min_w(th.sz(440.0))
         .p(px(24.0))
@@ -231,6 +244,7 @@ fn render_hero_card(
             div()
                 .absolute()
                 .inset_0()
+                .rounded(px(CARD_INNER_RADIUS))
                 .bg(linear_gradient(
                     125.0,
                     linear_color_stop(with_alpha(aura_color, aura_alpha), 0.0),
@@ -693,7 +707,7 @@ fn render_today_card(
     };
 
     card(th)
-        .map(|card| snow::track(app, card, 1))
+        .map(|card| seasonal::track(app, card, 1))
         .w(th.sz(296.0))
         .flex_none()
         .p(px(22.0))
@@ -1306,7 +1320,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         .gap(px(20.0))
         .child(
             card(th)
-                .map(|card| snow::track(app, card, 2))
+                .map(|card| seasonal::track(app, card, 2))
                 .flex_1()
                 .min_w(th.sz(420.0))
                 .p(px(20.0))
@@ -1352,7 +1366,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         )
         .child(
             card(th)
-                .map(|card| snow::track(app, card, 3))
+                .map(|card| seasonal::track(app, card, 3))
                 .w(th.sz(360.0))
                 .flex_none()
                 .p(px(20.0))
@@ -1556,5 +1570,5 @@ fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
         )
         .into_any_element();
 
-    snow::track(app, dropzone_card(th, content).relative(), 0)
+    seasonal::track(app, dropzone_card(th, content).relative(), 0)
 }

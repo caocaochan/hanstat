@@ -629,6 +629,7 @@ fn cover(id: &str, covers: &Covers, th: &YeduTheme) -> Div {
         frame = frame.child(
             gpui::img(c.image.clone())
                 .size_full()
+                .rounded(px(4.))
                 .object_fit(gpui::ObjectFit::Cover),
         )
     }

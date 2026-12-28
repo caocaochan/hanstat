@@ -4396,8 +4396,8 @@ mod imp {
                             .border_color(th.hairline)
                             .child(
                                 img(rimg.clone())
-                                    .w(px(46.0))
-                                    .h(px(64.0))
+                                    .size_full()
+                                    .rounded(px(5.0))
                                     .object_fit(ObjectFit::Cover),
                             ),
                         _ => div()
@@ -4652,8 +4652,8 @@ mod imp {
                     .border_color(th.hairline)
                     .child(
                         img(rimg.clone())
-                            .w(px(48.0))
-                            .h(px(66.0))
+                            .size_full()
+                            .rounded(px(5.0))
                             .object_fit(ObjectFit::Cover),
                     ),
                 None => div()

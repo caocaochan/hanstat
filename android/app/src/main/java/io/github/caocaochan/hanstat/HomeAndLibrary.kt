@@ -189,8 +189,8 @@ internal fun HomeScreen(
             if (showMascot) mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp else 22.dp
         }
         val homeListState = rememberLazyListState()
-        val snow = rememberHomeSnow()
-        snow?.Background()
+        val scenery = rememberHomeScenery(homeListState)
+        scenery?.Background()
         val homeJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
         LazyColumn(
             Modifier.fillMaxSize().einkPageJumpScroll(homeListState, enabled = homeJumpScroll),
@@ -250,7 +250,7 @@ internal fun HomeScreen(
                                 onDelete = current.imported?.let { imp -> onDeleteBook?.let { { confirmDeleteBook = imp } } },
                                 lastingTalesSummary = lastingTalesSummary(current.id),
                                 onLastingTales = current.imported?.let { imp -> onOpenLastingTales?.let { fn -> { fn(imp) } } },
-                                modifier = Modifier.weight(1.35f).then(snow?.ridge(0) ?: Modifier),
+                                modifier = Modifier.weight(1.35f).then(scenery?.card(0) ?: Modifier),
                             )
                             TodayCard(
                                 goal = readingGoal,
@@ -259,11 +259,11 @@ internal fun HomeScreen(
                                 language = activeHomeLang,
                                 onActivity = onActivity,
                                 onEditGoal = onEditGoal,
-                                modifier = Modifier.weight(1f).then(snow?.ridge(1) ?: Modifier),
+                                modifier = Modifier.weight(1f).then(scenery?.card(1) ?: Modifier),
                             )
                         }
                     } else ContinueCard(
-                        modifier = snow?.ridge(0) ?: Modifier,
+                        modifier = scenery?.card(0) ?: Modifier,
                         book = current,
                         chapter = chapter,
                         lastReadLabel = lastReadLabel,
@@ -282,7 +282,7 @@ internal fun HomeScreen(
                 }
             } else {
                 item {
-                    YeduCard(modifier = snow?.ridge(0) ?: Modifier) {
+                    YeduCard(modifier = scenery?.card(0) ?: Modifier) {
                         SectionHeading("Start reading")
                         Text(
                             "Import EPUB or TXT books, connect your Anki vocabulary, or set your curriculum levels to see instant coverage.",
@@ -325,7 +325,7 @@ internal fun HomeScreen(
                     language = activeHomeLang,
                     onActivity = onActivity,
                     onEditGoal = onEditGoal,
-                    modifier = snow?.ridge(1) ?: Modifier,
+                    modifier = scenery?.card(1) ?: Modifier,
                 )
             }
             if (reviewCard != null) item { reviewCard() }
@@ -433,7 +433,7 @@ internal fun HomeScreen(
             if (effSecs > 0 || effChars > 0 || finishedCount > 0 || knownWordCount > 0) {
                 item {
                     AllTimeCard(
-                        modifier = snow?.ridge(3) ?: Modifier,
+                        modifier = scenery?.card(3) ?: Modifier,
                         seconds = effSecs,
                         chars = effChars,
                         booksFinished = finishedCount,
@@ -446,7 +446,7 @@ internal fun HomeScreen(
             if ((loadDailyTotalsForLang != null || loadCombinedDailyTotals != null) && (langHeatmapTotals.isNotEmpty() || combinedTotals.isNotEmpty() || effSecs > 0)) {
                 item {
                     HomeYearHeatmapCard(
-                        modifier = snow?.ridge(2) ?: Modifier,
+                        modifier = scenery?.card(2) ?: Modifier,
                         days = heatmapDays,
                         today = todayDate,
                         languageLabel = activeHomeLang.label,

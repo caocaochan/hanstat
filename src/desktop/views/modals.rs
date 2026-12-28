@@ -9,8 +9,8 @@ use crate::app::{
     ReaderLayoutMode, ResizableModal, SettingsPage, SyncTab, YeduApp,
 };
 use crate::components::{
-    ButtonVariant, button, card, divider_h, icon_button, kicker, modal_frame, pill_badge,
-    segmented_item, segmented_track, text_input, tip, toggle_switch,
+    ButtonVariant, CARD_INNER_RADIUS, button, card, divider_h, icon_button, kicker, modal_frame,
+    pill_badge, segmented_item, segmented_track, text_input, tip, toggle_switch,
 };
 use crate::dict_popup::LookupModifier;
 use crate::icons::{Icon, icon};
@@ -679,6 +679,7 @@ fn render_settings_modal(
         .flex_none()
         .h_full()
         .overflow_y_scroll()
+        .rounded_l(px(CARD_INNER_RADIUS))
         .bg(th.mantle)
         .border_r_1()
         .border_color(th.hairline)

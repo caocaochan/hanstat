@@ -685,6 +685,42 @@ pub struct Path<P: Clone + Debug + Default + PartialEq> {
     contour_count: usize,
 }
 
+/// The areas to copy from the intermediate path texture to the drawable.
+///
+/// Each pixel must only be copied once, in case of transparent paths. Paths with
+/// different draw orders overlap, and so may those that share a layer, so only
+/// disjoint paths are copied one by one. For others it is a minimal spanning rect.
+#[cfg_attr(
+    all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(any(feature = "x11", feature = "wayland"))
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn path_copy_bounds(paths: &[Path<ScaledPixels>]) -> Vec<Bounds<ScaledPixels>> {
+    let (Some(first), Some(last)) = (paths.first(), paths.last()) else {
+        return Vec::new();
+    };
+    // Many small paths cost more to compare than one larger copy.
+    if first.order == last.order && paths.len() <= 32 {
+        let bounds: Vec<_> = paths.iter().map(|path| path.clipped_bounds()).collect();
+        let overlap = bounds
+            .iter()
+            .enumerate()
+            .any(|(i, a)| bounds[..i].iter().any(|b| a.intersects(b)));
+        if !overlap {
+            return bounds;
+        }
+    }
+    let spanning = paths
+        .iter()
+        .skip(1)
+        .fold(first.clipped_bounds(), |all, path| {
+            all.union(&path.clipped_bounds())
+        });
+    vec![spanning]
+}
+
 impl Path<Pixels> {
     /// Create a new path with the given starting point.
     pub fn new(start: Point<Pixels>) -> Self {

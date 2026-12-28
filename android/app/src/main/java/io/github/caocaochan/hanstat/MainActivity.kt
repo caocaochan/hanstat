@@ -87,9 +87,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -1008,6 +1013,7 @@ private fun YeduApp(
         LocalGuideVisible provides (guide != null),
         LocalYeduSnackbar provides snackbarHostState,
         LocalSeason provides rememberSeason(seasonal),
+        LocalSceneryPane provides remember { SceneryPane() },
         LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
         LocalOpenSettings provides openSettings,
         LocalCardMaker provides review.maker.takeIf { review.enabled },
@@ -1698,6 +1704,7 @@ private fun YeduApp(
         LaunchedEffect(navKey) {
             topBarScrollBehavior.state.contentOffset = 0f
         }
+        val sceneryPane = LocalSceneryPane.current
         Row(Modifier.fillMaxSize().background(p.base)) {
             if (showRail) {
                 NavigationRail(
@@ -1746,7 +1753,9 @@ private fun YeduApp(
                 // Progress and Review have headers of their own.
                 topBar = if (effectiveDetail == null && (tab == Destination.Review || tab == Destination.Stats && statsPage == StatsPage.Overview)) ({}) else ({
                     val scrolled = topBarScrollBehavior.state.overlappedFraction.coerceIn(0f, 1f)
-                    val topBarColor = if (BuildConfig.EREADER_BUILD) p.base else lerp(p.base, p.mantle, scrolled)
+                    // Seasonal effects on Home reach up behind it.
+                    val clear = tab == Destination.Home && effectiveDetail == null && LocalSeason.current != null
+                    val topBarColor = if (BuildConfig.EREADER_BUILD) p.base else lerp(if (clear) p.base.copy(alpha = 0f) else p.base, p.mantle, scrolled)
                     Surface(color = topBarColor) {
                         Column(Modifier.fillMaxWidth()) {
                         Row(
@@ -1912,6 +1921,12 @@ private fun YeduApp(
                 }
                 val contentMaxWidth = if (effectiveDetail == null && (tab == Destination.Review || tab == Destination.Stats && statsPage == StatsPage.Overview)) androidx.compose.ui.unit.Dp.Unspecified
                     else if (twoPaneLibrary || twoPaneSettings || tab == Destination.Comics && effectiveDetail != DetailScreen.ComicDetails) 1440.dp else 1060.dp
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(bottom = innerPadding.calculateBottomPadding())
+                        .onGloballyPositioned { sceneryPane?.place = it },
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2363,8 +2378,9 @@ private fun HomeEditorialHeader() {
         }
     }
     val dateLine = remember {
-        LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM")) + " · 夜读"
+        LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))
     }
+    val season = LocalSeason.current
     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text(
             greeting,
@@ -2373,7 +2389,12 @@ private fun HomeEditorialHeader() {
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            dateLine,
+            buildAnnotatedString {
+                append(dateLine)
+                append(" · ")
+                if (season == null) append("夜读")
+                else withStyle(SpanStyle(color = p.accent, fontWeight = FontWeight.Medium)) { append(season.greeting) }
+            },
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
         )
