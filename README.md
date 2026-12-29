@@ -23,7 +23,7 @@
 ## Download
 
 - **Windows:** Download [`hanstat-x86_64-pc-windows-msvc.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-x86_64-pc-windows-msvc.zip), unzip it, and run `hanstat.exe`. *(SmartScreen may ask you to confirm the first run.)*
-- **macOS (Apple Silicon):** Download [`hanstat-aarch64-apple-darwin.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-aarch64-apple-darwin.zip), unzip it, and move `hanstat.app` to Applications. *(On first launch, allow it under **System Settings → Privacy & Security → Open Anyway**.)*
+- **macOS (Apple Silicon):** Download [`hanstat-aarch64-apple-darwin.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-aarch64-apple-darwin.zip), unzip it, and move `hanstat.app` to Applications. *(On first launch, allow it under **System Settings → Privacy & Security → Open Anyway**.)* The macOS file can follow a while after the others; until then this link gives an error, and the [previous releases](https://github.com/caocaochan/hanstat/releases) have the last one.
 - **Linux:** Download [`hanstat.flatpakref`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat.flatpakref) and open it in your software centre, or run `flatpak install --user https://caocaochan.github.io/yedu-flatpak/hanstat.flatpakref`.
 - **Android & E-Ink:** Download [`hanstat-android.apk`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-android.apk) for phones and tablets, or [`yedu-ereader.apk`](https://github.com/caocaochan/hanstat/releases/latest/download/yedu-ereader.apk) for E-Ink devices. *(Other Android builds are on the [Releases](https://github.com/caocaochan/hanstat/releases/latest) page.)*
 

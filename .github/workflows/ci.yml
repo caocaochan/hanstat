@@ -6,6 +6,10 @@ name: CI
 # OSTree repository (caocaochan/yedu-flatpak) and publish tags yyyy.mm.dd.nn
 # and creates a GitHub release with the Windows/macOS zips, hanstat.flatpakref,
 # and the signed Android APKs (one per ABI; arm64-v8a keeps the old name).
+# The release doesn't wait for macOS, whose runners are often short: GitHub
+# drops a job that gets none within 15 minutes. publish-macos adds the macOS
+# zip once that job has passed. If it got no runner, "Re-run failed jobs" does
+# both again.
 # Pushes that don't bump the version are tested only.
 
 on:
@@ -430,7 +434,7 @@ jobs:
 
   publish-flatpak:
     name: Publish Flatpak repo
-    needs: [version, windows, macos, linux, flatpak, android]
+    needs: [version, windows, linux, flatpak, android]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -463,7 +467,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [version, windows, macos, linux, flatpak, publish-flatpak, android]
+    needs: [version, windows, linux, flatpak, publish-flatpak, android]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -499,3 +503,34 @@ jobs:
           # Creates the tag on the tested commit.
           gh release create $tag (Get-ChildItem dist -File).FullName `
             --target "${{ github.sha }}" --title "夜读 $tag" --notes-file notes.md
+
+  publish-macos:
+    name: Add macOS to the release
+    needs: [version, macos, publish]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      # Adding files to the release.
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: hanstat-aarch64-apple-darwin
+          path: dist
+
+      - name: Add the macOS zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          there=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for file in dist/*; do
+            # The release has it already if macOS was done first.
+            if grep -qxF "$(basename "$file")" <<< "$there"; then
+              echo "$file is there already."
+            else
+              gh release upload "$TAG" "$file"
+            fi
+          done
