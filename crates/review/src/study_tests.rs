@@ -253,6 +253,26 @@ fn past_the_start_of_the_day() -> Result<()> {
     Ok(())
 }
 
+/// A build at night failed: the sample's day began at midnight.
+#[test]
+fn the_sample_is_the_same_at_any_hour() -> Result<()> {
+    let size = Size {
+        cards: 60,
+        reviews: 600,
+        media: 0,
+    };
+    let mut last = std::collections::BTreeSet::new();
+    for hour in 0..24 {
+        let now = 20_000 * DAY + hour * DAY / 24;
+        let mut store = Store::in_memory()?;
+        sample::fill(&mut store, size, None, now)?;
+        let day: i32 = store.query_row("SELECT max(day) FROM reviews", [], |r| r.get(0))?;
+        last.insert(Today::new(now, Rules::default().day_starts, |_| 0).day - day);
+    }
+    assert_eq!(last.len(), 1, "{last:?}");
+    Ok(())
+}
+
 #[test]
 fn the_start_page_adds_up() -> Result<()> {
     let room = room(600)?;

@@ -1,6 +1,8 @@
 //! A made-up collection for tests and for measuring (`docs/review-plan.md`
 //! §13): the same numbers give the same cards. Never the user's data.
 
+use crate::day::Today;
+use crate::rules::Rules;
 use crate::store::{Card, How, Kind, Memory, Note, Review, Role, Store, Template, anki_id, now_ms};
 use crate::{Result, media};
 use hanstat_reading_core::lang::Lang;
@@ -235,7 +237,8 @@ fn note(dice: &mut Dice, id: i64, lang: Lang, cloze: bool) -> Note {
 /// and a tenth of the reviews belongs to cards that are gone.
 pub fn fill(store: &mut Store, size: Size, dir: Option<&Path>, now: i64) -> Result<()> {
     let mut dice = Dice(0x5EED);
-    let today = (now / DAY) as i32;
+    // As the app counts days: they don't begin at midnight.
+    let today = Today::day_at(now, Rules::default().day_starts, |_| 0);
     let langs = [Lang::Zh, Lang::Ja, Lang::Ko];
     store.quietly(|act| {
         for kind in kinds() {
