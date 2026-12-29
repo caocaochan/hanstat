@@ -71,3 +71,15 @@ jobs:
       # in the app; no display.
       - name: Web pages in the window
         run: cargo test --release --locked --test web_page -- --ignored
+
+  after:
+    name: Next
+    needs: linux
+    if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    uses: ./.github/workflows/after.yml
+    with:
+      result: ${{ needs.linux.result }}

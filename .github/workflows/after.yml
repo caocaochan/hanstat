@@ -1,0 +1,135 @@
+name: Next
+
+# Called at the end of each platform workflow on pushes to main.
+# - On success: once all five platforms have passed for a commit whose
+#   Cargo.toml version is newer than the latest release and not tagged yet,
+#   starts release.yml.
+# - On failure: if every failed job in this attempt was dropped without a
+#   runner and no newer push has replaced this run, starts restart.yml (unless
+#   it is already watching this run).
+#
+# Using workflow_call + workflow_dispatch avoids on: workflow_run, which
+# creates a Release run and a skipped Restart run after every single platform
+# build finishes.
+
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: Outcome of the platform build (success or failure)
+        type: string
+        required: true
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  next:
+    name: Next
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start release if all platforms passed
+        if: inputs.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          CURRENT_WORKFLOW: ${{ github.workflow }}
+        run: |
+          set -euo pipefail
+          for entry in windows:Windows macos:macOS linux:Linux android:Android flatpak:Flatpak; do
+            platform=${entry%%:*}
+            job_name=${entry#*:}
+            if [ "$job_name" = "$CURRENT_WORKFLOW" ]; then continue; fi
+            id=$(gh api "repos/$GH_REPO/actions/workflows/$platform.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')
+            if [ -z "$id" ]; then
+              echo "$platform: no run yet."
+              exit 0
+            fi
+            job=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?per_page=100" \
+              | jq -r --arg name "$job_name" '([.jobs[] | select(.name == $name)][0] // {}) | "\(.status // "missing") \(.conclusion // "none")"')
+            echo "$platform: $job"
+            if [ "$job" != "completed success" ]; then
+              exit 0
+            fi
+          done
+
+          CARGO_TOML=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/Cargo.toml?ref=$SHA")
+          export CARGO_TOML
+          tag=$(python3 - <<'PY'
+          import os, re, tomllib
+          v = tomllib.loads(os.environ["CARGO_TOML"])["package"]["version"]
+          m = re.fullmatch(r"(\d{4})\.(\d{3,4})\.(\d+)", v)
+          if not m:
+              raise SystemExit(f"Cargo.toml version {v} is not yyyy.Mdd.n")
+          y, md, n = int(m[1]), int(m[2]), int(m[3])
+          print(f"{y:04d}.{md // 100:02d}.{md % 100:02d}.{n:02d}")
+          PY
+          )
+
+          tagged=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            | jq --arg ref "refs/tags/$tag" '[.[] | select(.ref == $ref)] | length')
+          if [ "$tagged" -gt 0 ]; then
+            echo "Version $tag is already released; not starting release.yml."
+            exit 0
+          fi
+
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [[ ! "$tag" > "$latest" ]]; then
+            echo "$latest is released already: not releasing $tag."
+            exit 0
+          fi
+
+          active=$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?per_page=20" \
+            | jq --arg title "Release $tag" '[.workflow_runs[] | select((.status == "queued" or .status == "in_progress") and .display_title == $title)] | length')
+          if [ "$active" -gt 0 ]; then
+            echo "Release $tag is already running."
+            exit 0
+          fi
+
+          echo "All platforms passed for $tag ($SHA): starting release.yml."
+          gh workflow run release.yml --ref main -f sha="$SHA" -f tag="$tag"
+
+      - name: Start restart if dropped without a runner
+        if: inputs.result == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: |
+          set -euo pipefail
+          workflow_id=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .workflow_id)
+          newest=$(gh api "repos/$GH_REPO/actions/workflows/$workflow_id/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $newest is newer: not restarting."
+            exit 0
+          fi
+
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped") | .id')
+          if [ -z "$jobs" ]; then
+            echo "Attempt $ATTEMPT has no failed job to restart."
+            exit 0
+          fi
+          for job in $jobs; do
+            notes=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+            if [[ "$notes" != *"was not acquired by Runner"* ]]; then
+              echo "Job $job failed or was cancelled: not restarting."
+              exit 0
+            fi
+          done
+
+          watching=$(gh api "repos/$GH_REPO/actions/workflows/restart.yml/runs?per_page=20" \
+            | jq --arg id " #$RUN_ID" '[.workflow_runs[] | select((.status == "queued" or .status == "in_progress") and (.display_title | endswith($id)))] | length')
+          if [ "$watching" -gt 0 ]; then
+            echo "Restart without a runner is already watching run $RUN_ID."
+            exit 0
+          fi
+
+          echo "No runner on attempt $ATTEMPT of run $RUN_ID: starting restart.yml."
+          gh workflow run restart.yml --ref main -f run_id="$RUN_ID" -f workflow="$WORKFLOW_NAME" -f attempt="$ATTEMPT"

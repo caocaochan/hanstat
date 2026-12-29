@@ -1,47 +1,66 @@
 name: Restart without a runner
+run-name: Restart ${{ inputs.workflow || 'workflow' }} #${{ inputs.run_id }}
 
 # GitHub drops a job that gets no runner within 15 minutes ("The job was not
 # acquired by Runner of type hosted even after multiple attempts"), which
-# happens to macOS when its runners are short. Only such jobs are started again
-# here, until they get one. A job that ran and failed, or that somebody
-# cancelled, is left alone, and so is a commit that a newer one has replaced.
+# happens to macOS when its runners are short. Started by after.yml only when
+# a push to main actually hits that error, and keeps restarting the run until
+# it gets a runner. A job that ran and failed, or that somebody cancelled, is
+# left alone, and so is a commit that a newer one has replaced.
 
 on:
-  workflow_run:
-    workflows: [Windows, macOS, Linux, Android, Flatpak]
-    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The workflow run id to restart
+        type: string
+        required: true
+      workflow:
+        description: Optional workflow name (for the run title)
+        type: string
+        default: ''
+      attempt:
+        description: Optional run attempt that got no runner
+        type: string
+        default: ''
 
 permissions:
   actions: write
   checks: read
 
 concurrency:
-  group: restart-${{ github.event.workflow_run.id }}
+  group: restart-${{ inputs.run_id }}
 
 jobs:
   restart:
     name: Restart
-    if: >-
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     # A hosted job may take 6 hours.
     timeout-minutes: 350
     steps:
-      # One job waits for every attempt: what a workflow's own token starts
-      # may not trigger this workflow again.
+      # One job watches every retry attempt so consecutive runner drops don't
+      # spawn additional Restart runs.
       - name: Start the jobs without a runner again
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RUN: ${{ github.event.workflow_run.id }}
-          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
-          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN: ${{ inputs.run_id }}
+          INITIAL_ATTEMPT: ${{ inputs.attempt }}
         run: |
           set -euo pipefail
           state() { gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '"\(.run_attempt) \(.status) \(.conclusion)"'; }
+          WORKFLOW=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .workflow_id)
+          read -r now status conclusion < <(state)
+          ATTEMPT=${INITIAL_ATTEMPT:-$now}
+
+          # Wait briefly for the triggering run's Next job to finish so GitHub
+          # allows rerunning the failed jobs.
+          for _ in $(seq 1 24); do
+            if [ "$now" != "$ATTEMPT" ] || [ "$status" = completed ]; then break; fi
+            sleep 5
+            read -r now status conclusion < <(state || echo "$ATTEMPT unknown -")
+          done
+
           while true; do
             read -r now status conclusion < <(state)
             if [ "$now $status" != "$ATTEMPT completed" ]; then
@@ -50,7 +69,6 @@ jobs:
             fi
             if [ "$conclusion" = success ]; then
               echo "Attempt $ATTEMPT passed."
-              gh workflow run release.yml --ref main -f sha="$SHA"
               exit 0
             fi
             newest=$(gh api "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id')
@@ -59,7 +77,7 @@ jobs:
               exit 0
             fi
             jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
-              --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+              --jq '.jobs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped") | .id')
             if [ -z "$jobs" ]; then
               echo "Attempt $ATTEMPT has no job to restart."
               exit 0

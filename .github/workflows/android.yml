@@ -148,3 +148,15 @@ jobs:
           path: android/release/*.apk
           if-no-files-found: error
           retention-days: 14
+
+  after:
+    name: Next
+    needs: [version, android]
+    if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    uses: ./.github/workflows/after.yml
+    with:
+      result: ${{ needs.android.result == 'success' && 'success' || 'failure' }}

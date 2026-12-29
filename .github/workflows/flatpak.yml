@@ -83,3 +83,15 @@ jobs:
           if-no-files-found: error
           # It has to be there still when the last platform is done.
           retention-days: 14
+
+  after:
+    name: Next
+    needs: [version, flatpak]
+    if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    uses: ./.github/workflows/after.yml
+    with:
+      result: ${{ needs.flatpak.result == 'success' && 'success' || 'failure' }}

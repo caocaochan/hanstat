@@ -74,3 +74,15 @@ jobs:
           path: dist/hanstat-aarch64-apple-darwin.zip*
           if-no-files-found: error
           retention-days: 14
+
+  after:
+    name: Next
+    needs: macos
+    if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    uses: ./.github/workflows/after.yml
+    with:
+      result: ${{ needs.macos.result }}

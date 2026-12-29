@@ -97,3 +97,15 @@ jobs:
           path: hanstat-x86_64-pc-windows-msvc.zip*
           if-no-files-found: error
           retention-days: 14
+
+  after:
+    name: Next
+    needs: windows
+    if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    uses: ./.github/workflows/after.yml
+    with:
+      result: ${{ needs.windows.result }}
