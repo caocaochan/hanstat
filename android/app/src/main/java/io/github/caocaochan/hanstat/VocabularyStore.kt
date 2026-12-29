@@ -438,13 +438,17 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
-    fun removeName(name: String, lang: String): VocabularyState = synchronized(lock) {
+    fun removeName(name: String, lang: String): VocabularyState = removeNames(listOf(name), lang)
+
+    fun removeNames(names: Collection<String>, lang: String): VocabularyState = synchronized(lock) {
+        val target = names.map(String::trim).filter(String::isNotEmpty).toSet()
+        if (target.isEmpty()) return load()
         val code = normalizeVocabLang(lang)
         val cur = load()
         val nowMs = System.currentTimeMillis()
         val updated = cur.copy(
-            namesByLang = cur.namesByLang + (code to cur.names(code).filterNot { it == name }),
-            nameStates = nextSigned(cur.nameStates, code, listOf(name), positive = false, nowMs = nowMs),
+            namesByLang = cur.namesByLang + (code to cur.names(code).filterNot { it in target }),
+            nameStates = nextSigned(cur.nameStates, code, target, positive = false, nowMs = nowMs),
         )
         save(updated)
         updated

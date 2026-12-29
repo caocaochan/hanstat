@@ -3,15 +3,22 @@ package io.github.caocaochan.hanstat
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +46,7 @@ internal fun Modifier.minding(visit: MiningVisit) = pointerInput(visit) {
 
 @Composable
 internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguage) {
+    val p = LocalYedu.current
     val context = LocalContext.current
     val visit = remember(language) { MiningVisit(model.history, language.dictCode) }
     LifecycleResumeEffect(visit) {
@@ -51,6 +59,8 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
     var book by rememberSaveable { mutableStateOf("") }
     var from by rememberSaveable { mutableStateOf("") }
     var through by rememberSaveable { mutableStateOf("") }
+    var filtersOpen by rememberSaveable { mutableStateOf(false) }
+    var sort by rememberSaveable { mutableStateOf(NamesListSort.Recent) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var detail by remember { mutableStateOf<SavedWordEntry?>(null) }
     var note by rememberSaveable { mutableStateOf("") }
@@ -59,8 +69,10 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
     val entries by produceState(emptyList<SavedWordEntry>(), model.savedWordsVersion, revision) {
         value = withContext(Dispatchers.IO) { model.savedWordsStore.list() }
     }
-    val shown = remember(entries, query, book, from, through, language) {
-        entries.filter { e ->
+    val activeExtraFilters = listOf(book, from, through).count { it.isNotBlank() }
+    val showFilters = filtersOpen || activeExtraFilters > 0
+    val shown = remember(entries, query, book, from, through, language, sort) {
+        val filtered = entries.filter { e ->
             val date = e.fields["saved_at"].orEmpty().take(10)
             e.fields["language"] == language.dictCode &&
                 (query.isBlank() || e.word.contains(query, true) || e.fields.values.any { it.contains(query, true) }) &&
@@ -68,7 +80,13 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                 (from.isBlank() || date >= from) &&
                 (through.isBlank() || (date.isNotEmpty() && date <= through))
         }
+        when (sort) {
+            NamesListSort.Recent -> filtered
+            NamesListSort.Alpha -> filtered.sortedWith(compareBy<SavedWordEntry>({ it.word.lowercase() }, { it.word }))
+        }
     }
+    val activeSelection = selected.intersect(shown.map { it.word }.toSet())
+    val allShownSelected = shown.isNotEmpty() && activeSelection.size == shown.size
     var exportEntries by remember { mutableStateOf(emptyList<SavedWordEntry>()) }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -82,38 +100,170 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
     LaunchedEffect(query, book, from, through, note, detail) { visit.touch() }
     PagedLazyColumn(
         modifier = Modifier.fillMaxSize().minding(visit),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(
+            horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+            vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 10.dp),
     ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Saved words · ${shown.size}", style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(query, { query = it }, label = { Text("Search words, readings, context or definitions") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(book, { book = it }, label = { Text("Book title or ID") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(from, { from = it }, label = { Text("From YYYY-MM-DD") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(through, { through = it }, label = { Text("Through YYYY-MM-DD") }, modifier = Modifier.weight(1f))
+        item(key = "saved-header") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Saved words (${formatCount(shown.size)})",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (shown.isNotEmpty()) {
+                        OutlinedButton(onClick = { exportEntries = shown; exporter.launch("saved-words.csv") }) {
+                            Symbol(Glyph.Export, p.accentText, 16)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export CSV")
+                        }
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ selected = shown.map { it.word }.toSet() }) { Text("Select shown") }
-                    TextButton({ selected = emptySet() }) { Text("Clear") }
-                    TextButton({ scope.launch {
-                        withContext(Dispatchers.IO) { selected.forEach { if (model.savedWordsStore.deleteWord(it)) model.history.event("remove", language.dictCode, it) } }
-                        selected = emptySet()
-                        model.notifySavedWordsChanged()
-                        revision++
-                    } }, enabled = selected.isNotEmpty()) { Text("Delete selected") }
+                AnalysisSearch("Search words, readings, context or definitions", query, { query = it })
+                ChipRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        showFilters,
+                        { filtersOpen = !showFilters },
+                        {
+                            Text(
+                                if (activeExtraFilters > 0) "Filters ($activeExtraFilters)" else "Filters",
+                                maxLines = 1,
+                            )
+                        },
+                    )
+                    NamesListSort.entries.forEach { option ->
+                        FilterChip(
+                            sort == option,
+                            { sort = option },
+                            { Text(option.label, maxLines = 1) },
+                        )
+                    }
+                    if (shown.isNotEmpty()) {
+                        FilterChip(
+                            allShownSelected,
+                            {
+                                selected = if (allShownSelected) {
+                                    selected - shown.map { it.word }.toSet()
+                                } else {
+                                    selected + shown.map { it.word }
+                                }
+                            },
+                            { Text(if (allShownSelected) "Unselect all" else "Select shown", maxLines = 1) },
+                        )
+                    }
                 }
-                OutlinedButton({ exportEntries = shown; exporter.launch("saved-words.csv") }, enabled = shown.isNotEmpty()) { Text("Export filtered CSV") }
-                status?.let { Text(it) }
+                if (showFilters) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.mantle)
+                            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(book, { book = it }, label = { Text("Book title or ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(from, { from = it }, label = { Text("From YYYY-MM-DD") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(through, { through = it }, label = { Text("Through YYYY-MM-DD") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        if (activeExtraFilters > 0) {
+                            TextButton(onClick = { book = ""; from = ""; through = ""; filtersOpen = false }) {
+                                Text("Reset filters")
+                            }
+                        }
+                    }
+                }
+                if (activeSelection.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(p.mantle)
+                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "${formatCount(activeSelection.size)} selected",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = p.accentText,
+                        )
+                        TextButton(onClick = {
+                            val toDelete = activeSelection.toList()
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    toDelete.forEach {
+                                        if (model.savedWordsStore.deleteWord(it)) model.history.event("remove", language.dictCode, it)
+                                    }
+                                }
+                                selected = selected - activeSelection
+                                model.notifySavedWordsChanged()
+                                revision++
+                            }
+                        }) { Text("Delete (${activeSelection.size})", color = p.red) }
+                        TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
+                    }
+                }
+                status?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
             }
         }
-        items(shown, key = { it.word }) { e ->
-            Row(Modifier.fillMaxWidth()) {
-                Checkbox(e.word in selected, { selected = if (it) selected + e.word else selected - e.word })
-                TextButton({ detail = e; note = e.fields["custom_definition"].orEmpty() }) {
-                    Column { Text(e.word); Text(e.fields["book"].orEmpty(), style = MaterialTheme.typography.bodySmall) }
+        if (shown.isEmpty()) {
+            item(key = "saved-empty") {
+                Text(
+                    if (query.isBlank() && activeExtraFilters == 0) {
+                        "No saved words yet. Bookmark words in the Reader lookup popup to collect them here."
+                    } else {
+                        "No saved words match the current filters."
+                    },
+                    color = p.muted,
+                )
+            }
+        } else {
+            items(shown, key = { it.word }) { e ->
+                val reading = (e.fields["reading"] ?: e.fields["pronunciation"]).orEmpty().trim()
+                val bookTitle = e.fields["book"].orEmpty().trim()
+                val savedDate = e.fields["saved_at"].orEmpty().trim().take(10)
+                val subtitle = listOf(reading, bookTitle, savedDate).filter { it.isNotEmpty() }.joinToString(" · ")
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { detail = e; note = e.fields["custom_definition"].orEmpty() }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        e.word in selected,
+                        { selected = if (it) selected + e.word else selected - e.word },
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            e.word,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitle.isNotEmpty()) {
+                            Text(
+                                subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Symbol(Glyph.Next, p.muted, 14)
                 }
+                HorizontalDivider(color = p.border)
             }
         }
     }
@@ -130,8 +280,19 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                     Text("Looked up ${lookupCount}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 entry.fields.forEach { (key, value) ->
-                    Text(key.replace('_', ' '), style = MaterialTheme.typography.labelMedium)
-                    Text(value)
+                    val trimmed = value.trim()
+                    if (trimmed.isNotEmpty() && key != "language" && key != "headword") {
+                        Text(
+                            when (key) {
+                                "saved_at" -> "Saved"
+                                "custom_definition" -> "Note"
+                                else -> key.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                        )
+                        Text(trimmed)
+                    }
                 }
                 OutlinedTextField(note, { note = it }, label = { Text("Personal note / custom definition") })
                 val cards = LocalCardMaker.current?.takeIf { it.goes(language) != Goes.Anki }
@@ -160,7 +321,7 @@ internal fun SavedWordsManager(model: OfflineLibraryModel, language: BookLanguag
                     withContext(Dispatchers.IO) { if (model.savedWordsStore.deleteWord(entry.word)) model.history.event("remove", language.dictCode, entry.word, entry.bookId) }
                     model.notifySavedWordsChanged()
                     detail = null; revision++
-                } }) { Text("Delete word") }
+                } }) { Text("Delete word", color = p.red) }
             } },
             confirmButton = { TextButton({ scope.launch {
                 withContext(Dispatchers.IO) { if (model.savedWordsStore.saveWord(entry.bookId, entry.word,

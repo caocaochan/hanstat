@@ -176,29 +176,73 @@ impl YeduApp {
         .detach();
     }
 
-    pub fn add_vocab_manual_word(&mut self, raw: &str, lang: Lang, cx: &mut Context<Self>) -> bool {
-        let text = raw.trim().to_owned();
-        if text.is_empty() {
-            return false;
+    pub fn add_vocab_manual_words_batch(
+        &mut self,
+        terms: &[String],
+        lang: Lang,
+        unknown: bool,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let mut added: Vec<String> = Vec::new();
+        for raw in terms {
+            let text = raw.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if !lang.is_zh() {
+                let lw = self.store.known.lang_words_or_empty(lang);
+                let already = if unknown {
+                    lw.unknown.iter().any(|w| w == text)
+                } else {
+                    lw.marked.iter().any(|w| w == text)
+                };
+                if already {
+                    continue;
+                }
+                self.store.known.mark_lang(lang, text, !unknown);
+                added.push(text.to_owned());
+            } else {
+                let already = if unknown {
+                    self.store.known.unknown.iter().any(|w| w == text)
+                } else {
+                    self.store.known.marked.iter().any(|w| w == text)
+                };
+                if already {
+                    continue;
+                }
+                if unknown {
+                    self.store.known.unknown.retain(|w| w != text);
+                    self.store.known.unknown.push(text.to_owned());
+                    self.store.known.marked.retain(|w| w != text);
+                } else {
+                    self.store.known.marked.retain(|w| w != text);
+                    self.store.known.marked.push(text.to_owned());
+                    self.store.known.unknown.retain(|w| w != text);
+                }
+                added.push(text.to_owned());
+            }
         }
-        if !lang.is_zh() {
-            self.store.known.mark_lang(lang, &text, true);
-        } else {
-            self.store.known.marked.retain(|w| w != &text);
-            self.store.known.marked.push(text.clone());
-            self.store.known.unknown.retain(|w| w != &text);
+        if added.is_empty() {
+            return 0;
         }
         let _ = self.store.known.save();
         self.trigger_library_recompute(cx);
-        self.push_toast(format!("Marked “{text}” known"), cx);
-        true
+        let status = if unknown { "unknown" } else { "known" };
+        if added.len() == 1 {
+            self.push_toast(format!("Marked “{}” {status}", added[0]), cx);
+        } else {
+            self.push_toast(format!("Marked {} words {status}", added.len()), cx);
+        }
+        added.len()
     }
 
-    pub fn add_vocab_name(&mut self, raw: &str, lang: Lang, cx: &mut Context<Self>) -> bool {
-        let text = raw.trim().to_owned();
-        if text.is_empty() {
-            return false;
-        }
+    pub fn add_vocab_names_batch(
+        &mut self,
+        terms: &[String],
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let mut added: Vec<String> = Vec::new();
         if !lang.is_zh() {
             let names = &mut self
                 .store
@@ -206,24 +250,48 @@ impl YeduApp {
                 .lang_words_mut(lang)
                 .expect("not Chinese")
                 .names;
-            if !names.contains(&text) {
-                names.push(text.clone());
+            for raw in terms {
+                let text = raw.trim();
+                if text.is_empty() || names.iter().any(|w| w == text) {
+                    continue;
+                }
+                names.push(text.to_owned());
+                added.push(text.to_owned());
+            }
+            if !added.is_empty() {
                 let _ = self.store.known.save();
             }
         } else {
             let (mut cur, _) = hanstat::load_user_dict();
-            if !cur.contains(&text) {
-                cur.push(text.clone());
+            for raw in terms {
+                let text = raw.trim();
+                if text.is_empty() || cur.iter().any(|w| w == text) {
+                    continue;
+                }
+                cur.push(text.to_owned());
+                self.user_names.insert(text.to_owned());
+                added.push(text.to_owned());
+            }
+            if !added.is_empty() {
                 let _ = hanstat::save_user_dict(&cur);
                 crate::views::vocab_modal::invalidate_user_dict_cache();
             }
-            self.user_names.insert(text.clone());
+        }
+        if added.is_empty() {
+            return 0;
         }
         self.auto_refresh_done_key = None;
         crate::reader_state::invalidate_word_mark_cache();
         self.trigger_library_recompute(cx);
-        self.push_toast(format!("Added “{text}” to Names & terms"), cx);
-        true
+        if added.len() == 1 {
+            self.push_toast(format!("Added “{}” to Names & terms", added[0]), cx);
+        } else {
+            self.push_toast(
+                format!("Added {} names to Names & terms", added.len()),
+                cx,
+            );
+        }
+        added.len()
     }
 
     pub(super) fn export_word_list_dialog(
@@ -649,6 +717,7 @@ impl YeduApp {
         self.notes.reset();
         self.vocab_clear_armed = false;
         self.names_clear_armed = false;
+        self.vocab_ui.reset_for_context();
         self.vocab_lang_menu_open = false;
         self.push_modal(ActiveModal::Vocabulary);
         cx.notify();

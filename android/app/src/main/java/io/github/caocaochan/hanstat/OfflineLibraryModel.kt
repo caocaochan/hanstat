@@ -3323,10 +3323,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun removeName(name: String, language: BookLanguage) {
+        removeNames(listOf(name), language)
+    }
+
+    fun removeNames(names: Collection<String>, language: BookLanguage) {
+        val clean = names.map(String::trim).filter(String::isNotEmpty)
+        if (clean.isEmpty()) return
         viewModelScope.launch {
             val snap = anki.snapshot
             val updated = withContext(Dispatchers.IO) {
-                val state = vocabStore.removeName(name, language.dictCode)
+                val state = vocabStore.removeNames(clean, language.dictCode)
                 rebuildMatcher(state, snap)
                 state
             }

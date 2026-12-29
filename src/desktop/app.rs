@@ -493,6 +493,7 @@ pub struct YeduApp {
     pub vocab_zh_curriculum: ZhCurriculum,
     pub vocab_clear_armed: bool,
     pub names_clear_armed: bool,
+    pub vocab_ui: crate::views::vocab_modal::VocabModalState,
     pub lib_diff_menu_open: bool,
     pub du_filters_open: bool,
     pub du_cookie_open: bool,
@@ -748,21 +749,26 @@ impl YeduApp {
         let parent_for_add_word_submit = cx.entity().downgrade();
         let parent_for_add_word_clear = cx.entity().downgrade();
         let add_word_input = cx.new(|cx| {
-            TextInput::new("Search or add a word or name…", None, cx)
+            TextInput::new("Search or add (comma or newline separated)…", Some(Icon::Find), cx)
                 .on_change(move |_, _, cx| {
                     let _ = parent_for_add_word_change.update(cx, |_, cx| cx.notify());
                 })
                 .on_submit(move |val, _, cx| {
-                    let text = val.trim().to_owned();
-                    if text.is_empty() {
+                    let terms = crate::views::vocab_modal::parse_batch_terms(val);
+                    if terms.is_empty() {
                         return;
                     }
                     let added = parent_for_add_word_submit
                         .update(cx, |app, cx| match app.vocab_page {
                             VocabPage::Manual => {
-                                app.add_vocab_manual_word(&text, app.vocab_lang, cx)
+                                let unknown = app.vocab_ui.manual_tab
+                                    == crate::views::vocab_modal::ManualSubTab::Unknown;
+                                app.add_vocab_manual_words_batch(&terms, app.vocab_lang, unknown, cx)
+                                    > 0
                             }
-                            VocabPage::Names => app.add_vocab_name(&text, app.vocab_lang, cx),
+                            VocabPage::Names => {
+                                app.add_vocab_names_batch(&terms, app.vocab_lang, cx) > 0
+                            }
                             _ => false,
                         })
                         .unwrap_or(false);
@@ -2143,6 +2149,7 @@ impl YeduApp {
             vocab_zh_curriculum: ZhCurriculum::Hsk3_2025,
             vocab_clear_armed: false,
             names_clear_armed: false,
+            vocab_ui: crate::views::vocab_modal::VocabModalState::default(),
             lib_diff_menu_open: false,
             du_filters_open: false,
             du_cookie_open: false,

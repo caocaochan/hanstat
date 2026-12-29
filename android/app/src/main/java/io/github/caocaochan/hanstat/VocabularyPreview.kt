@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +30,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.KnownWordEntry
 import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
+import io.github.caocaochan.hanstat.readerbridge.foldChineseT2s
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,11 +85,32 @@ private enum class VocabExportScope {
     LearnedReading,
 }
 
+internal enum class NamesListSort(val label: String) {
+    Recent("Recent"),
+    Alpha("A–Z"),
+}
+
 internal fun parseBatchNamesInput(raw: String): List<String> =
     raw.split('\n', '\r', ',', '，', '、', ';', '；', '\t')
         .map(String::trim)
         .filter(String::isNotEmpty)
         .distinct()
+
+internal fun orderNamesList(
+    names: List<String>,
+    sort: NamesListSort,
+    timestamps: Map<String, Long>,
+): List<String> = when (sort) {
+    NamesListSort.Recent -> names.withIndex()
+        .sortedWith(
+            compareByDescending<IndexedValue<String>> { timestamps[it.value] ?: 0L }
+                .thenByDescending { it.index },
+        )
+        .map { it.value }
+    NamesListSort.Alpha -> names.sortedWith(
+        compareBy<String>({ it.lowercase() }, { it }),
+    )
+}
 
 private enum class CurriculumChoice(val label: String, val kind: CurriculumKind, val langCode: String) {
     Hsk2025("HSK 3.0 (2025)", CurriculumKind.HSK2025, "zh"),
@@ -132,6 +156,13 @@ internal fun VocabularyScreen(
     var lookedUpHideKnown by rememberSaveable { mutableStateOf(true) }
     var confirmClearManual by remember { mutableStateOf(false) }
     var confirmClearNames by remember { mutableStateOf(false) }
+    var namesSort by rememberSaveable { mutableStateOf(NamesListSort.Recent) }
+    var selectedNames by remember { mutableStateOf(setOf<String>()) }
+    var undoRemovedNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(selectedLangCode, tab) {
+        selectedNames = emptySet()
+        undoRemovedNames = emptyList()
+    }
 
     val listPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) offlineLibrary.importWordLists(uris, selectedLang)
@@ -357,6 +388,32 @@ internal fun VocabularyScreen(
         val activeNamesList = state.names(selectedLangCode)
         val parsedBatchNames = remember(termInput) { parseBatchNamesInput(termInput) }
         val newBatchNames = remember(parsedBatchNames, activeNamesList) { parsedBatchNames.filterNot { it in activeNamesList } }
+        val visibleNamesList = remember(
+            activeNamesList,
+            termInput,
+            namesSort,
+            state.nameStates,
+            selectedLangCode,
+            state.matchScriptVariants,
+        ) {
+            val q = termInput.trim()
+            val qLower = q.lowercase()
+            val qFolded = if (selectedLangCode == "zh" && state.matchScriptVariants && q.isNotEmpty()) {
+                foldChineseT2s(q)
+            } else {
+                null
+            }
+            val filtered = if (q.isEmpty()) {
+                activeNamesList
+            } else {
+                activeNamesList.filter { name ->
+                    name.contains(q, ignoreCase = true) ||
+                        name.lowercase().contains(qLower) ||
+                        (qFolded != null && foldChineseT2s(name).contains(qFolded))
+                }
+            }
+            orderNamesList(filtered, namesSort, state.nameStates[selectedLangCode].orEmpty())
+        }
 
         val vocabListState = rememberLazyListState()
         PagedLazyColumn(
@@ -841,11 +898,17 @@ internal fun VocabularyScreen(
 
                 VocabularyTab.Names -> {
                     val activeNames = activeNamesList
+                    val visibleNames = visibleNamesList
                     val newBatch = newBatchNames
+                    val activeSelection = selectedNames.intersect(visibleNames.toSet())
+                    val allShownSelected = visibleNames.isNotEmpty() && activeSelection.size == visibleNames.size
                     item(key = "names-header") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SectionHeading("Names and terms")
-                            AnalysisSearch("Name or terms (comma / newline separated)", termInput, { termInput = it })
+                            SectionHeading(
+                                if (activeNames.isEmpty()) "Names & terms"
+                                else "Names & terms (${formatCount(activeNames.size)})",
+                            )
+                            AnalysisSearch("Search or add names (comma / newline separated)", termInput, { termInput = it })
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Button(
                                     onClick = {
@@ -854,7 +917,14 @@ internal fun VocabularyScreen(
                                     },
                                     enabled = newBatch.isNotEmpty(),
                                 ) {
-                                    Text(if (newBatch.size > 1) "Add ${newBatch.size} terms" else "Add term")
+                                    Text(
+                                        when {
+                                            parsedBatchNames.isEmpty() -> "Add name"
+                                            newBatch.isEmpty() -> "Already added"
+                                            newBatch.size > 1 -> "Add ${newBatch.size} names"
+                                            else -> "Add name"
+                                        },
+                                    )
                                 }
                                 if (activeNames.isNotEmpty()) {
                                     OutlinedButton(onClick = {
@@ -874,16 +944,117 @@ internal fun VocabularyScreen(
                                     }
                                 }
                             }
+                            if (activeNames.isNotEmpty()) {
+                                ChipRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    NamesListSort.entries.forEach { option ->
+                                        FilterChip(
+                                            namesSort == option,
+                                            { namesSort = option },
+                                            { Text(option.label, maxLines = 1) },
+                                        )
+                                    }
+                                    if (visibleNames.isNotEmpty()) {
+                                        FilterChip(
+                                            allShownSelected,
+                                            {
+                                                selectedNames = if (allShownSelected) {
+                                                    selectedNames - visibleNames.toSet()
+                                                } else {
+                                                    selectedNames + visibleNames
+                                                }
+                                            },
+                                            { Text(if (allShownSelected) "Unselect all" else "Select shown", maxLines = 1) },
+                                        )
+                                    }
+                                }
+                            }
+                            if (activeSelection.isNotEmpty()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(p.mantle)
+                                        .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "${formatCount(activeSelection.size)} selected",
+                                        Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = p.accentText,
+                                    )
+                                    TextButton(onClick = {
+                                        val removed = activeSelection.toList()
+                                        offlineLibrary.removeNames(removed, selectedLang)
+                                        selectedNames = selectedNames - activeSelection
+                                        undoRemovedNames = removed
+                                    }) {
+                                        Text("Remove (${activeSelection.size})", color = p.red)
+                                    }
+                                    TextButton(onClick = { selectedNames = emptySet() }) { Text("Clear") }
+                                }
+                            }
+                            if (undoRemovedNames.isNotEmpty()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(p.mantle)
+                                        .border(1.dp, p.accentText.soft(0.35f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Symbol(Glyph.Undo, p.accentText, 16)
+                                    Text(
+                                        if (undoRemovedNames.size == 1) "Removed “${undoRemovedNames[0]}”"
+                                        else "Removed ${formatCount(undoRemovedNames.size)} names",
+                                        Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.text,
+                                    )
+                                    TextButton(onClick = {
+                                        offlineLibrary.addNames(undoRemovedNames, selectedLang)
+                                        undoRemovedNames = emptyList()
+                                    }) { Text("Undo") }
+                                    GlyphButton(Glyph.Close, "Dismiss") { undoRemovedNames = emptyList() }
+                                }
+                            }
                             namesStatus?.let { Text(it, color = p.tealText, style = MaterialTheme.typography.bodySmall) }
                         }
                     }
-                    if (activeNames.isEmpty()) {
-                        item(key = "names-empty") { Text("No names or terms saved", color = p.muted) }
+                    if (visibleNames.isEmpty()) {
+                        item(key = "names-empty") {
+                            Text(
+                                if (activeNames.isEmpty()) "No names or terms saved yet. Type one or more above to add them."
+                                else "No matching names or terms (${formatCount(activeNames.size)} saved).",
+                                color = p.muted,
+                            )
+                        }
                     } else {
-                        items(activeNames, key = { it }) { name ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        items(visibleNames, key = { it }) { name ->
+                            val checked = name in selectedNames
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { on ->
+                                        selectedNames = if (on) selectedNames + name else selectedNames - name
+                                    },
+                                )
                                 Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                TextButton(onClick = { offlineLibrary.removeName(name, selectedLang) }) { Text("Remove") }
+                                TextButton(onClick = {
+                                    offlineLibrary.removeName(name, selectedLang)
+                                    selectedNames = selectedNames - name
+                                    undoRemovedNames = listOf(name)
+                                }) { Text("Remove") }
                             }
                             HorizontalDivider(color = p.border)
                         }
@@ -918,6 +1089,8 @@ internal fun VocabularyScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearNames = false
+                    undoRemovedNames = state.names(selectedLangCode)
+                    selectedNames = emptySet()
                     offlineLibrary.clearAllNames(selectedLang)
                 }) { Text("Remove all", color = p.red) }
             },

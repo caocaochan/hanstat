@@ -252,6 +252,7 @@ impl YeduApp {
         self.pending_file_delete = None;
         self.vocab_clear_armed = false;
         self.names_clear_armed = false;
+        self.vocab_ui.reset_for_context();
         self.forget_peer_armed = None;
         self.vocab_lang_menu_open = false;
         self.anki_picker = None;
