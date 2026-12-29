@@ -108,11 +108,28 @@ internal fun CharactersOverTime(
         ) {
             val axisH = 18.dp.toPx()
             val top = 8.dp.toPx()
-            val plot = Rect(0f, top, size.width, size.height - axisH)
+            val (yTopVal, yTickVals) = niceNumericTicks(total.toDouble().coerceAtLeast(1.0))
+            val yTickLabels = yTickVals.map { formatCompactCount(it.toLong()) }
+            val leftPad = ((yTickLabels.maxOfOrNull { measurer.measure(it, axisStyle, maxLines = 1).size.width } ?: 0) + 8.dp.toPx())
+                .coerceAtLeast(28.dp.toPx())
+            val plot = Rect(leftPad, top, size.width, size.height - axisH)
             val span = (end - first).coerceAtLeast(1).toFloat()
-            val max = total.coerceAtLeast(1).toFloat()
+            val max = yTopVal.toFloat().coerceAtLeast(1f)
             fun x(day: Long) = plot.left + (day - first) / span * plot.width
-            fun y(v: Long) = plot.bottom - v / max * plot.height
+            fun y(v: Long) = plot.bottom - (v / max).coerceIn(0f, 1f) * plot.height
+            // Horizontal gridlines and Y-axis tick labels.
+            yTickVals.forEachIndexed { idx, tv ->
+                val gy = plot.bottom - (tv.toFloat() / max).coerceIn(0f, 1f) * plot.height
+                drawLine(p.border.copy(alpha = 0.45f), Offset(plot.left, gy), Offset(plot.right, gy), 1.dp.toPx())
+                val m = measurer.measure(yTickLabels[idx], axisStyle, maxLines = 1)
+                drawText(
+                    m,
+                    topLeft = Offset(
+                        (plot.left - 5.dp.toPx() - m.size.width).coerceAtLeast(0f),
+                        (gy - m.size.height / 2f).coerceIn(0f, plot.bottom - m.size.height),
+                    ),
+                )
+            }
             // Curve with a light fill.
             val line = Path()
             running.forEachIndexed { i, v ->
@@ -129,7 +146,7 @@ internal fun CharactersOverTime(
             drawPath(line, p.accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
             drawLine(p.border, Offset(plot.left, plot.bottom), Offset(plot.right, plot.bottom), 1.dp.toPx())
             // Date labels: as many as fit, days or months by span.
-            val room = (size.width / 72.dp.toPx()).toInt().coerceAtLeast(2)
+            val room = (plot.width / 72.dp.toPx()).toInt().coerceAtLeast(2)
             val days = end - first
             val ticks: List<Pair<Long, String>> = if (days / 30 >= room - 1) {
                 val months = ((days / 30) / (room - 1) + 1).toInt().coerceAtLeast(1)
@@ -146,7 +163,7 @@ internal fun CharactersOverTime(
             }
             ticks.forEach { (d, label) ->
                 val m = measurer.measure(label, axisStyle)
-                val lx = (x(d) - m.size.width / 2f).coerceIn(0f, size.width - m.size.width)
+                val lx = (x(d) - m.size.width / 2f).coerceIn(plot.left, size.width - m.size.width)
                 drawText(m, topLeft = Offset(lx, plot.bottom + 3.dp.toPx()))
             }
             // Dots, then titles where they fit clear of each other and of the curve.
@@ -168,7 +185,7 @@ internal fun CharactersOverTime(
                     Offset(dot.x - w - gap, dot.y - 2 * h - gap),
                 )
                 val spot = candidates.map { Rect(it, Size(w, h)) }.firstOrNull { r ->
-                    r.left >= 0f && r.right <= size.width && r.top >= 0f && r.bottom <= plot.bottom &&
+                    r.left >= plot.left && r.right <= size.width && r.top >= 0f && r.bottom <= plot.bottom &&
                         placed.none { it.overlaps(r) } && clearOfCurve(r, plot, span, running, ::y)
                 } ?: return@forEach
                 placed += spot

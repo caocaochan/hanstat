@@ -212,8 +212,16 @@ impl Plot<'_> {
         let series=self.lines.iter().enumerate().map(|(k,l)|json!({
             "name":l.name,"on":hide&(1<<(k+self.first))==0,
             "values":keep.iter().map(|&i|l.values[i].map(|x|((x-lo)/(hi-lo)).clamp(0.,1.))).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        let whole = matches!(self.unit, "words" | "cards");
+        let ticks = (0..=4)
+            .map(|k| {
+                let v = lo + (hi - lo) * (k as f64) / 4.;
+                short(if whole { v.round() } else { v })
+            })
+            .collect::<Vec<_>>();
         rows.push(
             json!({"plot":{"labels":labels,"picks":picks,"series":series,"bars":self.bars,"first":self.first,
+            "ticks":ticks,"unit":self.unit,
             "range":format!("{}–{} {}",short(lo),short(if self.unit=="words"{hi.round()}else{hi}),self.unit).trim(),
             "start":self.at[keep[0]],"end":self.at[*keep.last().unwrap()]}}),
         );

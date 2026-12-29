@@ -364,6 +364,72 @@ fn plot(
     .size_full();
     let row_data = r.clone();
     let cell = hover.clone();
+    let ticks: Vec<String> = items(p, "ticks")
+        .iter()
+        .map(|t| t.as_str().unwrap_or_default().to_owned())
+        .collect();
+    let y_scale = if ticks.len() >= 2 {
+        let wide = ticks.iter().map(|t| t.chars().count()).max().unwrap_or(1) as f32;
+        let gutter_w = (wide * 7.2 * th.ui_scale).max(28.0);
+        let mut col = div()
+            .w(px(gutter_w))
+            .h(px(170.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .py(px(1.));
+        for lbl in ticks.iter().rev() {
+            col = col.child(
+                div()
+                    .w_full()
+                    .text_right()
+                    .whitespace_nowrap()
+                    .text_size(th.sz(11.))
+                    .text_color(th.muted)
+                    .child(lbl.clone()),
+            );
+        }
+        Some((gutter_w, col))
+    } else {
+        None
+    };
+    let plot_box = div()
+        .id(("v-plot", i))
+        .flex_1()
+        .min_w_0()
+        .h(px(170.))
+        .cursor_pointer()
+        .when(chosen.is_some(), |d| d.border_1().border_color(th.text))
+        .child(draw)
+        .on_mouse_move(cx.listener(move |_, e: &gpui::MouseMoveEvent, _, cx| {
+            let next = Some((i, at(moved.get(), e.position.x)));
+            if cell.get() != next {
+                cell.set(next);
+                cx.notify()
+            }
+        }))
+        .on_click(cx.listener(move |a, e: &gpui::ClickEvent, _, cx| {
+            let j = at(clicked.get(), e.position().x);
+            let b = command(&row_data, j);
+            if b["patch"].is_object() {
+                activate(a, &b, cx)
+            }
+        }));
+    let (body_row, footer_pad) = if let Some((gw, col)) = y_scale {
+        (
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(col)
+                .child(plot_box),
+            gw + 8.0,
+        )
+    } else {
+        (div().w_full().flex().child(plot_box), 0.0)
+    };
     div()
         .flex()
         .flex_col()
@@ -373,31 +439,10 @@ fn plot(
                 .font_weight(FontWeight::MEDIUM)
                 .child(p["labels"][shown].as_str().unwrap_or_default().to_owned()),
         )
-        .child(
-            div()
-                .id(("v-plot", i))
-                .w_full()
-                .h(px(170.))
-                .cursor_pointer()
-                .when(chosen.is_some(), |d| d.border_1().border_color(th.text))
-                .child(draw)
-                .on_mouse_move(cx.listener(move |_, e: &gpui::MouseMoveEvent, _, cx| {
-                    let next = Some((i, at(moved.get(), e.position.x)));
-                    if cell.get() != next {
-                        cell.set(next);
-                        cx.notify()
-                    }
-                }))
-                .on_click(cx.listener(move |a, e: &gpui::ClickEvent, _, cx| {
-                    let j = at(clicked.get(), e.position().x);
-                    let b = command(&row_data, j);
-                    if b["patch"].is_object() {
-                        activate(a, &b, cx)
-                    }
-                })),
-        )
+        .child(body_row)
         .child(
             row()
+                .pl(px(footer_pad))
                 .justify_between()
                 .text_color(th.muted)
                 .child(p["start"].as_str().unwrap_or_default().to_owned())
@@ -472,8 +517,14 @@ fn calendar(
         }
         grid = grid.child(column)
     }
-    let names = ["Mon", "", "Wed", "", "Fri", "", "Sun"]
-        .map(|d| small(d).h(px(SIDE)).flex().items_center());
+    let ws = r["week_start"].as_u64().map(|n| (n as usize).min(6)).unwrap_or(0);
+    let wd_full = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let names = (0..7)
+        .map(|row_i| {
+            let lbl = if row_i % 2 == 0 { wd_full[(ws + row_i) % 7] } else { "" };
+            small(lbl).h(px(SIDE)).flex().items_center()
+        })
+        .collect::<Vec<_>>();
     let mut scale = row().gap(px(6.));
     for (level, name) in items(r, "scale").iter().enumerate() {
         scale = scale

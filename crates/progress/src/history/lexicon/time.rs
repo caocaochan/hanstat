@@ -361,6 +361,9 @@ pub(super) fn split(
 
 /// First and last day of the period holding `day`.
 pub(super) fn period(kind: &str, day: i32) -> (i32, i32) {
+    period_with(kind, day, 0)
+}
+pub(super) fn period_with(kind: &str, day: i32, week_start: usize) -> (i32, i32) {
     match kind {
         "Day" => (day, day),
         "Month" => {
@@ -377,7 +380,8 @@ pub(super) fn period(kind: &str, day: i32) -> (i32, i32) {
             (first(y), first(y + 1) - 1)
         }
         _ => {
-            let first = day - crate::schedule::weekday(day) as i32;
+            let off = (crate::schedule::weekday(day) as i32 - (week_start % 7) as i32).rem_euclid(7);
+            let first = day - off;
             (first, first + 6)
         }
     }
@@ -395,10 +399,11 @@ pub(super) fn show(
     let kind = x.text("span", "Day");
     rows.push(choices(x.v, "span", &["Day", "Week", "Month"]));
     let count = if kind == "Day" { 14 } else { 12 };
+    let ws = board::week_start(x);
     let mut spans = vec![];
     let mut day = x.end;
     for _ in 0..count {
-        let p = period(kind, day);
+        let p = period_with(kind, day, ws);
         spans.push(p);
         day = p.0 - 1;
     }

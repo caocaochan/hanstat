@@ -368,8 +368,9 @@ pub(super) fn reviews(x: &Ctx, s: &Study) -> Value {
     let known = day <= s.refreshed;
     b.put("top", json!({"value":if known {plural(of(day),"review")} else {"Not known yet".into()},"sub":sub.join(" · "),"tone":"accent",
         "right":if day==x.today&&fresh {format!("As of {}",clock(s.scanned))} else {named(day,x.today)}}));
-    // Whole weeks from Monday, the last one up to today.
-    let start = x.today - crate::schedule::weekday(x.today) as i32 - 15 * 7;
+    // Whole weeks from the configured week start day, the last one up to today.
+    let ws = board::week_start(x);
+    let start = x.today - board::week_offset(x.today, ws) as i32 - 15 * 7;
     let mut all = (start..=x.today)
         .map(of)
         .filter(|n| *n > 0)
@@ -392,7 +393,7 @@ pub(super) fn reviews(x: &Ctx, s: &Study) -> Value {
         json!({"n":if known {json!(shade(n))} else {Value::Null},"on":d==day,"patch":{"end":d,"page":0},
             "say":format!("{} · {}",named(d,x.today),if known {plural(n,"review")} else {"not known yet".into()})})
     }).collect::<Vec<_>>()).collect::<Vec<_>>();
-    b.put("heat", json!({"title":"Reviews per day","right":"Last 16 weeks","cols":cols,"ends":["Fewer","More"],"big":true}));
+    b.put("heat", json!({"title":"Reviews per day","right":"Last 16 weeks","cols":cols,"days":true,"week_start":ws,"ends":["Fewer","More"],"big":true}));
     let when = at(s.scanned, s.refreshed, x.today);
     b.put(
         "foot",

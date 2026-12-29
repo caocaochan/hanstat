@@ -939,10 +939,17 @@ fn short_day(ms: i64) -> String {
 
 fn curve(a: &About, th: &YeduTheme) -> Div {
     let (points, wanted) = (a.curve.clone(), a.wanted as f32);
-    let (ink, wish) = (th.mauve, with_alpha(th.green, 0.8));
+    let (ink, wish, grid_c) = (
+        th.mauve,
+        with_alpha(th.green, 0.8),
+        with_alpha(th.surface1, 0.55),
+    );
     // The lowest there is, with some air below.
     let low = points.iter().map(|p| p.1).fold(wanted, f32::min);
     let low = (low - 0.08).clamp(0.0, 0.8);
+    let chart_h = 112.0 * th.ui_scale;
+    let y_w = (36.0 * th.ui_scale).round();
+    let up_for = |y: f32| ((1.0 - y) / (1.0 - low)).clamp(0.0, 1.0);
     let draw = canvas(
         |_, _, _| {},
         move |b, (), window, _| {
@@ -953,6 +960,13 @@ fn curve(a: &About, th: &YeduTheme) -> Div {
                     b.top() + px(4.0) + (b.size.height - px(8.0)) * up,
                 )
             };
+            for gy_val in [1.0_f32, low] {
+                let pt = at(0.0, gy_val);
+                window.paint_quad(fill(
+                    gpui::Bounds::new(pt, gpui::size(b.size.width, px(1.0))),
+                    grid_c,
+                ));
+            }
             let mut dashes = PathBuilder::stroke(px(1.0)).dash_array(&[px(4.0), px(4.0)]);
             dashes.move_to(at(0.0, wanted));
             dashes.line_to(at(1.0, wanted));
@@ -971,7 +985,47 @@ fn curve(a: &About, th: &YeduTheme) -> Div {
             }
         },
     );
-    div().w_full().h(th.sz(110.0)).child(draw.size_full())
+    let wanted_y = 4.0 + (chart_h - 8.0) * up_for(wanted) - 6.0 * th.ui_scale;
+    let y_col = div()
+        .relative()
+        .w(px(y_w))
+        .h(px(chart_h))
+        .flex_none()
+        .child(
+            div()
+                .absolute()
+                .right(px(6.0))
+                .top(px(0.0))
+                .text_size(rems(10.0 / 16.0))
+                .text_color(th.muted)
+                .child("100%"),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(6.0))
+                .top(px(wanted_y.clamp(12.0, chart_h - 24.0)))
+                .text_size(rems(10.0 / 16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(th.green_ink)
+                .child(format!("{:.0}%", wanted * 100.0)),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(6.0))
+                .bottom(px(0.0))
+                .text_size(rems(10.0 / 16.0))
+                .text_color(th.muted)
+                .child(format!("{:.0}%", low * 100.0)),
+        );
+    div()
+        .w_full()
+        .h(px(chart_h))
+        .flex()
+        .items_start()
+        .child(y_col)
+        .child(div().flex_1().min_w_0().h_full().child(draw.size_full()))
 }
 
 /// A card that has been forgotten many times: offer ways to help.

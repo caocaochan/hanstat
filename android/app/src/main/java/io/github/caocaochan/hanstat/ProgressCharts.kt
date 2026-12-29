@@ -106,8 +106,8 @@ internal fun BarsBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false, h
     val p = LocalYedu.current
     val bars = v.parts("bars")
     val ticks = v.parts("ticks")
-    // A phone names only the chosen bar, below the chart.
-    val few = wide && bars.size <= 12 && !v.yes("quiet")
+    // Show value labels above bars whenever bar count fits cleanly (<= 8 on phones, <= 12 on wide).
+    val few = !v.yes("quiet") && bars.size <= if (wide) 12 else 8
     val step = max(1, (bars.size + 11) / 12)
     val side = widest(ticks.map { it.str("label") }, 12.5f)
     val head = if (few) 18.dp else 0.dp
@@ -154,7 +154,7 @@ internal fun BarsBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false, h
                                     else drawRoundRect(color, at, Size(w, h), CornerRadius(r))
                                 }, contentAlignment = Alignment.BottomCenter) {
                                 val words = if (few || bars.size <= 12 && (state || b.frac("n") == 0f)) value else ""
-                                if (words.isNotEmpty()) Say(words, 12.5f, if (state) p.muted else p.text,
+                                if (words.isNotEmpty()) Say(words, if (wide) 12.5f else 10.5f, if (state) p.muted else p.text,
                                     Modifier.padding(bottom = if (state) 3.dp else (b.frac("n") * high.value + 3).dp).wrapContentWidth(unbounded = true), lines = 1)
                             }
                             val nearSelected = selectedBarIndices.any { k -> k != i && kotlin.math.abs(k - i) < step }
@@ -514,8 +514,12 @@ internal fun HeatBlock(v: JSONObject, x: ProgressPanel) {
             val totalW = if (cols.isEmpty()) 0.dp else one * cols.size + gap * (cols.size - 1)
             val totalH = if (maxRows <= 0) 0.dp else low * maxRows + gap * (maxRows - 1)
             Row {
-                if (days) Column(Modifier.width(side).padding(top = if (months.isEmpty()) 0.dp else 20.dp)) {
-                    repeat(7) { d -> Box(Modifier.height(one + gap), Alignment.CenterStart) { Say(listOf("M", "", "W", "", "F", "", "S")[d], 12f, p.muted, lines = 1) } }
+                if (days) {
+                    val ws = v.optInt("week_start", 0).coerceIn(0, 6)
+                    val initials = listOf("M", "T", "W", "T", "F", "S", "S")
+                    Column(Modifier.width(side).padding(top = if (months.isEmpty()) 0.dp else 20.dp)) {
+                        repeat(7) { d -> Box(Modifier.height(one + gap), Alignment.CenterStart) { Say(if (d % 2 == 0) initials[(ws + d) % 7] else "", 12f, p.muted, lines = 1) } }
+                    }
                 }
                 Column(Modifier.weight(1f).horizontalScroll(scroll)) {
                     if (months.isNotEmpty()) Layout({ months.forEach { Say(it.optString(1), 12f, p.muted, lines = 1) } }, Modifier.width((one + gap) * cols.size).height(20.dp)) { m, c ->
@@ -609,9 +613,11 @@ private fun Scale(v: JSONObject) {
 internal fun MonthBlock(v: JSONObject, x: ProgressPanel) {
     val p = LocalYedu.current
     val items = v.values("items").map { it as? JSONObject }
+    val ws = v.optInt("week_start", 0).coerceIn(0, 6)
+    val initials = listOf("M", "T", "W", "T", "F", "S", "S")
     Column(Modifier.fillMaxWidth().widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
-            listOf("M", "T", "W", "T", "F", "S", "S").forEach { Say(it, 13f, p.muted, Modifier.weight(1f), align = TextAlign.Center) }
+            repeat(7) { i -> Say(initials[(ws + i) % 7], 13f, p.muted, Modifier.weight(1f), align = TextAlign.Center) }
         }
         items.chunked(7).forEach { week ->
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {

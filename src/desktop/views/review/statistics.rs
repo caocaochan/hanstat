@@ -491,14 +491,81 @@ fn activity_card(
         }
         rows_div.into_any_element()
     } else {
+        let ws = hanstat::reading_stats::with(|st| st.settings.week_start_day.min(6)) as usize;
+        let lead = s
+            .calendar
+            .first()
+            .map(|d| (hanstat::reading_stats::weekday(d.day) as i32 - ws as i32).rem_euclid(7) as usize)
+            .unwrap_or(0);
+        let mut padded: Vec<Option<&_>> = vec![None; lead];
+        padded.extend(s.calendar.iter().map(Some));
         let (side, gap) = (13.0 * th.ui_scale, 3.0 * th.ui_scale);
-        let room = ((width - 2.0 * edge - 2.0 + gap) / (side + gap)).floor() as usize;
-        let weeks = s.calendar.chunks(7);
-        let skip = weeks.len().saturating_sub(room.max(1));
+        let wd_w = (26.0 * th.ui_scale).round();
+        let room = ((width - 2.0 * edge - wd_w - 6.0 + gap) / (side + gap)).floor() as usize;
+        let all_weeks: Vec<_> = padded.chunks(7).collect();
+        let skip = all_weeks.len().saturating_sub(room.max(1));
+        let visible_weeks = &all_weeks[skip..];
+
+        const MONTHS_SHORT: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        const WD_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let stride = side + gap;
+        let mut month_row = div()
+            .relative()
+            .h(px((14.0 * th.ui_scale).round()))
+            .ml(px(wd_w + 4.0))
+            .w(px(visible_weeks.len() as f32 * stride));
+        let mut last_m_col: Option<usize> = None;
+        for (wi, week) in visible_weeks.iter().enumerate() {
+            if let Some(d) = week.iter().flatten().find(|d| {
+                let (_, _, dom) = hanstat::reading_stats::civil(d.day as i64);
+                dom == 1 || (wi == 0)
+            }) {
+                let (_, m, dom) = hanstat::reading_stats::civil(d.day as i64);
+                if (dom == 1 || wi == 0) && last_m_col.is_none_or(|p| wi >= p + 3) {
+                    month_row = month_row.child(
+                        div()
+                            .absolute()
+                            .left(px(wi as f32 * stride))
+                            .top_0()
+                            .whitespace_nowrap()
+                            .text_size(rems(10.0 / 16.0))
+                            .text_color(th.muted)
+                            .child(MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]),
+                    );
+                    last_m_col = Some(wi);
+                }
+            }
+        }
+        let mut wd_col = div()
+            .w(px(wd_w))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(gap));
+        for r in 0..7 {
+            wd_col = wd_col.child(
+                div()
+                    .h(px(side))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(px(4.0))
+                    .text_size(rems(9.5 / 16.0))
+                    .text_color(th.muted)
+                    .child(if r % 2 == 0 { WD_SHORT[(ws + r) % 7] } else { "" }),
+            );
+        }
+
         let mut grid = div().flex().gap(px(gap));
-        for week in weeks.skip(skip) {
+        for week in visible_weeks {
             let mut col = div().flex().flex_col().gap(px(gap));
-            for d in week {
+            for slot in week.iter() {
+                let Some(d) = slot else {
+                    col = col.child(div().size(px(side)));
+                    continue;
+                };
                 let day = d.day;
                 let ahead = day > s.day;
                 let cell = if ahead {
@@ -535,7 +602,13 @@ fn activity_card(
             }
             grid = grid.child(col);
         }
-        grid.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(month_row)
+            .child(div().flex().items_start().gap(px(4.0)).child(wd_col).child(grid))
+            .into_any_element()
     };
 
     card(th)
@@ -597,40 +670,99 @@ fn coming_up_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Contex
             }
             tbl.into_any_element()
         } else {
-            let max = s.coming.iter().copied().max().unwrap_or(1).max(1);
+            let raw_max = s.coming.iter().copied().max().unwrap_or(0);
+            let (y_top, raw_ticks) = hanstat_stats::stats::nice_y_ticks(f64::from(raw_max.max(1)));
+            let y_top = y_top.max(1.0) as f32;
+            let ticks: Vec<(f32, String)> = raw_ticks
+                .into_iter()
+                .map(|t| ((t as f32 / y_top).clamp(0.0, 1.0), fmt_int(t.round() as u64)))
+                .collect();
+            let wide_tick = ticks.iter().map(|(_, l)| l.chars().count()).max().unwrap_or(1) as f32;
+            let y_w = (wide_tick * 7.2 * th.ui_scale + 6.0).max(28.0);
+            let chart_h = 124.0 * th.ui_scale;
+            let grid_c = with_alpha(th.surface1, 0.55);
+            let peak_idx = s
+                .coming
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .max_by_key(|(_, n)| **n)
+                .map(|(i, _)| i);
+
+            let mut y_col = div().relative().w(px(y_w)).h(px(chart_h)).flex_none();
+            let mut grid_layer = div().absolute().inset_0();
+            for (frac, lbl) in &ticks {
+                let y = chart_h * (1.0 - frac);
+                y_col = y_col.child(
+                    div()
+                        .absolute()
+                        .right(px(6.0))
+                        .top(px(y - 6.0 * th.ui_scale))
+                        .whitespace_nowrap()
+                        .text_size(rems(10.5 / 16.0))
+                        .text_color(th.muted)
+                        .child(lbl.clone()),
+                );
+                grid_layer = grid_layer.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(y))
+                        .h(px(1.0))
+                        .bg(grid_c),
+                );
+            }
+
             let mut bars = div()
+                .relative()
                 .w_full()
-                .h(th.sz(124.0))
+                .h(px(chart_h))
                 .flex()
                 .items_end()
                 .gap(px(4.0));
             for (i, &n) in s.coming.iter().enumerate() {
-                let frac = n as f32 / max as f32;
+                let frac = (n as f32 / y_top).clamp(0.0, 1.0);
                 let day = s.day + i as i32;
-                let bar_h = if n == 0 { 0.02 } else { frac.max(0.06) };
-                let bar =
-                    div()
-                        .id(("coming-bar", i))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .items_end()
-                        .tooltip(rich_tip(
-                            if i == 0 { "Today".into() } else { date(day) },
-                            vec![many(n, "card")],
-                            None,
-                            th.dark,
-                        ))
-                        .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
-                            if n == 0 {
-                                with_alpha(th.surface2, 0.5)
-                            } else if i == 0 {
-                                th.mauve
-                            } else {
-                                with_alpha(th.mauve, 0.72)
-                            },
-                        ));
+                let bar_h = if n == 0 { 0.02 } else { frac.max(0.05) };
+                let mut bar = div()
+                    .id(("coming-bar", i))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_end()
+                    .tooltip(rich_tip(
+                        if i == 0 { "Today".into() } else { date(day) },
+                        vec![many(n, "card")],
+                        None,
+                        th.dark,
+                    ))
+                    .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
+                        if n == 0 {
+                            with_alpha(th.surface2, 0.5)
+                        } else if i == 0 {
+                            th.mauve
+                        } else {
+                            with_alpha(th.mauve, 0.72)
+                        },
+                    ));
+                if peak_idx == Some(i) {
+                    bar = bar.child(
+                        div()
+                            .absolute()
+                            .left(px(-14.0))
+                            .right(px(-14.0))
+                            .bottom(px(bar_h * chart_h + 2.0))
+                            .text_center()
+                            .whitespace_nowrap()
+                            .text_size(rems(10.0 / 16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.text)
+                            .child(fmt_int(u64::from(n))),
+                    );
+                }
                 bars = bars.child(bar);
             }
             let end_date = date(s.day + (s.coming.len().saturating_sub(1)) as i32);
@@ -638,10 +770,27 @@ fn coming_up_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Contex
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(bars)
+                .pt(px(14.0))
                 .child(
                     div()
                         .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(4.0))
+                        .child(y_col)
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .child(grid_layer)
+                                .child(bars),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .pl(px(y_w + 4.0))
                         .flex()
                         .justify_between()
                         .text_size(rems(12.0 / 16.0))
@@ -960,16 +1109,60 @@ fn hours_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Context<Ye
         }
         tbl.into_any_element()
     } else {
-        let max = s.hours.iter().map(|h| h.all).max().unwrap_or(1).max(1);
+        let raw_max = s.hours.iter().map(|h| h.all).max().unwrap_or(0);
+        let (y_top, raw_ticks) = hanstat_stats::stats::nice_y_ticks(f64::from(raw_max.max(1)));
+        let y_top = y_top.max(1.0) as f32;
+        let ticks: Vec<(f32, String)> = raw_ticks
+            .into_iter()
+            .map(|t| ((t as f32 / y_top).clamp(0.0, 1.0), fmt_int(t.round() as u64)))
+            .collect();
+        let wide_tick = ticks.iter().map(|(_, l)| l.chars().count()).max().unwrap_or(1) as f32;
+        let y_w = (wide_tick * 7.2 * th.ui_scale + 6.0).max(28.0);
+        let chart_h = 116.0 * th.ui_scale;
+        let grid_c = with_alpha(th.surface1, 0.55);
+        let peak_idx = s
+            .hours
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| k.all > 0)
+            .max_by_key(|(_, k)| k.all)
+            .map(|(i, _)| i);
+
+        let mut y_col = div().relative().w(px(y_w)).h(px(chart_h)).flex_none();
+        let mut grid_layer = div().absolute().inset_0();
+        for (frac, lbl) in &ticks {
+            let y = chart_h * (1.0 - frac);
+            y_col = y_col.child(
+                div()
+                    .absolute()
+                    .right(px(6.0))
+                    .top(px(y - 6.0 * th.ui_scale))
+                    .whitespace_nowrap()
+                    .text_size(rems(10.5 / 16.0))
+                    .text_color(th.muted)
+                    .child(lbl.clone()),
+            );
+            grid_layer = grid_layer.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(y))
+                    .h(px(1.0))
+                    .bg(grid_c),
+            );
+        }
+
         let mut bars = div()
+            .relative()
             .w_full()
-            .h(th.sz(116.0))
+            .h(px(chart_h))
             .flex()
             .items_end()
             .gap(px(4.0));
         for (h, k) in s.hours.iter().enumerate() {
-            let frac = k.all as f32 / max as f32;
-            let bar_h = if k.all == 0 { 0.02 } else { frac.max(0.06) };
+            let frac = (k.all as f32 / y_top).clamp(0.0, 1.0);
+            let bar_h = if k.all == 0 { 0.02 } else { frac.max(0.05) };
             let pct_line = k
                 .part()
                 .map(|p| format!("{:.0}% remembered", p * 100.0))
@@ -978,37 +1171,69 @@ fn hours_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Context<Ye
             if !pct_line.is_empty() {
                 lines.push(pct_line);
             }
-            bars = bars.child(
-                div()
-                    .id(("hour-bar", h))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .tooltip(rich_tip(
-                        format!("{h:02}:00–{h:02}:59"),
-                        lines,
-                        None,
-                        th.dark,
-                    ))
-                    .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
-                        if k.all == 0 {
-                            with_alpha(th.surface2, 0.5)
-                        } else {
-                            with_alpha(th.teal, 0.78)
-                        },
-                    )),
-            );
+            let mut bar = div()
+                .id(("hour-bar", h))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_end()
+                .tooltip(rich_tip(
+                    format!("{h:02}:00–{h:02}:59"),
+                    lines,
+                    None,
+                    th.dark,
+                ))
+                .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
+                    if k.all == 0 {
+                        with_alpha(th.surface2, 0.5)
+                    } else {
+                        with_alpha(th.teal, 0.78)
+                    },
+                ));
+            if peak_idx == Some(h) {
+                bar = bar.child(
+                    div()
+                        .absolute()
+                        .left(px(-14.0))
+                        .right(px(-14.0))
+                        .bottom(px(bar_h * chart_h + 2.0))
+                        .text_center()
+                        .whitespace_nowrap()
+                        .text_size(rems(10.0 / 16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(fmt_int(u64::from(k.all))),
+                );
+            }
+            bars = bars.child(bar);
         }
         div()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(bars)
+            .pt(px(14.0))
             .child(
                 div()
                     .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(4.0))
+                    .child(y_col)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(grid_layer)
+                            .child(bars),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pl(px(y_w + 4.0))
                     .flex()
                     .justify_between()
                     .text_size(rems(12.0 / 16.0))

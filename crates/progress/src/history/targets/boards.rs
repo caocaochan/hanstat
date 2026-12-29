@@ -321,6 +321,12 @@ impl Page<'_> {
         }
         if cycle != Cycle::Week {
             o.remove("week");
+        } else if !o.contains_key("week") {
+            let default_week = self.req["tracker"]["week_start"]
+                .as_u64()
+                .map(|n| (n as usize).min(6) + 1)
+                .unwrap_or(1);
+            o.insert("week".into(), json!(default_week.to_string()));
         }
         if !matches!(cycle, Cycle::Fixed | Cycle::Rolling) {
             o.remove("length");
@@ -1470,11 +1476,15 @@ impl Page<'_> {
             "Saturday",
             "Sunday",
         ];
+        let default_week = self.req["tracker"]["week_start"]
+            .as_u64()
+            .map(|n| (n as usize).min(6) + 1)
+            .unwrap_or(1);
         let now = o["week"]
             .as_str()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| (1..=7).contains(n))
-            .unwrap_or(1);
+            .unwrap_or(default_week);
         json!({"label":"Week starts","value":(names[now-1]),"menu":names.iter().enumerate().map(|(i,n)| button(n,json!({"g_week":(i+1).to_string()}),i+1==now)).collect::<Vec<_>>()})
     }
     fn weights(&self, b: &mut Board, d: &Draft) {

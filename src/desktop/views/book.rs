@@ -5,7 +5,7 @@
 
 use crate::app::{BookTab, Route, WordFilter, YeduApp};
 use crate::charts::{
-    BarItem, CoverageCurveProps, bar_chart_interactive, coverage_curve, stacked_bar,
+    BarChartScale, BarItem, CoverageCurveProps, bar_chart_interactive, coverage_curve, stacked_bar,
 };
 use crate::components::{
     ButtonVariant, CARD_INNER_RADIUS, book_cover, button, card, difficulty_pill, divider_h,
@@ -1481,6 +1481,7 @@ fn render_full_overview(
                     .child(bar_chart_interactive(
                         "book-wl",
                         &wl_bars,
+                        BarChartScale::CompactCount,
                         210.0,
                         app.chart_hovered_bar
                             .and_then(|(cid, idx)| (cid == "book-wl").then_some(idx)),

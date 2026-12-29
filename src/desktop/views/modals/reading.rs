@@ -20,6 +20,7 @@ pub(super) fn render_settings_reading(
         auto_start,
         idle_mins,
         day_start_hour,
+        week_start_day,
         goal_listening,
         speed_audio,
         goal_glow,
@@ -30,6 +31,7 @@ pub(super) fn render_settings_reading(
             st.settings.auto_start,
             st.settings.idle_mins,
             st.settings.day_start_hour,
+            st.settings.week_start_day.min(6),
             st.settings.goal_listening,
             st.settings.speed_audio,
             st.settings.goal_glow,
@@ -198,6 +200,36 @@ pub(super) fn render_settings_reading(
                                 cx.notify();
                             })),
                         ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Week starts on",
+                    "First day of the week across statistics, calendars, and weekly views",
+                    {
+                        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+                        let mut track = segmented_track(th);
+                        for (i, name) in names.iter().enumerate() {
+                            let idx = i as u8;
+                            track = track.child(
+                                segmented_item(
+                                    ("set-week-start", i),
+                                    *name,
+                                    week_start_day == idx,
+                                    th,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.week_start_day = idx;
+                                    });
+                                    let _ = rs::save();
+                                    crate::sync_backend::touch_sync_settings(&["tracker"]);
+                                    this.store.refresh_reading_summary();
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                        track
+                    },
                     th,
                 ))
                 .child(setting_row(

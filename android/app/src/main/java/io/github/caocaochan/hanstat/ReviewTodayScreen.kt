@@ -18,10 +18,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -546,37 +550,75 @@ private fun Activity(tab: ReviewTab, s: ReviewSummary) = YeduCard {
     val p = LocalYedu.current
     val fill = { d: CalendarDay -> if (d.day > s.day) p.blue.copy(alpha = listOf(0f, .16f, .32f, .5f, .72f)[d.level.coerceIn(0, 4)]) else p.heat(d.level) }
     Text("Activity", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-    val weeks = s.calendar.chunked(7)
+    val ws = tab.model.trackerSettings.weekStartDay.coerceIn(0, 6)
+    val lead = s.calendar.firstOrNull()?.let { d ->
+        val dow = java.time.LocalDate.ofEpochDay(d.day.toLong()).dayOfWeek.value - 1
+        ((dow - ws) + 7) % 7
+    } ?: 0
+    val padded: List<CalendarDay?> = List(lead) { null } + s.calendar
+    val weeks = padded.chunked(7)
     val density = LocalDensity.current
+    val labelH = 16.dp
+    val sideW = 16.dp
     val step = with(density) { (SQUARE + GAP).toPx() }
     val scroll = rememberScrollState()
+    val measurer = rememberTextMeasurer()
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted, fontSize = 10.sp)
+    val monthFmt = remember { java.time.format.DateTimeFormatter.ofPattern("MMM", Locale.ENGLISH) }
+    val dayInitials = listOf("M", "T", "W", "T", "F", "S", "S")
     // Today with some weeks to come at the right edge.
     LaunchedEffect(weeks.size, scroll.maxValue) {
-        val now = weeks.indexOfFirst { w -> w.any { it.day == s.day } }
+        val now = weeks.indexOfFirst { w -> w.any { it?.day == s.day } }
         scroll.scrollTo((((now + 5) * step).toInt() - scroll.viewportSize).coerceIn(0, scroll.maxValue))
     }
-    Box(Modifier.fillMaxWidth().horizontalScroll(scroll).semantics { contentDescription = "Your days of studying. Best: ${many(s.best, "day")} in a row." }) {
-        Canvas(
-            Modifier.size((SQUARE + GAP) * weeks.size - GAP, (SQUARE + GAP) * 7 - GAP).pointerInput(weeks) {
-                detectTapGestures { at -> weeks.getOrNull((at.x / step).toInt())?.getOrNull((at.y / step).toInt())?.let { if (it.count > 0) tab.openDay(it.day) } }
-            },
-        ) {
-            val (side, round) = SQUARE.toPx() to CornerRadius(3.5.dp.toPx())
-            val line = 1.dp.toPx()
-            val eink = p.isEInk
-            weeks.forEachIndexed { x, week ->
-                week.forEachIndexed { y, d ->
-                    val at = Offset(x * step, y * step)
-                    if (eink) {
-                        // Days to come have a frame, today one around its cell.
-                        val ahead = d.day > s.day
-                        heatMark(if (ahead && d.level == 0) -1 else d.level, at, Size(side, side), p.text, if (ahead) line else 0f)
-                        if (d.day == s.day) (step - side).let { inkFrame(Offset(max(0f, at.x - it), max(0f, at.y - it)), Size(side + 2 * it, side + 2 * it), line, p.text) }
-                        return@forEachIndexed
+    Row(Modifier.fillMaxWidth().semantics { contentDescription = "Your days of studying. Best: ${many(s.best, "day")} in a row." }) {
+        Column(Modifier.width(sideW).padding(top = labelH), verticalArrangement = Arrangement.spacedBy(GAP)) {
+            repeat(7) { r ->
+                Box(Modifier.height(SQUARE), Alignment.CenterStart) {
+                    if (r % 2 == 0) Text(dayInitials[(ws + r) % 7], style = axisStyle, maxLines = 1)
+                }
+            }
+        }
+        Box(Modifier.weight(1f).horizontalScroll(scroll)) {
+            Canvas(
+                Modifier.size((SQUARE + GAP) * weeks.size - GAP, labelH + (SQUARE + GAP) * 7 - GAP).pointerInput(weeks) {
+                    detectTapGestures { at ->
+                        val yOff = at.y - labelH.toPx()
+                        if (yOff < 0f) return@detectTapGestures
+                        weeks.getOrNull((at.x / step).toInt())?.getOrNull((yOff / step).toInt())?.let { if (it.count > 0) tab.openDay(it.day) }
                     }
-                    drawRoundRect(fill(d), at, Size(side, side), round)
-                    val edge = if (d.day == s.day) p.text else if (d.day > s.day) p.blue.copy(alpha = if (d.level == 0) .22f else .55f) else null
-                    if (edge != null) drawRoundRect(edge, at + Offset(line / 2, line / 2), Size(side - line, side - line), round, Stroke(line))
+                },
+            ) {
+                val (side, round) = SQUARE.toPx() to CornerRadius(3.5.dp.toPx())
+                val topPx = labelH.toPx()
+                val line = 1.dp.toPx()
+                val eink = p.isEInk
+                var lastMRight = -1f
+                weeks.forEachIndexed { x, week ->
+                    val firstOfMonth = week.filterNotNull().firstOrNull { java.time.LocalDate.ofEpochDay(it.day.toLong()).dayOfMonth == 1 }
+                        ?: if (x == 0) week.filterNotNull().firstOrNull() else null
+                    if (firstOfMonth != null) {
+                        val m = measurer.measure(monthFmt.format(java.time.LocalDate.ofEpochDay(firstOfMonth.day.toLong())), axisStyle, maxLines = 1)
+                        val lx = x * step
+                        if (lx >= lastMRight && lx + m.size.width <= size.width) {
+                            drawText(m, topLeft = Offset(lx, 0f))
+                            lastMRight = lx + m.size.width + 4.dp.toPx()
+                        }
+                    }
+                    week.forEachIndexed { y, d ->
+                        if (d == null) return@forEachIndexed
+                        val at = Offset(x * step, topPx + y * step)
+                        if (eink) {
+                            // Days to come have a frame, today one around its cell.
+                            val ahead = d.day > s.day
+                            heatMark(if (ahead && d.level == 0) -1 else d.level, at, Size(side, side), p.text, if (ahead) line else 0f)
+                            if (d.day == s.day) (step - side).let { inkFrame(Offset(max(0f, at.x - it), max(0f, at.y - it)), Size(side + 2 * it, side + 2 * it), line, p.text) }
+                            return@forEachIndexed
+                        }
+                        drawRoundRect(fill(d), at, Size(side, side), round)
+                        val edge = if (d.day == s.day) p.text else if (d.day > s.day) p.blue.copy(alpha = if (d.level == 0) .22f else .55f) else null
+                        if (edge != null) drawRoundRect(edge, at + Offset(line / 2, line / 2), Size(side - line, side - line), round, Stroke(line))
+                    }
                 }
             }
         }

@@ -609,12 +609,14 @@ fn library(app: &YeduApp, lang: Lang) -> Value {
             "band":known.map(|p| hanstat_reading_core::vocab::Difficulty::from_percent(p - style).index())})
     }).collect()
 }
-/// The daily goal over time, and whether listening counts for it.
+/// The daily goal over time, whether listening counts for it, and the week start day.
 fn tracker(app: &YeduApp) -> Value {
     let s = &app.store.summary;
+    let week_start = hanstat::reading_stats::with(|st| st.settings.week_start_day.min(6));
     json!({
         "goals":s.goals.iter().map(|g|json!([g.from_day,g.minutes,g.chars])).collect::<Vec<_>>(),
         "listening":s.goal_listening,
+        "week_start":week_start,
     })
 }
 /// The achievements a session reached, told in one line. A daily goal that is

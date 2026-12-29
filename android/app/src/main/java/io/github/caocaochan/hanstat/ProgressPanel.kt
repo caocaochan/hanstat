@@ -667,7 +667,7 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
     fun of(language: BookLanguage) = model.books.filter { it.language.dictCode == language.dictCode }
     private fun today() = localReadingDayEpoch(model.trackerSettings.dayStartHour)
     override val revision: Any
-        get() = listOf(model.statsVersion, model.vocabVersion, model.books, model.history.goalVersion, today())
+        get() = listOf(model.statsVersion, model.vocabVersion, model.books, model.history.goalVersion, today(), model.trackerSettings.weekStartDay)
 
     /** What other devices get, for the page of sources. */
     private fun shared(): JSONObject {

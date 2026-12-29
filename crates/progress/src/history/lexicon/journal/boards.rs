@@ -95,8 +95,9 @@ pub(super) fn calendar(x: &Ctx, f: &Facts) -> Result<Value> {
     turns(x, (from, to), f.first(), &mut top);
     b.put("top", top);
     let cell = |d: i32| json!({"n":f.value(m,d).map(|n| calendar::level(shades,n)),"on":d==at,"patch":{"shown":d},"say":calendar::sentence(f,m,d)});
+    let ws = board::week_start(x);
     if zoom == "Month" {
-        let mut cells = vec![json!({}); crate::schedule::weekday(from)];
+        let mut cells = vec![json!({}); board::week_offset(from, ws)];
         cells.extend((from..=to).map(|d| {
             let mut c = if d <= x.today { cell(d) } else { json!({}) };
             c["label"] = json!((d - from + 1).to_string());
@@ -104,9 +105,9 @@ pub(super) fn calendar(x: &Ctx, f: &Facts) -> Result<Value> {
             c["now"] = json!(d == x.today);
             c
         }));
-        b.put("month", json!({"items":cells,"note":if f.daily.is_empty() {"Outline = no record"} else {"Ring = goal met  ·  Outline = no record"}}));
+        b.put("month", json!({"items":cells,"week_start":ws,"note":if f.daily.is_empty() {"Outline = no record"} else {"Ring = goal met  ·  Outline = no record"}}));
     } else {
-        let start = from - crate::schedule::weekday(from) as i32;
+        let start = from - board::week_offset(from, ws) as i32;
         let weeks = (to - start) / 7 + 1;
         let cols = (0..weeks)
             .map(|w| {
@@ -124,7 +125,7 @@ pub(super) fn calendar(x: &Ctx, f: &Facts) -> Result<Value> {
             .collect::<Vec<_>>();
         b.put(
             "heat",
-            json!({"cols":cols,"months":months,"days":true,"scale":calendar::scale(f,m,shades)}),
+            json!({"cols":cols,"months":months,"days":true,"week_start":ws,"scale":calendar::scale(f,m,shades)}),
         );
     }
     let value = f.value(m, at);
@@ -1686,8 +1687,9 @@ pub(super) fn recap(
     b.put("album", json!({"covers":ids.iter().take(6).collect::<Vec<_>>(),"lines":lines,"button":if r.books.is_empty() {Value::Null} else {below("All books",json!({"recap_all":true}))}}));
     let shades = calendar::shades(f, Measure::Time);
     let cell = |d: i32| json!({"n":if d<=p.until {f.value(Measure::Time,d).map_or(0,|n| calendar::level(shades,n))} else {0},"on":false,"patch":if d<=p.until {open_day(d)} else {Value::Null},"say":if d<=p.until {calendar::sentence(f,Measure::Time,d)} else {String::new()}});
+    let ws = board::week_start(x);
     if p.year {
-        let start = p.from - crate::schedule::weekday(p.from) as i32;
+        let start = p.from - board::week_offset(p.from, ws) as i32;
         let cols = (0..(p.to - start) / 7 + 1)
             .map(|w| {
                 (0..7)
@@ -1702,7 +1704,7 @@ pub(super) fn recap(
             .filter(|d| ymd(*d).2 == 1)
             .map(|d| json!([(d - start) / 7, MONTH_NAMES[ymd(d).1 - 1]]))
             .collect::<Vec<_>>();
-        b.put("heat", json!({"cols":cols,"months":months}));
+        b.put("heat", json!({"cols":cols,"months":months,"week_start":ws}));
     } else if r.days > 0 {
         b.put("strip", json!({"items":(p.from..=p.to).map(cell).collect::<Vec<_>>(),"from":dm(p.from),"to":dm(p.to)}));
     }

@@ -38,6 +38,9 @@ pub struct TrackerSettings {
     pub idle_mins: u32,
     /// The local hour a new day begins.
     pub day_start_hour: u32,
+    /// First day of the week (`0 = Monday .. 6 = Sunday`).
+    #[serde(default)]
+    pub week_start_day: u8,
     /// Show the stats line in the reader's bottom margin.
     pub live_line: bool,
     /// Listening (read aloud playing) counts as reading everywhere: its time
@@ -120,6 +123,7 @@ impl Default for TrackerSettings {
             auto_start: true,
             idle_mins: 10,
             day_start_hour: 4,
+            week_start_day: 0,
             live_line: true,
             goal_listening: false,
             speed_audio: false,
@@ -1810,6 +1814,7 @@ pub fn export_tracker_sync_settings() -> hanstat_sync::lan::TrackerSyncSettings 
         daily_goal_chars: goal.map_or(0, |g| g.chars.min(200_000) as u32),
         idle_minutes: s.stats.settings.idle_mins.clamp(1, 60),
         day_start_hour: s.stats.settings.day_start_hour.min(23) as u8,
+        week_start_day: Some(s.stats.settings.week_start_day.min(6)),
         auto_start: s.stats.settings.auto_start,
         goal_listening: s.stats.settings.goal_listening,
         speed_audio: s.stats.settings.speed_audio,
@@ -1851,6 +1856,9 @@ pub fn apply_tracker_sync_settings(
         let set = &mut s.stats.settings;
         set.idle_mins = incoming.idle_minutes.clamp(1, 60);
         set.day_start_hour = u32::from(incoming.day_start_hour.min(23));
+        if let Some(w) = incoming.week_start_day {
+            set.week_start_day = w.min(6);
+        }
         set.auto_start = incoming.auto_start;
         set.goal_listening = incoming.goal_listening;
         set.speed_audio = incoming.speed_audio;

@@ -8,7 +8,37 @@ pub(super) fn month_start_day(y: i64, m: i64) -> i32 {
     rs::days_from_civil(y, m, 1) as i32
 }
 
-pub(super) fn period_bounds(unit: ReadingUnit, anchor: i32) -> Option<(i32, i32, String)> {
+fn format_span_label(start: i32, end_inclusive: i32) -> String {
+    let (sy, sm, sd) = rs::civil(start as i64);
+    let (ey, em, ed) = rs::civil(end_inclusive as i64);
+    if start == end_inclusive {
+        format!("{sd} {} {sy}", MONTHS_FULL[(sm - 1).clamp(0, 11) as usize])
+    } else if sy == ey && sm == em {
+        format!(
+            "{sd}–{ed} {} {sy}",
+            MONTHS_SHORT[(sm - 1).clamp(0, 11) as usize]
+        )
+    } else if sy == ey {
+        format!(
+            "{sd} {} – {ed} {} {sy}",
+            MONTHS_SHORT[(sm - 1).clamp(0, 11) as usize],
+            MONTHS_SHORT[(em - 1).clamp(0, 11) as usize]
+        )
+    } else {
+        format!(
+            "{sd} {} {sy} – {ed} {} {ey}",
+            MONTHS_SHORT[(sm - 1).clamp(0, 11) as usize],
+            MONTHS_SHORT[(em - 1).clamp(0, 11) as usize]
+        )
+    }
+}
+
+pub(super) fn period_bounds(
+    unit: ReadingUnit,
+    anchor: i32,
+    week_start: u8,
+    custom: Option<(i32, i32)>,
+) -> Option<(i32, i32, String)> {
     let (y, m, d) = rs::civil(anchor as i64);
     match unit {
         ReadingUnit::All => None,
@@ -23,28 +53,26 @@ pub(super) fn period_bounds(unit: ReadingUnit, anchor: i32) -> Option<(i32, i32,
             format!("{} {y}", MONTHS_FULL[(m - 1).clamp(0, 11) as usize]),
         )),
         ReadingUnit::Week => {
-            let s = anchor - rs::weekday(anchor) as i32;
-            let (sy, sm, sd) = rs::civil(s as i64);
-            let (_, em, ed) = rs::civil((s + 6) as i64);
-            let lbl = if sm == em {
-                format!(
-                    "{sd}–{ed} {} {sy}",
-                    MONTHS_SHORT[(sm - 1).clamp(0, 11) as usize]
-                )
-            } else {
-                format!(
-                    "{sd} {} – {ed} {} {sy}",
-                    MONTHS_SHORT[(sm - 1).clamp(0, 11) as usize],
-                    MONTHS_SHORT[(em - 1).clamp(0, 11) as usize]
-                )
-            };
-            Some((s, s + 7, lbl))
+            let ws = (week_start % 7) as i32;
+            let off = (rs::weekday(anchor) as i32 - ws).rem_euclid(7);
+            let s = anchor - off;
+            Some((s, s + 7, format_span_label(s, s + 6)))
         }
         ReadingUnit::Day => Some((
             anchor,
             anchor + 1,
             format!("{d} {} {y}", MONTHS_FULL[(m - 1).clamp(0, 11) as usize]),
         )),
+        ReadingUnit::Custom => {
+            let (from, to) = custom.unwrap_or_else(|| {
+                let ws = (week_start % 7) as i32;
+                let off = (rs::weekday(anchor) as i32 - ws).rem_euclid(7);
+                let s = anchor - off;
+                (s, s + 6)
+            });
+            let (a, b) = if from <= to { (from, to) } else { (to, from) };
+            Some((a, b + 1, format_span_label(a, b)))
+        }
     }
 }
 
@@ -89,17 +117,23 @@ pub(super) fn render_reading_activity_stats(
     app: &YeduApp,
     books: &[BookRow],
     th: &YeduTheme,
+    window: &mut Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let counted_in = app.library_lang.spec().count_unit;
     let activity = reading_activity(app);
     let summary = &activity.summary;
     let tracker_settings = &activity.settings;
+    let week_start = tracker_settings.week_start_day.min(6);
 
     let anchor = app.reading_anchor_day.unwrap_or(summary.today);
     let unit = app.reading_unit;
     let measure = app.reading_measure;
-    let bounds = period_bounds(unit, anchor);
+    let custom_pair = app
+        .reading_custom_from
+        .zip(app.reading_custom_to)
+        .map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+    let bounds = period_bounds(unit, anchor, week_start, custom_pair);
     let period_label = bounds
         .as_ref()
         .map(|b| b.2.clone())
@@ -286,6 +320,7 @@ pub(super) fn render_reading_activity_stats(
         ReadingUnit::Week => {
             let (s, e, _) = bounds.clone().unwrap();
             let wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            let ws = (week_start % 7) as usize;
             (s..e)
                 .enumerate()
                 .map(|(i, dn)| {
@@ -298,8 +333,9 @@ pub(super) fn render_reading_activity_stats(
                             format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
                         }
                     };
+                    let wd_name = wd[(ws + i) % 7];
                     BarItem {
-                        label: SharedString::from(wd[i % 7]),
+                        label: SharedString::from(wd_name),
                         value: val,
                         color: if dn == summary.today {
                             th.mauve
@@ -307,8 +343,7 @@ pub(super) fn render_reading_activity_stats(
                             th.blue
                         },
                         tooltip_title: Some(format!(
-                            "{}, {} {day_of_m}, {y}",
-                            wd[i % 7],
+                            "{wd_name}, {} {day_of_m}, {y}",
                             MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]
                         )),
                         tooltip_detail: Some(detail),
@@ -317,6 +352,117 @@ pub(super) fn render_reading_activity_stats(
                     }
                 })
                 .collect()
+        }
+        ReadingUnit::Custom => {
+            let (s, e, _) = bounds.clone().unwrap();
+            let span_days = (e - s).max(1);
+            let wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            if span_days <= 31 {
+                (s..e)
+                    .enumerate()
+                    .map(|(i, dn)| {
+                        let (y, m, day_of_m) = rs::civil(dn as i64);
+                        let d = summary.days.get(&dn).copied().unwrap_or_default();
+                        let val = bar_val(&d);
+                        let detail = match measure {
+                            ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
+                            ReadingMeasure::Chars => {
+                                format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                            }
+                        };
+                        let wd_name = wd[rs::weekday(dn) as usize];
+                        let lbl = if span_days <= 7 {
+                            format!("{wd_name} {day_of_m}")
+                        } else if span_days <= 14 || i == 0 || i + 1 == span_days as usize || i % 5 == 0 {
+                            format!("{day_of_m} {}", MONTHS_SHORT[(m - 1).clamp(0, 11) as usize])
+                        } else {
+                            String::new()
+                        };
+                        BarItem {
+                            label: SharedString::from(lbl),
+                            value: val,
+                            color: if dn == summary.today { th.mauve } else { th.blue },
+                            tooltip_title: Some(format!(
+                                "{wd_name}, {} {day_of_m}, {y}",
+                                MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]
+                            )),
+                            tooltip_detail: Some(detail),
+                            book_id: None,
+                            drill_day: Some((ReadingUnit::Day, dn)),
+                        }
+                    })
+                    .collect()
+            } else if span_days <= 190 {
+                let mut out = Vec::new();
+                let mut cur = s;
+                let ws = (week_start % 7) as i32;
+                while cur < e {
+                    let off = (rs::weekday(cur) as i32 - ws).rem_euclid(7);
+                    let w_end = (cur - off + 7).min(e);
+                    let mut sum = rs::Day::default();
+                    for (_, d) in summary.days.range(cur..w_end) {
+                        sum.add(d);
+                    }
+                    let val = bar_val(&sum);
+                    let detail = match measure {
+                        ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
+                        ReadingMeasure::Chars => {
+                            format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                        }
+                    };
+                    let (_, sm, sd) = rs::civil(cur as i64);
+                    out.push(BarItem {
+                        label: SharedString::from(format!(
+                            "{sd} {}",
+                            MONTHS_SHORT[(sm - 1).clamp(0, 11) as usize]
+                        )),
+                        value: val,
+                        color: th.mauve,
+                        tooltip_title: Some(format_span_label(cur, w_end - 1)),
+                        tooltip_detail: Some(detail),
+                        book_id: None,
+                        drill_day: Some((ReadingUnit::Week, cur)),
+                    });
+                    cur = w_end;
+                }
+                out
+            } else {
+                let mut out = Vec::new();
+                let mut cur = s;
+                while cur < e {
+                    let (cy, cm, _) = rs::civil(cur as i64);
+                    let m_end = month_start_day(cy, cm as i64 + 1).min(e);
+                    let mut sum = rs::Day::default();
+                    for (_, d) in summary.days.range(cur..m_end) {
+                        sum.add(d);
+                    }
+                    let val = bar_val(&sum);
+                    let detail = match measure {
+                        ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
+                        ReadingMeasure::Chars => {
+                            format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                        }
+                    };
+                    out.push(BarItem {
+                        label: SharedString::from(format!(
+                            "{} {}",
+                            MONTHS_SHORT[(cm - 1).clamp(0, 11) as usize],
+                            cy % 100
+                        )),
+                        value: val,
+                        color: th.mauve,
+                        tooltip_title: Some(format!(
+                            "{} {cy}",
+                            MONTHS_FULL[(cm - 1).clamp(0, 11) as usize]
+                        )),
+                        tooltip_detail: Some(detail),
+                        book_id: None,
+                        drill_day: Some((ReadingUnit::Month, cur)),
+                    });
+                    cur = m_end;
+                }
+                out
+            }
         }
         ReadingUnit::Day => {
             let d = summary.days.get(&anchor).copied().unwrap_or_default();
@@ -453,6 +599,31 @@ pub(super) fn render_reading_activity_stats(
                                     cx.notify();
                                 }),
                             ),
+                        )
+                        .child(
+                            segmented_item("ru-custom", "Custom", unit == ReadingUnit::Custom, th)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let today = this.store.summary.today;
+                                    let ws = rs::with(|st| st.settings.week_start_day.min(6)) as i32;
+                                    let def_from = today - (rs::weekday(today) as i32 - ws).rem_euclid(7);
+                                    let from = this.reading_custom_from.unwrap_or(def_from);
+                                    let to = this.reading_custom_to.unwrap_or(today).max(from);
+                                    this.reading_custom_from = Some(from);
+                                    this.reading_custom_to = Some(to);
+                                    this.reading_custom_error = None;
+                                    let fs = rs::date(from);
+                                    let ts = rs::date(to);
+                                    this.reading_custom_from_input.update(cx, |i, cx| {
+                                        i.set_value(fs);
+                                        cx.notify();
+                                    });
+                                    this.reading_custom_to_input.update(cx, |i, cx| {
+                                        i.set_value(ts);
+                                        cx.notify();
+                                    });
+                                    this.reading_unit = ReadingUnit::Custom;
+                                    cx.notify();
+                                })),
                         ),
                 )
                 .when(unit != ReadingUnit::All, |d| {
@@ -506,27 +677,53 @@ pub(super) fn render_reading_activity_stats(
                                     },
                                 )),
                             )
-                            .when(anchor != summary.today, |row| {
-                                row.child(
-                                    button(
-                                        "rp-today",
-                                        "Today",
-                                        None,
-                                        ButtonVariant::Ghost,
-                                        false,
-                                        th,
-                                    )
-                                    .h(th.sz(28.0))
-                                    .px(th.sz(9.0))
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.reading_anchor_day = None;
+                            .when(
+                                (unit != ReadingUnit::Custom && anchor != summary.today)
+                                    || (unit == ReadingUnit::Custom
+                                        && custom_pair.is_some_and(|(_, b)| b != summary.today)),
+                                |row| {
+                                    row.child(
+                                        button(
+                                            "rp-today",
+                                            "Today",
+                                            None,
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            th,
+                                        )
+                                        .h(th.sz(28.0))
+                                        .px(th.sz(9.0))
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.reading_unit == ReadingUnit::Custom {
+                                                let today = this.store.summary.today;
+                                                let from = this.reading_custom_from.unwrap_or(today - 6);
+                                                let to = this.reading_custom_to.unwrap_or(today).max(from);
+                                                let span = (to - from).max(0);
+                                                let nf = today - span;
+                                                this.reading_custom_from = Some(nf);
+                                                this.reading_custom_to = Some(today);
+                                                this.reading_custom_error = None;
+                                                let fs = rs::date(nf);
+                                                let ts = rs::date(today);
+                                                this.reading_custom_from_input
+                                                    .update(cx, |i, cx| {
+                                                        i.set_value(fs);
+                                                        cx.notify();
+                                                    });
+                                                this.reading_custom_to_input
+                                                    .update(cx, |i, cx| {
+                                                        i.set_value(ts);
+                                                        cx.notify();
+                                                    });
+                                            } else {
+                                                this.reading_anchor_day = None;
+                                            }
                                             cx.notify();
-                                        },
-                                    )),
-                                )
-                            }),
+                                        })),
+                                    )
+                                },
+                            ),
                     )
                 }),
         )
@@ -701,8 +898,7 @@ pub(super) fn render_reading_activity_stats(
     };
 
     // Build reading speed over time curve (actual ch/min)
-    let mut speed_pts: Vec<(f32, f32)> = Vec::new();
-    let mut max_speed_cpm = 100.0_f64;
+    let mut speed_pts: Vec<SpeedTrendPoint> = Vec::new();
     let speeds: Vec<_> = activity
         .timed_days
         .iter()
@@ -717,11 +913,15 @@ pub(super) fn render_reading_activity_stats(
         })
         .collect();
     if speeds.len() >= 2 {
-        max_speed_cpm = speeds.iter().map(|(_, v)| *v).fold(100.0_f64, f64::max);
         let first = speeds[0].0;
-        let span = (speeds.last().unwrap().0 - first) as f32;
+        let span = (speeds.last().unwrap().0 - first).max(1) as f32;
         for (day, v) in speeds {
-            speed_pts.push(((day - first) as f32 / span, (v / max_speed_cpm) as f32));
+            let (_, m, dom) = rs::civil(day as i64);
+            speed_pts.push(SpeedTrendPoint {
+                nx: (day - first) as f32 / span,
+                cpm: v,
+                date_label: format!("{dom} {}", MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]),
+            });
         }
     }
 
@@ -934,11 +1134,104 @@ pub(super) fn render_reading_activity_stats(
         ));
     }
 
+    let custom_picker_row = if unit == ReadingUnit::Custom {
+        let from_in = app
+            .reading_custom_from_input
+            .update(cx, |i, cx| i.render_with_theme(th, window, cx).into_any_element());
+        let to_in = app
+            .reading_custom_to_input
+            .update(cx, |i, cx| i.render_with_theme(th, window, cx).into_any_element());
+        let err_msg = app.reading_custom_error.clone();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(th.muted)
+                                .child("From"),
+                        )
+                        .child(div().w(th.sz(130.0)).child(from_in))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(th.muted)
+                                .child("To"),
+                        )
+                        .child(div().w(th.sz(130.0)).child(to_in))
+                        .child(
+                            button(
+                                "rp-custom-apply",
+                                "Apply",
+                                None,
+                                ButtonVariant::Primary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(28.0))
+                            .px(th.sz(12.0))
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let raw_a = this.reading_custom_from_input.read(cx).value.trim().to_owned();
+                                let raw_b = this.reading_custom_to_input.read(cx).value.trim().to_owned();
+                                let parse_ymd = |s: &str| -> Result<i32, &'static str> {
+                                    let d = s
+                                        .parse::<jiff::civil::Date>()
+                                        .map_err(|_| "Enter valid YYYY-MM-DD dates.")?;
+                                    let day = rs::days_from_civil(d.year() as i64, d.month() as i64, d.day() as i64) as i32;
+                                    if d.year() < 1900 || rs::date(day) != s {
+                                        return Err("Enter valid YYYY-MM-DD dates.");
+                                    }
+                                    Ok(day)
+                                };
+                                match (parse_ymd(&raw_a), parse_ymd(&raw_b)) {
+                                    (Ok(a), Ok(b)) if a <= b => {
+                                        let today = this.store.summary.today;
+                                        let clamped_b = b.min(today);
+                                        let clamped_a = a.min(clamped_b);
+                                        this.reading_custom_from = Some(clamped_a);
+                                        this.reading_custom_to = Some(clamped_b);
+                                        this.reading_custom_error = None;
+                                    }
+                                    (Ok(_), Ok(_)) => {
+                                        this.reading_custom_error =
+                                            Some("Start date must be on or before end date.".to_owned());
+                                    }
+                                    (Err(e), _) | (_, Err(e)) => {
+                                        this.reading_custom_error = Some(e.to_owned());
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .when_some(err_msg, |d, e| {
+                    d.child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(th.red_ink)
+                            .child(e),
+                    )
+                }),
+        )
+    } else {
+        None
+    };
+
     let mut out = div()
         .flex()
         .flex_col()
         .gap(px(18.0))
         .child(period_controls)
+        .when_some(custom_picker_row, |d, row| d.child(row))
         .child(kpi_row)
         .child(
             card(th)
@@ -964,7 +1257,11 @@ pub(super) fn render_reading_activity_stats(
                 .child(bar_chart_interactive(
                     "read-act",
                     &bars,
-                    200.0,
+                    match measure {
+                        ReadingMeasure::Time => BarChartScale::TimeMinutes,
+                        ReadingMeasure::Chars => BarChartScale::CompactCount,
+                    },
+                    216.0,
                     app.chart_hovered_bar
                         .and_then(|(cid, idx)| (cid == "read-act").then_some(idx)),
                     th,
@@ -1041,8 +1338,9 @@ pub(super) fn render_reading_activity_stats(
             },
         )
         .when(speed_pts.len() >= 2, |root| {
-            let avg_cpm = speed_pts.iter().map(|(_, v)| *v).sum::<f32>() / speed_pts.len() as f32;
-            let peak_cpm = speed_pts.iter().map(|(_, v)| *v).fold(0.0f32, f32::max);
+            let avg_cpm =
+                speed_pts.iter().map(|p| p.cpm).sum::<f64>() / speed_pts.len() as f64;
+            let peak_cpm = speed_pts.iter().map(|p| p.cpm).fold(0.0f64, f64::max);
             let unit_lbl = match counted_in {
                 CountUnit::Syllables => "syl/min",
                 CountUnit::Words => "wpm",
@@ -1080,9 +1378,10 @@ pub(super) fn render_reading_activity_stats(
                             ),
                     )
                     .child(speed_trend_chart(
-                        speed_pts.clone(),
-                        max_speed_cpm,
-                        150.0,
+                        &speed_pts,
+                        avg_cpm,
+                        unit_lbl,
+                        162.0,
                         th.teal,
                         th,
                     )),
@@ -1104,6 +1403,7 @@ pub(super) fn render_reading_activity_stats(
                             "lib-yr-hm",
                             &year_cells,
                             counted_in.plural_short(),
+                            week_start,
                             11.0,
                             3.0,
                             th,

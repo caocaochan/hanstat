@@ -118,7 +118,8 @@ pub(super) fn draw(x: &Ctx, s: &Shelf, f: &Facts, r: &Report, p: Period) -> Valu
     y += (stats.len().min(6) as i32 + 2) / 3 * 160 + 16;
     // The days, as on the calendar.
     let shades = calendar::shades(f, Measure::Time);
-    let lead = crate::schedule::weekday(p.from) as i32;
+    let ws = board::week_start(x);
+    let lead = board::week_offset(p.from, ws) as i32;
     let n = p.to - p.from + 1;
     let (cell, space, columns) = if p.year { (13, 4, 53) } else { (30, 8, 0) };
     for i in 0..n {

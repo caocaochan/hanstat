@@ -7,6 +7,7 @@ pub(super) fn render_stats_tab(
     app: &YeduApp,
     books: &[BookRow],
     th: &YeduTheme,
+    window: &mut Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let sub_pills = segmented_track(th)
@@ -49,7 +50,7 @@ pub(super) fn render_stats_tab(
 
     let content = match app.library_stats_sub {
         LibraryStatsSub::Collection => render_collection_stats(app, books, th, cx),
-        LibraryStatsSub::Reading => render_reading_activity_stats(app, books, th, cx),
+        LibraryStatsSub::Reading => render_reading_activity_stats(app, books, th, window, cx),
         LibraryStatsSub::Vocabulary => render_vocabulary_stats(app, th, cx),
     };
 
@@ -424,6 +425,7 @@ pub(super) fn render_collection_stats(
                         .child(bar_chart_interactive(
                             "col-len",
                             &len_bars,
+                            BarChartScale::CompactCount,
                             200.0,
                             app.chart_hovered_bar
                                 .and_then(|(cid, idx)| (cid == "col-len").then_some(idx)),
@@ -447,13 +449,34 @@ pub(super) fn render_collection_stats(
                             },
                             th.subtext1,
                         ))
-                        .child(scatter_plot_interactive(
-                            &dots,
-                            200.0,
-                            app.chart_hovered_dot,
-                            th,
-                            cx,
-                        )),
+                        .child({
+                            let fmt_len = |n: f32| -> String {
+                                let v = n.round().max(0.0) as u64;
+                                if v == 0 {
+                                    "0".to_owned()
+                                } else if v >= 1_000_000 {
+                                    format!("{:.1}M", v as f64 / 1_000_000.0)
+                                } else if v >= 1_000 {
+                                    format!("{}k", (v + 500) / 1_000)
+                                } else {
+                                    v.to_string()
+                                }
+                            };
+                            let x_ticks: Vec<(f32, String)> = [0.0_f32, 0.25, 0.5, 0.75, 1.0]
+                                .into_iter()
+                                .map(|t| (t, fmt_len(t * t * max_len)))
+                                .collect();
+                            let cap = format!("Book length ({})", counted_in.plural());
+                            scatter_plot_interactive(
+                                &dots,
+                                &x_ticks,
+                                Some(&cap),
+                                200.0,
+                                app.chart_hovered_dot,
+                                th,
+                                cx,
+                            )
+                        }),
                 ),
         )
         .child({
@@ -800,6 +823,7 @@ pub(super) fn render_vocabulary_stats(
                         .child(bar_chart_interactive(
                             "vocab-spread",
                             &spread_bars,
+                            BarChartScale::CompactCount,
                             210.0,
                             app.chart_hovered_bar
                                 .and_then(|(cid, idx)| (cid == "vocab-spread").then_some(idx)),

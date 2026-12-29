@@ -113,8 +113,9 @@ pub(super) fn show(x: &Ctx, f: &Facts, out: &mut Value, rows: &mut Vec<Value>) {
     let facts = facts.join(" · ");
     rows.push(line(facts[..1].to_uppercase() + &facts[1..]));
     rows.push(steps(x, (from, to), f.first()));
+    let ws = board::week_start(x);
     if zoom == "Month" {
-        let mut cells = vec![json!({"blank":true}); crate::schedule::weekday(from)];
+        let mut cells = vec![json!({"blank":true}); board::week_offset(from, ws)];
         for d in from..=to {
             let v = f.value(m, d);
             let short = v.filter(|n| *n > 0).map(|n| match m {
@@ -128,11 +129,16 @@ pub(super) fn show(x: &Ctx, f: &Facts, out: &mut Value, rows: &mut Vec<Value>) {
             }
             cells.push(c)
         }
-        rows.push(line("Mon to Sun"));
-        rows.push(json!({"grid":cells,"columns":7,"size":58,"calendar_month":true}));
+        let end_ws = (ws + 6) % 7;
+        rows.push(line(format!(
+            "{} to {}",
+            board::DAY_NAMES[ws],
+            board::DAY_NAMES[end_ws]
+        )));
+        rows.push(json!({"grid":cells,"columns":7,"size":58,"calendar_month":true,"week_start":ws}));
         out["zoom"] = json!({"out":{"cal_zoom":"Year"}});
     } else {
-        let start = from - crate::schedule::weekday(from) as i32;
+        let start = from - board::week_offset(from, ws) as i32;
         let mut cells = vec![];
         let mut months = vec![];
         for d in start..=to {
@@ -156,7 +162,7 @@ pub(super) fn show(x: &Ctx, f: &Facts, out: &mut Value, rows: &mut Vec<Value>) {
             ]))
         }
         rows.push(
-            json!({"calendar":cells,"first":start,"months":months,"scale":scale(f, m, s),
+            json!({"calendar":cells,"first":start,"months":months,"scale":scale(f, m, s),"week_start":ws,
             "today":(x.today<=to).then(||x.today-start)}),
         );
         let here = month(at);

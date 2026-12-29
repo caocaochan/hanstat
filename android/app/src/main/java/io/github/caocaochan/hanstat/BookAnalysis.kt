@@ -54,6 +54,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.AnkiBreakdown
 import io.github.caocaochan.hanstat.readerbridge.AnalyzedGrammarRow
@@ -2042,6 +2045,19 @@ private fun CumulativeCoverageCurveCard(
         out
     }
     if (pts.size < 2) return
+    val uniqueCount = words.size
+    val wordsFor95 = remember(words, totalWords) {
+        var acc = 0L
+        val target = (totalWords * 0.95).toLong()
+        words.indexOfFirst { acc += it.count.toLong(); acc >= target }.takeIf { it >= 0 }?.plus(1)
+    }
+    val wordsFor98 = remember(words, totalWords) {
+        var acc = 0L
+        val target = (totalWords * 0.98).toLong()
+        words.indexOfFirst { acc += it.count.toLong(); acc >= target }.takeIf { it >= 0 }?.plus(1)
+    }
+    val measurer = rememberTextMeasurer()
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted, fontSize = 10.sp)
     YeduCard(verticalSpacing = 8.dp) {
         Text("Cumulative word coverage", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Text(
@@ -2050,21 +2066,45 @@ private fun CumulativeCoverageCurveCard(
             style = MaterialTheme.typography.bodySmall,
         )
         androidx.compose.foundation.Canvas(
-            Modifier.fillMaxWidth().height(130.dp),
+            Modifier.fillMaxWidth().height(168.dp),
         ) {
-            val w = size.width
-            val h = size.height
+            val leftPad = 32.dp.toPx()
             val padT = 8.dp.toPx()
-            val padB = 10.dp.toPx()
-            val plotH = (h - padT - padB).coerceAtLeast(1f)
-            for (pct in listOf(0.5f, 0.8f, 0.95f, 0.98f)) {
-                val y = padT + (1f - pct) * plotH
-                gridLine(p, y, color = if (pct >= 0.95f) p.teal.copy(alpha = 0.45f) else p.border.copy(alpha = 0.45f), wide = if (pct >= 0.95f) 1.5f else 1f)
+            val padB = 18.dp.toPx()
+            val plotW = (size.width - leftPad).coerceAtLeast(1f)
+            val plotH = (size.height - padT - padB).coerceAtLeast(1f)
+            fun xAt(frac: Float) = leftPad + frac.coerceIn(0f, 1f) * plotW
+            fun yAt(pct: Float) = padT + (1f - pct.coerceIn(0f, 1f)) * plotH
+            for (pct in listOf(0f, 0.5f, 0.8f, 0.95f, 1f)) {
+                val y = yAt(pct)
+                gridLine(
+                    p,
+                    y,
+                    left = leftPad,
+                    color = if (pct == 0.95f) p.teal.copy(alpha = 0.5f) else p.border.copy(alpha = 0.45f),
+                    wide = if (pct == 0.95f) 1.5f else 1f,
+                )
+                val m = measurer.measure("${(pct * 100).toInt()}%", axisStyle, maxLines = 1)
+                drawText(
+                    m,
+                    topLeft = androidx.compose.ui.geometry.Offset(
+                        (leftPad - 5.dp.toPx() - m.size.width).coerceAtLeast(0f),
+                        (y - m.size.height / 2f).coerceIn(0f, padT + plotH - m.size.height),
+                    ),
+                )
+            }
+            // Subtle 98% guide line
+            gridLine(p, yAt(0.98f), left = leftPad, color = p.teal.copy(alpha = 0.35f), wide = 1f)
+            // X-axis unique word count ticks (0, mid, total)
+            listOf(0f to 0, 0.5f to (uniqueCount / 2), 1f to uniqueCount).forEach { (frac, wCount) ->
+                val m = measurer.measure(formatCompactCount(wCount.toLong()), axisStyle, maxLines = 1)
+                val lx = (xAt(frac) - m.size.width / 2f).coerceIn(leftPad, size.width - m.size.width)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset(lx, padT + plotH + 3.dp.toPx()))
             }
             val path = androidx.compose.ui.graphics.Path()
             pts.forEachIndexed { idx, (xF, yF) ->
-                val x = xF * w
-                val y = padT + (1f - yF.coerceIn(0f, 1f)) * plotH
+                val x = xAt(xF)
+                val y = yAt(yF)
                 if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             drawPath(
@@ -2072,6 +2112,21 @@ private fun CumulativeCoverageCurveCard(
                 color = p.accent,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx()),
             )
+            var lastLabelBottom = -1f
+            listOf(95 to wordsFor95, 98 to wordsFor98).forEach { (pctInt, wCount) ->
+                val wc = wCount ?: return@forEach
+                val cx = xAt(wc.toFloat() / uniqueCount.coerceAtLeast(1).toFloat())
+                val cy = yAt(pctInt / 100f)
+                drawCircle(p.teal, 3.8.dp.toPx(), androidx.compose.ui.geometry.Offset(cx, cy))
+                val m = measurer.measure("$pctInt%: ${formatCompactCount(wc.toLong())}", axisStyle, maxLines = 1)
+                var ly = (cy + 4.dp.toPx()).coerceIn(padT, padT + plotH - m.size.height)
+                if (lastLabelBottom > 0f && ly < lastLabelBottom + 2.dp.toPx()) {
+                    ly = (lastLabelBottom + 2.dp.toPx()).coerceAtMost(padT + plotH - m.size.height)
+                }
+                lastLabelBottom = ly + m.size.height
+                val lx = (cx - m.size.width - 5.dp.toPx()).coerceIn(leftPad, size.width - m.size.width)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset(lx, ly))
+            }
         }
     }
 }

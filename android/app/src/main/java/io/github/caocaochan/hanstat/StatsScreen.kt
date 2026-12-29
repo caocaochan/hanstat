@@ -52,6 +52,7 @@ internal fun StatsScreen(
                 },
                 onWholeDay = { offlineLibrary.vocabularyHistory = selectedLang to progressDay(it) },
                 dayStartHour = offlineLibrary.trackerSettings.dayStartHour,
+                weekStartDay = offlineLibrary.trackerSettings.weekStartDay,
                 readBooks = memoReadBooks,
                 startedBooks = memoStartedBooks,
                 charGoal = offlineLibrary.trackerSettings.dailyGoalChars,

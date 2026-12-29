@@ -46,11 +46,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** The daily goal over time, and whether listening counts for it. */
-internal fun ReadingTrackerSettings.progressTracker() = JSONObject().put("listening", goalListening).put("goals", JSONArray().apply {
-    goalHistory.ifEmpty { listOf(GoalHistoryEntry(0L, dailyGoalMinutes, dailyGoalChars)) }
-        .forEach { put(JSONArray().put(it.fromDay).put(it.minutes).put(it.chars)) }
-})
+/** The daily goal over time, whether listening counts for it, and the week start day. */
+internal fun ReadingTrackerSettings.progressTracker() = JSONObject()
+    .put("listening", goalListening)
+    .put("week_start", weekStartDay.coerceIn(0, 6))
+    .put("goals", JSONArray().apply {
+        goalHistory.ifEmpty { listOf(GoalHistoryEntry(0L, dailyGoalMinutes, dailyGoalChars)) }
+            .forEach { put(JSONArray().put(it.fromDay).put(it.minutes).put(it.chars)) }
+    })
 
 /** Only the phone knows the clock of a session's day. */
 internal fun localTimes(data: JSONObject): JSONObject {
@@ -93,12 +96,16 @@ internal fun RowCalendar(row: JSONObject, activate: (JSONObject) -> Unit) {
     val months = remember(row, small) {
         row.getJSONArray("months").let { a -> List(a.length()) { a.getJSONArray(it).let { m -> m.getInt(0) to measurer.measure(m.getString(1), small) } } }
     }
+    val ws = row.optInt("week_start", 0).coerceIn(0, 6)
+    val dayInitials = listOf("M", "T", "W", "T", "F", "S", "S")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 2.dp
-        val cell = ((maxWidth - gap * (weeks - 1)) / weeks).coerceAtMost(18.dp)
+        val side = 16.dp
+        val cell = ((maxWidth - side - gap * (weeks - 1)) / weeks).coerceAtMost(18.dp)
         val top = with(androidx.compose.ui.platform.LocalDensity.current) { (months.maxOfOrNull { it.second.size.height } ?: 0).toDp() } + 2.dp
-        fun at(o: Offset, step: Float, head: Float): Int? {
-            val i = (o.x / step).toInt().coerceIn(0, weeks - 1) * 7 + ((o.y - head) / step).toInt().coerceIn(0, 6)
+        fun at(o: Offset, step: Float, head: Float, left: Float): Int? {
+            if (o.x < left || o.y < head) return null
+            val i = ((o.x - left) / step).toInt().coerceIn(0, weeks - 1) * 7 + ((o.y - head) / step).toInt().coerceIn(0, 6)
             return i.takeIf { levels.getOrElse(it) { -2 } > -2 }
         }
         Canvas(
@@ -113,34 +120,39 @@ internal fun RowCalendar(row: JSONObject, activate: (JSONObject) -> Unit) {
                 }
                 .pointerInput(row) {
                     detectTapGestures { o ->
-                        val i = at(o, (cell + gap).toPx(), top.toPx()) ?: return@detectTapGestures
+                        val i = at(o, (cell + gap).toPx(), top.toPx(), side.toPx()) ?: return@detectTapGestures
                         if (i == chosen) open() else chosen = i
                     }
                 }
                 .pointerInput(row) {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
-                        at(change.position, (cell + gap).toPx(), top.toPx())?.let { chosen = it }
+                        at(change.position, (cell + gap).toPx(), top.toPx(), side.toPx())?.let { chosen = it }
                     }
                 },
         ) {
             val c = cell.toPx()
             val g = gap.toPx()
             val head = top.toPx()
+            val left = side.toPx()
             val round = CornerRadius(c * .22f)
             val eink = p.isEInk
-            var free = 0f
+            var free = left
             for ((col, name) in months) {
-                val x = col * (c + g)
+                val x = left + col * (c + g)
                 // With large text only the names that fit are drawn.
                 if (x >= free && x + name.size.width <= size.width) {
                     drawText(name, topLeft = Offset(x, 0f))
                     free = x + name.size.width + 2.dp.toPx()
                 }
             }
+            for (r in listOf(0, 2, 4)) {
+                val m = measurer.measure(dayInitials[(ws + r) % 7], small, maxLines = 1)
+                drawText(m, topLeft = Offset(0f, head + r * (c + g) + (c - m.size.height) / 2f))
+            }
             days.forEachIndexed { i, d ->
                 val level = levels[i]
-                val from = Offset((i / 7) * (c + g), head + (i % 7) * (c + g))
+                val from = Offset(left + (i / 7) * (c + g), head + (i % 7) * (c + g))
                 if (eink) {
                     if (level < -1) return@forEachIndexed
                     heatMark(level, from, Size(c, c), p.text, if (level < 0) .8.dp.toPx() else 0f, if (d.getInt(1) == 1) p.base else null)

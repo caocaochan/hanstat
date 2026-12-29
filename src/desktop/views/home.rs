@@ -1375,6 +1375,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     } else {
                         "chars"
                     },
+                    activity.settings.week_start_day.min(6),
                     12.0,
                     3.5,
                     th,

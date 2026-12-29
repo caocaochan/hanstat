@@ -694,7 +694,16 @@ impl<'a> Page<'a> {
         let height = 100. * self.grow.get();
         let ticks = items(v, "ticks");
         let bars = items(v, "bars");
-        let mut scale = div().relative().w(px(26.)).h(px(height)).flex_none();
+        let wide_ticks = ticks
+            .iter()
+            .map(|t| text(t, "label").chars().count())
+            .max()
+            .unwrap_or(0) as f32;
+        let mut scale = div()
+            .relative()
+            .w(px((wide_ticks * 7.6 * th.ui_scale).max(28.0)))
+            .h(px(height))
+            .flex_none();
         let mut plot = div().relative().flex_1().min_w_0().h(px(height));
         for t in ticks {
             let y = height * (1. - t["at"].as_f64().unwrap_or(0.) as f32);
@@ -703,6 +712,7 @@ impl<'a> Page<'a> {
                     .absolute()
                     .right_0()
                     .top(px(y - 9.))
+                    .whitespace_nowrap()
                     .text_size(th.sz(12.))
                     .text_color(th.muted)
                     .child(text(t, "label").to_owned()),
@@ -2527,14 +2537,17 @@ impl<'a> Page<'a> {
         }
         let mut grid = div().flex().gap(gap);
         if named {
+            let ws = v["week_start"].as_u64().map(|n| (n as usize).min(6)).unwrap_or(0);
+            let initials = ["M", "T", "W", "T", "F", "S", "S"];
             let mut names = div()
                 .w(px(22. - f32::from(gap)))
                 .flex_none()
                 .flex()
                 .flex_col()
                 .gap(gap);
-            for n in ["M", "", "W", "", "F", "", "S"] {
-                names = names.child(div().h(tall).flex().items_center().child(small(n)))
+            for row_i in 0..7 {
+                let lbl = if row_i % 2 == 0 { initials[(ws + row_i) % 7] } else { "" };
+                names = names.child(div().h(tall).flex().items_center().child(small(lbl)))
             }
             grid = grid.child(names)
         }
@@ -2595,15 +2608,17 @@ impl<'a> Page<'a> {
     fn month(&self, v: &Value, cx: &mut Context<YeduApp>) -> Div {
         let th = self.th;
         let tall = th.sz(30. * (1. + (self.grow.get() - 1.) * 0.45));
+        let ws = v["week_start"].as_u64().map(|n| (n as usize).min(6)).unwrap_or(0);
+        let wd_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
         let mut head = div().flex().gap(px(6.));
-        for n in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
+        for i in 0..7 {
             head = head.child(
                 div()
                     .flex_1()
                     .text_center()
                     .text_size(th.sz(12.5))
                     .text_color(th.muted)
-                    .child(n),
+                    .child(wd_names[(ws + i) % 7]),
             )
         }
         let mut d = div().flex().flex_col().gap(px(5.)).child(head);

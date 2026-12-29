@@ -128,12 +128,14 @@ internal fun HomeScreen(
     val current = visibleBooks.firstOrNull() ?: library.continuingBook?.takeIf { it.id !in hiddenRecentIds }
     val activeHomeLang = current?.language ?: library.books.firstOrNull()?.language ?: BookLanguage.Simplified
     val activeHomeLangCode = activeHomeLang.dictCode
-    // Rolling 36-week heatmap (252 days ending today, aligned to Monday start, matching Desktop).
-    val heatmapDays = remember(todayDate) {
+    // Rolling 36-week heatmap (252 days ending today, aligned to the configured week start day).
+    val heatmapDays = remember(todayDate, trackerSettings.weekStartDay) {
         val rawStart = todayDate.minusWeeks(35)
-        val mondayStart = rawStart.minusDays((rawStart.dayOfWeek.value - 1).toLong())
-        val count = (java.time.temporal.ChronoUnit.DAYS.between(mondayStart, todayDate).toInt() + 1).coerceAtLeast(1)
-        List(count) { mondayStart.plusDays(it.toLong()) }
+        val ws = trackerSettings.weekStartDay.coerceIn(0, 6)
+        val off = ((rawStart.dayOfWeek.value - 1) - ws + 7) % 7
+        val weekStart = rawStart.minusDays(off.toLong())
+        val count = (java.time.temporal.ChronoUnit.DAYS.between(weekStart, todayDate).toInt() + 1).coerceAtLeast(1)
+        List(count) { weekStart.plusDays(it.toLong()) }
     }
     val combinedTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, readBooks, trackerSettings, todayDate) {
         val timed = loadCombinedDailyTotals?.invoke(0L, todayDate.toEpochDay()) ?: emptyMap()
@@ -447,6 +449,7 @@ internal fun HomeScreen(
                         charGoal = trackerSettings.dailyGoalChars,
                         goalListening = trackerSettings.goalListening,
                         goalForDay = trackerSettings::goalForDay,
+                        weekStartDay = trackerSettings.weekStartDay,
                         totals = langHeatmapTotals,
                         onDay = { date -> onProgressDay?.invoke(activeHomeLang, date.toEpochDay().toInt()) ?: onActivity() },
                         onActivity = onActivity,
@@ -730,6 +733,7 @@ private fun HomeYearHeatmapCard(
     charGoal: Int,
     goalListening: Boolean,
     goalForDay: (Long) -> Pair<Int, Int> = { goal to charGoal },
+    weekStartDay: Int = 0,
     totals: Map<Long, DailyReading>,
     onDay: (LocalDate) -> Unit,
     onActivity: () -> Unit,
@@ -746,6 +750,7 @@ private fun HomeYearHeatmapCard(
             dateTitle = dateTitle,
             goalListening = goalListening,
             goalForDay = goalForDay,
+            weekStartDay = weekStartDay,
             onDay = onDay,
         )
     }

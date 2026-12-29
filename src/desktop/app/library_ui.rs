@@ -657,10 +657,39 @@ impl YeduApp {
     }
 
     pub fn step_reading_period(&mut self, dir: i32, cx: &mut Context<Self>) {
+        if self.reading_unit == ReadingUnit::Custom {
+            let today = self.store.summary.today;
+            let ws = rs::with(|st| st.settings.week_start_day.min(6)) as i32;
+            let default_from = today - (rs::weekday(today) as i32 - ws).rem_euclid(7);
+            let from = self.reading_custom_from.unwrap_or(default_from);
+            let to = self.reading_custom_to.unwrap_or(today).max(from);
+            let span = (to - from + 1).max(1);
+            let (mut nf, mut nt) = (from + dir * span, to + dir * span);
+            if dir > 0 && nt > today {
+                let shift = nt - today;
+                nf -= shift;
+                nt -= shift;
+            }
+            self.reading_custom_from = Some(nf);
+            self.reading_custom_to = Some(nt);
+            self.reading_custom_error = None;
+            let fs = rs::date(nf);
+            let ts = rs::date(nt);
+            self.reading_custom_from_input.update(cx, |i, cx| {
+                i.set_value(fs);
+                cx.notify();
+            });
+            self.reading_custom_to_input.update(cx, |i, cx| {
+                i.set_value(ts);
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
         let anchor = self.reading_anchor_day.unwrap_or(self.store.summary.today);
         let (y, m, _) = rs::civil(anchor as i64);
         let next = match self.reading_unit {
-            ReadingUnit::All => anchor,
+            ReadingUnit::All | ReadingUnit::Custom => anchor,
             ReadingUnit::Day => anchor + dir,
             ReadingUnit::Week => anchor + 7 * dir,
             ReadingUnit::Month => {

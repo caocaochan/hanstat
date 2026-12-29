@@ -68,6 +68,7 @@ pub enum ReadingUnit {
     Month,
     Week,
     Day,
+    Custom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

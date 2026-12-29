@@ -28,6 +28,41 @@ pub(super) const MONTH_NAMES: [&str; 12] = [
 pub(in super::super) fn dow(day: i32) -> &'static str {
     DAY_NAMES[crate::schedule::weekday(day)]
 }
+/// First day of the week configured in tracker settings (`0 = Mon .. 6 = Sun`).
+pub(super) fn week_start(x: &Ctx) -> usize {
+    x.v["tracker"]["week_start"]
+        .as_u64()
+        .map(|n| (n as usize).min(6))
+        .unwrap_or(0)
+}
+/// Offset of `day` within a week starting on `ws` (`0..7`).
+pub(in super::super) fn week_offset(day: i32, ws: usize) -> usize {
+    (crate::schedule::weekday(day) as i32 - (ws % 7) as i32).rem_euclid(7) as usize
+}
+/// Compact bar value label for character/word counts (`0`, `850`, `1.2k`, `12k`, `1.2M`).
+fn compact_units(n: i64) -> String {
+    let u = n.unsigned_abs();
+    let sign = if n < 0 { "−" } else { "" };
+    if u < 1_000 {
+        format!("{sign}{u}")
+    } else if u < 10_000 {
+        let tenths = (u + 50) / 100;
+        if tenths % 10 == 0 {
+            format!("{sign}{}k", tenths / 10)
+        } else {
+            format!("{sign}{}.{}k", tenths / 10, tenths % 10)
+        }
+    } else if u < 1_000_000 {
+        format!("{sign}{}k", (u + 500) / 1_000)
+    } else {
+        let tenths = (u + 50_000) / 100_000;
+        if tenths % 10 == 0 {
+            format!("{sign}{}M", tenths / 10)
+        } else {
+            format!("{sign}{}.{}M", tenths / 10, tenths % 10)
+        }
+    }
+}
 /// Year, month 1–12 and day of the month.
 pub(super) fn ymd(day: i32) -> (i32, usize, i32) {
     let s = date(day);
@@ -251,13 +286,14 @@ impl Scope {
                 .and_then(|n| i32::try_from(n).ok())
                 .or_else(|| hanstat_stats::stats::parse_ymd(v.as_str()?.trim()))
         };
+        let ws = week_start(x);
         let (from, to) = match kind.as_str() {
             "7" => (x.today - 6 - 7 * back, x.today - 7 * back),
             "30" => (x.today - 29 - 30 * back, x.today - 30 * back),
             "all" => (first.min(x.today), x.today),
             "custom" => match (day("from"), day("to")) {
                 (Some(a), Some(b)) if a <= b && b <= x.today && b - a < crate::MAX_DAYS => (a, b),
-                _ => time::period("Week", x.today),
+                _ => time::period_with("Week", x.today, ws),
             },
             k => {
                 let k = match k {
@@ -265,9 +301,9 @@ impl Scope {
                     "year" => "Year",
                     _ => "Week",
                 };
-                let mut p = time::period(k, x.today);
+                let mut p = time::period_with(k, x.today, ws);
                 for _ in 0..back.min(if k == "Week" { 5000 } else { 1200 }) {
-                    p = time::period(k, p.0 - 1)
+                    p = time::period_with(k, p.0 - 1, ws)
                 }
                 p
             }
@@ -447,10 +483,11 @@ fn buckets(x: &Ctx, s: &Scope) -> (&'static str, Vec<(i32, i32)>) {
         _ if n <= 1100 => "Month",
         _ => "Year",
     };
+    let ws = week_start(x);
     let mut out = vec![];
     let mut a = s.from;
     while a <= s.to {
-        let b = time::period(kind, a).1.min(s.to);
+        let b = time::period_with(kind, a, ws).1.min(s.to);
         out.push((a, b));
         a = b + 1
     }
@@ -504,7 +541,7 @@ fn picked(x: &Ctx, s: &Scope, parts: &[(i32, i32)]) -> usize {
         .unwrap_or(0)
 }
 /// The change against the same number of days before, once those were recorded.
-fn change(x: &Ctx, s: &Scope, log: &Log, now: i64) -> Option<(i64, String)> {
+fn change(x: &Ctx, s: &Scope, log: &Log, now: i64, as_units: bool) -> Option<(i64, String)> {
     let n = s.to - s.from + 1;
     let run = s.whole(x) - s.from + 1;
     let (a, kind) = match x.text("ov_range", "week") {
@@ -525,7 +562,9 @@ fn change(x: &Ctx, s: &Scope, log: &Log, now: i64) -> Option<(i64, String)> {
         _ if b == a => format!("vs {}", dm(a)),
         _ => format!("vs {}", between(a, b, x.today)),
     };
-    Some((now - log.sum(a, b).ms, what))
+    let prev = log.sum(a, b);
+    let delta = if as_units { now - prev.units } else { now - prev.ms };
+    Some((delta, what))
 }
 fn signed(ms: i64) -> String {
     let mins = ms.abs() / 60_000;
@@ -534,6 +573,17 @@ fn signed(ms: i64) -> String {
     }
     format!("{}{}", if ms < 0 { "−" } else { "+" }, hm(mins * 60_000))
 }
+fn signed_units(n: i64, unit: CountUnit) -> String {
+    if n == 0 {
+        return format!("0 {}", unit.plural_short());
+    }
+    format!(
+        "{}{} {}",
+        if n < 0 { "−" } else { "+" },
+        count(n.unsigned_abs()),
+        unit.plural_short()
+    )
+}
 fn tone(n: i64) -> &'static str {
     match n / 60_000 {
         1.. => "green",
@@ -541,7 +591,49 @@ fn tone(n: i64) -> &'static str {
         _ => "red",
     }
 }
-fn columns(x: &Ctx, log: &Log, kind: &str, parts: &[(i32, i32)], at: usize) -> Value {
+fn tone_units(n: i64) -> &'static str {
+    match n.cmp(&0) {
+        std::cmp::Ordering::Greater => "green",
+        std::cmp::Ordering::Equal => "muted",
+        std::cmp::Ordering::Less => "red",
+    }
+}
+fn columns(x: &Ctx, log: &Log, kind: &str, parts: &[(i32, i32)], at: usize, as_units: bool) -> Value {
+    let few = parts.len() <= 7;
+    if as_units {
+        let unit = x.l.spec().count_unit;
+        let value = |p: &(i32, i32)| log.sum(p.0, p.1.min(x.today)).units;
+        let max_v = parts
+            .iter()
+            .filter(|p| p.0 <= x.today)
+            .map(value)
+            .max()
+            .unwrap_or(0)
+            .max(4) as f64;
+        let (ticks, _, high) = scale(0., max_v, 3);
+        return json!({
+            "unit": format!("{} per {}", unit.plural_title(), kind.to_lowercase()),
+            "ticks": ticks,
+            "bars": parts.iter().enumerate().map(|(i, p)| {
+                let n = value(p);
+                let state = if p.0 > x.today {"future"} else if log.first.is_none_or(|f| p.1 < f) {"missing"} else {""};
+                let said = match state {
+                    "future" => "not yet".into(),
+                    "missing" => "not recorded".into(),
+                    _ => format!("{} {}", count(n as u64), unit.plural()),
+                };
+                json!({
+                    "label": name(kind, p.0, p.1, few, x.today),
+                    "n": n as f64 / high,
+                    "value": if state.is_empty() { compact_units(n) } else { "–".into() },
+                    "state": state,
+                    "on": i == at,
+                    "say": format!("{} · {said}", if p.0 == p.1 { format!("{} {}", dow(p.0), dm(p.0)) } else { between(p.0, p.1, x.today) }),
+                    "patch": if state == "future" { Value::Null } else { json!({"ov_at": p.0}) }
+                })
+            }).collect::<Vec<_>>()
+        });
+    }
     let value = |p: &(i32, i32)| log.sum(p.0, p.1.min(x.today)).ms / 60_000;
     let ticks = minute_ticks(
         parts
@@ -553,7 +645,6 @@ fn columns(x: &Ctx, log: &Log, kind: &str, parts: &[(i32, i32)], at: usize) -> V
             .max(4),
     );
     let top = *ticks.last().unwrap();
-    let few = parts.len() <= 7;
     let hours = top >= 240;
     json!({"unit":format!("{} per {}",if hours{"Hours"}else{"Minutes"},kind.to_lowercase()),
         "ticks":ticks.iter().map(|t| json!({"at":*t as f64/top as f64,"label":if hours {format!("{}",(*t as f64/6.).round()/10.)} else {t.to_string()}})).collect::<Vec<_>>(),
@@ -566,7 +657,14 @@ fn columns(x: &Ctx, log: &Log, kind: &str, parts: &[(i32, i32)], at: usize) -> V
                 "missing" => "not recorded".into(),
                 _ => hm(n*60_000),
             };
-            json!({"label":name(kind,p.0,p.1,few,x.today),"n":n as f64/top as f64,"value":if state.is_empty(){n.to_string()}else{"–".into()},
+            let val_str = if !state.is_empty() {
+                "–".into()
+            } else if hours {
+                if n == 0 { "0".into() } else { format!("{}h", (n as f64 / 6.).round() / 10.) }
+            } else {
+                n.to_string()
+            };
+            json!({"label":name(kind,p.0,p.1,few,x.today),"n":n as f64/top as f64,"value":val_str,
                 "state":state,"on":i==at,"say":format!("{} · {said}",if p.0==p.1 {format!("{} {}",dow(p.0),dm(p.0))} else {between(p.0,p.1,x.today)}),
                 "patch":if state=="future"{Value::Null}else{json!({"ov_at":p.0})}})
         }).collect::<Vec<_>>()})
@@ -624,17 +722,30 @@ pub(super) fn overview(x: &Ctx) -> Result<Value> {
     let now = log.sum(s.from, s.whole(x));
     let active = log.active(s.from, s.whole(x));
     let chart = x.v["ov_table"] != true;
+    let text = x.v["ov_units"] == true;
+    let unit = x.l.spec().count_unit;
     let mut top = json!({"title":match s.name.as_str() {"All time"=>"Reading so far".into(),n if n.starts_with("This")||n.starts_with("Last")=>format!("Reading {}",n.to_lowercase()),_=>"Reading".to_owned()},
-        "value":hm(now.ms),"sub":format!("{} · {}",if s.listening{"Reading and listening"}else{"Reading only"},plural(active,"active day")),
+        "value":if text {format!("{} {}",count(now.units as u64),unit.plural())} else {hm(now.ms)},
+        "sub":format!("{} · {}",if s.listening{"Reading and listening"}else{"Reading only"},plural(active,"active day")),
         "choice":[button("Chart",json!({"ov_table":null}),chart),button("Table",json!({"ov_table":true}),!chart)]});
-    if let Some((n, what)) = change(x, &s, &log, now.ms) {
-        top["right"] = json!(signed(n));
-        top["tone"] = json!(tone(n));
+    if let Some((n, what)) = change(x, &s, &log, if text { now.units } else { now.ms }, text) {
+        top["right"] = json!(if text { signed_units(n, unit) } else { signed(n) });
+        top["tone"] = json!(if text { tone_units(n) } else { tone(n) });
         top["note"] = json!(what)
     }
     b.put("top", top);
     if chart {
-        b.put("bars", columns(x, &log, kind, &parts, at));
+        let mut bars = columns(x, &log, kind, &parts, at, text);
+        let unit_name = bars["unit"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("Minutes", "Min");
+        bars["unit"] = Value::Null;
+        b.put(
+            "choice",
+            json!({"small":true,"buttons":[button("Time",json!({"ov_units":null}),!text),button(unit.plural_title(),json!({"ov_units":true}),text)],"note":unit_name}),
+        );
+        b.put("bars", bars);
     } else {
         b.put("table", table(x, &log, kind, &parts, at));
     }
@@ -645,7 +756,17 @@ pub(super) fn overview(x: &Ctx) -> Result<Value> {
     } else {
         between(a, z, x.today)
     };
-    b.put("foot", json!({"icon":"calendar","title":label,"sub":format!("{} · {}",hm(d.ms),plural(d.sessions as usize,"session")),
+    let foot_sub = if text {
+        format!(
+            "{} {} · {}",
+            count(d.units as u64),
+            unit.plural(),
+            hm(d.ms)
+        )
+    } else {
+        format!("{} · {}", hm(d.ms), plural(d.sessions as usize, "session"))
+    };
+    b.put("foot", json!({"icon":"calendar","title":label,"sub":foot_sub,
         "button":if a==z {button("View day",json!({"day":a}),false)} else {button("View days",json!({"ov_range":"custom","ov_from":a,"ov_to":z.min(x.today),"ov_at":null}),false)}}));
     let mut books = log
         .books
@@ -810,47 +931,18 @@ pub(super) fn activity(x: &Ctx) -> Result<Value> {
     let text = x.v["ov_units"] == true;
     let mut top = json!({"value":if text {format!("{} {}",count(now.units as u64),unit.plural())} else {hm(now.ms)},
         "sub":format!("{} · {}",if s.listening{"Reading and listening"}else{"Reading only"},plural(log.active(s.from,s.whole(x)),"active day"))});
-    if let Some((n, what)) = change(x, &s, &log, now.ms).filter(|_| !text) {
-        top["right"] = json!(signed(n));
-        top["tone"] = json!(tone(n));
+    if let Some((n, what)) = change(x, &s, &log, if text { now.units } else { now.ms }, text) {
+        top["right"] = json!(if text { signed_units(n, unit) } else { signed(n) });
+        top["tone"] = json!(if text { tone_units(n) } else { tone(n) });
         top["say"] = json!(what)
     }
     b.put("top", top);
-    let mut bars = columns(x, &log, kind, &parts, at);
-    if text {
-        let n = |p: &(i32, i32)| log.sum(p.0, p.1.min(x.today)).units;
-        let (ticks, _, high) = scale(0., parts.iter().map(n).max().unwrap_or(0).max(4) as f64, 3);
-        bars["ticks"] = json!(ticks);
-        bars["unit"] = json!(format!(
-            "{} per {}",
-            unit.plural_title(),
-            kind.to_lowercase()
-        ));
-        for (r, p) in bars["bars"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .zip(&parts)
-        {
-            if r["state"] == "" {
-                let v = n(p);
-                r["n"] = json!(v as f64 / high);
-                r["value"] = json!(count(v as u64));
-                r["say"] = json!(format!(
-                    "{} · {} {}",
-                    between(p.0, p.1, x.today),
-                    count(v as u64),
-                    unit.plural()
-                ))
-            }
-        }
-    }
+    let mut bars = columns(x, &log, kind, &parts, at, text);
     let unit_name = bars["unit"]
         .as_str()
         .unwrap_or_default()
         .replace("Minutes", "Min");
     bars["unit"] = Value::Null;
-    bars["quiet"] = json!(true);
     b.put("choice", json!({"small":true,"buttons":[button("Time",json!({"ov_units":null}),!text),button(unit.plural_title(),json!({"ov_units":true}),text)],"note":unit_name}));
     b.put("bars", bars);
     let (a, z) = parts[at];
@@ -963,12 +1055,25 @@ pub(super) fn dates(x: &Ctx) -> Result<Value> {
     }
     let at = picked(x, &s, &parts);
     let chart = x.v["ov_table"] == false;
+    let text = x.v["ov_units"] == true;
+    let unit = x.l.spec().count_unit;
     let only = x.v["ov_active"] == true;
     b.put("choice", json!({"buttons":[button("Chart",json!({"ov_table":false}),chart),button("Table",json!({"ov_table":true}),!chart)],
         "menu":{"label":if only {"Days with reading"} else {"Every date"},"menu":[button("Every date",json!({"ov_active":null}),!only),button("Days with reading",json!({"ov_active":true}),only)]}}));
-    b.put("top", json!({"value":hm(log.sum(s.from,s.whole(x)).ms),"right":plural(log.active(s.from,s.whole(x)),"active day"),"tone":"muted"}));
+    let span_sum = log.sum(s.from, s.whole(x));
+    b.put("top", json!({"value":if chart && text {format!("{} {}",count(span_sum.units as u64),unit.plural())} else {hm(span_sum.ms)},"right":plural(log.active(s.from,s.whole(x)),"active day"),"tone":"muted"}));
     if chart {
-        b.put("bars", columns(x, &log, kind, &parts, at));
+        let mut bars = columns(x, &log, kind, &parts, at, text);
+        let unit_name = bars["unit"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("Minutes", "Min");
+        bars["unit"] = Value::Null;
+        b.put(
+            "choice",
+            json!({"small":true,"buttons":[button("Time",json!({"ov_units":null}),!text),button(unit.plural_title(),json!({"ov_units":true}),text)],"note":unit_name}),
+        );
+        b.put("bars", bars);
     } else {
         b.put("table", table(x, &log, kind, &parts, at));
     }
@@ -1269,7 +1374,19 @@ mod tests {
         assert_eq!(top["sub"], "Reading only · 4 active days");
         assert_eq!(top["right"], "+22 min");
         assert_eq!(top["note"], "vs last Mon–Fri");
-        let bars = items(&b["main"][1]["bars"]);
+        let bars_block = b["main"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["t"] == "bars")
+            .unwrap();
+        let foot_block = b["main"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["t"] == "foot")
+            .unwrap();
+        let bars = items(&bars_block["bars"]);
         let text = bars
             .iter()
             .map(|b| b["value"].as_str().unwrap())
@@ -1278,18 +1395,39 @@ mod tests {
         assert_eq!(bars[5]["state"], "future");
         assert!(bars[6]["patch"].is_null());
         assert_eq!(bars[4]["on"], true);
-        let ticks = items(&b["main"][1]["ticks"])
+        let ticks = items(&bars_block["ticks"])
             .iter()
             .map(|t| t["label"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(ticks, ["0", "15", "30", "45"]);
-        assert_eq!(b["main"][2]["sub"], "30 min · 2 sessions");
+        assert_eq!(foot_block["sub"], "30 min · 2 sessions");
         let books = items(&b["list"]["items"]);
         assert_eq!(books[0]["value"], "1 h 35 min");
         assert_eq!(books[1]["value"], "40 min");
         // Another day, the week before, one book.
         let b = ask(&mut db, today, json!({"ov_at":today-2}));
-        assert_eq!(b["main"][2]["title"], "Wed 16 Dec");
+        let foot2 = b["main"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["t"] == "foot")
+            .unwrap();
+        assert_eq!(foot2["title"], "Wed 16 Dec");
+        // Characters mode + Sunday-start week (Sun 13 Dec – Sat 19 Dec).
+        let sun = ask(
+            &mut db,
+            today,
+            json!({"ov_units":true,"tracker":{"week_start":6}}),
+        );
+        assert_eq!(sun["period"]["sub"], "13–19 Dec");
+        let sun_bars = sun["main"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["t"] == "bars")
+            .unwrap();
+        assert_eq!(sun_bars["bars"][0]["label"], "Sun");
+        assert_eq!(sun_bars["bars"][6]["label"], "Sat");
         let b = ask(&mut db, today, json!({"ov_back":1}));
         assert_eq!(b["main"][0]["value"], "2 h 33 min");
         assert!(

@@ -27,9 +27,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,6 +98,9 @@ internal fun RowPlot(row: JSONObject, activate: (JSONObject) -> Unit) {
     val series = plot.objects("series").withIndex().filter { it.value.optBoolean("on", true) }
     val bars = plot.optBoolean("bars")
     val pick = plot.optJSONArray("picks")?.optJSONObject(chosen)
+    val yTicks = plot.optJSONArray("ticks")?.let { arr -> List(arr.length()) { arr.optString(it) } }.orEmpty()
+    val measurer = rememberTextMeasurer()
+    val tickStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
     fun step(by: Int): Boolean { chosen = (chosen + by).coerceIn(0, labels.lastIndex); return true }
     Text(labels[chosen], fontWeight = FontWeight.Medium)
     Canvas(Modifier.fillMaxWidth().height(170.dp)
@@ -106,21 +111,39 @@ internal fun RowPlot(row: JSONObject, activate: (JSONObject) -> Unit) {
                 CustomAccessibilityAction("Previous point") { step(-1) },
                 CustomAccessibilityAction("Next point") { step(1) })
         }
-        .pointerInput(labels.size) {
-            detectTapGestures { chosen = (it.x * labels.size / size.width).toInt().coerceIn(0, labels.lastIndex) }
+        .pointerInput(labels.size, yTicks) {
+            detectTapGestures {
+                val leftPx = if (yTicks.isNotEmpty()) 36.dp.toPx() else 0f
+                val w = (size.width - leftPx).coerceAtLeast(1f)
+                chosen = ((it.x - leftPx) * labels.size / w).toInt().coerceIn(0, labels.lastIndex)
+            }
         }
-        .pointerInput(labels.size) {
+        .pointerInput(labels.size, yTicks) {
             detectHorizontalDragGestures { change, _ ->
                 change.consume()
-                chosen = (change.position.x * labels.size / size.width).toInt().coerceIn(0, labels.lastIndex)
+                val leftPx = if (yTicks.isNotEmpty()) 36.dp.toPx() else 0f
+                val w = (size.width - leftPx).coerceAtLeast(1f)
+                chosen = ((change.position.x - leftPx) * labels.size / w).toInt().coerceIn(0, labels.lastIndex)
             }
         }) {
-        val step = size.width / labels.size
-        val pad = 6.dp.toPx()
+        val leftPad = if (yTicks.isNotEmpty()) {
+            (yTicks.maxOfOrNull { measurer.measure(it, tickStyle, maxLines = 1).size.width } ?: 0) + 6.dp.toPx()
+        } else 0f
+        val plotW = (size.width - leftPad).coerceAtLeast(1f)
+        val step = plotW / labels.size
+        val pad = 8.dp.toPx()
         val h = size.height - pad * 2
-        for (k in 0..4) gridLine(p, pad + h * k / 4, color = p.border, wide = Stroke.HairlineWidth)
+        for (k in 0..4) {
+            val gy = pad + h * k / 4
+            gridLine(p, gy, left = leftPad, color = p.border, wide = Stroke.HairlineWidth)
+            val tickLbl = yTicks.getOrNull(4 - k)
+            if (!tickLbl.isNullOrEmpty()) {
+                val m = measurer.measure(tickLbl, tickStyle, maxLines = 1)
+                drawText(m, topLeft = Offset((leftPad - 5.dp.toPx() - m.size.width).coerceAtLeast(0f), (gy - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)))
+            }
+        }
         // A whole pixel on e-ink; a hairline between two would be grey.
-        val mark = (step * (chosen + .5f)).let { if (eink) it.roundToInt() + .5f else it }
+        val mark = (leftPad + step * (chosen + .5f)).let { if (eink) it.roundToInt() + .5f else it }
         drawLine(p.muted, Offset(mark, 0f), Offset(mark, size.height), if (eink) 1.dp.toPx().roundToInt().toFloat() else Stroke.HairlineWidth)
         series.forEachIndexed { slot, (k, s) ->
             val values = s.getJSONArray("values")
@@ -129,7 +152,7 @@ internal fun RowPlot(row: JSONObject, activate: (JSONObject) -> Unit) {
             val path = if (eink && !bars) Path() else null
             for (j in 0 until values.length()) {
                 if (values.isNull(j)) { last = null; continue }
-                val at = Offset(step * (j + .5f), pad + h * (1 - values.getDouble(j).toFloat()))
+                val at = Offset(leftPad + step * (j + .5f), pad + h * (1 - values.getDouble(j).toFloat()))
                 if (bars) {
                     val each = (step * .76f / series.size).coerceIn(1f, 34.dp.toPx())
                     val high = (pad + h - at.y).coerceAtLeast(2.dp.toPx())

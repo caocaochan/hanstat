@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -336,37 +338,75 @@ private fun StatsActivityCard(tab: ReviewTab, s: ReviewStatistics) {
             }
         } else {
             val fill = { d: CalendarDay -> if (d.day > s.day) p.blue.copy(alpha = listOf(0f, .16f, .32f, .5f, .72f)[d.level.coerceIn(0, 4)]) else p.heat(d.level) }
-            val weeks = s.calendar.chunked(7)
+            val ws = tab.model.trackerSettings.weekStartDay.coerceIn(0, 6)
+            val lead = s.calendar.firstOrNull()?.let { d ->
+                val dow = java.time.LocalDate.ofEpochDay(d.day.toLong()).dayOfWeek.value - 1
+                ((dow - ws) + 7) % 7
+            } ?: 0
+            val padded: List<CalendarDay?> = List(lead) { null } + s.calendar
+            val weeks = padded.chunked(7)
             val square = 14.dp
             val gap = 3.dp
+            val labelH = 16.dp
+            val sideW = 16.dp
             val step = with(LocalDensity.current) { (square + gap).toPx() }
             val scroll = rememberScrollState()
+            val measurer = rememberTextMeasurer()
+            val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted, fontSize = 10.sp)
+            val monthFmt = remember { java.time.format.DateTimeFormatter.ofPattern("MMM", Locale.ENGLISH) }
+            val dayInitials = listOf("M", "T", "W", "T", "F", "S", "S")
             LaunchedEffect(weeks.size, scroll.maxValue) {
-                val now = weeks.indexOfFirst { w -> w.any { it.day == s.day } }
+                val now = weeks.indexOfFirst { w -> w.any { it?.day == s.day } }
                 scroll.scrollTo((((now + 5) * step).toInt() - scroll.viewportSize).coerceIn(0, scroll.maxValue))
             }
-            Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
-                Canvas(
-                    Modifier.size((square + gap) * weeks.size - gap, (square + gap) * 7 - gap).pointerInput(weeks) {
-                        detectTapGestures { at -> weeks.getOrNull((at.x / step).toInt())?.getOrNull((at.y / step).toInt())?.let { if (it.count > 0) tab.openDay(it.day) } }
-                    },
-                ) {
-                    val (side, round) = square.toPx() to CornerRadius(3.5.dp.toPx())
-                    val line = 1.dp.toPx()
-                    val eink = p.isEInk
-                    weeks.forEachIndexed { x, week ->
-                        week.forEachIndexed { y, d ->
-                            val at = Offset(x * step, y * step)
-                            if (eink) {
-                                // Days to come have a frame, today one around its cell.
-                                val ahead = d.day > s.day
-                                heatMark(if (ahead && d.level == 0) -1 else d.level, at, Size(side, side), p.text, if (ahead) line else 0f)
-                                if (d.day == s.day) (step - side).let { inkFrame(Offset(max(0f, at.x - it), max(0f, at.y - it)), Size(side + 2 * it, side + 2 * it), line, p.text) }
-                                return@forEachIndexed
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.width(sideW).padding(top = labelH), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    repeat(7) { r ->
+                        Box(Modifier.height(square), Alignment.CenterStart) {
+                            if (r % 2 == 0) Text(dayInitials[(ws + r) % 7], style = axisStyle, maxLines = 1)
+                        }
+                    }
+                }
+                Box(Modifier.weight(1f).horizontalScroll(scroll)) {
+                    Canvas(
+                        Modifier.size((square + gap) * weeks.size - gap, labelH + (square + gap) * 7 - gap).pointerInput(weeks) {
+                            detectTapGestures { at ->
+                                val yOff = at.y - labelH.toPx()
+                                if (yOff < 0f) return@detectTapGestures
+                                weeks.getOrNull((at.x / step).toInt())?.getOrNull((yOff / step).toInt())?.let { if (it.count > 0) tab.openDay(it.day) }
                             }
-                            drawRoundRect(fill(d), at, Size(side, side), round)
-                            val edge = if (d.day == s.day) p.text else if (d.day > s.day) p.blue.copy(alpha = if (d.level == 0) .22f else .55f) else null
-                            if (edge != null) drawRoundRect(edge, at + Offset(line / 2, line / 2), Size(side - line, side - line), round, Stroke(line))
+                        },
+                    ) {
+                        val (side, round) = square.toPx() to CornerRadius(3.5.dp.toPx())
+                        val topPx = labelH.toPx()
+                        val line = 1.dp.toPx()
+                        val eink = p.isEInk
+                        var lastMRight = -1f
+                        weeks.forEachIndexed { x, week ->
+                            val firstOfMonth = week.filterNotNull().firstOrNull { java.time.LocalDate.ofEpochDay(it.day.toLong()).dayOfMonth == 1 }
+                                ?: if (x == 0) week.filterNotNull().firstOrNull() else null
+                            if (firstOfMonth != null) {
+                                val m = measurer.measure(monthFmt.format(java.time.LocalDate.ofEpochDay(firstOfMonth.day.toLong())), axisStyle, maxLines = 1)
+                                val lx = x * step
+                                if (lx >= lastMRight && lx + m.size.width <= size.width) {
+                                    drawText(m, topLeft = Offset(lx, 0f))
+                                    lastMRight = lx + m.size.width + 4.dp.toPx()
+                                }
+                            }
+                            week.forEachIndexed { y, d ->
+                                if (d == null) return@forEachIndexed
+                                val at = Offset(x * step, topPx + y * step)
+                                if (eink) {
+                                    // Days to come have a frame, today one around its cell.
+                                    val ahead = d.day > s.day
+                                    heatMark(if (ahead && d.level == 0) -1 else d.level, at, Size(side, side), p.text, if (ahead) line else 0f)
+                                    if (d.day == s.day) (step - side).let { inkFrame(Offset(max(0f, at.x - it), max(0f, at.y - it)), Size(side + 2 * it, side + 2 * it), line, p.text) }
+                                    return@forEachIndexed
+                                }
+                                drawRoundRect(fill(d), at, Size(side, side), round)
+                                val edge = if (d.day == s.day) p.text else if (d.day > s.day) p.blue.copy(alpha = if (d.level == 0) .22f else .55f) else null
+                                if (edge != null) drawRoundRect(edge, at + Offset(line / 2, line / 2), Size(side - line, side - line), round, Stroke(line))
+                            }
                         }
                     }
                 }
@@ -389,8 +429,17 @@ private fun StatsActivityCard(tab: ReviewTab, s: ReviewStatistics) {
 private fun ComingUpCard(s: ReviewStatistics) {
     val p = LocalYedu.current
     var asTable by remember { mutableStateOf(false) }
+    var tapped by remember(s.coming) { mutableIntStateOf(-1) }
+    val measurer = rememberTextMeasurer()
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted, fontSize = 10.sp)
+    val sub = if (tapped in s.coming.indices) {
+        val dayLbl = when (tapped) { 0 -> "Today"; 1 -> "Tomorrow"; else -> reviewDate(s.day + tapped) }
+        "$dayLbl · ${many(s.coming[tapped], "card")}"
+    } else {
+        "${s.coming.size} days · about ${formatCount(s.comingMean)} cards a day"
+    }
     YeduCard {
-        ChartHeader("Coming up", "${s.coming.size} days · about ${formatCount(s.comingMean)} cards a day", asTable) { asTable = !asTable }
+        ChartHeader("Coming up", sub, asTable) { asTable = !asTable }
         if (asTable) {
             SimpleTableHeader(listOf("Day", "Cards"))
             s.coming.forEachIndexed { i, n ->
@@ -398,20 +447,51 @@ private fun ComingUpCard(s: ReviewStatistics) {
                 SimpleTableRow(listOf(label, formatCount(n)))
             }
         } else {
-            val max = (s.coming.maxOrNull() ?: 1).coerceAtLeast(1)
-            Canvas(Modifier.fillMaxWidth().height(110.dp).semantics { contentDescription = "Cards coming up over the next ${s.coming.size} days" }) {
+            val rawMax = s.coming.maxOrNull() ?: 0
+            val (yTopVal, yTicks) = remember(rawMax) { niceNumericTicks(rawMax.coerceAtLeast(1).toDouble()) }
+            val yTop = yTopVal.toFloat().coerceAtLeast(1f)
+            val peakIdx = s.coming.indices.filter { s.coming[it] > 0 }.maxByOrNull { s.coming[it] }
+            Canvas(
+                Modifier.fillMaxWidth().height(132.dp)
+                    .semantics { contentDescription = "Cards coming up over the next ${s.coming.size} days" }
+                    .pointerInput(s.coming) {
+                        detectTapGestures { at ->
+                            val leftPx = 30.dp.toPx()
+                            val n = s.coming.size.coerceAtLeast(1)
+                            val w = (size.width - leftPx).coerceAtLeast(1f)
+                            tapped = ((at.x - leftPx) / w * n).toInt().coerceIn(0, n - 1)
+                        }
+                    },
+            ) {
+                val leftPad = ((yTicks.maxOfOrNull { measurer.measure(formatCount(it.roundToInt()), axisStyle, maxLines = 1).size.width } ?: 0) + 6.dp.toPx())
+                    .coerceAtLeast(26.dp.toPx())
+                val topPad = 14.dp.toPx()
+                val plotW = (size.width - leftPad).coerceAtLeast(1f)
+                val plotH = (size.height - topPad).coerceAtLeast(1f)
+                yTicks.forEach { tv ->
+                    val gy = topPad + (1f - (tv.toFloat() / yTop).coerceIn(0f, 1f)) * plotH
+                    drawLine(p.border.copy(alpha = 0.45f), Offset(leftPad, gy), Offset(size.width, gy), 1.dp.toPx())
+                    val m = measurer.measure(formatCount(tv.roundToInt()), axisStyle, maxLines = 1)
+                    drawText(m, topLeft = Offset((leftPad - 5.dp.toPx() - m.size.width).coerceAtLeast(0f), (gy - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)))
+                }
                 val n = s.coming.size.coerceAtLeast(1)
                 val gap = 3.dp.toPx()
-                val bw = ((size.width - gap * (n - 1)) / n).coerceAtLeast(2f)
+                val bw = ((plotW - gap * (n - 1)) / n).coerceAtLeast(2f)
                 val r = CornerRadius(3.dp.toPx())
                 s.coming.forEachIndexed { i, v ->
-                    val frac = if (v == 0) 0.02f else (v.toFloat() / max).coerceAtLeast(0.06f)
-                    val h = size.height * frac
-                    val color = if (v == 0) p.border.soft(0.5f) else if (p.isEInk) p.text else if (i == 0) p.accent else p.accent.copy(alpha = 0.72f)
-                    drawRoundRect(color, Offset(i * (bw + gap), size.height - h), Size(bw, h), r)
+                    val frac = if (v == 0) 0.02f else (v.toFloat() / yTop).coerceAtLeast(0.05f)
+                    val h = plotH * frac
+                    val bx = leftPad + i * (bw + gap)
+                    val color = if (v == 0) p.border.soft(0.5f) else if (p.isEInk) p.text else if (i == tapped) p.teal else if (i == 0) p.accent else p.accent.copy(alpha = 0.72f)
+                    drawRoundRect(color, Offset(bx, size.height - h), Size(bw, h), r)
+                    val showVal = i == tapped || (tapped < 0 && i == peakIdx)
+                    if (showVal && v > 0) {
+                        val m = measurer.measure(formatCount(v), axisStyle.copy(color = p.text), maxLines = 1)
+                        drawText(m, topLeft = Offset((bx + bw / 2f - m.size.width / 2f).coerceIn(leftPad, size.width - m.size.width), (size.height - h - m.size.height - 2.dp.toPx()).coerceAtLeast(0f)))
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth().padding(start = 26.dp), Arrangement.SpaceBetween) {
                 Text("Today", color = p.muted, style = MaterialTheme.typography.bodySmall)
                 Text(reviewDate(s.day + (s.coming.size - 1).coerceAtLeast(0)), color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
@@ -522,28 +602,67 @@ private fun CharactersCard(ch: CharactersStat) {
 private fun HoursCard(s: ReviewStatistics) {
     val p = LocalYedu.current
     var asTable by remember { mutableStateOf(false) }
+    var tapped by remember(s.hours) { mutableIntStateOf(-1) }
+    val measurer = rememberTextMeasurer()
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted, fontSize = 10.sp)
+    val sub = if (tapped in s.hours.indices) {
+        val k = s.hours[tapped]
+        val pct = k.part?.let { " · %.0f%%".format(Locale.ENGLISH, it * 100) }.orEmpty()
+        "%02d:00 · ${many(k.all, "answer")}$pct".format(Locale.ENGLISH, tapped)
+    } else "last year"
     YeduCard {
-        ChartHeader("Answers by hour", "last year", asTable) { asTable = !asTable }
+        ChartHeader("Answers by hour", sub, asTable) { asTable = !asTable }
         if (asTable) {
             SimpleTableHeader(listOf("Hour", "Answers", "Remembered"))
             s.hours.forEachIndexed { h, k ->
                 if (k.all > 0) SimpleTableRow(listOf("%02d:00".format(Locale.ENGLISH, h), formatCount(k.all), k.pct()))
             }
         } else {
-            val max = (s.hours.maxOfOrNull { it.all } ?: 1).coerceAtLeast(1)
-            Canvas(Modifier.fillMaxWidth().height(96.dp).semantics { contentDescription = "Answers by hour of the day" }) {
+            val rawMax = s.hours.maxOfOrNull { it.all } ?: 0
+            val (yTopVal, yTicks) = remember(rawMax) { niceNumericTicks(rawMax.coerceAtLeast(1).toDouble()) }
+            val yTop = yTopVal.toFloat().coerceAtLeast(1f)
+            val peakIdx = s.hours.indices.filter { s.hours[it].all > 0 }.maxByOrNull { s.hours[it].all }
+            Canvas(
+                Modifier.fillMaxWidth().height(118.dp)
+                    .semantics { contentDescription = "Answers by hour of the day" }
+                    .pointerInput(s.hours) {
+                        detectTapGestures { at ->
+                            val leftPx = 30.dp.toPx()
+                            val n = s.hours.size.coerceAtLeast(1)
+                            val w = (size.width - leftPx).coerceAtLeast(1f)
+                            tapped = ((at.x - leftPx) / w * n).toInt().coerceIn(0, n - 1)
+                        }
+                    },
+            ) {
+                val leftPad = ((yTicks.maxOfOrNull { measurer.measure(formatCount(it.roundToInt()), axisStyle, maxLines = 1).size.width } ?: 0) + 6.dp.toPx())
+                    .coerceAtLeast(26.dp.toPx())
+                val topPad = 14.dp.toPx()
+                val plotW = (size.width - leftPad).coerceAtLeast(1f)
+                val plotH = (size.height - topPad).coerceAtLeast(1f)
+                yTicks.forEach { tv ->
+                    val gy = topPad + (1f - (tv.toFloat() / yTop).coerceIn(0f, 1f)) * plotH
+                    drawLine(p.border.copy(alpha = 0.45f), Offset(leftPad, gy), Offset(size.width, gy), 1.dp.toPx())
+                    val m = measurer.measure(formatCount(tv.roundToInt()), axisStyle, maxLines = 1)
+                    drawText(m, topLeft = Offset((leftPad - 5.dp.toPx() - m.size.width).coerceAtLeast(0f), (gy - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)))
+                }
                 val n = s.hours.size.coerceAtLeast(1)
                 val gap = 3.dp.toPx()
-                val bw = ((size.width - gap * (n - 1)) / n).coerceAtLeast(2f)
+                val bw = ((plotW - gap * (n - 1)) / n).coerceAtLeast(2f)
                 val r = CornerRadius(3.dp.toPx())
                 s.hours.forEachIndexed { i, k ->
-                    val frac = if (k.all == 0) 0.02f else (k.all.toFloat() / max).coerceAtLeast(0.06f)
-                    val h = size.height * frac
-                    val color = if (k.all == 0) p.border.soft(0.5f) else if (p.isEInk) p.text else p.teal.copy(alpha = 0.78f)
-                    drawRoundRect(color, Offset(i * (bw + gap), size.height - h), Size(bw, h), r)
+                    val frac = if (k.all == 0) 0.02f else (k.all.toFloat() / yTop).coerceAtLeast(0.05f)
+                    val h = plotH * frac
+                    val bx = leftPad + i * (bw + gap)
+                    val color = if (k.all == 0) p.border.soft(0.5f) else if (p.isEInk) p.text else if (i == tapped) p.accent else p.teal.copy(alpha = 0.78f)
+                    drawRoundRect(color, Offset(bx, size.height - h), Size(bw, h), r)
+                    val showVal = i == tapped || (tapped < 0 && i == peakIdx)
+                    if (showVal && k.all > 0) {
+                        val m = measurer.measure(formatCount(k.all), axisStyle.copy(color = p.text), maxLines = 1)
+                        drawText(m, topLeft = Offset((bx + bw / 2f - m.size.width / 2f).coerceIn(leftPad, size.width - m.size.width), (size.height - h - m.size.height - 2.dp.toPx()).coerceAtLeast(0f)))
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth().padding(start = 26.dp), Arrangement.SpaceBetween) {
                 for (t in listOf("00:00", "06:00", "12:00", "18:00", "23:00")) Text(t, color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
         }

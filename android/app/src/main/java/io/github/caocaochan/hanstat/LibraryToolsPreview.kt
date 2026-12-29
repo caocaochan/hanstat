@@ -756,7 +756,7 @@ private fun LibraryCoverageCurve(
             val bottom = size.height - 16.dp.toPx()
             fun x(words: Double) = (left + words / total * (size.width - left)).toFloat()
             fun y(pct: Double) = (bottom - pct / 100.0 * bottom).toFloat()
-            listOf(0.0, 50.0, 100.0).forEach { v ->
+            listOf(0.0, 50.0, 80.0, 100.0).forEach { v ->
                 gridLine(p, y(v), left, p.muted.copy(alpha = 0.25f), 1f)
                 val m = measurer.measure("${v.toInt()}%", axis)
                 drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, (y(v) - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)))
@@ -770,11 +770,17 @@ private fun LibraryCoverageCurve(
                 curve.forEach { lineTo(x(it.words.toDouble()), y(it.percent)) }
             }
             drawPath(path, p.mauve, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+            var lastLabelBottom = -1f
             listOf(2 to 95.0, 3 to 98.0).forEach { (i, pct) ->
                 val w = coverAt.getOrNull(i)?.toDouble() ?: return@forEach
                 drawCircle(p.mauve, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(x(w), y(pct)))
                 val m = measurer.measure("${pct.toInt()}%: ${formatCount(w.roundToInt())}", axis)
-                drawText(m, topLeft = androidx.compose.ui.geometry.Offset((x(w) - m.size.width - 6.dp.toPx()).coerceAtLeast(left), y(pct) + 4.dp.toPx()))
+                var ly = (y(pct) + 4.dp.toPx()).coerceIn(0f, bottom - m.size.height)
+                if (lastLabelBottom > 0f && ly < lastLabelBottom + 2.dp.toPx()) {
+                    ly = (lastLabelBottom + 2.dp.toPx()).coerceAtMost(bottom - m.size.height)
+                }
+                lastLabelBottom = ly + m.size.height
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset((x(w) - m.size.width - 6.dp.toPx()).coerceAtLeast(left), ly))
             }
         }
     }
@@ -1950,11 +1956,11 @@ private fun LengthDifficultyChart(
                 hi = lo
                 if (lo <= yLo) return@forEach
             }
-            listOf(98.0, 95.0, 90.0, 80.0).filter { it >= yLo }.forEach { v ->
+            listOf(100.0, 95.0, 90.0, 80.0).filter { it >= yLo }.forEach { v ->
                 val m = measurer.measure("${v.toInt()}%", axis)
-                drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, y(v) - m.size.height / 2f))
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, (y(v) - m.size.height / 2f).coerceIn(0f, bottom - m.size.height)))
                 // The bands' limits, where their colours are not shown.
-                if (p.isEInk) gridLine(p, y(v), left)
+                if (p.isEInk && v < 100.0) gridLine(p, y(v), left)
             }
             var d = xLo
             while (d <= xHi) {

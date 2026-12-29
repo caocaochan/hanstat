@@ -90,6 +90,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -828,10 +830,28 @@ private fun Curve(a: CardAbout) {
     val p = LocalYedu.current
     // The lowest there is, with some air below.
     val low = (minOf(a.wanted, a.curve.minOf { it.second }) - 0.08f).coerceIn(0f, 0.8f)
-    Canvas(Modifier.fillMaxWidth().height(110.dp).semantics { contentDescription = "Chance you remember it, over time" }) {
-        val edge = 4.dp.toPx()
-        fun at(x: Float, y: Float) = Offset(size.width * x, edge + (size.height - 2 * edge) * ((1 - y) / (1 - low)).coerceIn(0f, 1f))
+    val measurer = rememberTextMeasurer()
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted, fontSize = 10.sp)
+    val targetStyle = axisStyle.copy(color = p.green, fontWeight = FontWeight.Medium)
+    Canvas(Modifier.fillMaxWidth().height(116.dp).semantics { contentDescription = "Chance you remember it, over time" }) {
+        val leftPad = 34.dp.toPx()
+        val edge = 6.dp.toPx()
+        val plotW = (size.width - leftPad).coerceAtLeast(1f)
+        val plotH = (size.height - 2 * edge).coerceAtLeast(1f)
+        fun at(x: Float, y: Float) = Offset(leftPad + plotW * x, edge + plotH * ((1 - y) / (1 - low)).coerceIn(0f, 1f))
+        // Top & bottom subtle gridlines
+        drawLine(p.border.copy(alpha = 0.45f), at(0f, 1f), at(1f, 1f), 1.dp.toPx())
+        drawLine(p.border.copy(alpha = 0.45f), at(0f, low), at(1f, low), 1.dp.toPx())
         drawLine(p.green.soft(0.8f), at(0f, a.wanted), at(1f, a.wanted), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+        // Y-axis percentage labels (100%, target %, floor %)
+        val topM = measurer.measure("100%", axisStyle, maxLines = 1)
+        val lowM = measurer.measure("${(low * 100).roundToInt()}%", axisStyle, maxLines = 1)
+        val tgtM = measurer.measure("${(a.wanted * 100).roundToInt()}%", targetStyle, maxLines = 1)
+        drawText(topM, topLeft = Offset((leftPad - 5.dp.toPx() - topM.size.width).coerceAtLeast(0f), 0f))
+        drawText(lowM, topLeft = Offset((leftPad - 5.dp.toPx() - lowM.size.width).coerceAtLeast(0f), (size.height - lowM.size.height).coerceAtLeast(0f)))
+        val tgtY = (at(0f, a.wanted).y - tgtM.size.height / 2f).coerceIn(topM.size.height + 1f, (size.height - lowM.size.height - tgtM.size.height - 1f).coerceAtLeast(topM.size.height + 1f))
+        drawText(tgtM, topLeft = Offset((leftPad - 5.dp.toPx() - tgtM.size.width).coerceAtLeast(0f), tgtY))
+
         val line = Path()
         a.curve.forEachIndexed { i, (x, y) -> at(x, y).let { if (i == 0) line.moveTo(it.x, it.y) else line.lineTo(it.x, it.y) } }
         drawPath(line, p.accent, style = Stroke(2.dp.toPx()))

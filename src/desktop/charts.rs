@@ -132,24 +132,99 @@ pub struct HeatmapDay {
 /// Interactive GitHub-style reading activity calendar (`weeks` columns × 7 rows).
 /// Hover any day to see the date, total reading time/chars, goal status, and every book read;
 /// click any day to jump directly to that day in Library → Statistics → Reading Activity.
+#[allow(clippy::too_many_arguments)]
 pub fn activity_heatmap_interactive(
     id_prefix: &'static str,
     days: &[HeatmapDay],
     // What `chars` counts ("chars", "words").
     unit: &str,
+    week_start_day: u8,
     cell_px: f32,
     gap_px: f32,
     th: &YeduTheme,
     cx: &mut Context<crate::app::YeduApp>,
 ) -> Div {
-    let weeks = days.len().div_ceil(7);
+    let ws = (week_start_day % 7) as usize;
+    let lead = days
+        .first()
+        .map(|d| (hanstat::reading_stats::weekday(d.day_num) as i32 - ws as i32).rem_euclid(7) as usize)
+        .unwrap_or(0);
+    let total_slots = lead + days.len();
+    let weeks = total_slots.div_ceil(7).max(1);
+    let stride = cell_px + gap_px;
+
+    // Month labels above the first week column containing the 1st of each month (or first day).
+    const MONTHS_SHORT: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut month_labels: Vec<(usize, &'static str)> = Vec::new();
+    let mut last_month_col: Option<usize> = None;
+    for (i, day) in days.iter().enumerate() {
+        let (_, m, dom) = hanstat::reading_stats::civil(day.day_num as i64);
+        if i == 0 || dom == 1 {
+            let col = (lead + i) / 7;
+            if last_month_col.is_none_or(|prev| col >= prev + 3) {
+                month_labels.push((col, MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]));
+                last_month_col = Some(col);
+            }
+        }
+    }
+
+    let wd_width = (26.0 * th.ui_scale).round();
+    let month_h = (15.0 * th.ui_scale).round();
+    let mut month_row = div()
+        .relative()
+        .h(px(month_h))
+        .ml(px(wd_width + 4.0))
+        .w(px(weeks as f32 * stride));
+    for (col, m_lbl) in month_labels {
+        month_row = month_row.child(
+            div()
+                .absolute()
+                .left(px(col as f32 * stride))
+                .top_0()
+                .whitespace_nowrap()
+                .text_size(gpui::rems(10.0 / 16.0))
+                .text_color(th.muted)
+                .child(m_lbl),
+        );
+    }
+
+    const WD_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let mut wd_col = div()
+        .w(px(wd_width))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(gap_px));
+    for r in 0..7 {
+        let lbl = if r % 2 == 0 {
+            WD_SHORT[(ws + r) % 7]
+        } else {
+            ""
+        };
+        wd_col = wd_col.child(
+            div()
+                .h(px(cell_px))
+                .flex()
+                .items_center()
+                .justify_end()
+                .pr(px(4.0))
+                .text_size(gpui::rems(9.5 / 16.0))
+                .text_color(th.muted)
+                .child(lbl),
+        );
+    }
+
     let mut grid = div().flex().items_start().gap(px(gap_px));
 
     for w in 0..weeks {
         let mut col = div().flex().flex_col().gap(px(gap_px));
         for d in 0..7 {
-            let idx = w * 7 + d;
-            if let Some(day) = days.get(idx) {
+            let slot = w * 7 + d;
+            let day_opt = slot.checked_sub(lead).and_then(|idx| days.get(idx));
+            if let Some(day) = day_opt {
+                let idx = slot - lead;
                 let mut title = day.date_label.clone();
                 if day.is_today {
                     title.push_str(" · Today");
@@ -238,9 +313,10 @@ pub fn activity_heatmap_interactive(
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .child(grid)
-        .child(div().flex().justify_end().child(legend))
+        .gap(px(6.0))
+        .child(month_row)
+        .child(div().flex().items_start().gap(px(4.0)).child(wd_col).child(grid))
+        .child(div().flex().justify_end().pt(px(2.0)).child(legend))
 }
 
 /// Rounded bar/column item for [`bar_chart_interactive`].
@@ -256,34 +332,213 @@ pub struct BarItem {
     pub drill_day: Option<(crate::app::ReadingUnit, i32)>,
 }
 
-/// Interactive vertical column chart with instant hover tooltips and optional click-to-open-book.
+/// Axis & value formatting mode for [`bar_chart_interactive`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarChartScale {
+    /// Values in minutes (e.g. `45m`, `1h 20m`, Y-axis ticks in `m` / `h`).
+    TimeMinutes,
+    /// Large counts formatted compactly (`0`, `420`, `1.6k`, `12k`, `1.2M`).
+    CompactCount,
+    /// Plain integer counts (`0`, `12`, `1,250`).
+    Integer,
+}
+
+fn fmt_compact_num(v: f64) -> String {
+    let n = v.round().max(0.0) as u64;
+    if n == 0 {
+        "0".to_owned()
+    } else if n >= 1_000_000 {
+        let tenths = (n + 50_000) / 100_000;
+        if tenths % 10 == 0 {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    } else if n >= 10_000 {
+        format!("{}k", (n + 500) / 1_000)
+    } else if n >= 1_000 {
+        let tenths = (n + 50) / 100;
+        if tenths % 10 == 0 {
+            format!("{}k", tenths / 10)
+        } else {
+            format!("{}.{}k", tenths / 10, tenths % 10)
+        }
+    } else {
+        n.to_string()
+    }
+}
+
+fn fmt_minutes_tick(mins: u64, hours_mode: bool) -> String {
+    if mins == 0 {
+        "0".to_owned()
+    } else if hours_mode {
+        if mins % 60 == 0 {
+            format!("{}h", mins / 60)
+        } else {
+            format!("{:.1}h", mins as f64 / 60.0)
+        }
+    } else if mins >= 60 {
+        let h = mins / 60;
+        let m = mins % 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn fmt_bar_value(val: f32, scale: BarChartScale, tight: bool) -> String {
+    if val <= 0.0 {
+        return "0".to_owned();
+    }
+    match scale {
+        BarChartScale::TimeMinutes => {
+            let mins = val.round().max(0.0) as u64;
+            if mins == 0 {
+                "<1m".to_owned()
+            } else if mins < 60 {
+                format!("{mins}m")
+            } else if mins % 60 == 0 {
+                format!("{}h", mins / 60)
+            } else if tight {
+                format!("{:.1}h", mins as f64 / 60.0)
+            } else {
+                format!("{}h {}m", mins / 60, mins % 60)
+            }
+        }
+        BarChartScale::CompactCount => fmt_compact_num(val as f64),
+        BarChartScale::Integer => fmt_int(val.round().max(0.0) as u64),
+    }
+}
+
+fn nice_bar_ticks(raw_max: f32, scale: BarChartScale) -> (f32, Vec<(f32, String)>) {
+    match scale {
+        BarChartScale::TimeMinutes => {
+            let max_m = raw_max.ceil().max(4.0) as u64;
+            let step = [
+                1u64, 2, 5, 10, 15, 30, 60, 120, 180, 240, 300, 600, 1200, 3000, 6000,
+            ]
+            .into_iter()
+            .find(|&s| max_m <= s * 4)
+            .unwrap_or((max_m / 4).max(1));
+            let count = max_m.div_ceil(step);
+            let top = (count * step).max(step);
+            let hours_mode = top >= 240;
+            let ticks = (0..=count)
+                .map(|i| {
+                    let v = i * step;
+                    (v as f32 / top as f32, fmt_minutes_tick(v, hours_mode))
+                })
+                .collect();
+            (top as f32, ticks)
+        }
+        BarChartScale::CompactCount | BarChartScale::Integer => {
+            let (top, raw_ticks) = hanstat_stats::stats::nice_y_ticks(raw_max.max(1.0) as f64);
+            let top_f = top.max(1.0) as f32;
+            let ticks = raw_ticks
+                .into_iter()
+                .map(|t| {
+                    let lbl = if scale == BarChartScale::Integer && t < 10_000.0 {
+                        fmt_int(t.round().max(0.0) as u64)
+                    } else {
+                        fmt_compact_num(t)
+                    };
+                    ((t as f32 / top_f).clamp(0.0, 1.0), lbl)
+                })
+                .collect();
+            (top_f, ticks)
+        }
+    }
+}
+
+/// Interactive vertical column chart with Y-axis ticks, gridlines, direct value labels,
+/// instant hover tooltips, and optional click-to-open-book or drill-down.
 pub fn bar_chart_interactive(
     chart_id: &'static str,
     items: &[BarItem],
+    scale: BarChartScale,
     height_px: f32,
     hovered_idx: Option<usize>,
     th: &YeduTheme,
     cx: &mut Context<crate::app::YeduApp>,
 ) -> Div {
-    let max_val = items
-        .iter()
-        .map(|b| b.value)
-        .fold(0.0_f32, f32::max)
-        .max(1.0);
+    let raw_max = items.iter().map(|b| b.value).fold(0.0_f32, f32::max);
+    let (y_top, ticks) = nice_bar_ticks(raw_max, scale);
 
+    let show_all_values = items.len() <= 14;
+    let tight_values = items.len() > 8;
+    let peak_idx = items
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.value > 0.0)
+        .max_by(|a, b| a.1.value.total_cmp(&b.1.value))
+        .map(|(i, _)| i);
+
+    let top_pad = (22.0 * th.ui_scale).round();
     let label_reserve = (22.0 * th.ui_scale).round();
-    let max_bar_h = (height_px - 16.0 - 6.0 - label_reserve).max(24.0);
+    let plot_h = (height_px - top_pad - label_reserve).max(48.0);
+    let wide_tick = ticks
+        .iter()
+        .map(|(_, s)| s.chars().count())
+        .max()
+        .unwrap_or(1) as f32;
+    let y_gutter_w = (wide_tick * 7.2 * th.ui_scale + 6.0).max(32.0);
+    let grid_c = with_alpha(th.surface1, 0.55);
+
+    // Left Y-axis ticks aligned to exact gridline heights inside the plot span.
+    let mut y_col = div()
+        .relative()
+        .w(px(y_gutter_w))
+        .h(px(plot_h))
+        .mt(px(top_pad))
+        .flex_none();
+    let mut grid_layer = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(top_pad))
+        .h(px(plot_h));
+    for (frac, lbl) in &ticks {
+        let y = plot_h * (1.0 - frac.clamp(0.0, 1.0));
+        y_col = y_col.child(
+            div()
+                .absolute()
+                .right(px(6.0))
+                .top(px(y - 6.5 * th.ui_scale))
+                .whitespace_nowrap()
+                .text_size(gpui::rems(10.5 / 16.0))
+                .text_color(th.muted)
+                .child(lbl.clone()),
+        );
+        grid_layer = grid_layer.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(y))
+                .h(px(1.0))
+                .bg(grid_c),
+        );
+    }
+
     let mut cols = div()
+        .relative()
         .flex()
         .items_end()
-        .gap(px(6.0))
+        .gap(px(if items.len() > 20 { 3.0 } else { 6.0 }))
         .w_full()
-        .h(px(height_px))
-        .pt(px(16.0));
+        .h(px(top_pad + plot_h + label_reserve));
 
     for (idx, item) in items.iter().enumerate() {
-        let frac = (item.value / max_val).clamp(0.0, 1.0);
-        let bar_h = (frac * max_bar_h).max(if item.value > 0.0 { 5.0 } else { 2.0 });
+        let frac = (item.value / y_top).clamp(0.0, 1.0);
+        let bar_h = if item.value > 0.0 {
+            (frac * plot_h).max(4.0)
+        } else {
+            2.0
+        };
         let is_hov = hovered_idx == Some(idx);
         let top_c = item.color;
         let bot_c = with_alpha(item.color, if is_hov { 0.85 } else { 0.55 });
@@ -293,6 +548,7 @@ pub fn bar_chart_interactive(
 
         let mut col = div()
             .id((chart_id, idx))
+            .relative()
             .flex_1()
             .min_w_0()
             .flex()
@@ -300,7 +556,6 @@ pub fn bar_chart_interactive(
             .items_center()
             .justify_end()
             .h_full()
-            .gap(px(6.0))
             .cursor(if clickable {
                 CursorStyle::PointingHand
             } else {
@@ -363,27 +618,75 @@ pub fn bar_chart_interactive(
             bar_el = bar_el.border_1().border_color(th.text);
         }
 
+        let show_val = if show_all_values {
+            true
+        } else {
+            is_hov || (hovered_idx.is_none() && peak_idx == Some(idx))
+        };
+        if show_val {
+            let val_txt = fmt_bar_value(item.value, scale, tight_values);
+            col = col.child(
+                div()
+                    .absolute()
+                    .left(px(-14.0))
+                    .right(px(-14.0))
+                    .bottom(px(label_reserve + bar_h + 3.0))
+                    .text_center()
+                    .whitespace_nowrap()
+                    .text_size(gpui::rems(if tight_values { 10.0 } else { 11.0 } / 16.0))
+                    .font_weight(if is_hov {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if item.value <= 0.0 {
+                        th.muted
+                    } else {
+                        th.text
+                    })
+                    .child(val_txt),
+            );
+        }
+
         col = col.child(bar_el).child(
             div()
                 .w_full()
-                .text_center()
-                .truncate()
-                .text_size(gpui::rems(10.5 / 16.0))
-                .font_weight(if is_hov {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if is_hov { th.text } else { th.muted })
-                .child(item.label.clone()),
+                .h(px(label_reserve))
+                .flex()
+                .items_end()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .truncate()
+                        .text_size(gpui::rems(10.5 / 16.0))
+                        .font_weight(if is_hov {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_hov { th.text } else { th.muted })
+                        .child(item.label.clone()),
+                ),
         );
         cols = cols.child(col);
     }
 
-    let mut wrapper = div().relative().w_full().child(cols);
-    let _ = &mut wrapper;
+    let plot_area = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .child(grid_layer)
+        .child(cols);
 
-    wrapper
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(4.0))
+        .child(y_col)
+        .child(plot_area)
 }
 
 /// Compact axis formatter for unique-word counts (e.g. `0`, `420`, `1.6k`, `12.4k`).
@@ -880,10 +1183,12 @@ pub struct ScatterDot {
     pub book_id: Option<String>,
 }
 
-/// Interactive GPU scatter plot with translucent difficulty bands, hoverable/clickable book dots,
-/// and instant Catppuccin tooltip card.
+/// Interactive GPU scatter plot with translucent difficulty bands, full Y/X axis ticks,
+/// hoverable/clickable book dots, and instant Catppuccin tooltip card.
 pub fn scatter_plot_interactive(
     dots: &[ScatterDot],
+    x_ticks: &[(f32, String)],
+    x_caption: Option<&str>,
     height_px: f32,
     hovered_idx: Option<usize>,
     th: &YeduTheme,
@@ -897,10 +1202,11 @@ pub fn scatter_plot_interactive(
         (60.0, 80.0, with_alpha(th.red, 0.06)),
     ];
     let grid = with_alpha(th.surface1, 0.45);
-    let pad_l = (36.0 * th.ui_scale).round();
-    let pad_r = 10.0_f32;
+    let pad_l = (38.0 * th.ui_scale).round();
+    let pad_r = 12.0_f32;
     let pad_t = 10.0_f32;
-    let pad_b = (18.0 * th.ui_scale).round();
+    let pad_b = (24.0 * th.ui_scale).round();
+    let plot_h = (height_px - pad_t - pad_b).max(10.0);
 
     let mut dot_layer = div()
         .absolute()
@@ -1014,28 +1320,74 @@ pub fn scatter_plot_interactive(
             )
             .size_full(),
         )
-        .child(dot_layer)
-        .child(
-            div()
-                .absolute()
-                .top(px(8.0))
-                .left(px(4.0))
-                .text_size(gpui::rems(10.0 / 16.0))
-                .text_color(th.muted)
-                .child("100%"),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px((pad_b - 2.0).max(4.0)))
-                .left(px(6.0))
-                .text_size(gpui::rems(10.0 / 16.0))
-                .text_color(th.muted)
-                .child("60%"),
-        );
+        .child(dot_layer);
 
-    let _ = &mut root;
-    root
+    // Y-axis percentage ticks at difficulty band boundaries.
+    for pct in [100.0_f32, 95.0, 90.0, 80.0, 60.0] {
+        let norm = ((pct - 60.0) / 40.0).clamp(0.0, 1.0);
+        let y = pad_t + (1.0 - norm) * plot_h - 6.0 * th.ui_scale;
+        root = root.child(
+            div()
+                .absolute()
+                .top(px(y))
+                .left_0()
+                .w(px(pad_l - 6.0))
+                .text_right()
+                .text_size(gpui::rems(10.0 / 16.0))
+                .text_color(th.muted)
+                .child(format!("{}%", pct as u32)),
+        );
+    }
+
+    // X-axis book length ticks along the bottom.
+    let mut x_bar = div()
+        .absolute()
+        .left(px(pad_l))
+        .right(px(pad_r))
+        .bottom(px(2.0))
+        .h(px((pad_b - 4.0).max(12.0)));
+    for (ti, (nx, lbl)) in x_ticks.iter().enumerate() {
+        let is_first = ti == 0 && *nx <= 0.04;
+        let is_last = ti + 1 == x_ticks.len() && *nx >= 0.96;
+        let el = div()
+            .absolute()
+            .bottom_0()
+            .whitespace_nowrap()
+            .text_size(gpui::rems(10.0 / 16.0))
+            .text_color(th.muted);
+        let el = if is_first {
+            el.left_0()
+        } else if is_last {
+            el.right_0()
+        } else {
+            el.left(relative((*nx).clamp(0.0, 1.0)))
+                .ml(px(-24.0))
+                .w(px(48.0))
+                .text_center()
+        };
+        x_bar = x_bar.child(el.child(lbl.clone()));
+    }
+    root = root.child(x_bar);
+
+    if let Some(cap) = x_caption {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(root)
+            .child(
+                div()
+                    .w_full()
+                    .text_right()
+                    .pr(px(pad_r))
+                    .text_size(gpui::rems(10.0 / 16.0))
+                    .text_color(th.muted)
+                    .child(cap.to_owned()),
+            )
+    } else {
+        root
+    }
 }
 
 /// Horizontal stacked proportion bar with clean legend and hover tooltips on every segment
@@ -1818,22 +2170,58 @@ pub fn running_total_chart(
     root
 }
 
-/// Clean reading-speed trend chart (in chars/min, without comprehension % guide lines).
+/// Point in [`speed_trend_chart`].
+#[derive(Clone, Debug)]
+pub struct SpeedTrendPoint {
+    pub nx: f32,
+    pub cpm: f64,
+    pub date_label: String,
+}
+
+/// Reading-speed trend chart with nice Y-axis ticks, dashed average guide, X-axis dates,
+/// data-point dots, and hover tooltips.
 pub fn speed_trend_chart(
-    points: Vec<(f32, f32)>,
-    max_cpm: f64,
+    points: &[SpeedTrendPoint],
+    avg_cpm: f64,
+    unit_lbl: &'static str,
     height_px: f32,
     line_color: Hsla,
     th: &YeduTheme,
 ) -> Div {
+    let raw_max = points
+        .iter()
+        .map(|p| p.cpm)
+        .fold(avg_cpm.max(100.0), f64::max);
+    let (y_top, raw_ticks) = hanstat_stats::stats::nice_y_ticks(raw_max);
+    let y_top = y_top.max(1.0);
+    let tick_fracs: Vec<(f32, String)> = raw_ticks
+        .into_iter()
+        .map(|t| ((t / y_top).clamp(0.0, 1.0) as f32, format!("{:.0}", t.round())))
+        .collect();
+    let norm_pts: Vec<(f32, f32)> = points
+        .iter()
+        .map(|p| (p.nx.clamp(0.0, 1.0), (p.cpm / y_top).clamp(0.0, 1.0) as f32))
+        .collect();
+    let avg_ny = (avg_cpm / y_top).clamp(0.0, 1.0) as f32;
+
     let grid_c = with_alpha(th.surface1, 0.55);
     let fill_c = with_alpha(line_color, if th.dark { 0.16 } else { 0.12 });
-    let top_lbl = format!("{:.0}", max_cpm.round());
-    let mid_lbl = format!("{:.0}", (max_cpm * 0.5).round());
+    let avg_c = with_alpha(th.muted, 0.75);
+    let dot_ring = th.card_bg;
 
-    let pad_l = (42.0 * th.ui_scale).round();
-    let pad_b = (18.0 * th.ui_scale).round();
-    div()
+    let wide_tick = tick_fracs
+        .iter()
+        .map(|(_, s)| s.chars().count())
+        .max()
+        .unwrap_or(2) as f32;
+    let pad_l = (wide_tick * 7.5 * th.ui_scale + 10.0).max(40.0);
+    let pad_r = 12.0_f32;
+    let pad_t = 12.0_f32;
+    let pad_b = (22.0 * th.ui_scale).round();
+    let plot_h = (height_px - pad_t - pad_b).max(20.0);
+
+    let grid_fracs: Vec<f32> = tick_fracs.iter().map(|(f, _)| *f).collect();
+    let mut root = div()
         .relative()
         .w_full()
         .h(px(height_px))
@@ -1845,12 +2233,10 @@ pub fn speed_trend_chart(
                     let oy: f32 = bounds.origin.y.into();
                     let w: f32 = bounds.size.width.into();
                     let h: f32 = bounds.size.height.into();
-                    let pad_r = 12.0;
-                    let pad_t = 12.0;
                     let pw = (w - pad_l - pad_r).max(10.0);
                     let ph = (h - pad_t - pad_b).max(10.0);
 
-                    for pct in [0.0_f32, 0.5, 1.0] {
+                    for &pct in &grid_fracs {
                         let y = oy + pad_t + ph * (1.0 - pct);
                         window.paint_quad(fill(
                             Bounds::new(point(px(ox + pad_l), px(y)), size(px(pw), px(1.0))),
@@ -1858,15 +2244,24 @@ pub fn speed_trend_chart(
                         ));
                     }
 
-                    if points.len() < 2 {
+                    // Dashed average line
+                    let ay = oy + pad_t + ph * (1.0 - avg_ny);
+                    let mut dash = PathBuilder::stroke(px(1.2)).dash_array(&[px(5.0), px(4.0)]);
+                    dash.move_to(point(px(ox + pad_l), px(ay)));
+                    dash.line_to(point(px(ox + pad_l + pw), px(ay)));
+                    if let Ok(path) = dash.build() {
+                        window.paint_path(path, avg_c);
+                    }
+
+                    if norm_pts.len() < 2 {
                         return;
                     }
-                    let screen_pts: Vec<Point<Pixels>> = points
+                    let screen_pts: Vec<Point<Pixels>> = norm_pts
                         .iter()
                         .map(|&(nx, ny)| {
                             point(
-                                px(ox + pad_l + nx.clamp(0.0, 1.0) * pw),
-                                px(oy + pad_t + (1.0 - ny.clamp(0.0, 1.0)) * ph),
+                                px(ox + pad_l + nx * pw),
+                                px(oy + pad_t + (1.0 - ny) * ph),
                             )
                         })
                         .collect();
@@ -1894,37 +2289,128 @@ pub fn speed_trend_chart(
                     if let Ok(path) = stroke.build() {
                         window.paint_path(path, line_color);
                     }
+
+                    if screen_pts.len() <= 45 {
+                        for &pt in &screen_pts {
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        point(pt.x - px(3.5), pt.y - px(3.5)),
+                                        size(px(7.0), px(7.0)),
+                                    ),
+                                    dot_ring,
+                                )
+                                .corner_radii(px(3.5)),
+                            );
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        point(pt.x - px(2.5), pt.y - px(2.5)),
+                                        size(px(5.0), px(5.0)),
+                                    ),
+                                    line_color,
+                                )
+                                .corner_radii(px(2.5)),
+                            );
+                        }
+                    }
                 },
             )
             .size_full(),
-        )
-        .child(
+        );
+
+    // Y-axis ticks
+    for (frac, lbl) in &tick_fracs {
+        let y = pad_t + plot_h * (1.0 - frac) - 6.0 * th.ui_scale;
+        root = root.child(
             div()
                 .absolute()
-                .top(px(6.0))
-                .left(px(4.0))
+                .top(px(y))
+                .left_0()
+                .w(px(pad_l - 6.0))
+                .text_right()
+                .whitespace_nowrap()
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
-                .child(top_lbl),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(
-                    12.0 + (height_px - 12.0 - pad_b) * 0.5 - 6.0 * th.ui_scale
-                ))
-                .left(px(4.0))
-                .text_size(gpui::rems(10.0 / 16.0))
-                .text_color(th.muted)
-                .child(mid_lbl),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px((pad_b - 4.0).max(2.0)))
-                .left(px(8.0))
-                .text_size(gpui::rems(10.0 / 16.0))
-                .text_color(th.muted)
-                .child("0"),
-        )
+                .child(lbl.clone()),
+        );
+    }
+
+    // Inline Avg badge on the right end of the average guide line
+    let avg_y = (pad_t + plot_h * (1.0 - avg_ny) - 14.0 * th.ui_scale).max(pad_t);
+    root = root.child(
+        div()
+            .absolute()
+            .top(px(avg_y))
+            .right(px(pad_r + 2.0))
+            .px(px(4.0))
+            .rounded(px(3.0))
+            .bg(with_alpha(th.card_bg, 0.85))
+            .text_size(gpui::rems(9.5 / 16.0))
+            .text_color(th.muted)
+            .child(format!("Avg {:.0}", avg_cpm.round())),
+    );
+
+    // Hover hit strips for each point
+    if !points.is_empty() {
+        let mut hits = div()
+            .absolute()
+            .left(px(pad_l))
+            .right(px(pad_r))
+            .top(px(pad_t))
+            .h(px(plot_h));
+        for (i, pt) in points.iter().enumerate() {
+            let from = if i == 0 {
+                0.0
+            } else {
+                (points[i - 1].nx + pt.nx) * 0.5
+            };
+            let to = if i + 1 == points.len() {
+                1.0
+            } else {
+                (pt.nx + points[i + 1].nx) * 0.5
+            };
+            hits = hits.child(
+                div()
+                    .id(("speed-pt", i))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(from.clamp(0.0, 1.0)))
+                    .w(relative((to - from).max(0.01)))
+                    .hover(|s| s.bg(with_alpha(th.text, 0.04)))
+                    .tooltip(rich_tip(
+                        pt.date_label.clone(),
+                        vec![format!("{:.0} {unit_lbl}", pt.cpm.round())],
+                        None,
+                        th.dark,
+                    )),
+            );
+        }
+        root = root.child(hits);
+    }
+
+    // X-axis date labels (first, middle, last)
+    if let (Some(first), Some(last)) = (points.first(), points.last()) {
+        let mid_lbl = (points.len() >= 3).then(|| points[points.len() / 2].date_label.clone());
+        let mut x_row = div()
+            .absolute()
+            .left(px(pad_l))
+            .right(px(pad_r))
+            .bottom(px(2.0))
+            .flex()
+            .justify_between()
+            .text_size(gpui::rems(10.0 / 16.0))
+            .text_color(th.muted)
+            .child(first.date_label.clone());
+        if let Some(m) = mid_lbl {
+            x_row = x_row.child(m);
+        }
+        if points.len() >= 2 && last.date_label != first.date_label {
+            x_row = x_row.child(last.date_label.clone());
+        }
+        root = root.child(x_row);
+    }
+
+    root
 }

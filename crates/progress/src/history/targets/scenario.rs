@@ -99,6 +99,7 @@ pub(super) fn simulate(v: &Value, lang: Lang) -> Result<Value> {
     Ok(
         json!({"required":need,"minutes":(need/speed).ceil(),"notes":notes,"description":detail,"labels":{"headline":"What if","forecast":""},
         "plot":{"lines":lines,"dots":[],"start":format_ymd(start),"end":format_ymd(end),"range":format!("0–{:.0} {unit}",max),"today":0,"series":13,
+            "ticks":["0",format!("{:.0}",max/3.),format!("{:.0}",max*2./3.),format!("{:.0}",max)],"unit":unit,
             "labels":["Usual","","Proposed","Required","","","","",""]},
         "draft":{"metric":"Volume","scope":"language","books":[],"target":target,"start":format_ymd(start),"deadline":format_ymd(end),
             "options":{"speed":o["speed"],"weights":p.weights.map(|w|w.to_string()).join(","),"rest":o["rest"]}}}),

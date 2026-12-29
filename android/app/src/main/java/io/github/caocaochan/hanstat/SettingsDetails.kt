@@ -678,6 +678,32 @@ private fun ReadingGoalAndSpeedSettings(
         onValueChangeFinished = { onUpdate { it.copy(dayStartHour = dayStartDraft.roundToInt().coerceIn(0, 23)) } },
     )
 
+    val weekStartLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val weekStartNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+    val activeWeekStart = settings.weekStartDay.coerceIn(0, 6)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Week starts on", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(weekStartNames[activeWeekStart], color = p.accentText, style = MaterialTheme.typography.labelLarge)
+    }
+    Text(
+        "First day of the week across statistics, calendars, and weekly views.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        weekStartLabels.forEachIndexed { idx, lbl ->
+            FilterChip(
+                selected = activeWeekStart == idx,
+                onClick = { onUpdate { it.copy(weekStartDay = idx) } },
+                label = { Text(lbl, maxLines = 1) },
+            )
+        }
+    }
+
     BreakRemindersSettingsSection(
         settings = settings,
         onUpdate = onUpdate,

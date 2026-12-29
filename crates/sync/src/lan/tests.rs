@@ -441,6 +441,7 @@ fn persistent_tracker_and_custom_columns_validate() {
             daily_goal_chars: 5000,
             idle_minutes: 3,
             day_start_hour: 4,
+            week_start_day: Some(6),
             auto_start: true,
             goal_listening: true,
             speed_audio: true,

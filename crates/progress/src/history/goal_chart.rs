@@ -239,7 +239,13 @@ pub(super) fn plot(
         .iter()
         .chain(&dots)
         .fold(0u16, |mask, item| mask | (1 << item[0].as_u64().unwrap()));
+    let ticks = (0..=3)
+        .map(|k| {
+            let v = floor + ((max - floor) * k + 1) / 3;
+            signed_count(v)
+        })
+        .collect::<Vec<_>>();
     json!({"lines":lines,"dots":dots,"start":format_ymd(start),"end":format_ymd(end),"today":x(today),
-        "series":visible,"range":format!("{}–{} {}",count(floor as u64),count(max as u64),e.unit),
+        "series":visible,"ticks":ticks,"unit":e.unit,"range":format!("{}–{} {}",count(floor as u64),count(max as u64),e.unit),
         "labels":["Recorded","Reconstructed","Projection","Plan","Target","Deadline","Missed","Reached","Pending"]})
 }

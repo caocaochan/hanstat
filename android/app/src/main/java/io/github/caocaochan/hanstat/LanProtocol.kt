@@ -509,6 +509,8 @@ internal data class LanTrackerSettings(
     val dailyGoalChars: Int = 0,
     val idleMinutes: Int = 10,
     val dayStartHour: Int = 4,
+    /** First day of the week (`0 = Monday .. 6 = Sunday`); `null` when omitted by older peers. */
+    val weekStartDay: Int? = null,
     val autoStart: Boolean = true,
     val goalListening: Boolean = false,
     val speedAudio: Boolean = false,
@@ -520,6 +522,7 @@ internal data class LanTrackerSettings(
         .put("daily_goal_chars", dailyGoalChars)
         .put("idle_minutes", idleMinutes)
         .put("day_start_hour", dayStartHour)
+        .apply { if (weekStartDay != null) put("week_start_day", weekStartDay.coerceIn(0, 6)) }
         .put("auto_start", autoStart)
         .put("goal_listening", goalListening)
         .put("speed_audio", speedAudio)
@@ -2283,6 +2286,11 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
             dailyGoalChars = t.optInt("daily_goal_chars", 0).coerceIn(0, 200_000),
             idleMinutes = t.optInt("idle_minutes", 10).coerceIn(1, 60),
             dayStartHour = t.optInt("day_start_hour", 4).coerceIn(0, 23),
+            weekStartDay = if (t.has("week_start_day") && !t.isNull("week_start_day")) {
+                t.optInt("week_start_day", 0).coerceIn(0, 6)
+            } else {
+                null
+            },
             autoStart = t.optBoolean("auto_start", true),
             goalListening = t.optBoolean("goal_listening", false),
             speedAudio = t.optBoolean("speed_audio", false),

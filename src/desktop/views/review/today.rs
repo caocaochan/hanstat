@@ -1102,16 +1102,83 @@ fn coming(level: u8, th: &YeduTheme) -> (Hsla, Hsla) {
 }
 
 fn activity(s: &Summary, width: f32, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let ws = hanstat::reading_stats::with(|st| st.settings.week_start_day.min(6)) as usize;
+    let lead = s
+        .calendar
+        .first()
+        .map(|d| (hanstat::reading_stats::weekday(d.day) as i32 - ws as i32).rem_euclid(7) as usize)
+        .unwrap_or(0);
+    let mut padded: Vec<Option<&_>> = vec![None; lead];
+    padded.extend(s.calendar.iter().map(Some));
     let (side, gap) = (SQUARE * th.ui_scale, GAP * th.ui_scale);
     let edge = 20.0 * th.ui_scale;
-    let room = ((width - 2.0 * edge - 2.0 + gap) / (side + gap)).floor() as usize;
-    let weeks = s.calendar.chunks(7);
-    let skip = weeks.len().saturating_sub(room.max(1));
+    let wd_w = (26.0 * th.ui_scale).round();
+    let room = ((width - 2.0 * edge - wd_w - 6.0 + gap) / (side + gap)).floor() as usize;
+    let all_weeks: Vec<_> = padded.chunks(7).collect();
+    let skip = all_weeks.len().saturating_sub(room.max(1));
+    let visible_weeks = &all_weeks[skip..];
     let square = |fill: Hsla| div().size(px(side)).rounded(px(3.5)).bg(fill);
+
+    const MONTHS_SHORT: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const WD_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let stride = side + gap;
+    let mut month_row = div()
+        .relative()
+        .h(px((14.0 * th.ui_scale).round()))
+        .ml(px(wd_w + 4.0))
+        .w(px(visible_weeks.len() as f32 * stride));
+    let mut last_m_col: Option<usize> = None;
+    for (wi, week) in visible_weeks.iter().enumerate() {
+        if let Some(d) = week.iter().flatten().find(|d| {
+            let (_, _, dom) = hanstat::reading_stats::civil(d.day as i64);
+            dom == 1 || wi == 0
+        }) {
+            let (_, m, dom) = hanstat::reading_stats::civil(d.day as i64);
+            if (dom == 1 || wi == 0) && last_m_col.is_none_or(|p| wi >= p + 3) {
+                month_row = month_row.child(
+                    div()
+                        .absolute()
+                        .left(px(wi as f32 * stride))
+                        .top_0()
+                        .whitespace_nowrap()
+                        .text_size(rems(10.0 / 16.0))
+                        .text_color(th.muted)
+                        .child(MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]),
+                );
+                last_m_col = Some(wi);
+            }
+        }
+    }
+    let mut wd_col = div()
+        .w(px(wd_w))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(gap));
+    for r in 0..7 {
+        wd_col = wd_col.child(
+            div()
+                .h(px(side))
+                .flex()
+                .items_center()
+                .justify_end()
+                .pr(px(4.0))
+                .text_size(rems(9.5 / 16.0))
+                .text_color(th.muted)
+                .child(if r % 2 == 0 { WD_SHORT[(ws + r) % 7] } else { "" }),
+        );
+    }
+
     let mut grid = div().flex().gap(px(gap));
-    for week in weeks.skip(skip) {
+    for week in visible_weeks {
         let mut col = div().flex().flex_col().gap(px(gap));
-        for d in week {
+        for slot in week.iter() {
+            let Some(d) = slot else {
+                col = col.child(div().size(px(side)));
+                continue;
+            };
             let day = d.day;
             let ahead = day > s.day;
             let cell = if ahead {
@@ -1139,6 +1206,12 @@ fn activity(s: &Summary, width: f32, th: &YeduTheme, cx: &mut Context<YeduApp>) 
         }
         grid = grid.child(col);
     }
+    let grid = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(month_row)
+        .child(div().flex().items_start().gap(px(4.0)).child(wd_col).child(grid));
     let legend = div()
         .flex()
         .items_center()

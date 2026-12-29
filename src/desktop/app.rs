@@ -200,6 +200,11 @@ pub struct YeduApp {
     pub reading_unit: ReadingUnit,
     pub reading_measure: ReadingMeasure,
     pub reading_anchor_day: Option<i32>,
+    pub reading_custom_from: Option<i32>,
+    pub reading_custom_to: Option<i32>,
+    pub reading_custom_from_input: Entity<TextInput>,
+    pub reading_custom_to_input: Entity<TextInput>,
+    pub reading_custom_error: Option<String>,
     pub lib_vocab_stats: Option<LibraryVocabStats>,
     pub computed_plan: Option<ComputedPlan>,
     pub lib_stats_loading: bool,
@@ -1808,6 +1813,9 @@ impl YeduApp {
             })
         });
 
+        let reading_custom_from_input = cx.new(|cx| TextInput::new("YYYY-MM-DD", None, cx));
+        let reading_custom_to_input = cx.new(|cx| TextInput::new("YYYY-MM-DD", None, cx));
+
         let mut app = Self {
             focus_handle,
             store,
@@ -1874,6 +1882,11 @@ impl YeduApp {
             reading_unit: ReadingUnit::All,
             reading_measure: ReadingMeasure::Time,
             reading_anchor_day: None,
+            reading_custom_from: None,
+            reading_custom_to: None,
+            reading_custom_from_input,
+            reading_custom_to_input,
+            reading_custom_error: None,
             lib_vocab_stats: None,
             computed_plan: None,
             lib_stats_loading: false,

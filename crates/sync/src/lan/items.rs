@@ -252,6 +252,9 @@ pub struct TrackerSyncSettings {
     pub daily_goal_chars: u32,
     pub idle_minutes: u32,
     pub day_start_hour: u8,
+    /// First day of the week: `0 = Monday .. 6 = Sunday`. `None` for older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week_start_day: Option<u8>,
     pub auto_start: bool,
     pub goal_listening: bool,
     pub speed_audio: bool,
@@ -268,6 +271,7 @@ impl Default for TrackerSyncSettings {
             daily_goal_chars: 0,
             idle_minutes: 0,
             day_start_hour: 0,
+            week_start_day: None,
             auto_start: false,
             goal_listening: false,
             speed_audio: false,

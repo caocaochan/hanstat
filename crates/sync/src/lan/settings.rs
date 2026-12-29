@@ -803,6 +803,7 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             || tracker.daily_goal_chars > 200_000
             || tracker.idle_minutes > 60
             || tracker.day_start_hour > 23
+            || tracker.week_start_day.is_some_and(|w| w > 6)
             || bad_reminders
         {
             return Err("The peer sent invalid reading tracker settings.");
@@ -1070,6 +1071,9 @@ pub fn sanitize_settings(settings: &mut PortableSettings) {
         tracker.daily_goal_chars = tracker.daily_goal_chars.min(200_000);
         tracker.idle_minutes = tracker.idle_minutes.min(60);
         tracker.day_start_hour = tracker.day_start_hour.min(23);
+        if let Some(w) = &mut tracker.week_start_day {
+            *w = (*w).min(6);
+        }
         if let Some(r) = &mut tracker.reminders {
             r.eyes_mins = r.eyes_mins.clamp(5, 120);
             r.posture_mins = r.posture_mins.clamp(5, 120);

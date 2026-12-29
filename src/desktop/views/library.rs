@@ -9,9 +9,9 @@ use crate::app::{
     ReadingUnit, StatsBookMenu, YeduApp,
 };
 use crate::charts::{
-    BarItem, CoverageCurveProps, RunningTotalBook, RunningTotalData, ScatterDot,
-    activity_heatmap_interactive, bar_chart_interactive, coverage_curve, running_total_chart,
-    scatter_plot_interactive, speed_trend_chart, stacked_bar,
+    BarChartScale, BarItem, CoverageCurveProps, RunningTotalBook, RunningTotalData, ScatterDot,
+    SpeedTrendPoint, activity_heatmap_interactive, bar_chart_interactive, coverage_curve,
+    running_total_chart, scatter_plot_interactive, speed_trend_chart, stacked_bar,
 };
 use crate::components::{
     ButtonVariant, bind_nested_uniform_list_scroll, book_cover, button, card, difficulty_pill,
@@ -260,7 +260,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
     let body = match app.library_tab {
         LibraryTab::Books => render_books_tab(app, &books, &th, window, cx),
         LibraryTab::Path => render_path_tab(app, &books, &th, cx),
-        LibraryTab::Stats => render_stats_tab(app, &books, &th, cx),
+        LibraryTab::Stats => render_stats_tab(app, &books, &th, window, cx),
     };
 
     let body_wrap = match app.library_tab {

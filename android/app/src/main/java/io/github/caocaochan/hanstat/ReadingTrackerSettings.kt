@@ -40,6 +40,8 @@ internal data class ReadingTrackerSettings(
     val idleMinutes: Int = 10,
     /** Local hour (0..23) when a new reading day begins (default 04:00, matching desktop). */
     val dayStartHour: Int = 4,
+    /** First day of the week (`0 = Monday .. 6 = Sunday`, matching desktop). */
+    val weekStartDay: Int = 0,
     /** Start timing automatically when a book opens; false = start manually. */
     val autoStartTimer: Boolean = true,
     /** Count Read Aloud listening time/chars toward daily goals and reading totals. */
@@ -161,6 +163,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             dailyGoalChars = prefs.getInt("reading_goal_chars", 0).coerceIn(0, 200_000),
             idleMinutes = prefs.getInt("tracker_idle_minutes", 10).coerceIn(1, 60),
             dayStartHour = prefs.getInt("tracker_day_start_hour", 4).coerceIn(0, 23),
+            weekStartDay = prefs.getInt("tracker_week_start_day", 0).coerceIn(0, 6),
             autoStartTimer = prefs.getBoolean("tracker_auto_start", true),
             goalListening = prefs.getBoolean("tracker_goal_listening", false),
             speedAudio = prefs.getBoolean("tracker_speed_audio", false),
@@ -202,6 +205,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putInt("reading_goal_chars", settings.dailyGoalChars.coerceIn(0, 200_000))
             putInt("tracker_idle_minutes", settings.idleMinutes.coerceIn(1, 60))
             putInt("tracker_day_start_hour", settings.dayStartHour.coerceIn(0, 23))
+            putInt("tracker_week_start_day", settings.weekStartDay.coerceIn(0, 6))
             putBoolean("tracker_auto_start", settings.autoStartTimer)
             putBoolean("tracker_goal_listening", settings.goalListening)
             putBoolean("tracker_speed_audio", settings.speedAudio)

@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -93,23 +94,69 @@ internal fun VocabularyHistoryRow(row: JSONObject, host: RowHost) {
         }
         row.optJSONArray("heat")?.let { days ->
             val start = row.getInt("start")
-            Canvas(Modifier.fillMaxWidth().height(104.dp)
+            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val axisStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
+            val monthFmt = java.time.format.DateTimeFormatter.ofPattern("MMM", java.util.Locale.ENGLISH)
+            val monthHeaders = remember(start, days.length(), axisStyle) {
+                buildList {
+                    var lastMonth = -1
+                    for (i in 0 until days.length()) {
+                        val d = java.time.LocalDate.ofEpochDay((start + i).toLong())
+                        if (d.monthValue != lastMonth) {
+                            lastMonth = d.monthValue
+                            add((i / 7) to measurer.measure(monthFmt.format(d), axisStyle, maxLines = 1))
+                        }
+                    }
+                }
+            }
+            val startDow = (java.time.LocalDate.ofEpochDay(start.toLong()).dayOfWeek.value - 1).coerceIn(0, 6)
+            val dayInitials = listOf("M", "T", "W", "T", "F", "S", "S")
+            Canvas(Modifier.fillMaxWidth().height(122.dp)
                 .semantics { contentDescription = "Reviews over the past year. Tap a day to inspect." }
                 .pointerInput(start) {
                     detectTapGestures { point ->
-                        val index = (point.x * 53 / size.width).toInt() * 7 + (point.y * 7 / size.height).toInt()
-                        if (index in 0 until days.length()) activate(JSONObject().put("patch",
+                        val leftPx = 16.dp.toPx()
+                        val topPx = 16.dp.toPx()
+                        val w = ((size.width - leftPx) / 53f).coerceAtLeast(1f)
+                        val h = ((size.height - topPx) / 7f).coerceAtLeast(1f)
+                        val col = ((point.x - leftPx) / w).toInt()
+                        val rowI = ((point.y - topPx) / h).toInt()
+                        val index = col * 7 + rowI
+                        if (col >= 0 && rowI in 0..6 && index in 0 until days.length()) activate(JSONObject().put("patch",
                             JSONObject().put("end", start + index).put("page", 0)))
                     }
                 }) {
-                val w = size.width / 53
-                val h = size.height / 7
+                val leftPx = 16.dp.toPx()
+                val topPx = 16.dp.toPx()
+                val w = (size.width - leftPx) / 53f
+                val h = (size.height - topPx) / 7f
+                var lastLabelRight = -1f
+                monthHeaders.forEach { (col, m) ->
+                    val lx = leftPx + col * w
+                    if (lx >= lastLabelRight && lx + m.size.width <= size.width) {
+                        drawText(m, topLeft = Offset(lx, 0f))
+                        lastLabelRight = lx + m.size.width + 4.dp.toPx()
+                    }
+                }
+                for (r in listOf(0, 2, 4)) {
+                    val m = measurer.measure(dayInitials[(startDow + r) % 7], axisStyle, maxLines = 1)
+                    drawText(m, topLeft = Offset(0f, topPx + r * h + (h - m.size.height) / 2f))
+                }
                 repeat(days.length()) { i ->
                     val n = days.getInt(i)
-                    if (p.isEInk) heatMark(if (n == 0) 0 else (1 + n / 8).coerceAtMost(4), Offset(i / 7 * w, i % 7 * h), Size(w * .85f, h * .85f), p.text)
+                    val tl = Offset(leftPx + (i / 7) * w, topPx + (i % 7) * h)
+                    if (p.isEInk) heatMark(if (n == 0) 0 else (1 + n / 8).coerceAtMost(4), tl, Size(w * .85f, h * .85f), p.text)
                     else drawRect(if (n == 0) p.border else p.green.copy(alpha = (0.35f + n / 30f).coerceAtMost(1f)),
-                        Offset(i / 7 * w, i % 7 * h), Size(w * .85f, h * .85f))
+                        tl, Size(w * .85f, h * .85f))
                 }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Fewer", color = p.muted, style = MaterialTheme.typography.labelSmall)
+                listOf(0, 4, 12, 24, 30).forEachIndexed { idx, sample ->
+                    val col = if (sample == 0) p.border else p.green.copy(alpha = (0.35f + sample / 30f).coerceAtMost(1f))
+                    HeatSwatch(idx, col, 10.dp, 2.dp)
+                }
+                Text("More", color = p.muted, style = MaterialTheme.typography.labelSmall)
             }
         }
         if (row.has("calendar")) RowCalendar(row, activate)
