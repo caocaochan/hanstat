@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -240,7 +241,6 @@ internal abstract class Pager(val scope: CoroutineScope) {
 
     abstract val page: Int
     abstract val count: Int
-    open val exact: Boolean get() = true
     open val tabs: List<String> get() = emptyList()
     open val tab: Int get() = 0
     abstract val canBack: Boolean
@@ -358,6 +358,7 @@ internal fun PagedColumn(
     state: ScrollState = rememberScrollState(),
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+    footer: (@Composable (Pager) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!einkPaged()) {
@@ -386,7 +387,7 @@ internal fun PagedColumn(
         }
     }
     LaunchedEffect(pager) { snapshotFlow { state.value }.collectLatest(pager::moved) }
-    PagerFrame(modifier, pager) {
+    PagerFrame(modifier, pager, footer) {
         Box(Modifier.semantics { set(PagerKey, pager.id) }.showCut(pager)) {
             Column(
                 Modifier.fillMaxWidth()
@@ -462,13 +463,11 @@ private class LazyPager(val rows: Rows, val view: View, scope: CoroutineScope) :
 
     /** The first row that is whole; the end of the one above may still show. */
     private var firstRow by mutableIntStateOf(0)
-    private var even by mutableStateOf(true)
     private var top by mutableStateOf(true)
     private var end by mutableStateOf(true)
 
     override val page get() = skipped + back.size
     override val count get() = if (end) page + 1 else page + 1 + ceil(after.toFloat() / perPage).toInt().coerceAtLeast(1)
-    override val exact get() = even || end
     override val canBack get() = !top
     override val canForward get() = !end
     override val overflows get() = !top || !end
@@ -524,7 +523,6 @@ private class LazyPager(val rows: Rows, val view: View, scope: CoroutineScope) :
         perPage = max(1, whole.size)
         firstRow = whole.minOfOrNull { it.first } ?: here.first
         after = rows.total - 1 - (whole.maxOfOrNull { it.first } ?: shown.first().first)
-        even = whole.drop(1).dropLast(1).map { it.third }.distinct().size <= 1
     }
 
     override fun turn(forward: Boolean) {
@@ -621,11 +619,15 @@ private class WholeList : LazyListScope {
     var more = false
 
     override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
+        if (more || items.size >= WholeListItems) {
+            more = true
+            return
+        }
         items += key to content
     }
 
     override fun items(count: Int, key: ((index: Int) -> Any)?, contentType: (index: Int) -> Any?, itemContent: @Composable LazyItemScope.(index: Int) -> Unit) {
-        if (items.size + count > WholeListItems) {
+        if (more || items.size + count > WholeListItems) {
             more = true
             return
         }
@@ -635,6 +637,10 @@ private class WholeList : LazyListScope {
     override fun stickyHeader(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) = item(key, contentType, content)
 
     override fun stickyHeader(key: Any?, contentType: Any?, content: @Composable LazyItemScope.(Int) -> Unit) {
+        if (more || items.size >= WholeListItems) {
+            more = true
+            return
+        }
         val at = items.size
         items += key to { content(at) }
     }
@@ -651,6 +657,7 @@ private class WholeItem(private val height: Dp) : LazyItemScope {
 internal fun PagedLazyColumn(
     modifier: Modifier = Modifier,
     state: LazyListState? = null,
+    scrollState: ScrollState? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
@@ -663,12 +670,19 @@ internal fun PagedLazyColumn(
 ) {
     val paged = einkPaged()
     // Once it was long it stays a lazy list, so that a search field in it keeps the focus while rows go.
-    val long = remember { booleanArrayOf(false) }
-    if (paged && footer == null && state == null && !long[0]) {
+    val long = remember(scrollState) { booleanArrayOf(false) }
+    if (paged && (state == null || scrollState != null) && !long[0]) {
         val whole = WholeList().apply(content)
         long[0] = whole.more
         if (!whole.more) {
-            PagedColumn(modifier, Modifier.padding(contentPadding), verticalArrangement = verticalArrangement, horizontalAlignment = horizontalAlignment) {
+            PagedColumn(
+                modifier,
+                Modifier.padding(contentPadding),
+                state = scrollState ?: rememberScrollState(),
+                verticalArrangement = verticalArrangement,
+                horizontalAlignment = horizontalAlignment,
+                footer = footer,
+            ) {
                 val scope = remember { WholeItem(320.dp) }
                 whole.items.forEachIndexed { i, (key, item) -> key(key ?: i) { Column(Modifier.fillMaxWidth(), horizontalAlignment = horizontalAlignment) { scope.item() } } }
             }
@@ -750,9 +764,9 @@ private fun PagerFrame(modifier: Modifier, pager: Pager, footer: (@Composable (P
             Box { if (pager.tabs.size > 1 && (bar == null || bar.pager !== pager)) PageTabs(pager.tabs, pager.tab) { pager.choosing = false; pager.openTab(it) } }
             Box(swipe) {
                 region()
-                if (pager.choosing) PageList(pager, listPage, Modifier.matchParentSize())
+                if (pager.choosing) DisableSelection { PageList(pager, listPage, Modifier.matchParentSize()) }
             }
-            if (footer != null && !pager.choosing) Box { footer(pager) } else PageBar(pager, listPage) { listPage = it }
+            if (footer != null && !pager.choosing) Box { footer(pager) } else DisableSelection { PageBar(pager, listPage) { listPage = it } }
         },
         modifier = modifier,
     ) { (tabs, body, bar), constraints ->
@@ -801,7 +815,7 @@ private fun PageBar(pager: Pager, listPage: Int, onListPage: (Int) -> Unit) {
     val lists = ceil(pager.count / PagesPerList.toFloat()).toInt().coerceAtLeast(1)
     PageBarRow(
         label = if (pager.choosing) (if (lists > 1) "List ${listPage + 1} of $lists" else "Close list")
-        else "${pager.page + 1} of ${if (pager.exact) "" else "~"}${pager.count}",
+        else "${pager.page + 1} of ${pager.count}",
         back = if (pager.choosing) null else pager.nameOfNext(false),
         forward = if (pager.choosing) null else pager.nameOfNext(true),
         canBack = if (pager.choosing) listPage > 0 else pager.canBack,

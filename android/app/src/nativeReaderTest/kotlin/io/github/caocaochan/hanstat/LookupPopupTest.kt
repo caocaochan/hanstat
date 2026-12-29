@@ -408,4 +408,236 @@ class LookupPopupTest {
         if (koStore != null) java.io.File(inst.targetContext.filesDir, koStoreDirName).deleteRecursively()
         activity.finish()
     }
+
+    @Test fun eInkPopupHasExactPageCountWithoutTilde() {
+        org.junit.Assume.assumeTrue(BuildConfig.EREADER_BUILD)
+        val activity = inst.startActivitySync(
+            Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        fun allTexts(node: SemanticsNode, out: MutableList<String>) {
+            node.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
+            for (child in node.children) allTexts(child, out)
+        }
+        fun clickByDescription(node: SemanticsNode, desc: String): Boolean {
+            if (node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == desc } == true) {
+                val disabled = node.config.getOrNull(SemanticsProperties.Disabled) != null
+                if (disabled) return false
+                return node.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true
+            }
+            return node.children.any { clickByDescription(it, desc) }
+        }
+        fun readTexts(): List<String> {
+            val out = ArrayList<String>()
+            inst.runOnMainSync {
+                val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                if (tree != null) allTexts(tree, out)
+            }
+            return out
+        }
+        fun waitForLabel(match: (String) -> Boolean): String {
+            repeat(60) {
+                inst.waitForIdleSync()
+                readTexts().firstOrNull(match)?.let { return it }
+                Thread.sleep(50)
+            }
+            error("Timed out waiting for page label; texts=${readTexts()}")
+        }
+        val entries = groups("default")
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    YeduTheme(Appearance.Light, einkSettings = EInkSettings(paginatedLists = true)) {
+                        val density = Density(350f / 160f, 1f)
+                        val window = YeduWindowSizeClass(YeduWidthClass.Compact, (1264 / density.density).dp, 768.dp)
+                        CompositionLocalProvider(LocalDensity provides density, LocalWindowSizeClass provides window) {
+                            Box(Modifier.requiredSize(window.widthDp, window.heightDp).background(LocalYedu.current.base).safeDrawingPadding()) {
+                                ReaderLookupSheet(
+                                    popupSettings = PopupSettings(),
+                                    visible = true,
+                                    groups = entries,
+                                    selectedText = "说话",
+                                    language = BookLanguage.Simplified,
+                                    sample = false,
+                                    knownWords = emptySet(),
+                                    hasDictionaries = true,
+                                    vocabVersion = 0,
+                                    knowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
+                                    onMarkKnown = { _, _, _ -> },
+                                    isName = { _, _ -> false },
+                                    onToggleName = { _, _ -> },
+                                    wordInfo = { _, _ -> null },
+                                    wordInfoVersion = 0,
+                                    onSampleMarkKnown = { _, _ -> },
+                                    onAnki = { _, _ -> },
+                                    playback = LookupPlayback(false, {}, {}, {}),
+                                    onTools = {},
+                                    performance = remember { ReaderPerformance() },
+                                    performanceId = null,
+                                    onDismiss = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            waitForLabel { it.contains("说话") }
+            val firstLabel = waitForLabel { it.matches(Regex("""1 of [2-9]\d*""")) }
+            val total = Regex("""1 of (\d+)""").matchEntire(firstLabel)!!.groupValues[1].toInt()
+            assertTrue("Expected multi-page popup, got $firstLabel; texts=${readTexts()}", total >= 2)
+            assertTrue("Page label must not contain ~; texts=${readTexts()}", readTexts().none { it.contains(" of ~") })
+
+            if (InstrumentationRegistry.getArguments().getString("capture") != null) {
+                val file = java.io.File(inst.targetContext.getExternalFilesDir(null), "pages/lookup-exact.png").apply { parentFile!!.mkdirs() }
+                file.outputStream().use { inst.uiAutomation.takeScreenshot().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            }
+
+            for (expectedPage in 2..total) {
+                var clicked = false
+                inst.runOnMainSync {
+                    val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                    if (tree != null) clicked = clickByDescription(tree, "Next page")
+                }
+                assertTrue("Expected Next page to be clickable before page $expectedPage of $total", clicked)
+                waitForLabel { it == "$expectedPage of $total" }
+            }
+            // On the exact last page, Next page must now be disabled.
+            var extraClick = false
+            inst.runOnMainSync {
+                val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                if (tree != null) extraClick = clickByDescription(tree, "Next page")
+            }
+            assertEquals("Expected $total of $total to be the exact last page", false, extraClick)
+
+            // Turn back to page 1.
+            for (expectedPage in (total - 1) downTo 1) {
+                var clicked = false
+                inst.runOnMainSync {
+                    val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                    if (tree != null) clicked = clickByDescription(tree, "Previous page")
+                }
+                assertTrue("Expected Previous page to be clickable before page $expectedPage", clicked)
+                waitForLabel { it == "$expectedPage of $total" }
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun eInkPopupLoadsDeferredSensesForExactPages() {
+        org.junit.Assume.assumeTrue(BuildConfig.EREADER_BUILD)
+        val activity = inst.startActivitySync(
+            Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        fun allTexts(node: SemanticsNode, out: MutableList<String>) {
+            node.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
+            for (child in node.children) allTexts(child, out)
+        }
+        fun clickByDescription(node: SemanticsNode, desc: String): Boolean {
+            if (node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == desc } == true) {
+                if (node.config.getOrNull(SemanticsProperties.Disabled) != null) return false
+                return node.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true
+            }
+            return node.children.any { clickByDescription(it, desc) }
+        }
+        fun readTexts(): List<String> {
+            val out = ArrayList<String>()
+            inst.runOnMainSync {
+                val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                if (tree != null) allTexts(tree, out)
+            }
+            return out
+        }
+        fun waitForLabel(match: (String) -> Boolean): String {
+            repeat(60) {
+                inst.waitForIdleSync()
+                readTexts().firstOrNull(match)?.let { return it }
+                Thread.sleep(50)
+            }
+            error("Timed out waiting for label; texts=${readTexts()}")
+        }
+        val deferredLines = List(14) { i ->
+            line(span("Deferred definition line ${i + 1}: additional detail that overflows to another page."), marker = "${i + 1}.")
+        }
+        val entries = listOf(
+            DictionaryLookupGroup(
+                term = "测试",
+                matchedLength = 2,
+                readings = listOf("cèshì"),
+                freqs = emptyList(),
+                senses = listOf(
+                    sense("First dict", line(span("test; examination"), marker = "1.")),
+                    DictionarySense(
+                        dictionaryId = "Second dict",
+                        dictionaryTitle = "Second dict",
+                        reading = "",
+                        tags = "",
+                        glosses = emptyList(),
+                        score = 0,
+                        lines = emptyList(),
+                        loadLines = { deferredLines },
+                    ),
+                ),
+            ),
+        )
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    YeduTheme(Appearance.Light, einkSettings = EInkSettings(paginatedLists = true)) {
+                        val density = Density(350f / 160f, 1f)
+                        val window = YeduWindowSizeClass(YeduWidthClass.Compact, (1264 / density.density).dp, 768.dp)
+                        CompositionLocalProvider(LocalDensity provides density, LocalWindowSizeClass provides window) {
+                            Box(Modifier.requiredSize(window.widthDp, window.heightDp).background(LocalYedu.current.base).safeDrawingPadding()) {
+                                ReaderLookupSheet(
+                                    popupSettings = PopupSettings(),
+                                    visible = true,
+                                    groups = entries,
+                                    selectedText = "测试",
+                                    language = BookLanguage.Simplified,
+                                    sample = false,
+                                    knownWords = emptySet(),
+                                    hasDictionaries = true,
+                                    vocabVersion = 0,
+                                    knowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
+                                    onMarkKnown = { _, _, _ -> },
+                                    isName = { _, _ -> false },
+                                    onToggleName = { _, _ -> },
+                                    wordInfo = { _, _ -> null },
+                                    wordInfoVersion = 0,
+                                    onSampleMarkKnown = { _, _ -> },
+                                    onAnki = { _, _ -> },
+                                    playback = LookupPlayback(false, {}, {}, {}),
+                                    onTools = {},
+                                    performance = remember { ReaderPerformance() },
+                                    performanceId = null,
+                                    onDismiss = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            waitForLabel { it.contains("测试") }
+            val firstLabel = waitForLabel { it.matches(Regex("""1 of [2-9]\d*""")) }
+            val total = Regex("""1 of (\d+)""").matchEntire(firstLabel)!!.groupValues[1].toInt()
+            assertTrue("Expected no ~ in page label", readTexts().none { it.contains(" of ~") })
+
+            for (expectedPage in 2..total) {
+                var clicked = false
+                inst.runOnMainSync {
+                    val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                    if (tree != null) clicked = clickByDescription(tree, "Next page")
+                }
+                assertTrue("Expected Next page to work before page $expectedPage of $total", clicked)
+                waitForLabel { it == "$expectedPage of $total" }
+            }
+            var extraClick = false
+            inst.runOnMainSync {
+                val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                if (tree != null) extraClick = clickByDescription(tree, "Next page")
+            }
+            assertEquals("Expected $total of $total to be the exact last page after deferred load", false, extraClick)
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
 }

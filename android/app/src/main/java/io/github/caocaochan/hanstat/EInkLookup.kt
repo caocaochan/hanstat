@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -114,7 +115,7 @@ internal fun EInkLookupFooter(
                             .clickable(role = Role.Button, onClickLabel = "List the pages") { pager.choosing = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        FitText("${pager.page + 1} of ${if (pager.exact) "" else "~"}${pager.count}",
+                        FitText("${pager.page + 1} of ${pager.count}",
                             MaterialTheme.typography.labelLarge.tabular(), color = p.text)
                     }
                     if (settings.shows("forward")) FooterIcon(Glyph.Next, "Next page", pager.canForward) { pager.turn(true) }
@@ -201,9 +202,12 @@ internal fun EInkDictionaryBar(
     val click = { if (selection?.end() != true) toggle() }
     val trailing = if (!open && count > 1) "$count senses" else info?.substringBefore(HiddenInfo).orEmpty()
     if (!fold && title.isBlank() && trailing.isBlank()) return
-    val action = if (!fold) Modifier else Modifier.clickable(role = Role.Button,
+    val action = if (!fold) Modifier.semantics { if (open) heading() } else Modifier.clickable(role = Role.Button,
         onClickLabel = if (open) "Collapse definitions" else "Expand definitions", onClick = click)
-        .semantics { if (title.isBlank()) contentDescription = if (open) "Collapse definitions" else "Expand definitions" }
+        .semantics {
+            if (title.isBlank()) contentDescription = if (open) "Collapse definitions" else "Expand definitions"
+            if (open) heading()
+        }
     FlowRow(Modifier.fillMaxWidth().then(action).heightIn(min = 28.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.Center,
         itemVerticalAlignment = Alignment.CenterVertically) {

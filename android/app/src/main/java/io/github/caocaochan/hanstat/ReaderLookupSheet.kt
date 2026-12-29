@@ -1,6 +1,7 @@
 package io.github.caocaochan.hanstat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,6 +90,9 @@ internal val LocalMatchWordForms = androidx.compose.runtime.staticCompositionLoc
 
 internal const val MAX_NESTED_LOOKUP_DEPTH = 3
 
+/** Short e-reader lookups lay out whole for exact pages; entries with many unloaded deferred senses stay lazy. */
+private const val MAX_WHOLE_DEFERRED_SENSES = 8
+
 /** Each lookup owns its scroll, fold, and resolved language state so Back returns to the tapped definition. */
 private class LookupFrame(
     val query: String,
@@ -99,6 +103,8 @@ private class LookupFrame(
     var groups by mutableStateOf<List<DictionaryLookupGroup>?>(preloadedGroups)
     var resolvedLanguage by mutableStateOf(initialLanguage)
     val listState = LazyListState()
+    val scrollState = ScrollState(0)
+    var lazyOnly by mutableStateOf(false)
     val openFolds = mutableStateMapOf<String, Boolean>()
     var foldVersion by mutableIntStateOf(0)
     val openDictBars = mutableStateMapOf<String, Boolean>()
@@ -444,10 +450,37 @@ internal fun ReaderLookupSheet(
                             modifier = if (resizeEnabled) Modifier.resizesLookup(resize, sideDocked, stopResize) else Modifier,
                         ) else if (!sideDocked && resizeEnabled) Spacer(Modifier.height(LOOKUP_MARK_IN))
                         val pagedFooter = einkPopup && einkPaged()
+                        if (pagedFooter && !frame.lazyOnly && orderedGroups != null) {
+                            val fold = popupSettings.shows("fold")
+                            val groupStart = if (totalLookupPages > 1) safeLookupPage * lookupPageSize else 0
+                            val groupEnd = if (totalLookupPages > 1) {
+                                (groupStart + lookupPageSize).coerceAtMost(orderedGroups.size)
+                            } else {
+                                orderedGroups.size
+                            }
+                            var deferredOpen = 0
+                            for (index in groupStart until groupEnd) {
+                                sections[index].forEachIndexed { sectionIndex, section ->
+                                    val first = section.senses.first().value
+                                    val dictBarKey = "$index/$sectionIndex"
+                                    val defaultOpen = sectionIndex < 3 && first.dictionaryId !in popupSettings.collapsedDictIds
+                                    val barOpen = !fold || (openDictBars[dictBarKey] ?: defaultOpen)
+                                    if (barOpen) {
+                                        for ((senseIndex, sense) in section.senses) {
+                                            if (sense.lines.isEmpty() && sense.loadLines != null && deferredLoaded["$index/$senseIndex"] == null) {
+                                                deferredOpen++
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (deferredOpen > MAX_WHOLE_DEFERRED_SENSES) frame.lazyOnly = true
+                        }
                         LookupSelectable(selection, Modifier.weight(1f, fill = false)) {
             PagedLazyColumn(
                 Modifier.fillMaxWidth(),
                 state = listState,
+                scrollState = if (pagedFooter && !frame.lazyOnly) frame.scrollState else null,
                 footer = if (!pagedFooter) null else { pager ->
                     EInkLookupFooter(pager, playback, onTools, popupSettings)
                 },
