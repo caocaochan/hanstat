@@ -1804,7 +1804,11 @@ fn apply_chip_remove(
                 cur.retain(|x| x != word);
                 let _ = hanstat::save_user_dict(&cur);
                 invalidate_user_dict_cache();
+                this.user_names.remove(word);
             }
+            this.auto_refresh_done_key = None;
+            crate::reader_state::invalidate_word_mark_cache();
+            this.trigger_library_recompute(cx);
             this.push_toast(format!("Removed “{word}” from Names & terms"), cx);
         }
     }
@@ -3126,7 +3130,11 @@ fn render_names(
                                         } else {
                                             let _ = hanstat::save_user_dict(&[]);
                                             invalidate_user_dict_cache();
+                                            this.user_names.clear();
                                         }
+                                        this.auto_refresh_done_key = None;
+                                        crate::reader_state::invalidate_word_mark_cache();
+                                        this.trigger_library_recompute(cx);
                                         this.push_toast("Removed all custom names & terms", cx);
                                     },
                                 )),

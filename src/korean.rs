@@ -21,6 +21,8 @@ struct Options {
     typo_threshold: f32,
 }
 
+const KIWIERR_FAIL: c_int = -1;
+
 struct Api {
     _library: libloading::Library,
     builder: unsafe extern "C" fn(*const c_char, c_int, c_int, c_int) -> Handle,
@@ -37,6 +39,7 @@ struct Api {
     close_result: unsafe extern "C" fn(Handle) -> c_int,
     close: unsafe extern "C" fn(Handle) -> c_int,
     error: unsafe extern "C" fn() -> *const c_char,
+    clear_error: unsafe extern "C" fn(),
 }
 
 impl Api {
@@ -68,6 +71,7 @@ impl Api {
                 close_result: function!("kiwi_res_close"),
                 close: function!("kiwi_close"),
                 error: function!("kiwi_error"),
+                clear_error: function!("kiwi_clear_error"),
                 _library: library,
             })
         }
@@ -138,9 +142,13 @@ impl Analyzer {
         let tag = CString::new(USER_WORD_TAG).map_err(|e| e.to_string())?;
         for name in user_words(names) {
             let word = CString::new(name).map_err(|e| e.to_string())?;
+            unsafe { (api.clear_error)() };
             let added =
                 unsafe { (api.add)(builder.0, word.as_ptr(), tag.as_ptr(), USER_WORD_SCORE) };
-            if added < 0 {
+            // Kiwi's C API returns KIWIERR_FAIL (-1) without setting `kiwi_error()`
+            // when `KiwiBuilder::addWord` finds the form already in the dictionary
+            // with the same POS tag and updates its score in place.
+            if added < 0 && (added != KIWIERR_FAIL || !unsafe { (api.error)() }.is_null()) {
                 return Err(api.failure("add a user word"));
             }
         }
@@ -260,5 +268,48 @@ mod tests {
             plural_lemmas,
             ["애", "사람", "선생님", "선생님", "과학적", "세계화"]
         );
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Kiwi CoNg model"]
+    fn user_words_accepts_existing_proper_nouns_and_duplicates() {
+        let model = models::KIWI.expect("Kiwi is unavailable on this platform");
+        model.ensure(&|_, _| {}).unwrap();
+        // Verify that a built-in default.dict NNP ("가렌") indeed returns
+        // KIWIERR_FAIL with no kiwi_error(), which used to break Analyzer::open.
+        let dir = model.dir();
+        let api = Api::load(&dir.join(libloading::library_filename("kiwi"))).unwrap();
+        let path = CString::new(dir.to_str().unwrap()).unwrap();
+        let builder = OwnedHandle(
+            unsafe { (api.builder)(path.as_ptr(), 1, BUILD_OPTIONS, 0) },
+            api.close_builder,
+        );
+        let existing = CString::new("가렌").unwrap();
+        let tag = CString::new(USER_WORD_TAG).unwrap();
+        unsafe { (api.clear_error)() };
+        let rc = unsafe { (api.add)(builder.0, existing.as_ptr(), tag.as_ptr(), USER_WORD_SCORE) };
+        assert_eq!(rc, KIWIERR_FAIL);
+        assert!(unsafe { (api.error)() }.is_null());
+        drop(builder);
+
+        let nfd_minji: String = "민지".nfd().collect();
+        let names = vec![
+            "가렌".to_owned(),
+            "민지".to_owned(),
+            nfd_minji,
+            "서울".to_owned(),
+            "한국".to_owned(),
+            "카르마니아".to_owned(),
+            "카르마니아".to_owned(),
+        ];
+        let analyzer = Analyzer::shared(&names).unwrap();
+        let tokens = analyzer
+            .analyze("가렌과 민지가 서울에서 카르마니아로 갔다.")
+            .unwrap();
+        let lemmas: Vec<String> = tokens.iter().filter_map(Morpheme::lemma).collect();
+        assert!(lemmas.iter().any(|w| w == "가렌"));
+        assert!(lemmas.iter().any(|w| w == "민지"));
+        assert!(lemmas.iter().any(|w| w == "서울"));
+        assert!(lemmas.iter().any(|w| w == "카르마니아"));
     }
 }

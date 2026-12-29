@@ -217,7 +217,11 @@ impl YeduApp {
                 let _ = hanstat::save_user_dict(&cur);
                 crate::views::vocab_modal::invalidate_user_dict_cache();
             }
+            self.user_names.insert(text.clone());
         }
+        self.auto_refresh_done_key = None;
+        crate::reader_state::invalidate_word_mark_cache();
+        self.trigger_library_recompute(cx);
         self.push_toast(format!("Added “{text}” to Names & terms"), cx);
         true
     }

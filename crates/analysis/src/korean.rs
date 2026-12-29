@@ -76,13 +76,15 @@ pub fn dictionary_form(word: &str, tokens: &[Morpheme]) -> Option<String> {
     lemma.filter(|l| l != word)
 }
 
-/// The names worth adding to Kiwi as user words: Hangul or Hanja, NFC.
+/// The names worth adding to Kiwi as user words: Hangul or Hanja, NFC, unique.
 pub fn user_words(names: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     names
         .iter()
         .map(|n| n.trim())
         .filter(|n| !n.is_empty() && n.chars().any(|c| is_syllable(c) || chars::is_han(c)))
-        .map(|n| n.nfc().collect())
+        .map(|n| n.nfc().collect::<String>())
+        .filter(|n| seen.insert(n.clone()))
         .collect()
 }
 
@@ -512,5 +514,19 @@ mod tests {
         assert_eq!(stats.words.get("페이지만"), Some(&1));
         assert_eq!(stats.paragraphs, 1);
         assert_eq!(stats.sentences, 1);
+    }
+
+    #[test]
+    fn user_words_filters_normalizes_and_deduplicates() {
+        let nfd: String = "민지".nfd().collect();
+        let names = vec![
+            "  민지 ".to_owned(),
+            nfd,
+            "Alice".to_owned(),
+            "".to_owned(),
+            "韓國".to_owned(),
+            "韓國".to_owned(),
+        ];
+        assert_eq!(user_words(&names), ["민지", "韓國"]);
     }
 }
