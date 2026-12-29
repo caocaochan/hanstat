@@ -982,13 +982,6 @@ private fun YeduApp(
             }
         }
     }
-    val drawingInsets = if (detail == DetailScreen.Reader && ((tapToToggle && scratch == null) || fullscreen)) {
-        // ReaderScreen applies displayCutout directly to the viewport and control bars so the
-        // fullscreen tracking button can sit above the text in the empty top-right cutout band.
-        WindowInsets(0, 0, 0, 0)
-    } else {
-        WindowInsets.safeDrawing
-    }
     val context = androidx.compose.ui.platform.LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE) }
     var seasonal by remember(preferences) { mutableStateOf(preferences.getBoolean(SEASONAL_EFFECTS, true)) }
@@ -1084,7 +1077,9 @@ private fun YeduApp(
             )
         }
     } else if (detail == DetailScreen.Reader && selectedBook != null) {
-        Box(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
+        // ReaderScreen overlays its bars and applies displayCutout / systemBarsIgnoringVisibility
+        // directly so toggling fullscreen never shifts the viewport.
+        Box(Modifier.fillMaxSize().background(p.base)) {
             val imported = selectedBook.imported
             screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/$readerVisitNonce") {
                 val savedItem = remember(selectedBook.id, readerVisitNonce) { savedToShow?.takeIf { it.first == selectedBook.id }?.second }

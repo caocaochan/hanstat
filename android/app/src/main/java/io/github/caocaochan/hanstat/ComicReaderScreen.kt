@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,6 +46,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -131,7 +135,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val BARS_MS = 120
+internal const val READER_BARS_FADE_MS = 150
 
 /** Opens a comic and shows it in the colours of the book reader (docs/comics-plan.md §4.3). */
 @Composable
@@ -349,7 +353,7 @@ private fun OpenedComic(
             if (!BuildConfig.EREADER_BUILD && reading.reading?.let { it in reading.shown } == true) {
                 LinearProgressIndicator(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top)),
                     color = p.accent, trackColor = Color.Transparent,
                 )
             }
@@ -707,12 +711,23 @@ private fun pageLabel(reading: ComicReading): String {
 }
 
 @Composable
+internal fun readerOverlayBarInsets(top: Boolean): WindowInsets =
+    WindowInsets.systemBarsIgnoringVisibility
+        .union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Horizontal + if (top) WindowInsetsSides.Top else WindowInsetsSides.Bottom)
+
+@Composable
 internal fun Bars(shown: Boolean, animate: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
-    if (!animate) {
+    if (!animate || BuildConfig.EREADER_BUILD) {
         if (shown) Box(modifier) { content() }
         return
     }
-    AnimatedVisibility(shown, modifier, enter = fadeIn(tween(BARS_MS)), exit = fadeOut(tween(BARS_MS))) { content() }
+    AnimatedVisibility(
+        shown,
+        modifier,
+        enter = fadeIn(tween(READER_BARS_FADE_MS, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(READER_BARS_FADE_MS, easing = FastOutSlowInEasing)),
+    ) { content() }
 }
 
 internal fun barColor(p: YeduPalette) = if (BuildConfig.EREADER_BUILD) p.base else p.mantle.copy(alpha = 0.97f)
@@ -722,7 +737,7 @@ private fun TopBar(reading: ComicReading, sheet: ComicSheet?, onBack: () -> Unit
     val p = LocalYedu.current
     Column(Modifier.fillMaxWidth().background(barColor(p)).pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }) {
         Row(
-            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 4.dp),
+            Modifier.windowInsetsPadding(readerOverlayBarInsets(top = true)).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlyphButton(Glyph.Back, "Back", onClick = onBack)
@@ -756,7 +771,7 @@ private fun BottomBar(reading: ComicReading, onOpen: (String) -> Unit, onJump: (
     BarEdge(p)
     Row(
         Modifier.fillMaxWidth().background(barColor(p)).pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }
-            .navigationBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(readerOverlayBarInsets(top = false))
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

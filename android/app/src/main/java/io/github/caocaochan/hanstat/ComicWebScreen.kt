@@ -10,12 +10,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,6 +65,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -226,6 +230,7 @@ private fun OpenedWeb(
     val context = LocalContext.current
     val tab = model.comics.web
     val spoken = rememberTouchExploration()
+    val animate = LocalYeduMotion.current.enabled && !BuildConfig.EREADER_BUILD
     var full by rememberSaveable { mutableStateOf(false) }
     var sheet by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
@@ -266,9 +271,55 @@ private fun OpenedWeb(
     BackHandler(editing) { editing = false }
 
     Box(Modifier.fillMaxSize().background(p.crust)) {
-        val insets = if (full) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
-        Column(Modifier.fillMaxSize().then(insets)) {
-            if (!full) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).clipToBounds()) {
+            AndroidView(
+                factory = {
+                    (web.view.parent as? ViewGroup)?.removeView(web.view)
+                    web.view
+                },
+                modifier = Modifier.fillMaxSize(),
+                update = {
+                    // The browser's own error page lies under ours.
+                    it.importantForAccessibility =
+                        if (web.failed != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                },
+            )
+            val decoration = remember(model.settingsVersion) {
+                loadVocabHighlightDecoration(context.getSharedPreferences("reader", Context.MODE_PRIVATE))
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                if (web.moving) return@Canvas
+                val of = lookup.bubble?.first
+                val shown = if (of == OpenWeb.OWN) web.own else web.pictures
+                // A website is light, whatever the app's colours are.
+                if (shown != null && of != null) drawLookedUp(lookup.rects(of, shown), p, web::onScreen)
+                if (words) web.pictures?.let { drawMarks(it.marks, p, decoration, onPaper = true, web::onScreen) }
+            }
+            if (spoken && !web.moving) SpokenPictures(web)
+            web.failed?.let { Broken(it, Modifier.fillMaxSize(), web::reload) }
+            if (web.needsEngine && !later && ocr != null && ocr != LtpModelState.Ready && !sheet) {
+                Box(Modifier.align(Alignment.BottomCenter)) {
+                    EngineCard(
+                        ocr, engineSize(model.comicOcrStore), onDownload = model::downloadComicOcr, onLater = { later = true },
+                        title = "Look up words in pictures",
+                    )
+                }
+            }
+        }
+        Bars(shown = !full, animate = animate, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+            val blocker = if (!full) {
+                Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }
+            } else {
+                Modifier
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(barColor(p))
+                    .then(blocker)
+                    .windowInsetsPadding(readerOverlayBarInsets(top = true)),
+            ) {
                 WebBar(
                     web, editing, words, kept = tab.bookmarks.any { it.url == web.url },
                     onEdit = { lookup.close(); editing = it }, onClose = onClose,
@@ -279,47 +330,11 @@ private fun OpenedWeb(
                     },
                     onMore = { lookup.close(); sheet = true },
                 )
-                // Always this high, so the page does not move.
+                // Always this high, so the bar height stays steady while loading.
                 Box(Modifier.fillMaxWidth().height(2.dp).background(p.border)) {
                     if (web.loading || web.reading) {
                         if (web.loading) LinearProgressIndicator({ web.progress }, Modifier.fillMaxSize(), color = p.accent, trackColor = Color.Transparent, gapSize = 0.dp, drawStopIndicator = {})
                         else if (!BuildConfig.EREADER_BUILD) LinearProgressIndicator(Modifier.fillMaxSize(), color = p.accent, trackColor = Color.Transparent)
-                    }
-                }
-            }
-            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                AndroidView(
-                    factory = {
-                        (web.view.parent as? ViewGroup)?.removeView(web.view)
-                        web.view
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    update = {
-                        // The browser's own error page lies under ours.
-                        it.importantForAccessibility =
-                            if (web.failed != null) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                            else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                    },
-                )
-                val decoration = remember(model.settingsVersion) {
-                    loadVocabHighlightDecoration(context.getSharedPreferences("reader", Context.MODE_PRIVATE))
-                }
-                Canvas(Modifier.fillMaxSize()) {
-                    if (web.moving) return@Canvas
-                    val of = lookup.bubble?.first
-                    val shown = if (of == OpenWeb.OWN) web.own else web.pictures
-                    // A website is light, whatever the app's colours are.
-                    if (shown != null && of != null) drawLookedUp(lookup.rects(of, shown), p, web::onScreen)
-                    if (words) web.pictures?.let { drawMarks(it.marks, p, decoration, onPaper = true, web::onScreen) }
-                }
-                if (spoken && !web.moving) SpokenPictures(web)
-                web.failed?.let { Broken(it, Modifier.fillMaxSize(), web::reload) }
-                if (web.needsEngine && !later && ocr != null && ocr != LtpModelState.Ready && !sheet) {
-                    Box(Modifier.align(Alignment.BottomCenter)) {
-                        EngineCard(
-                            ocr, engineSize(model.comicOcrStore), onDownload = model::downloadComicOcr, onLater = { later = true },
-                            title = "Look up words in pictures",
-                        )
                     }
                 }
             }
@@ -359,7 +374,7 @@ private fun WebBar(
     onKeep: (Boolean) -> Unit, onWords: () -> Unit, onMore: () -> Unit,
 ) {
     val p = LocalYedu.current
-    Row(Modifier.fillMaxWidth().background(p.mantle).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (editing) {
             AddressField(web, onEdit)
             return@Row

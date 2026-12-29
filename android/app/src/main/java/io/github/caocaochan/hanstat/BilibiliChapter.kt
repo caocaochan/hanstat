@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -458,7 +457,7 @@ private fun OpenedChapter(
             now.ended -> EndCard(now, onNext = { act(BiliTurn.Chapter(next = true)) }, onAll = onClose, onBack = { act(BiliTurn.Step(-1)) })
         }
         if (web.reading && !BuildConfig.EREADER_BUILD) LinearProgressIndicator(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top)),
             color = p.accent, trackColor = Color.Transparent,
         )
         Bars(shown, animate, Modifier.align(Alignment.TopCenter)) {
@@ -504,7 +503,7 @@ private fun ChapterTop(
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(barColor(p)).pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }) {
         Row(
-            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            Modifier.windowInsetsPadding(readerOverlayBarInsets(top = true))
                 .heightIn(min = 56.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -547,7 +546,7 @@ private fun ChapterBottom(now: BiliReading, act: (BiliTurn) -> Unit) {
     BarEdge(p)
     Row(
         Modifier.fillMaxWidth().background(barColor(p)).pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }
-            .navigationBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(readerOverlayBarInsets(top = false))
             .heightIn(min = 56.dp).padding(horizontal = 4.dp),
         Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
     ) {

@@ -16,11 +16,14 @@ import android.text.format.DateFormat
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
@@ -42,8 +45,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ripple
 import androidx.compose.foundation.rememberScrollState
@@ -84,12 +85,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1869,11 +1870,17 @@ internal fun ReaderScreen(
             true
         }
     }
-    val overlayControls = (tapToToggle && onSaveScratch == null) || fullscreen
-    val slide = if (!LocalYeduMotion.current.enabled) {
+    val animateBars = LocalYeduMotion.current.enabled && !BuildConfig.EREADER_BUILD
+    val hasFsTop = einkSettings.hasContentOn(StatusBarPosition.Top)
+    val hasFsBottom = einkSettings.hasContentOn(StatusBarPosition.Bottom)
+    val fsStatusAlpha = if (!animateBars) {
         rememberUpdatedState(if (fullscreen) 1f else 0f)
     } else {
-        animateFloatAsState(if (fullscreen) 1f else 0f, tween(180), label = "Reader controls")
+        animateFloatAsState(
+            targetValue = if (fullscreen) 1f else 0f,
+            animationSpec = tween(READER_BARS_FADE_MS, easing = FastOutSlowInEasing),
+            label = "Reader status bar fade",
+        )
     }
     BackHandler(enabled = fullscreen || peek != null) {
         if (fullscreen) onFullscreen(false) else clearPeek()
@@ -1914,7 +1921,7 @@ internal fun ReaderScreen(
         Layout(
             modifier = Modifier.fillMaxSize().background(p.base),
             content = {
-                SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = true) {
+                OverlayReaderControls(shown = !fullscreen, animate = animateBars, towardTop = true) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
                         Column(Modifier.weight(1f)) {
@@ -2273,10 +2280,14 @@ internal fun ReaderScreen(
                         panel = ReaderPanel.Selection
                     }
                 }
+                val viewportCutoutSides = run {
+                    var sides = WindowInsetsSides.Horizontal
+                    if (!hasFsTop) sides += WindowInsetsSides.Top
+                    if (!hasFsBottom) sides += WindowInsetsSides.Bottom
+                    sides
+                }
                 Box(
-                    Modifier.fillMaxSize().then(
-                        if (overlayControls) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier,
-                    ),
+                    Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(viewportCutoutSides)),
                 ) {
                 if (layout.visualNovel) {
                     VisualNovelViewport(
@@ -2512,7 +2523,7 @@ internal fun ReaderScreen(
                     )
                 }
                 }
-                SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
+                OverlayReaderControls(shown = !fullscreen, animate = animateBars, towardTop = false) {
                     HorizontalDivider(color = p.border.soft(0.6f))
                     if (liveAudioActive) {
                         LivePlaybackControls(
@@ -2551,34 +2562,36 @@ internal fun ReaderScreen(
                         }
                     }
                 }
-                val showFsTop = fullscreen && einkSettings.hasContentOn(StatusBarPosition.Top)
-                val showFsBottom = fullscreen && einkSettings.hasContentOn(StatusBarPosition.Bottom)
-                val needClock = (showFsTop && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Clock]?.bar == StatusBarPosition.Top) ||
-                    (showFsBottom && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Clock]?.bar == StatusBarPosition.Bottom)
-                val needBattery = (showFsTop && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Battery]?.bar == StatusBarPosition.Top) ||
-                    (showFsBottom && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Battery]?.bar == StatusBarPosition.Bottom)
+                val needClock = (hasFsTop && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Clock]?.bar == StatusBarPosition.Top) ||
+                    (hasFsBottom && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Clock]?.bar == StatusBarPosition.Bottom)
+                val needBattery = (hasFsTop && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Battery]?.bar == StatusBarPosition.Top) ||
+                    (hasFsBottom && einkSettings.fullscreenItemSlots[FullscreenStatusItemKind.Battery]?.bar == StatusBarPosition.Bottom)
                 val deviceStatus = rememberFullscreenDeviceStatus(needClock = needClock, needBattery = needBattery)
                 Box(Modifier.fillMaxWidth()) {
-                    if (showFsTop) {
+                    if (hasFsTop) {
                         ReaderFullscreenStatusBar(
                             position = StatusBarPosition.Top,
                             hud = hud,
                             config = bottomBarConfig,
                             eink = einkSettings,
                             device = deviceStatus,
+                            active = fullscreen,
+                            alpha = fsStatusAlpha,
                             onToggleControls = toggleControls,
                             inlineTracking = if (!einkSettings.fullscreenHideTrackingButton) (!timerPaused to toggleTracking) else null,
                         )
                     }
                 }
                 Box(Modifier.fillMaxWidth()) {
-                    if (showFsBottom) {
+                    if (hasFsBottom) {
                         ReaderFullscreenStatusBar(
                             position = StatusBarPosition.Bottom,
                             hud = hud,
                             config = bottomBarConfig,
                             eink = einkSettings,
                             device = deviceStatus,
+                            active = fullscreen,
+                            alpha = fsStatusAlpha,
                             onToggleControls = toggleControls,
                         )
                     }
@@ -2591,8 +2604,8 @@ internal fun ReaderScreen(
             val bottom = progressBar.measure(barConstraints)
             val fsTop = fullscreenTopBar.measure(barConstraints)
             val fsBottom = fullscreenBottomBar.measure(barConstraints)
-            val pageTop = if (overlayControls) fsTop.height else top.height
-            val pageBottom = if (overlayControls) fsBottom.height else bottom.height
+            val pageTop = fsTop.height
+            val pageBottom = fsBottom.height
             val pageHeight = (constraints.maxHeight - pageTop - pageBottom).coerceAtLeast(0)
             val pageView = viewport.measure(Constraints.fixed(constraints.maxWidth, pageHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
@@ -2604,7 +2617,11 @@ internal fun ReaderScreen(
             }
         }
 
-        if (fullscreen && !einkSettings.fullscreenHideTrackingButton && !einkSettings.hasContentOn(StatusBarPosition.Top)) {
+        Bars(
+            shown = fullscreen && !einkSettings.fullscreenHideTrackingButton && !hasFsTop,
+            animate = animateBars,
+            modifier = Modifier.align(Alignment.TopEnd),
+        ) {
             // The tracking switch stays reachable while the reading controls are hidden, tucked up
             // into the empty top-right band above the viewport so it never overlaps the book text.
             val density = LocalDensity.current
@@ -2627,10 +2644,9 @@ internal fun ReaderScreen(
                 32.dp
             }
             Box(
-                Modifier.align(Alignment.TopEnd)
+                Modifier
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
-                    .padding(top = topPad, end = 6.dp)
-                    .graphicsLayer { alpha = slide.value },
+                    .padding(top = topPad, end = 6.dp),
             ) {
                 FloatingTrackingToggle(
                     tracking = !timerPaused,
@@ -3573,37 +3589,36 @@ private fun FloatingTrackingToggle(
 }
 
 @Composable
-private fun SlidingReaderControls(
-    slide: State<Float>,
-    hidden: Boolean,
-    overlay: Boolean,
+private fun OverlayReaderControls(
+    shown: Boolean,
+    animate: Boolean,
     towardTop: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val backdrop = if (overlay) {
-        val verticalInset = if (towardTop) WindowInsetsSides.Top else WindowInsetsSides.Bottom
-        val bg = if (BuildConfig.EREADER_BUILD) LocalYedu.current.base else LocalYedu.current.base.copy(alpha = 0.96f)
-        Modifier.background(bg).windowInsetsPadding(
-            WindowInsets.systemBarsIgnoringVisibility
-                .union(WindowInsets.displayCutout)
-                .only(WindowInsetsSides.Horizontal + verticalInset),
-        )
-    } else {
-        Modifier.background(LocalYedu.current.base)
-    }
-    Box(Modifier.fillMaxWidth().clipToBounds()) {
-        val accessibility = if (hidden) {
-            Modifier.clearAndSetSemantics { hideFromAccessibility() }
-        } else {
-            Modifier
+    // Stable outer Box so the parent Layout always receives 5 children even while Bars unmounts.
+    Box(Modifier.fillMaxWidth()) {
+        Bars(shown = shown, animate = animate, modifier = Modifier.fillMaxWidth()) {
+            val bg = if (BuildConfig.EREADER_BUILD) LocalYedu.current.base else LocalYedu.current.base.copy(alpha = 0.96f)
+            val blocker = if (shown) {
+                Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume() } }
+            } else {
+                Modifier
+            }
+            val accessibility = if (!shown) {
+                Modifier.clearAndSetSemantics { hideFromAccessibility() }
+            } else {
+                Modifier
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(bg)
+                    .then(blocker)
+                    .windowInsetsPadding(readerOverlayBarInsets(top = towardTop))
+                    .then(accessibility),
+                content = content,
+            )
         }
-        Column(
-            Modifier.fillMaxWidth().graphicsLayer {
-                val distance = size.height * slide.value
-                translationY = if (towardTop) -distance else distance
-            }.then(backdrop).then(accessibility),
-            content = content,
-        )
     }
 }
 
@@ -4461,6 +4476,8 @@ private fun ReaderFullscreenStatusBar(
     config: ReaderBottomBarConfig,
     eink: EInkSettings,
     device: FullscreenDeviceStatus,
+    active: Boolean,
+    alpha: State<Float>,
     onToggleControls: () -> Unit,
     inlineTracking: Pair<Boolean, () -> Unit>? = null,
 ) {
@@ -4520,13 +4537,20 @@ private fun ReaderFullscreenStatusBar(
     val dividerColor = p.border.soft(0.30f)
     val dividerThickness = if (BuildConfig.EREADER_BUILD) 0.75.dp else 0.5.dp
 
+    val statusSemantics = if (active) {
+        Modifier.semantics { contentDescription = "Reading status bar. Tap to show controls." }
+    } else {
+        Modifier.clearAndSetSemantics { hideFromAccessibility() }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { this.alpha = alpha.value }
             .background(p.base)
             .windowInsetsPadding(WindowInsets.displayCutout.only(verticalInset + WindowInsetsSides.Horizontal))
-            .clickable(role = Role.Button, onClick = onToggleControls)
-            .semantics { contentDescription = "Reading status bar. Tap to show controls." },
+            .clickable(enabled = active, role = Role.Button, onClick = onToggleControls)
+            .then(statusSemantics),
     ) {
         if (position == StatusBarPosition.Top && showProgress) {
             Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
@@ -4548,7 +4572,7 @@ private fun ReaderFullscreenStatusBar(
                     {
                         Box(
                             modifier = Modifier
-                                .clickable(role = Role.Button, onClick = onClick)
+                                .clickable(enabled = active, role = Role.Button, onClick = onClick)
                                 .semantics {
                                     contentDescription = if (tracking) "Pause reading tracking" else "Start reading tracking"
                                 }
