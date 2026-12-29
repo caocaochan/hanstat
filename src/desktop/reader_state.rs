@@ -54,7 +54,9 @@ pub fn highlight_status_visible(status: hanstat::anki::Status, mask: u8) -> bool
         Status::New => (mask & HL_STATUS_NEW) != 0,
         Status::Learning => (mask & HL_STATUS_LEARNING) != 0,
         Status::Young => (mask & HL_STATUS_YOUNG) != 0,
-        Status::Mature | Status::Listed => (mask & HL_STATUS_MATURE) != 0,
+        Status::Mature => (mask & HL_STATUS_MATURE) != 0,
+        // Known without a card.
+        Status::Listed => false,
     }
 }
 
@@ -1120,7 +1122,8 @@ pub fn word_marks(
         match mode {
             WordHighlightMode::Off => false,
             WordHighlightMode::UnknownOnly => !status.is_known(),
-            WordHighlightMode::ByAnkiStatus => !matches!(status, Status::Mature | Status::Listed),
+            // Which of them are drawn is up to `highlight_status_visible`.
+            WordHighlightMode::ByAnkiStatus => status != Status::Listed,
         }
     };
 
@@ -3214,6 +3217,47 @@ mod tests {
         };
         let pages = paginate_chapter(&ch, Lang::Zh, w, h, size, 1.75, None);
         assert!(pages.len() >= 4, "{}", pages.len());
+    }
+
+    #[test]
+    fn every_anki_status_can_be_marked() {
+        use hanstat::anki::Status::*;
+        let mut known = Knowledge::empty(false);
+        for (word, status) in [
+            ("new", New),
+            ("learning", Learning),
+            ("young", Young),
+            ("mature", Mature),
+            ("listed", Listed),
+        ] {
+            known.add(word, status);
+        }
+        let marked = |mode, mask| {
+            let text = "unseen new learning young mature listed";
+            word_marks(text, &known, &HashSet::new(), mode, Lang::En, false, None)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.status)
+                .filter(|s| {
+                    mode != WordHighlightMode::ByAnkiStatus || highlight_status_visible(*s, mask)
+                })
+                .collect::<Vec<_>>()
+        };
+        let by_anki = WordHighlightMode::ByAnkiStatus;
+        let all = HL_STATUS_DEFAULT | HL_STATUS_MATURE;
+        assert_eq!(
+            marked(by_anki, all),
+            [NotInAnki, New, Learning, Young, Mature]
+        );
+        assert_eq!(
+            marked(by_anki, HL_STATUS_DEFAULT),
+            [NotInAnki, New, Learning, Young]
+        );
+        assert_eq!(marked(by_anki, HL_STATUS_MATURE), [Mature]);
+        assert_eq!(
+            marked(WordHighlightMode::UnknownOnly, 0),
+            [NotInAnki, New, Learning]
+        );
     }
 
     #[test]

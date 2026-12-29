@@ -1371,7 +1371,10 @@ impl Marking {
                 cutter.as_deref(),
             );
             for mark in found.unwrap_or_default() {
-                if highlight_status_visible(mark.status, self.key.mask) {
+                // The statuses are only chosen, and shown, for Anki.
+                if self.key.mode != WordHighlightMode::ByAnkiStatus
+                    || highlight_status_visible(mark.status, self.key.mask)
+                {
                     out.push((mark.status, b.vertical, b.rects(mark.byte_range)));
                 }
             }
@@ -2474,6 +2477,50 @@ mod tests {
         // Zoomed: the old picture stays until the new one is there.
         q.wants[0].width = Some(1200);
         assert_eq!(next(&q), Some((4, 1200, true)));
+    }
+
+    #[test]
+    fn chosen_statuses_count_only_for_anki() {
+        let text = "unseen young";
+        let chars = text
+            .char_indices()
+            .map(|(i, c)| hanstat_comics::text::CharBox {
+                start: i as u32,
+                end: (i + c.len_utf8()) as u32,
+                rect: Rect::new(i as f32 * 10.0, 0.0, (i + 1) as f32 * 10.0, 20.0),
+            })
+            .collect();
+        let bubble = hanstat_comics::bubbles::Bubble::placed(text.into(), false, chars).unwrap();
+        let mut known = Knowledge::empty(false);
+        known.add("young", Status::Young);
+        let (bubbles, known) = (
+            Arc::new(vec![PageBubble {
+                bubble,
+                key: String::new(),
+                corrected: false,
+            }]),
+            Arc::new(known),
+        );
+        let marked = |mode| {
+            let marking = Marking {
+                bubbles: bubbles.clone(),
+                lang: Lang::En,
+                known: known.clone(),
+                names: HashSet::new(),
+                key: MarkKey {
+                    rev: 0,
+                    known: (0, 0),
+                    mode,
+                    forms: false,
+                    mask: crate::reader_state::HL_STATUS_YOUNG,
+                },
+                cutter: None,
+                segmenter: hanstat::segment::SegmenterKind::Jieba,
+            };
+            marking.run().0.iter().map(|m| m.0).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(WordHighlightMode::ByAnkiStatus), [Status::Young]);
+        assert_eq!(marked(WordHighlightMode::UnknownOnly), [Status::NotInAnki]);
     }
 
     #[test]
