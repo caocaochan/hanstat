@@ -191,13 +191,13 @@ fn card(comics: &[Comic], of: Vec<usize>) -> Card {
     }
 }
 
-/// The shelf's cards. All words of `find` must be in a comic's title or
-/// series; `lang` leaves only comics in that language.
+/// The shelf's cards. All words of `find` must be in a comic's title,
+/// author or series; `lang` leaves only comics in that language.
 pub fn cards(comics: &[Comic], find: &str, lang: Option<&str>, sort: Sort) -> Vec<Card> {
     let find = find.to_lowercase();
     let words: Vec<&str> = find.split_whitespace().collect();
     let found = |c: &Comic| {
-        let text = format!("{}\n{}", c.title, c.series).to_lowercase();
+        let text = format!("{}\n{}\n{}", c.title, c.author, c.series).to_lowercase();
         lang.is_none_or(|l| c.lang.as_deref() == Some(l)) && words.iter().all(|w| text.contains(w))
     };
     let mut cards: Vec<Card> = groups(comics)

@@ -115,6 +115,16 @@ fn export_with_app_dir(
             source: list,
         });
     }
+    let pictures = hanstat::covers::store().pictures();
+    for name in hanstat::covers::used_pictures()? {
+        if pictures.has(&name) {
+            inputs.push(Input {
+                path: format!("{}{name}.jpg", backup::COVERS),
+                scope: Scope::Profile,
+                source: pictures.path(&name),
+            });
+        }
+    }
     if scopes[0] {
         for (id, source) in books {
             if source.is_file() {
@@ -283,6 +293,14 @@ pub fn restore(
         }
     } else {
         merge_assets(&prepared)?;
+    }
+    let pictures = hanstat::covers::store().pictures();
+    for entry in &prepared.manifest.files {
+        let name = entry.path.strip_prefix(backup::COVERS);
+        if let Some(name) = name.and_then(|n| n.strip_suffix(".jpg")) {
+            let bytes = std::fs::read(prepared.directory.join(&entry.path));
+            pictures.put(name, &bytes.map_err(|e| e.to_string())?)?;
+        }
     }
     let mut files = Vec::new();
     for entry in prepared

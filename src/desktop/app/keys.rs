@@ -215,6 +215,9 @@ impl YeduApp {
             }
         }
 
+        if cmd && key == "v" && self.paste_cover(cx) {
+            return;
+        }
         if cmd && key == "c" && self.route == Route::Reader && self.active_modal.is_none() {
             if let Some(sel) = &self.reader_selection
                 && !sel.text.is_empty()

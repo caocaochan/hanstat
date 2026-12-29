@@ -103,6 +103,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1073,7 +1074,7 @@ internal fun ReaderScreen(
                 if (snap != null) {
                     liveScroll.topOffset = snap.topOffset
                     liveScroll.bottomOffset = snap.bottomOffset
-                    liveScroll.fraction = snap.chapterFraction
+                    liveScroll.fraction = snap.readFraction
                     if (snap.isUserScroll) {
                         val canCount = canCountReadingChars()
                         noteInteraction()
@@ -1087,11 +1088,10 @@ internal fun ReaderScreen(
                         }
                     }
                     entry.source?.let { source ->
-                        val fraction = (visible.chapter + snap.chapterFraction) / book.chapters.size
                         liveScroll.pendingSave = null
                         onSourceProgress(
                             SourcePosition(visible.chapter.toUInt(), source.sourceOffset(snap.topOffset)),
-                            (fraction * 100).roundToInt(),
+                            bookPercent(visible.chapter, snap.readFraction, book.chapters.size),
                             immediate,
                         )
                     }
@@ -1121,14 +1121,10 @@ internal fun ReaderScreen(
             } else {
                 measured.start
             }
-            val fraction = if (isContinuous) {
-                (visible.chapter + liveScroll.fraction) / book.chapters.size
-            } else {
-                (visible.chapter + (measured.lastIndex + 1f) / measured.count) / book.chapters.size
-            }
+            val fraction = if (isContinuous) liveScroll.fraction else (measured.lastIndex + 1f) / measured.count
             onSourceProgress(
                 SourcePosition(visible.chapter.toUInt(), source.sourceOffset(offset)),
-                (fraction * 100).roundToInt(),
+                bookPercent(visible.chapter, fraction, book.chapters.size),
                 false,
             )
         }
@@ -1271,7 +1267,11 @@ internal fun ReaderScreen(
             }
         }
     }
+    // The offer at the end of the book: shown where the last page has room for it (null), asked for
+    // by turning on from there, or closed.
+    var endOffer by remember(book.id) { mutableStateOf<Boolean?>(null) }
     val turnPage: (ReaderPosition) -> Unit = { target ->
+        endOffer = null
         val leftIllustration = viewportController.currentPageHasIllustration()
         val chapterChanged = target.chapter != visible.chapter
         val prevMeasured = hud.page
@@ -1307,6 +1307,13 @@ internal fun ReaderScreen(
         }
         einkRefresh.recordTurn(einkSettings, chapterChanged, leftIllustration, hostView)
     }
+    val turnOneWay: (Boolean) -> Unit = { forward ->
+        val target = if (forward) computeNext() else computePrevious()
+        when {
+            target != null -> turnPage(target)
+            forward && hud.page != null && peek == null -> endOffer = true
+        }
+    }
     val handleChapterAdvance: (Boolean) -> Unit = { forward ->
         val canCount = canCountReadingChars()
         noteInteraction()
@@ -1335,8 +1342,8 @@ internal fun ReaderScreen(
             if (visible.chapter < book.chapters.lastIndex) {
                 val nextChapterPos = ReaderPosition(visible.chapter + 1, 0)
                 if (!previewing) {
-                    val fraction = ((visible.chapter + 1f) / book.chapters.size * 100).roundToInt()
-                    onSourceProgress(SourcePosition((visible.chapter + 1).toUInt(), 0u), fraction, true)
+                    val percent = bookPercent(visible.chapter + 1, 0f, book.chapters.size)
+                    onSourceProgress(SourcePosition((visible.chapter + 1).toUInt(), 0u), percent, true)
                 }
                 move(nextChapterPos)
             }
@@ -1371,7 +1378,7 @@ internal fun ReaderScreen(
             if (previewing) peek = newPos else onProgress(newPos)
             if (!previewing) {
                 entry.source?.let { src ->
-                    val pct = (((visible.chapter + (nextIdx + 1f) / vnSlides.size.coerceAtLeast(1)) / book.chapters.size) * 100).roundToInt()
+                    val pct = bookPercent(visible.chapter, (nextIdx + 1f) / vnSlides.size.coerceAtLeast(1), book.chapters.size)
                     onSourceProgress(SourcePosition(visible.chapter.toUInt(), src.sourceOffset(target.utf16Start)), pct, false)
                 }
             }
@@ -1402,7 +1409,7 @@ internal fun ReaderScreen(
             noteInteraction()
             viewportController.scrollByPage(forward)
         } else {
-            (if (forward) computeNext() else computePrevious())?.let(turnPage)
+            turnOneWay(forward)
         }
     }
     val openSavedLocation: (ReaderSavedItem) -> Unit = {
@@ -2015,7 +2022,7 @@ internal fun ReaderScreen(
                                     }
                                     if (layout.visualNovel) {
                                         entry.source?.let { src ->
-                                            val pct = (((target.chapter + (vnSlideIndex + 1f) / vnSlides.size.coerceAtLeast(1)) / book.chapters.size) * 100).roundToInt()
+                                            val pct = bookPercent(target.chapter, (vnSlideIndex + 1f) / vnSlides.size.coerceAtLeast(1), book.chapters.size)
                                             onSourceProgress(SourcePosition(target.chapter.toUInt(), src.sourceOffset(target.offset)), pct, true)
                                         }
                                     } else {
@@ -2392,7 +2399,7 @@ internal fun ReaderScreen(
                         }
                     },
                     onScrollProgress = { sp ->
-                        liveScroll.fraction = sp.chapterFraction
+                        liveScroll.fraction = sp.readFraction
                         liveScroll.topOffset = sp.topOffset
                         liveScroll.bottomOffset = sp.bottomOffset
                         val pctInt = (sp.chapterFraction * 100f).roundToInt().coerceIn(0, 100)
@@ -2403,7 +2410,7 @@ internal fun ReaderScreen(
                                 hud.liveOffset = sp.topOffset
                             }
                             entry.source?.let { source ->
-                                val pct = (((visible.chapter + sp.chapterFraction) / book.chapters.size) * 100).roundToInt()
+                                val pct = bookPercent(visible.chapter, sp.readFraction, book.chapters.size)
                                 liveScroll.pendingSave = SourcePosition(visible.chapter.toUInt(), source.sourceOffset(sp.topOffset)) to pct
                                 if (sp.settled) {
                                     flushPendingProgress(false)
@@ -2435,12 +2442,14 @@ internal fun ReaderScreen(
                     onScrollInteraction = { noteInteraction() },
                     hasPreviousChapter = visible.chapter > 0,
                     hasNextChapter = visible.chapter < book.chapters.lastIndex,
+                    isBookRead = isBookRead,
+                    onMarkBookRead = onMarkBookRead,
                     lookupPerformance = lookupPerformance,
                     onWordTap = handleWordTap,
                     onSelection = handleSelection,
                     onBlankTap = if (BuildConfig.EREADER_BUILD) null else toggleControls.takeIf { tapToToggle || fullscreen },
                     onToggleControlsTap = if (BuildConfig.EREADER_BUILD) null else toggleControls,
-                    onPageSwipe = { forward -> (if (forward) computeNext() else computePrevious())?.let(turnPage) },
+                    onPageSwipe = turnOneWay,
                     modifier = Modifier.semantics {
                         if (!BuildConfig.EREADER_BUILD && (tapToToggle || fullscreen)) {
                             customActions = listOf(CustomAccessibilityAction(
@@ -2481,6 +2490,22 @@ internal fun ReaderScreen(
                         palette = p,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
                         onClick = { onPrepareNextChapter(visible.chapter + 1) },
+                    )
+                }
+                // Visual Novel mode and scrolling have it below the text.
+                if (onMarkBookRead != null && visible.chapter == book.chapters.lastIndex && peek == null && isPageReady &&
+                    !layout.visualNovel && !isContinuous
+                ) {
+                    EndOfBookOffer(
+                        hud = hud,
+                        lookupState = lookupState,
+                        controller = viewportController,
+                        state = endOffer,
+                        isBookRead = isBookRead,
+                        palette = p,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).padding(bottom = 14.dp),
+                        onMarkBookRead = onMarkBookRead,
+                        onClose = { endOffer = false },
                     )
                 }
                 }
@@ -3726,6 +3751,26 @@ private fun PrepareNextChapterPill(
     }
 }
 
+/** Offers to mark the book as read on its last page, without hiding text the reader has not seen. */
+@Composable
+private fun EndOfBookOffer(
+    hud: ReaderHudState,
+    lookupState: ReaderLookupState,
+    controller: ReaderViewportController,
+    state: Boolean?,
+    isBookRead: Boolean,
+    palette: YeduPalette,
+    modifier: Modifier = Modifier,
+    onMarkBookRead: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val page = hud.page
+    if (page == null || page.next != null || lookupState.visible) return
+    val needed = with(LocalDensity.current) { 64.dp.toPx() + 48.sp.toPx() }
+    val hasRoom = remember(page) { controller.roomBelowPage() >= needed }
+    if (state ?: (hasRoom && !isBookRead)) EndOfBookBanner(isBookRead, palette, onMarkBookRead, modifier, onClose)
+}
+
 private class GlowBandBuffers {
     var verts = FloatArray(0)
     var colours = IntArray(0)
@@ -4090,7 +4135,7 @@ private fun ReaderBottomProgressRow(
         isContinuous -> scrollPercent
         else -> page?.let { (((it.lastIndex + 1f) / it.count.coerceAtLeast(1)) * 100f).roundToInt() } ?: 0
     }
-    val bookPct = (((chapterIndex + chapterPct / 100f) / chapterCount.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
+    val bookPct = bookPercent(chapterIndex, chapterPct / 100f, chapterCount)
     val nf = remember { java.text.NumberFormat.getIntegerInstance() }
     val showPausedSessionIcon = bottomBarSettings.sessionTime && timerPaused
     val extraMetrics = buildList {
@@ -4360,7 +4405,7 @@ private fun ReaderFullscreenStatusBar(
         else -> page?.let { (((it.lastIndex + 1f) / it.count.coerceAtLeast(1)) * 100f).roundToInt() } ?: 0
     }.coerceIn(0, 100)
     val bookProgress = ((config.chapterIndex + chapterPct / 100f) / chapterCount).coerceIn(0f, 1f)
-    val bookPct = (bookProgress * 100f).roundToInt().coerceIn(0, 100)
+    val bookPct = bookPercent(config.chapterIndex, chapterPct / 100f, chapterCount)
     val chapterCharsTotal = config.charPrefixIndex.total
     val chapterCharsReadNow = when {
         config.isVisualNovel -> config.charPrefixIndex.countBefore(config.vnEndOffset)

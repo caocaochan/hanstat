@@ -16,6 +16,7 @@ use crate::icons::{Icon, icon};
 use crate::stats_engine::FullBookAnalysis;
 use crate::store::{book_fallback_accent, fmt_duration, fmt_int};
 use crate::theme::{YeduTheme, with_alpha};
+use crate::views::edit_book::{Whose, drop_label, pencil, takes_cover};
 use gpui::{
     AnyElement, Context, CursorStyle, Div, FontWeight, SharedString, Window, div, prelude::*, px,
 };
@@ -67,6 +68,7 @@ pub fn render_book(
         .cloned();
     let row = app.store.books.iter().find(|b| b.id == open.id).cloned();
     let cover_img = app.store.cover_for(&open.id).map(|c| c.image.clone());
+    let author = app.store.author(&open.id).to_owned();
     let accent = book_fallback_accent(&open.id, &th);
 
     let known_pct = full
@@ -347,20 +349,11 @@ pub fn render_book(
                 })),
             )
             .child({
-                let series_id = open.id.clone();
-                let cur_ser = app
-                    .store
-                    .settings
-                    .book_series
-                    .get(&series_id)
-                    .and_then(|s| s.series.as_deref())
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| format!("Edit series ({s})…"))
-                    .unwrap_or_else(|| "Edit series…".to_owned());
+                let id = open.id.clone();
                 button(
-                    "book-edit-series",
-                    cur_ser,
-                    Some(Icon::Series),
+                    "book-edit",
+                    "Edit book…",
+                    Some(Icon::Edit),
                     ButtonVariant::Ghost,
                     false,
                     &th,
@@ -369,8 +362,7 @@ pub fn render_book(
                 .justify_start()
                 .h(th.sz(30.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.book_more_open = false;
-                    this.edit_book_series(&series_id, cx);
+                    this.edit_book(&id, None, cx);
                 }))
             });
 
@@ -539,15 +531,29 @@ pub fn render_book(
                 .flex()
                 .items_center()
                 .gap(px(16.0))
-                .child(book_cover(
-                    &open.title,
-                    cover_img,
-                    accent,
-                    56.0,
-                    80.0,
-                    false,
-                    &th,
-                ))
+                .child({
+                    let group = gpui::SharedString::from("book-page-cover");
+                    let id = open.id.clone();
+                    div()
+                        .id("book-page-cover")
+                        .group(group.clone())
+                        .relative()
+                        .flex_none()
+                        .cursor(CursorStyle::PointingHand)
+                        .tooltip(tip("Edit book", th.dark))
+                        .on_click(cx.listener(move |app, _, _, cx| app.edit_book(&id, None, cx)))
+                        .child(book_cover(
+                            &open.title,
+                            cover_img,
+                            accent,
+                            56.0,
+                            80.0,
+                            false,
+                            &th,
+                        ))
+                        .child(pencil(group, &th))
+                        .child(drop_label("book-page".into(), "Set as cover", &th))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -557,6 +563,13 @@ pub fn render_book(
                         .min_w_0()
                         .child(
                             div()
+                                .id("book-page-title")
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip("Edit book", th.dark))
+                                .on_click(cx.listener({
+                                    let id = open.id.clone();
+                                    move |app, _, _, cx| app.edit_book(&id, None, cx)
+                                }))
                                 .when_some(
                                     (open.lang.is_zh())
                                         .then(|| app.chinese_ui_font_family())
@@ -569,6 +582,15 @@ pub fn render_book(
                                 .truncate()
                                 .child(open.title.clone()),
                         )
+                        .when(!author.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(gpui::rems(13.0 / 16.0))
+                                    .text_color(th.subtext1)
+                                    .truncate()
+                                    .child(author),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -915,8 +937,9 @@ pub fn render_book(
             )
         });
 
-    div()
-        .id("book-view-scroll")
+    let whose = Whose::Book(open.id.clone());
+    takes_cover(div().id("book-view-scroll"), whose, &th, cx)
+        .group("book-page")
         .relative()
         .flex_1()
         .min_h_0()
@@ -1419,21 +1442,8 @@ fn render_full_overview(
     )
     .child({
         let book_id = a.id.clone();
-        let series_ov = app.store.settings.book_series.get(&book_id);
-        let series_label = series_ov
-            .and_then(|s| s.series.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| match series_ov.and_then(|o| o.series_index_tenths) {
-                Some(t) if t > 0 => {
-                    if t % 10 == 0 {
-                        format!("{s} · #{}", t / 10)
-                    } else {
-                        format!("{s} · #{:.1}", t as f32 / 10.0)
-                    }
-                }
-                _ => s.to_owned(),
-            })
-            .unwrap_or_else(|| "Not in a series".to_owned());
+        let series_label = app.series_line(&book_id);
+        let series_label = series_label.unwrap_or_else(|| "Not in a series".to_owned());
         let bid_ser = book_id.clone();
         let mut cf_rows = div().flex().flex_wrap().items_center().gap(px(10.0));
         for (fi, f) in app.store.columns.fields.iter().enumerate() {
@@ -1612,9 +1622,9 @@ fn render_full_overview(
                             )
                             .child(
                                 button(
-                                    "ov-edit-series",
-                                    "Edit series…",
-                                    Some(Icon::Series),
+                                    "ov-edit-book",
+                                    "Edit book…",
+                                    Some(Icon::Edit),
                                     ButtonVariant::Secondary,
                                     false,
                                     th,
@@ -1623,7 +1633,7 @@ fn render_full_overview(
                                 .px(px(9.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.edit_book_series(&bid_ser, cx);
+                                    this.edit_book(&bid_ser, None, cx);
                                 })),
                             ),
                     ),

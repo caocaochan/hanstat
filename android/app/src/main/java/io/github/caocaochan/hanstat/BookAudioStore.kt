@@ -24,6 +24,7 @@ import io.github.caocaochan.hanstat.readerbridge.azureSsml
 import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
 import io.github.caocaochan.hanstat.readerbridge.defaultAzureVoicesList
+import io.github.caocaochan.hanstat.readerbridge.BookCovers
 import io.github.caocaochan.hanstat.readerbridge.exportAudiobookChapters
 import io.github.caocaochan.hanstat.readerbridge.exportHbook
 import io.github.caocaochan.hanstat.readerbridge.extractMp3Clip
@@ -631,6 +632,8 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
                 fallbackAzureRate = fallbackAzureRate,
                 selectedSpines = spines,
                 format = format,
+                covers = BookCovers(appContext.filesDir.path),
+                bookId = book.id,
                 destAudioPath = destAudio?.absolutePath,
                 destSrtPath = destSrt?.absolutePath,
                 destVttPath = destVtt?.absolutePath,

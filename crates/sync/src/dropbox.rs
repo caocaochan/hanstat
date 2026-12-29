@@ -45,6 +45,7 @@ pub const ASSETS_FONTS_FOLDER: &str = "/assets/fonts";
 pub const ASSETS_VN_BG_FOLDER: &str = "/assets/vn-backgrounds";
 pub const ASSETS_GOAL_SOUND_FOLDER: &str = "/assets/goal-sound";
 pub const ASSETS_DICTS_FOLDER: &str = "/assets/dicts";
+pub const ASSETS_COVERS_FOLDER: &str = "/assets/covers";
 /// Legacy Android-only dictionary folder prior to 2026-12-19 path unification.
 /// Android migrates existing bundles from this folder into [`ASSETS_DICTS_FOLDER`] via `move_v2`.
 pub const LEGACY_ANDROID_DICTS_FOLDER: &str = "/assets/dictionaries";
@@ -53,6 +54,7 @@ pub const STATE_SIDECAR_THRESHOLD_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_CLOUD_FONT_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_CLOUD_VN_BG_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_CLOUD_GOAL_SOUND_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_CLOUD_DICT_BUNDLE_BYTES: u64 = 120 * 1024 * 1024;
 pub const DEFAULT_AUDIO_PACK_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_CLOUD_AUDIO_PACK_BYTES: u64 = 100 * 1024 * 1024;
@@ -137,6 +139,14 @@ pub struct DeviceCloudState {
     pub voices: BTreeMap<String, CloudVoiceState>,
     #[serde(default, skip_serializing_if = "SyncTombstones::is_empty")]
     pub tombstones: SyncTombstones,
+}
+
+impl DeviceCloudState {
+    /// The kept pictures its covers were cut from, of books and comics.
+    pub fn cover_pictures(&self) -> std::collections::BTreeSet<String> {
+        let shelves = self.books.values().filter_map(|b| b.shelf.as_ref());
+        lan::cover_pictures(shelves, self.settings.comics.as_ref())
+    }
 }
 
 /// Remote Dropbox path for a custom `.voice` archive.
@@ -787,6 +797,50 @@ mod tests {
         let mut bad = good;
         bad.device_id = "../escape".into();
         assert!(validate_device_state(&bad).is_err());
+    }
+
+    #[test]
+    fn covers_are_told_and_their_pictures_known() {
+        use hanstat_reading_core::cover::{CoverMark, Frame};
+        let mark = |c: &str| CoverMark {
+            at: 5,
+            picture: Some(c.repeat(64)),
+            frame: Frame::ALL,
+            ..Default::default()
+        };
+        let mut state = DeviceCloudState::default();
+        for (n, cover) in [("1", Some(mark("a"))), ("2", None), ("3", Some(mark("?")))] {
+            let mut shelf = lan::ShelfMeta {
+                author: Some("刘\u{7}慈欣".into()),
+                author_at: 7,
+                cover,
+                ..Default::default()
+            };
+            lan::clean_shelf(&mut shelf);
+            assert_eq!(shelf.author.as_deref(), Some("刘慈欣"));
+            assert_eq!(shelf.cover.is_some(), n == "1", "not the name of a picture");
+            let book = CloudBookState {
+                id: n.repeat(64),
+                title: n.into(),
+                filename: "a.epub".into(),
+                format: BookFormat::Epub,
+                bytes: None,
+                has_cloud_file: false,
+                place: None,
+                options: None,
+                shelf: Some(shelf),
+                saved_items: Vec::new(),
+                audio_packs: Vec::new(),
+                added_at: 0,
+            };
+            state.books.insert(n.repeat(64), book);
+        }
+        state.settings.comics = Some(serde_json::json!({"comics": [
+            {"id": "x", "cover": serde_json::to_value(mark("b")).unwrap()},
+            {"id": "y"},
+        ]}));
+        let names = state.cover_pictures();
+        assert_eq!(names, ["a".repeat(64), "b".repeat(64)].into());
     }
 
     #[test]

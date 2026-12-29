@@ -445,6 +445,12 @@ impl YeduApp {
                 || p.extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("mokuro"))
         };
+        if paths.iter().any(|p| crate::cover_panel::is_picture_file(p))
+            && !paths.iter().any(is_ours)
+        {
+            self.push_toast("Drop a picture on a book to make it its cover", cx);
+            return;
+        }
         let comics_on = self.store.settings.comics;
         if !comics_on && paths.iter().any(|p| hanstat::comics::is_comic_file(p)) {
             self.push_toast(
@@ -497,11 +503,13 @@ impl YeduApp {
         let norm = conflict_title(&title);
         if self.store.history.find(id).is_none()
             && !norm.is_empty()
-            && let Some(old) = self
-                .store
-                .books
-                .iter()
-                .find(|b| conflict_title(&b.title) == norm)
+            && let Some(old) = self.store.books.iter().find(|b| {
+                // A renamed book is still found by its file's title.
+                let own = self.store.file_title(&b.id);
+                own.into_iter()
+                    .chain([b.title.as_str()])
+                    .any(|t| conflict_title(t) == norm)
+            })
         {
             self.duplicate_book = Some(DuplicateBook {
                 title,

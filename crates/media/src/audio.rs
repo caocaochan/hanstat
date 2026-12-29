@@ -2708,6 +2708,8 @@ pub struct AudiobookExportOptions<'a> {
     pub tts_only: bool,
     /// When `true` (and `preferred_profile_id` is `None`), export only native/SMIL audio.
     pub native_only: bool,
+    /// The cover the user chose, in place of the book's own. `Some(None)`: none.
+    pub cover: Option<Option<Vec<u8>>>,
 }
 
 /// Export cached MP3, Local Qwen3-TTS Opus, or native chapter narration for an
@@ -3177,7 +3179,10 @@ pub fn export_audiobook(
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Could not create export folder: {e}"))?;
         }
-        let cover = epub.cover.as_deref().and_then(|c| epub.read(c));
+        let cover = match &options.cover {
+            Some(chosen) => chosen.clone(),
+            None => epub.cover.as_deref().and_then(|c| epub.read(c)),
+        };
         match active_format {
             AudiobookFormat::Mp3 => {
                 if mp3_frames_out.is_empty() {

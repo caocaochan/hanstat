@@ -175,7 +175,9 @@ impl YeduApp {
         self.quote_chapter_label = chapter_label;
         self.quote_title_input
             .update(cx, |i, _| i.value = book_title);
-        self.quote_author_input.update(cx, |i, _| i.value.clear());
+        let open = self.store.open_book.as_ref().map(|o| o.id.as_str());
+        let author = open.map_or("", |id| self.store.author(id)).to_owned();
+        self.quote_author_input.update(cx, |i, _| i.value = author);
         let today = hanstat::reading_stats::local_now()
             .strftime("%Y-%m-%d")
             .to_string();

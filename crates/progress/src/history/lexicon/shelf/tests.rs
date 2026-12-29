@@ -673,7 +673,14 @@ fn progress_shelf_added_day_only_moves_back() {
         let mut a = Authors::open(&path);
         let mut i = info("a");
         i.added = added;
-        a.fill(&mut i, file, true);
+        a.fill(
+            &mut i,
+            file,
+            Unsaid {
+                author: true,
+                series: true,
+            },
+        );
         a.save();
         i.added
     };

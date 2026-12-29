@@ -412,6 +412,7 @@ pub(super) fn build_popup_rows(
     lookup: &ActiveLookup,
 ) -> Vec<PopupRow> {
     const INITIAL_LINES_PER_ENTRY: usize = 20;
+    let cfg = &app.dict_engine.config;
     let visible_group_limit = if level == 0 && app.popup_show_all_groups {
         lookup.groups.len()
     } else {
@@ -420,10 +421,10 @@ pub(super) fn build_popup_rows(
     let mut rows = Vec::with_capacity(64);
     for (gi, g) in lookup.groups.iter().take(visible_group_limit).enumerate() {
         rows.push(PopupRow::GroupHeader { gi });
-        if g.unlisted {
+        if cfg.shows("fields") && g.unlisted {
             rows.push(PopupRow::UnlistedBox { gi });
         }
-        if lookup.lang.is_ko() && !g.trace.is_empty() {
+        if cfg.shows("grammar") && lookup.lang.is_ko() && !g.trace.is_empty() {
             let gkey = format!("ko-gram/{level}/{gi}");
             if app.popup_open_folds.get(&gkey).copied().unwrap_or(false)
                 && app.popup_ko_grammar.contains_key(&gkey)
@@ -435,16 +436,19 @@ pub(super) fn build_popup_rows(
             if entry.kanji && !app.dict_engine.config.show_kanji {
                 continue;
             }
-            let is_collapsed = app
-                .popup_collapsed_overrides
-                .get(&entry.dict_title)
-                .copied()
-                .unwrap_or(entry.collapsed);
-            rows.push(PopupRow::DictHeader {
-                gi,
-                ei,
-                is_collapsed,
-            });
+            let is_collapsed = cfg.shows("fold")
+                && app
+                    .popup_collapsed_overrides
+                    .get(&entry.dict_title)
+                    .copied()
+                    .unwrap_or(entry.collapsed);
+            if cfg.shows("fold") || cfg.show_dict_names {
+                rows.push(PopupRow::DictHeader {
+                    gi,
+                    ei,
+                    is_collapsed,
+                });
+            }
             if is_collapsed {
                 continue;
             }
@@ -470,8 +474,12 @@ pub(super) fn build_popup_rows(
                 .unwrap_or(false);
             let mut visible_emitted = 0usize;
             let mut hidden_remaining = 0usize;
+            let hidden_folds = cfg.hidden_gloss_folds(&entry.lines);
             for (li, line) in entry.lines.iter().enumerate() {
-                if !line.folds.iter().all(|&f| is_fold_open(f)) {
+                if !cfg.show_gloss(line)
+                    || hidden_folds.contains(&line.summary)
+                    || !line.folds.iter().all(|&f| is_fold_open(f))
+                {
                     continue;
                 }
                 if !show_all_lines && visible_emitted >= INITIAL_LINES_PER_ENTRY {
@@ -1374,6 +1382,7 @@ pub(super) fn render_lookup_popup(
         })
         .child(crate::views::web::lies_above(app, 12.0))
         .child({
+            let cfg = &app.dict_engine.config;
             let chrome_hover = with_alpha(rth.muted(), 0.20);
             let app_cfg = app_ent.clone();
             let app_help = app_ent.clone();
@@ -1384,7 +1393,7 @@ pub(super) fn render_lookup_popup(
             let app_tog = app_ent.clone();
             let app_nxt = app_ent.clone();
             let app_jmp = app_ent.clone();
-            let jmp_para = source_para_idx;
+            let jmp_para = source_para_idx.filter(|_| cfg.shows("jump"));
             let jmp_byte = source_byte_start;
             div()
                 .flex_none()
@@ -1400,87 +1409,93 @@ pub(super) fn render_lookup_popup(
                         .items_center()
                         .gap(px(3.0))
                         .when(tts_active, |row| {
-                            row.child(
-                                div()
-                                    .id("lookup-tts-replay")
-                                    .h(px(20.0))
-                                    .px(px(6.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(chrome_hover))
-                                    .text_size(px(11.0))
-                                    .text_color(rth.muted())
-                                    .tooltip(tip("Replay current sentence", rth.dark))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        app_rep.update(cx, |this, _| {
-                                            this.tts.restart_sentence();
-                                        });
-                                    })
-                                    .gap(px(3.0))
-                                    .child(icon(Icon::Replay, 13.0, false, rth.muted()))
-                                    .child("Replay"),
-                            )
-                            .child(
-                                div()
-                                    .id("lookup-tts-toggle")
-                                    .h(px(20.0))
-                                    .px(px(6.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(chrome_hover))
-                                    .text_size(px(11.0))
-                                    .text_color(rth.accent())
-                                    .tooltip(tip(
-                                        if tts_playing { "Pause" } else { "Play" },
-                                        rth.dark,
-                                    ))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        app_tog.update(cx, |this, cx| {
-                                            this.toggle_reader_tts(cx);
-                                        });
-                                    })
-                                    .child(icon(
-                                        if tts_playing { Icon::Pause } else { Icon::Play },
-                                        13.0,
-                                        false,
-                                        rth.accent(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("lookup-tts-next")
-                                    .h(px(20.0))
-                                    .px(px(6.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(move |s| s.bg(chrome_hover))
-                                    .text_size(px(11.0))
-                                    .text_color(rth.muted())
-                                    .tooltip(tip("Next sentence", rth.dark))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        app_nxt.update(cx, |this, _| {
-                                            this.tts.step_sentence(1);
-                                        });
-                                    })
-                                    .gap(px(3.0))
-                                    .child("Next")
-                                    .child(icon(Icon::Next, 13.0, false, rth.muted())),
-                            )
+                            row.when(cfg.shows("replay"), |slot| {
+                                slot.child(
+                                    div()
+                                        .id("lookup-tts-replay")
+                                        .h(px(20.0))
+                                        .px(px(6.0))
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(move |s| s.bg(chrome_hover))
+                                        .text_size(px(11.0))
+                                        .text_color(rth.muted())
+                                        .tooltip(tip("Replay current sentence", rth.dark))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            app_rep.update(cx, |this, _| {
+                                                this.tts.restart_sentence();
+                                            });
+                                        })
+                                        .gap(px(3.0))
+                                        .child(icon(Icon::Replay, 13.0, false, rth.muted()))
+                                        .child("Replay"),
+                                )
+                            })
+                            .when(cfg.shows("play"), |slot| {
+                                slot.child(
+                                    div()
+                                        .id("lookup-tts-toggle")
+                                        .h(px(20.0))
+                                        .px(px(6.0))
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(move |s| s.bg(chrome_hover))
+                                        .text_size(px(11.0))
+                                        .text_color(rth.accent())
+                                        .tooltip(tip(
+                                            if tts_playing { "Pause" } else { "Play" },
+                                            rth.dark,
+                                        ))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            app_tog.update(cx, |this, cx| {
+                                                this.toggle_reader_tts(cx);
+                                            });
+                                        })
+                                        .child(icon(
+                                            if tts_playing { Icon::Pause } else { Icon::Play },
+                                            13.0,
+                                            false,
+                                            rth.accent(),
+                                        )),
+                                )
+                            })
+                            .when(cfg.shows("next"), |slot| {
+                                slot.child(
+                                    div()
+                                        .id("lookup-tts-next")
+                                        .h(px(20.0))
+                                        .px(px(6.0))
+                                        .rounded(px(5.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(move |s| s.bg(chrome_hover))
+                                        .text_size(px(11.0))
+                                        .text_color(rth.muted())
+                                        .tooltip(tip("Next sentence", rth.dark))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            app_nxt.update(cx, |this, _| {
+                                                this.tts.step_sentence(1);
+                                            });
+                                        })
+                                        .gap(px(3.0))
+                                        .child("Next")
+                                        .child(icon(Icon::Next, 13.0, false, rth.muted())),
+                                )
+                            })
                             .when_some(jmp_para, |r, p_idx| {
                                 r.child(
                                     div()
@@ -1515,25 +1530,29 @@ pub(super) fn render_lookup_popup(
                         .flex()
                         .items_center()
                         .gap(px(2.0))
-                        .child(
-                            div()
-                                .id("lookup-pop-help")
-                                .w(px(22.0))
-                                .h(px(20.0))
-                                .rounded(px(5.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(chrome_hover))
-                                .tooltip(tip("Icons & buttons", rth.dark))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, win, cx| {
-                                    app_help.update(cx, |app, cx| app.open_guide(win, cx));
-                                })
-                                .child(icon(Icon::Help, 12.0, false, rth.muted())),
-                        )
-                        .when(level == 0, |d| {
+                        .when(cfg.shows("help"), |slot| {
+                            slot.child(
+                                div()
+                                    .id("lookup-pop-help")
+                                    .w(px(22.0))
+                                    .h(px(20.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(chrome_hover))
+                                    .tooltip(tip("Icons & buttons", rth.dark))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, win, cx| {
+                                        app_help.update(cx, |app, cx| app.open_guide(win, cx));
+                                    })
+                                    .child(icon(Icon::Help, 12.0, false, rth.muted())),
+                            )
+                        })
+                        .when(level == 0 && cfg.shows("settings"), |d| {
                             d.child(
                                 div()
                                     .id("lookup-pop-settings")
@@ -1558,39 +1577,43 @@ pub(super) fn render_lookup_popup(
                                     .child(icon(Icon::Settings, 12.0, false, rth.muted())),
                             )
                         })
-                        .child(
-                            div()
-                                .id(("lookup-pop-close", level))
-                                .w(px(22.0))
-                                .h(px(20.0))
-                                .rounded(px(5.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(move |s| s.bg(chrome_hover))
-                                .tooltip(tip("Close popup (Esc)", rth.dark))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
-                                    app_close.update(cx, |this, cx| {
-                                        if level == 0 {
-                                            this.close_all_popups();
-                                        } else {
-                                            this.popup_children.truncate(level - 1);
-                                            this.cancel_child_popup_scan();
-                                        }
-                                        this.popup_dismissed_at = Instant::now();
-                                        this.notify_dict_popup(cx);
-                                        cx.notify();
-                                    });
-                                })
-                                .child(icon(Icon::Close, 12.0, false, rth.muted())),
-                        ),
+                        .when(cfg.shows("close"), |slot| {
+                            slot.child(
+                                div()
+                                    .id(("lookup-pop-close", level))
+                                    .w(px(22.0))
+                                    .h(px(20.0))
+                                    .rounded(px(5.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(chrome_hover))
+                                    .tooltip(tip("Close popup (Esc)", rth.dark))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        app_close.update(cx, |this, cx| {
+                                            if level == 0 {
+                                                this.close_all_popups();
+                                            } else {
+                                                this.popup_children.truncate(level - 1);
+                                                this.cancel_child_popup_scan();
+                                            }
+                                            this.popup_dismissed_at = Instant::now();
+                                            this.notify_dict_popup(cx);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(icon(Icon::Close, 12.0, false, rth.muted())),
+                            )
+                        }),
                 )
         })
         .child(body);
 
-    if level == 0 {
+    if level == 0 && app.dict_engine.config.shows("resize") {
         // Where it is on the screen: a short entry is lower than its place.
         let shown = Rc::new(Cell::new(Bounds::default()));
         let measured = Rc::clone(&shown);

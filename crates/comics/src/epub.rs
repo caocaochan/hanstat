@@ -76,6 +76,7 @@ pub fn read(mut file: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Comic> {
         pages,
         info: Info {
             title: field("title").map(str::to_owned),
+            author: field("creator").map(str::to_owned),
             number: series.as_ref().map(|s| s.index.to_string()),
             series: series.map(|s| s.name),
             volume: None,

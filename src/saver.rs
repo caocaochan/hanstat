@@ -158,6 +158,28 @@ pub fn is_pending(path: &Path) -> bool {
     lock().pending.contains_key(path)
 }
 
+/// The files in `dir`, with those queued that are not on disk yet. A plain
+/// `read_dir` misses a new file for as long as it waits.
+pub fn list(dir: &Path) -> Vec<PathBuf> {
+    // The queue first: a file leaves it only once it is on disk.
+    let mut files: Vec<PathBuf> = lock()
+        .pending
+        .keys()
+        .filter(|p| p.parent() == Some(dir))
+        .cloned()
+        .collect();
+    files.extend(
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path()),
+    );
+    files.sort();
+    files.dedup();
+    files
+}
+
 /// Wait until every queued file is written.
 pub fn flush() {
     let mut st = lock();

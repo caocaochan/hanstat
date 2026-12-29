@@ -70,7 +70,7 @@ internal fun formatSeriesIndexTenths(tenths: Int): String =
     if (tenths % 10 == 0) (tenths / 10).toString() else "${tenths / 10}.${tenths % 10}"
 
 internal fun parseSeriesIndexTenths(raw: String): Int? {
-    val clean = raw.trim()
+    val clean = raw.trim().replace(',', '.')
     if (clean.isEmpty()) return null
     val d = clean.toDoubleOrNull() ?: return null
     if (d <= 0.0 || d > 9999.0) return null
@@ -122,9 +122,16 @@ internal data class ImportedBook(
     val series: String = "",
     val seriesIndexTenths: Int? = null,
     val read: Boolean = false,
+    /** When the cover it shows was chosen; 0 for the book's own. */
+    val coverAt: Long = 0L,
+    /** What the file says, once the user gave the book another title or author. */
+    val fileTitle: String? = null,
+    val fileAuthor: String? = null,
 ) {
     val id get() = directory.name
-    val coverFile get() = File(directory, "cover.webp")
+    /** Another choice is another file, so that nothing shows an old one. There is none for a title card. */
+    val coverFile get() = if (coverAt == 0L) ownCover else File(directory, "cover-$coverAt.jpg")
+    val ownCover get() = File(directory, "cover.webp")
     val document get() = File(directory, "book.${format.extension}")
     val positionKey get() = "$id/${options.encoding.name}"
     val isKoreanTxt get() = format == ImportFormat.TXT && language == BookLanguage.Korean
@@ -140,7 +147,7 @@ internal data class ImportedBook(
         language = language,
         format = format.name,
         coverName = "",
-        coverTint = Color(0xFF415067),
+        coverTint = CoverTint,
         duration = "",
         progress = if (read) 100 else progress,
         coverage = summary?.let { "${it.coveragePercent.roundToInt()}%" } ?: "—",
@@ -168,7 +175,7 @@ internal data class ImportedPlace(
     val base: String?,
     val history: List<String> = emptyList(),
 ) {
-    val portable get() = LanPlace(position, revision, base, history = history, updatedAt = openedAt)
+    val portable get() = LanPlace(position, revision, base, history = history, updatedAt = openedAt, finished = progress >= 100)
 }
 
 internal fun newPlaceRevision(): String = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "")
@@ -274,36 +281,56 @@ internal class PrivateLibrary(context: Context) {
         }
     }
 
-    fun update(book: ImportedBook, options: ImportOptions): ImportedBook {
-        val updated = inspect(book.directory, book.filename, book.format, options, extractCover = false).copy(
+    /** A title or author the user chose stays. */
+    fun update(given: ImportedBook, options: ImportOptions, keepTitle: Boolean, keepAuthor: Boolean): ImportedBook = synchronized(records) {
+        val book = readRecord(given.directory) ?: given
+        val file = inspect(book.directory, book.filename, book.format, options, extractCover = false)
+        val updated = file.copy(
+            title = if (keepTitle) book.title else file.title,
+            author = if (keepAuthor) book.author else file.author,
+            fileTitle = file.title.takeIf { keepTitle },
+            fileAuthor = file.author.takeIf { keepAuthor },
             series = book.series,
             seriesIndexTenths = book.seriesIndexTenths,
             read = book.read,
+            coverAt = book.coverAt,
         )
         writeRecord(updated)
-        return updated
+        updated
     }
 
+    /** Several changes can be on their way: each starts from what is kept, not from what its caller saw. */
+    private val records = Any()
+
+    /** `null` leaves as it is; a new series comes with its volume. */
     fun updateShelf(
-        book: ImportedBook,
+        given: ImportedBook,
         title: String? = null,
         series: String? = null,
         seriesIndexTenths: Int? = null,
         read: Boolean? = null,
-    ): ImportedBook {
+        author: String? = null,
+        coverAt: Long? = null,
+    ): ImportedBook = synchronized(records) {
+        val book = readRecord(given.directory) ?: given
         val cleanTitle = title?.trim()?.takeIf(String::isNotEmpty) ?: book.title
         val cleanSeries = series?.trim() ?: book.series
         val nextIndex = if (series != null) {
-            if (cleanSeries.isEmpty()) null else seriesIndexTenths ?: book.seriesIndexTenths
+            if (cleanSeries.isEmpty()) null else seriesIndexTenths
         } else book.seriesIndexTenths
+        val cleanAuthor = author?.trim() ?: book.author
         val updated = book.copy(
             title = cleanTitle,
+            author = cleanAuthor,
+            fileTitle = book.fileTitle ?: book.title.takeIf { cleanTitle != it },
+            fileAuthor = book.fileAuthor ?: book.author.takeIf { cleanAuthor != it },
             series = cleanSeries,
             seriesIndexTenths = nextIndex,
             read = read ?: book.read,
+            coverAt = coverAt ?: book.coverAt,
         )
         if (updated != book) writeRecord(updated)
-        return updated
+        updated
     }
 
     fun delete(book: ImportedBook) {
@@ -391,6 +418,9 @@ internal class PrivateLibrary(context: Context) {
                     record.optInt("seriesIndexTenths")
                 } else null,
                 read = record.optBoolean("read", false),
+                coverAt = record.optLong("coverAt", 0L),
+                fileTitle = if (record.has("fileTitle")) record.getString("fileTitle") else null,
+                fileAuthor = if (record.has("fileAuthor")) record.getString("fileAuthor") else null,
             ).takeIf { it.chapterCount > 0 && it.document.isFile }
         } catch (_: IOException) {
             return null
@@ -417,6 +447,9 @@ internal class PrivateLibrary(context: Context) {
             .put("series", record.series)
             .put("seriesIndexTenths", record.seriesIndexTenths ?: JSONObject.NULL)
             .put("read", record.read)
+        if (record.coverAt != 0L) data.put("coverAt", record.coverAt)
+        record.fileTitle?.let { data.put("fileTitle", it) }
+        record.fileAuthor?.let { data.put("fileAuthor", it) }
         val file = AtomicFile(File(record.directory, "metadata.json"))
         val stream = file.startWrite()
         try {

@@ -195,7 +195,7 @@ impl YeduApp {
                                 );
                                 return;
                             }
-                            if let Err(e) = app.store.history.record(entry, false) {
+                            if let Err(e) = app.store.record_analysed(entry) {
                                 app.push_toast(e, cx);
                                 return;
                             }
@@ -422,7 +422,7 @@ impl YeduApp {
                         last_rebuild = Instant::now();
                     }
                     let _ = this.update(cx, |app, cx| {
-                        let _ = app.store.history.record(entry, false);
+                        let _ = app.store.record_analysed(entry);
                         if let Some(asset) = cover {
                             app.store.covers.insert(eid, asset);
                         }
@@ -601,9 +601,9 @@ impl YeduApp {
                         }
                         let _ = this.update(cx, |app, cx| {
                             if is_import {
-                                let _ = app.store.history.record(entry, false);
+                                let _ = app.store.record_analysed(entry);
                             } else {
-                                let _ = app.store.history.refresh(entry);
+                                let _ = app.store.refresh_analysed(entry);
                             }
                             if let Some(asset) = new_cover {
                                 app.store.covers.insert(eid, asset);
@@ -677,135 +677,6 @@ impl YeduApp {
 
     pub fn edit_reading_dates(&mut self, id: &str, cx: &mut Context<Self>) {
         self.open_reading_dates(vec![id.to_owned()], false, false, cx);
-    }
-
-    pub fn edit_book_series(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(title) = self
-            .store
-            .books
-            .iter()
-            .find(|b| b.id == id)
-            .map(|b| b.title.clone())
-            .or_else(|| {
-                self.store
-                    .open_book
-                    .as_ref()
-                    .filter(|o| o.id == id)
-                    .map(|o| o.title.clone())
-            })
-        else {
-            return;
-        };
-        let existing = self.store.settings.book_series.get(id).cloned();
-        let cur_name = existing
-            .as_ref()
-            .and_then(|o| o.series.clone())
-            .unwrap_or_default();
-        let cur_vol = existing
-            .as_ref()
-            .and_then(|o| o.series_index_tenths)
-            .filter(|&t| t > 0)
-            .map(|t| {
-                if t % 10 == 0 {
-                    format!("{}", t / 10)
-                } else {
-                    format!("{}.{}", t / 10, t % 10)
-                }
-            })
-            .unwrap_or_default();
-        let has_existing = existing.as_ref().is_some_and(|o| o.series.is_some());
-        let series_in = cx.new(|cx| {
-            let mut field = TextInput::new("Series name (e.g. 三体)", None, cx);
-            field.set_value(cur_name);
-            field
-        });
-        let vol_in = cx.new(|cx| {
-            let mut field = TextInput::new("Volume # (e.g. 1 or 2.5)", None, cx);
-            field.set_value(cur_vol);
-            field
-        });
-        self.book_series_edit = Some(BookSeriesEdit {
-            book_id: id.to_owned(),
-            title,
-            has_existing,
-            series: series_in,
-            volume: vol_in,
-            error: None,
-        });
-        self.push_modal(ActiveModal::EditSeries);
-        cx.notify();
-    }
-
-    pub fn save_book_series(&mut self, clear: bool, cx: &mut Context<Self>) {
-        let Some(form) = self.book_series_edit.clone() else {
-            return;
-        };
-        let now_ms = crate::sync_backend::now_unix_ms();
-        if clear {
-            self.store.settings.book_series.insert(
-                form.book_id.clone(),
-                hanstat::settings::BookSeriesOverride {
-                    series: None,
-                    series_index_tenths: None,
-                    updated_at: now_ms,
-                },
-            );
-        } else {
-            let name = form.series.read(cx).value.trim().to_owned();
-            let vol_raw = form.volume.read(cx).value.trim().to_owned();
-            if name.is_empty() {
-                self.store.settings.book_series.insert(
-                    form.book_id.clone(),
-                    hanstat::settings::BookSeriesOverride {
-                        series: None,
-                        series_index_tenths: None,
-                        updated_at: now_ms,
-                    },
-                );
-            } else {
-                let tenths = if vol_raw.is_empty() {
-                    Some(10)
-                } else {
-                    match vol_raw.parse::<f64>() {
-                        Ok(v) if v.is_finite() && v > 0.0 && v <= 10_000.0 => {
-                            Some((v * 10.0).round().max(1.0) as u32)
-                        }
-                        _ => {
-                            if let Some(f) = self.book_series_edit.as_mut() {
-                                f.error = Some(
-                                    "Volume must be a positive number (e.g. 1 or 2.5)".to_owned(),
-                                );
-                            }
-                            cx.notify();
-                            return;
-                        }
-                    }
-                };
-                self.store.settings.book_series.insert(
-                    form.book_id.clone(),
-                    hanstat::settings::BookSeriesOverride {
-                        series: Some(name),
-                        series_index_tenths: tenths,
-                        updated_at: now_ms,
-                    },
-                );
-            }
-        }
-        let _ = self.store.settings.save();
-        self.store.books_rev = self.store.books_rev.wrapping_add(1);
-        self.book_series_edit = None;
-        self.active_modal = None;
-        self.auto_refresh_done_key = None;
-        self.trigger_library_recompute(cx);
-        self.push_toast(
-            if clear {
-                "Series override cleared"
-            } else {
-                "Series updated"
-            },
-            cx,
-        );
-        cx.notify();
     }
 
     pub fn open_reading_dates(
@@ -1170,7 +1041,7 @@ impl YeduApp {
                 let _ = this.update(cx, |app, cx| {
                     if app.book_analysis_gen == run_gen {
                         app.book_analyzing = false;
-                        let _ = app.store.history.refresh(entry);
+                        let _ = app.store.refresh_analysed(entry);
                         app.store.rebuild_books_from_history();
                         app.full_analysis = Some(updated);
                         app.trigger_library_recompute(cx);

@@ -350,6 +350,8 @@ pub struct ShelfBook {
     pub volume: Option<i32>,
     /// The series was never set by hand, so the file may name it.
     pub guess: bool,
+    /// The user set the author, who may be nobody.
+    pub author_set: bool,
     pub collections: Vec<String>,
     pub finished: Option<i32>,
     pub added: Option<i32>,
@@ -387,7 +389,7 @@ impl ProgressShelf {
         lang: String,
         matcher: std::sync::Arc<crate::vocab::VocabMatcher>,
     ) -> Result<Self, ReaderError> {
-        use hanstat_progress::history::shelf::{Authors, Edition, Places, Shelf};
+        use hanstat_progress::history::shelf::{Authors, Edition, Places, Shelf, Unsaid};
         use rayon::prelude::*;
         let lang = hanstat_reading_core::lang::Lang::from_code(&lang)
             .ok_or_else(|| error("Unknown language"))?;
@@ -432,7 +434,11 @@ impl ProgressShelf {
                 style: b.style,
                 ..Default::default()
             };
-            authors.fill(&mut info, std::path::Path::new(&b.document), b.guess);
+            let unsaid = Unsaid {
+                author: !b.author_set,
+                series: b.guess,
+            };
+            authors.fill(&mut info, std::path::Path::new(&b.document), unsaid);
             let Some((profile, places)) = book else {
                 shelf.missing(info);
                 continue;

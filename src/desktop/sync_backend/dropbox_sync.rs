@@ -471,6 +471,8 @@ pub(super) fn sync_dropbox_with(
     let my_extra_path = dropbox::device_extra_state_path(&device_id);
     let own_had_extra = extra_paths_by_lower.contains_key(&my_extra_path.to_ascii_lowercase());
     let mut remotes: Vec<DeviceCloudState> = Vec::new();
+    // Then what no device names is not used.
+    let mut all_read = true;
     let mut own_previous_state: Option<DeviceCloudState> = None;
     for (p_lower, CloudFile { path: p_disp, .. }) in device_entries {
         if !p_lower.ends_with(".json") || p_lower.ends_with("_extra.json") {
@@ -483,6 +485,7 @@ pub(super) fn sync_dropbox_with(
             Err(e) if own => return Err(e),
             Err(e) => {
                 client.check()?;
+                all_read = false;
                 pre_warnings.push(format!("A device was skipped ({p_disp}): {e}"));
                 continue;
             }
@@ -495,6 +498,7 @@ pub(super) fn sync_dropbox_with(
                 Ok(raw) => extra = Some(raw),
                 Err(e) => {
                     client.check()?;
+                    all_read = false;
                     pre_warnings.push(format!("The words of a device were skipped ({path}): {e}"));
                 }
             }
@@ -502,12 +506,14 @@ pub(super) fn sync_dropbox_with(
         let (state, notes) = match dropbox::read_device_state(&raw, extra.as_deref()) {
             Ok(read) => read,
             Err(e) => {
+                all_read = false;
                 pre_warnings.push(format!(
                     "A device was skipped, its data is not valid ({p_disp}): {e}"
                 ));
                 continue;
             }
         };
+        all_read &= notes.is_empty();
         let device = &state.device_name;
         pre_warnings.extend(notes.iter().map(|n| format!("“{device}”: {n}")));
         if own || state.device_id == device_id {
@@ -924,7 +930,13 @@ pub(super) fn sync_dropbox_with(
                     }
                 }
                 if let Some(ref sh) = bstate.shelf {
-                    outcome.applied_shelf.insert(bid.clone(), sh.clone());
+                    if let Some(cover) = &sh.cover
+                        && let Err(e) = hanstat::covers::store().merge(bid, cover)
+                    {
+                        outcome.warnings.push(e);
+                    }
+                    let told = outcome.applied_shelf.entry(bid.clone()).or_default();
+                    told.take_newer(sh);
                 }
             }
 
@@ -1727,6 +1739,7 @@ pub(super) fn sync_dropbox_with(
     // 7. Step E: Build merged DeviceCloudState, upload `/devices/<id>.json`, and acknowledge places
     let mut cloud_books = BTreeMap::new();
     let script_marks = crate::script_view::SavedState::load();
+    let covers = hanstat::covers::store().marks();
     let mut exported_revs: Vec<(String, String)> = Vec::new();
     let mut listed: Vec<_> = local_books.iter().collect();
     if listed.len() > lan::MAX_BOOKS {
@@ -1824,6 +1837,7 @@ pub(super) fn sync_dropbox_with(
         };
         let shelf = if prefs.shelf {
             let ser = input.settings.book_series.get(id);
+            let author = input.settings.book_authors.get(id);
             Some(ShelfMeta {
                 title: Some(title.chars().take(250).collect()),
                 series: ser.and_then(|s| s.series.clone()),
@@ -1838,6 +1852,9 @@ pub(super) fn sync_dropbox_with(
                     .unwrap_or(0),
                 series_at: ser.map_or(0, |s| s.updated_at),
                 series_cleared: ser.is_some_and(|s| s.series.is_none() && s.updated_at > 0),
+                author: author.map(|a| a.author.clone()),
+                author_at: author.map_or(0, |a| a.updated_at),
+                cover: covers.get(id).cloned(),
             })
         } else {
             None
@@ -2190,8 +2207,12 @@ pub(super) fn sync_dropbox_with(
     }
 
     // 6b. Fonts, backgrounds, the goal sound and dictionaries.
-    let files =
-        sync_files::folders().sync_cloud(client, &prefs, &mut tombstones, cfg.dict_bytes_allowed);
+    let mut folders = sync_files::folders();
+    let pictures = remotes.iter().flat_map(DeviceCloudState::cover_pictures);
+    // Nothing is deleted there when what is used here is not known.
+    let sure = all_read && hanstat::covers::used_pictures().is_ok();
+    folders.covers.elsewhere = sure.then(|| pictures.collect());
+    let files = folders.sync_cloud(client, &prefs, &mut tombstones, cfg.dict_bytes_allowed);
     client.check()?;
     outcome.need_dict_reload |= files.dictionaries > 0;
     outcome.warnings.extend(files.warnings);

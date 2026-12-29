@@ -73,7 +73,10 @@ internal data class ReaderScrollProgress(
     val atBottom: Boolean,
     val settled: Boolean,
     val isUserScroll: Boolean,
-)
+) {
+    /** How much of the chapter is read: all of it once only the footer is left. */
+    val readFraction get() = if (atBottom) 1f else chapterFraction
+}
 
 internal data class ViewportSelection(
     val text: String,
@@ -98,6 +101,8 @@ internal class ReaderViewportController {
     fun currentScrollSnapshot(): ReaderScrollProgress? = view?.currentScrollSnapshot()
 
     fun currentPageHasIllustration(): Boolean = view?.currentPageHasIllustration() == true
+
+    fun roomBelowPage(): Float = view?.roomBelowPage() ?: 0f
 
     fun setLookupOverlay(ranges: List<IntRange>, covered: Boolean) {
         view?.setLookupOverlay(ranges, covered)
@@ -161,6 +166,8 @@ internal fun ReaderViewport(
     modifier: Modifier,
     hasPreviousChapter: Boolean = false,
     hasNextChapter: Boolean = false,
+    isBookRead: Boolean = false,
+    onMarkBookRead: (() -> Unit)? = null,
     chapterReady: Boolean = true,
     nextChapter: ReaderChapter? = null,
     vnPanel: Boolean = false,
@@ -280,6 +287,8 @@ internal fun ReaderViewport(
                     view.applyEInkSettings(einkSettings)
                     view.hasPreviousChapter = hasPreviousChapter
                     view.hasNextChapter = hasNextChapter
+                    view.onMarkBookRead = onMarkBookRead
+                    view.isBookRead = isBookRead
                     view.performance = performance
                     if (laidOut != null) {
                         view.show(
@@ -325,6 +334,12 @@ internal class NativePageView(context: Context) : View(context) {
     var onPageSwipe: (Boolean) -> Unit = {}
     var hasPreviousChapter: Boolean = false
     var hasNextChapter: Boolean = false
+    var onMarkBookRead: (() -> Unit)? = null
+    var isBookRead: Boolean = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
     var performance: ReaderPerformance? = null
     private var einkSettings: EInkSettings = EInkSettings()
     private var appliedBooxDither: Boolean? = null
@@ -382,6 +397,23 @@ internal class NativePageView(context: Context) : View(context) {
             if (chapter.pages[idx].images.isNotEmpty()) return true
         }
         return false
+    }
+
+    /** The free height in px under the text of the page on screen; 0 where columns run downwards. */
+    fun roomBelowPage(): Float {
+        val chapter = laidOut ?: return 0f
+        if (chapter.continuous || chapter.vertical || chapter.pages.isEmpty()) return 0f
+        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val bottom = (first..last).maxOf { idx ->
+            val page = chapter.pages[idx]
+            maxOf(
+                page.lines.maxOfOrNull { it.y + it.height } ?: 0f,
+                page.images.maxOfOrNull { it.dest.bottom } ?: 0f,
+                page.boxes.maxOfOrNull { it.bottom } ?: 0f,
+            )
+        }
+        return (height - chapter.marginTop - bottom).coerceAtLeast(0f)
     }
 
     private var laidOut: LaidOutChapter? = null
@@ -765,8 +797,8 @@ internal class NativePageView(context: Context) : View(context) {
                     onChapterAdvance(false)
                     return true
                 }
-                if (hasNextChapter && !nextFooterRect.isEmpty && nextFooterRect.contains(e.x, e.y)) {
-                    onChapterAdvance(true)
+                if (!nextFooterRect.isEmpty && nextFooterRect.contains(e.x, e.y)) {
+                    if (hasNextChapter) onChapterAdvance(true) else onMarkBookRead?.invoke()
                     return true
                 }
             }
@@ -1081,6 +1113,7 @@ internal class NativePageView(context: Context) : View(context) {
         onWordTap = null
         onToggleSpoiler = null
         onLinkTap = null
+        onMarkBookRead = null
         onSelection = {}
         onBlankTap = null
         onPageSwipe = {}
@@ -2034,17 +2067,18 @@ internal class NativePageView(context: Context) : View(context) {
                     tmpRect.bottom + screenOffsetY,
                 )
             }
-            if (hasNextChapter) {
+            val offersRead = !hasNextChapter && !isBookRead && onMarkBookRead != null
+            if (hasNextChapter || offersRead) {
                 val w = min(chapter.pageWidth * 0.48f, 168f * density)
                 tmpRect.set(chapter.pageWidth - w, btnTop, chapter.pageWidth, btnBottom)
                 fillPaint.color = withAlpha(accentArgb, 0.20f)
                 canvas.drawRoundRect(tmpRect, radius, radius, fillPaint)
-                val label = "Next chapter"
+                val label = if (offersRead) "Mark as read" else "Next chapter"
                 val textW = footerPaint.measureText(label)
                 val startX = tmpRect.centerX() - (textW + iconGap + iconSize) * 0.5f
                 footerPaint.color = accentArgb
                 canvas.drawText(label, startX + textW * 0.5f, textY, footerPaint)
-                drawReedOnCanvas(canvas, Glyph.NextChapter, startX + textW + iconGap, tmpRect.centerY() - iconSize * 0.5f, iconSize, accentArgb)
+                drawReedOnCanvas(canvas, if (offersRead) Glyph.Complete else Glyph.NextChapter, startX + textW + iconGap, tmpRect.centerY() - iconSize * 0.5f, iconSize, accentArgb)
                 nextFooterRect.set(
                     tmpRect.left + screenOffsetX,
                     tmpRect.top + screenOffsetY,
@@ -2053,7 +2087,7 @@ internal class NativePageView(context: Context) : View(context) {
                 )
             } else {
                 footerPaint.color = mutedArgb
-                canvas.drawText("End of book", chapter.pageWidth * 0.5f, textY, footerPaint)
+                canvas.drawText(if (isBookRead) "Finished" else "End of book", chapter.pageWidth * 0.5f, textY, footerPaint)
             }
         }
 

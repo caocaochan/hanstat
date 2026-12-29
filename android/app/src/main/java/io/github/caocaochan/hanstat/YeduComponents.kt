@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -183,7 +184,7 @@ internal fun decodeSampledCover(path: String, maxDimPx: Int = 420): ImageBitmap?
 }
 
 @Composable
-internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
+internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier, shown: ShownCover? = null) {
     val image = when (book.coverName) {
         "cover_mist" -> R.drawable.cover_mist
         "cover_garden" -> R.drawable.cover_garden
@@ -206,7 +207,7 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
             }
         }
     }
-    val art = cachedArt ?: loadedCover?.takeIf { it.first == coverPath }?.second
+    val art = if (shown != null) shown.image else cachedArt ?: loadedCover?.takeIf { it.first == coverPath }?.second
     val p = LocalYedu.current
     val eink = LocalEInkSettings.current
     val mono = eink.grayscaleImages
@@ -241,36 +242,65 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
             },
     ) {
         if (art != null) {
-            Image(art, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = imgFilter)
+            CoverPart(shown ?: ShownCover(art), art, imgFilter)
         } else if (image != null) {
             Image(painterResource(image), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = imgFilter)
         }
-        if (!BuildConfig.EREADER_BUILD) {
-            Box(
-                Modifier.matchParentSize().background(
-                    Brush.verticalGradient(listOf(Color(0x9E11111B), Color.Transparent, Color(0x4411111B)), endY = 260f),
-                ),
-            )
-        }
-        if (art == null) {
-            // Latin titles wrap only between words ("Yedu-K/orean" on a small cover): allow one
-            // line per word, at most three, and shrink until it fits. CJK titles break anywhere.
-            val cjk = book.title.any { it.code >= 0x2E80 }
-            val words = book.title.split(' ', '-', '_').count { it.isNotEmpty() }
-            val coverFont = if (book.language.isChinese) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif
-            Text(
-                book.title,
-                Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
-                color = if (BuildConfig.EREADER_BUILD) p.text else Color(0xFFF9E2AF),
-                style = TextStyle(fontFamily = coverFont, fontSize = 17.sp, lineHeight = 1.12.em),
-                maxLines = if (cjk) 2 else words.coerceIn(1, 3),
-                overflow = TextOverflow.Ellipsis,
-                autoSize = if (cjk) null else TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
-            )
-        }
+        if (!BuildConfig.EREADER_BUILD) CoverVeil()
+        if (art == null) CoverTitle(book.title, book.language.isChinese)
         val borderWidth = if (surface.eink) 1.5.dp else 1.dp
         val borderColor = if (surface.eink) p.border else Color.White.copy(alpha = 0.14f)
         Box(Modifier.matchParentSize().border(borderWidth, borderColor, RoundedCornerShape(coverRadius)))
+    }
+}
+
+/** Behind the title of a cover that is drawn. */
+internal val CoverTint = Color(0xFF415067)
+
+@Composable
+private fun BoxScope.CoverVeil() = Box(
+    Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x9E11111B), Color.Transparent, Color(0x4411111B)), endY = 260f)),
+)
+
+@Composable
+private fun BoxScope.CoverTitle(title: String, chinese: Boolean) {
+    // Latin titles wrap only between words ("Yedu-K/orean" on a small cover): allow one
+    // line per word, at most three, and shrink until it fits. CJK titles break anywhere.
+    val cjk = title.any { it.code >= 0x2E80 }
+    val words = title.split(' ', '-', '_').count { it.isNotEmpty() }
+    val font = if (chinese) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif
+    Text(
+        title,
+        Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
+        color = if (BuildConfig.EREADER_BUILD) LocalYedu.current.text else Color(0xFFF9E2AF),
+        style = TextStyle(fontFamily = font, fontSize = 17.sp, lineHeight = 1.12.em),
+        maxLines = if (cjk) 2 else words.coerceIn(1, 3),
+        overflow = TextOverflow.Ellipsis,
+        autoSize = if (cjk) null else TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
+    )
+}
+
+/** The drawn cover of what has no picture. */
+@Composable
+internal fun BoxScope.CoverCard(title: String, chinese: Boolean) {
+    if (!BuildConfig.EREADER_BUILD) {
+        Box(Modifier.matchParentSize().background(CoverTint))
+        CoverVeil()
+    }
+    CoverTitle(title, chinese)
+}
+
+/** A cover with a pencil that opens its editor. */
+@Composable
+internal fun EditableCover(label: String, onEdit: (() -> Unit)?, cover: @Composable () -> Unit) {
+    val p = LocalYedu.current
+    Box(Modifier.clickable(enabled = onEdit != null, onClickLabel = label, role = Role.Button) { onEdit?.invoke() }) {
+        cover()
+        if (onEdit != null) Box(
+            Modifier.align(Alignment.BottomEnd).padding(5.dp).size(26.dp).clip(CircleShape).background(p.base.copy(alpha = if (p.isEInk) 1f else 0.92f))
+                .border(if (p.isEInk) 1.5.dp else 1.dp, p.border, CircleShape),
+            Alignment.Center,
+        ) { Symbol(Glyph.Edit, p.text, 14) }
     }
 }
 

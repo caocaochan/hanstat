@@ -62,6 +62,8 @@ internal sealed interface LanState {
         val assets: List<LanAssetOffer> = emptyList(),
         /** The ones that would be sent in either direction. */
         val dictionaries: List<LanAssetOffer> = emptyList(),
+        /** It takes pictures of covers. */
+        val covers: Boolean = false,
         /** The choices to start with. */
         val prefs: LanPeerSyncPrefs = LanPeerSyncPrefs(),
         val wire: Int = 0,
@@ -314,6 +316,7 @@ internal class LanSyncModel(
             grant = manifest.persistent,
             tombstones = manifest.tombstones,
             assets = manifest.assets,
+            covers = manifest.covers,
             dictionaries = theirs.filter { it.key in wanted } + ours.filter { it.key in sent },
             prefs = known?.prefs ?: LanPeerSyncPrefs.fromJson(JSONObject(syncNewPairPrefs())),
             wire = manifest.wire,
@@ -398,6 +401,7 @@ internal class LanSyncModel(
                 uploadSessions = choice.uploadSessions,
                 appDark = choice.appDark,
                 remoteAssets = review.assets,
+                remoteCovers = review.covers,
                 remoteTombstones = review.tombstones,
                 prefs = prefs,
                 pairing = grant?.let { prefs to prefsAt },
@@ -691,8 +695,12 @@ internal class LanSyncModel(
                             val sendPlace = prefs.places && localPlace != null &&
                                 dl?.place != true && id !in conflictIds &&
                                 (remoteOffer?.place == null || comparePlaces(localPlace, remoteOffer.place) == LanPlaceChange.Older)
-                            val sendShelf = prefs.shelf && dl?.shelf != true
-                            val sendOptions = prefs.shelf && dl?.options != true && book.options != ImportOptions()
+                            // Both ways when each side changed something: the newer of each field wins.
+                            val sendShelf = prefs.shelf && (dl?.shelf != true || library.shelfMeta(book).isNewerThan(
+                                remoteOffer?.shelf, manifest.covers, id in mergedTombstones.synced.unmarkedRead,
+                            ))
+                            val sendOptions = prefs.shelf && book.options != ImportOptions() && (dl?.options != true ||
+                                library.getBookMetaTs("options", id) > (remoteOffer?.optionsUpdatedAt ?: 0L))
                             val hasSaved = prefs.savedItems && library.exportSavedItems(book).isNotEmpty()
                             val ulAudio = if (prefs.audio) {
                                 val remoteAudio = remoteOffer?.audioFiles?.associate { it.path to it.bytes }.orEmpty()
@@ -807,6 +815,7 @@ internal class LanSyncModel(
                             uploadSessions = uploadSessions,
                             appDark = appDark,
                             remoteAssets = manifest.assets,
+                            remoteCovers = manifest.covers,
                             remoteTombstones = manifest.tombstones,
                             prefs = prefs,
                         )
@@ -915,6 +924,7 @@ internal class LanSyncModel(
         uploadSessions: Boolean,
         appDark: Boolean,
         remoteAssets: List<LanAssetOffer>,
+        remoteCovers: Boolean,
         remoteTombstones: LanSyncTombstones,
         prefs: LanPeerSyncPrefs,
         pairing: Pair<LanPeerSyncPrefs, Long>? = null,
@@ -951,8 +961,11 @@ internal class LanSyncModel(
         } else emptyList()
         val engine = library.dictStore.openEngine()
         val localAssetsMap = syncFiles.offers(engine, prefs, pack = !session.isNew).associateBy { it.offer.key }
-        val remoteAssetsByKey = remoteAssets.filter { syncHasKind(prefs.json().toString(), it.kind) }.associateBy { it.key }
-        val ourOffers = localAssetsMap.values.map { it.offer }
+        val shelves = download.mapNotNull { if (it.file || it.id in local) offered[it.id]?.shelf else null }
+        val remoteAssetsByKey = syncFiles.withoutUselessCovers(
+            remoteAssets.filter { syncHasKind(prefs.json().toString(), it.kind) }, shelves, remoteSettings.comicsJson?.toString(),
+        ).associateBy { it.key }
+        val ourOffers = localAssetsMap.values.map { it.offer }.filter { remoteCovers || it.kind != "cover" }
         val theirOffers = remoteAssetsByKey.values.toList()
         val wantedAssets = syncFiles.wanted(ourOffers, theirOffers, localTombstones, remoteTombstones)
         val uploadKeys = syncFiles.wanted(theirOffers, ourOffers, LocalSyncTombstones(), LanSyncTombstones()).toSet()
@@ -1141,6 +1154,7 @@ internal class LanSyncModel(
             }
         } finally {
             // Also the ones that arrived before the connection broke off.
+            library.makeCovers()
             if (newDictionaries) withContext(NonCancellable) { runCatching { library.reloadDictionariesFromDisk() } }
         }
         progress(key, SyncProgress(SyncStep.Saving))
@@ -1253,17 +1267,7 @@ internal class LanSyncModel(
             }
         }
         val shelf = if (choice.shelf) {
-            val serTs = library.getBookMetaTs("series", book.id)
-            LanShelfMeta(
-                title = book.title.take(250),
-                series = book.series.take(250),
-                seriesIndexTenths = book.seriesIndexTenths,
-                read = book.read,
-                script = library.scriptMark(book.id),
-                titleAt = library.getBookMetaTs("title", book.id),
-                seriesAt = serTs,
-                seriesCleared = book.series.isBlank() && serTs > 0L,
-            )
+            library.shelfMeta(book)
         } else null
         val savedItems = if (choice.savedItems) {
             library.exportSavedItems(book).takeIf { it.isNotEmpty() }

@@ -581,7 +581,7 @@ private class LazyPager(val rows: Rows, val view: View, scope: CoroutineScope) :
 }
 
 @Composable
-private fun PagedRows(modifier: Modifier, rows: Rows, itemName: ((Int) -> String?)?, openAt: Int? = null, list: @Composable (room: Dp) -> Unit) {
+private fun PagedRows(modifier: Modifier, rows: Rows, itemName: ((Int) -> String?)?, openAt: Int? = null, footer: (@Composable (Pager) -> Unit)? = null, list: @Composable (room: Dp) -> Unit) {
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val density = LocalDensity.current
@@ -602,7 +602,7 @@ private fun PagedRows(modifier: Modifier, rows: Rows, itemName: ((Int) -> String
             pager.look()
         }
     }
-    PagerFrame(modifier, pager) {
+    PagerFrame(modifier, pager, footer) {
         Box(Modifier.onSizeChanged { pager.viewport = it.height }.semantics { set(PagerKey, pager.id) }.showCut(pager)) {
             CompositionLocalProvider(LocalInPages provides true, LocalPager provides pager) {
                 // Room below, so that the last page can begin at its first row too.
@@ -657,12 +657,13 @@ internal fun PagedLazyColumn(
     itemName: ((Int) -> String?)? = null,
     /** The row whose page is shown first; for lists of rows of one height. */
     openAt: Int? = null,
+    footer: (@Composable (Pager) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val paged = einkPaged()
     // Once it was long it stays a lazy list, so that a search field in it keeps the focus while rows go.
     val long = remember { booleanArrayOf(false) }
-    if (paged && state == null && !long[0]) {
+    if (paged && footer == null && state == null && !long[0]) {
         val whole = WholeList().apply(content)
         long[0] = whole.more
         if (!whole.more) {
@@ -679,7 +680,7 @@ internal fun PagedLazyColumn(
         return
     }
     val rows = remember(list) { ListRows(list) }
-    PagedRows(modifier, rows, itemName, openAt) { room ->
+    PagedRows(modifier, rows, itemName, openAt, footer) { room ->
         LazyColumn(
             Modifier.fillMaxWidth(), list, contentPadding.withRoom(room), verticalArrangement = verticalArrangement,
             horizontalAlignment = horizontalAlignment, userScrollEnabled = false, content = content,
@@ -727,7 +728,7 @@ private val PageTabHeight = 48.dp
 
 /** Tabs above, the page bar below, and [region] between them. The bar is there when there is something to turn. */
 @Composable
-private fun PagerFrame(modifier: Modifier, pager: Pager, region: @Composable () -> Unit) {
+private fun PagerFrame(modifier: Modifier, pager: Pager, footer: (@Composable (Pager) -> Unit)? = null, region: @Composable () -> Unit) {
     pager.host = LocalView.current
     pager.around = LocalPager.current
     pager.passOn = LocalPassKeysOn.current
@@ -750,7 +751,7 @@ private fun PagerFrame(modifier: Modifier, pager: Pager, region: @Composable () 
                 region()
                 if (pager.choosing) PageList(pager, listPage, Modifier.matchParentSize())
             }
-            PageBar(pager, listPage) { listPage = it }
+            if (footer != null && !pager.choosing) Box { footer(pager) } else PageBar(pager, listPage) { listPage = it }
         },
         modifier = modifier,
     ) { (tabs, body, bar), constraints ->
@@ -760,7 +761,7 @@ private fun PagerFrame(modifier: Modifier, pager: Pager, region: @Composable () 
         val room = if (constraints.hasBoundedHeight) max(0, constraints.maxHeight - placedTabs.height - placedBar.height) else Constraints.Infinity
         val fill = if (constraints.minHeight == constraints.maxHeight && constraints.hasBoundedHeight) room else 0
         val placedBody = body.measure(wide.copy(minHeight = fill, maxHeight = room))
-        val barShown = constraints.hasBoundedHeight && (pager.overflows || pager.tabs.size > 1)
+        val barShown = constraints.hasBoundedHeight && (footer != null || pager.overflows || pager.tabs.size > 1)
         val natural = placedTabs.height + placedBody.height + if (barShown) placedBar.height else 0
         val height = natural.coerceIn(constraints.minHeight, constraints.maxHeight)
         layout(maxOf(placedTabs.width, placedBody.width, placedBar.width), height) {

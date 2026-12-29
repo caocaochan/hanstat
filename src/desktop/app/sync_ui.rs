@@ -549,6 +549,9 @@ impl YeduApp {
             );
         }
         self.dropbox_status = None;
+        // Notes that arrived before it stopped are saved already, and the next
+        // sync finds nothing new in them.
+        self.bookmarks = crate::reader_state::BookmarksStore::load();
         if manual {
             self.push_toast(e.text, cx);
         }
@@ -780,13 +783,16 @@ impl YeduApp {
                     settings_dirty = true;
                 }
             }
-            if let Some(mut entry) = self.store.history.find(&id).cloned() {
+            if let Some(author) = &meta.author {
+                settings_dirty |= self.store.merge_author(&id, author, meta.author_at);
+            }
+            if let Some(entry) = self.store.history.find(&id).cloned() {
                 if let Some(title) = meta
                     .title
                     .as_deref()
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
-                    && entry.title != title
+                    && (entry.title != title || meta.title_at > 0)
                 {
                     let local_title_ts = self
                         .store
@@ -797,15 +803,9 @@ impl YeduApp {
                         .unwrap_or(0);
                     if hanstat_sync::lan::should_apply_scalar_setting(local_title_ts, meta.title_at)
                     {
-                        entry.title = title.to_owned();
-                        let _ = self.store.history.record(entry.clone(), false);
-                        if meta.title_at > 0 {
-                            self.store
-                                .settings
-                                .book_titles_updated
-                                .insert(id.clone(), meta.title_at);
-                            settings_dirty = true;
-                        }
+                        let _ = self.store.rename(&id, title, meta.title_at);
+                        settings_dirty = true;
+                        known_dirty = true;
                     }
                 }
                 if let Some(read) = meta.read {

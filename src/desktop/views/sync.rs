@@ -436,9 +436,7 @@ fn phone(
     cx: &mut Context<YeduApp>,
 ) -> Div {
     let srv = app.lan_server.as_ref();
-    let active = srv
-        .and_then(|s| s.activity.as_ref())
-        .filter(|a| a.peer_id == peer.id);
+    let active = srv.and_then(|s| s.activity_of(&peer.id));
     let armed = app.forget_peer_armed.as_deref() == Some(peer.id.as_str());
     let forget_id = peer.id.clone();
     let mut out = card(th).p(px(16.0)).flex().flex_col().gap(px(10.0)).child(
@@ -478,10 +476,11 @@ fn phone(
             ),
     );
     if let Some(a) = active {
+        let id = peer.id.clone();
         let cancel = small_button("lan-cancel", "Cancel", None, th).on_click(cx.listener(
-            |this, _, _, cx| {
+            move |this, _, _, cx| {
                 if let Some(srv) = &mut this.lan_server {
-                    srv.cancel_sync();
+                    srv.cancel_sync(&id);
                 }
                 cx.notify();
             },
@@ -591,7 +590,7 @@ fn pair_card(
             .flex_col()
             .gap(px(8.0))
             .child(title(heading))
-            .child(note(srv.status_text(), th))
+            .child(note(srv.status.clone(), th))
             .when_some(app.lan_error.clone(), |d, e| {
                 d.child(note(e, th).text_color(th.red_ink))
             })
@@ -663,7 +662,7 @@ fn pair_card(
             small_button("lan-pair-cancel", "Cancel", None, th).on_click(cx.listener(
                 |this, _, _, cx| {
                     if let Some(srv) = &mut this.lan_server {
-                        srv.cancel_sync();
+                        srv.cancel_pairing();
                     }
                     cx.notify();
                 },
@@ -1130,14 +1129,15 @@ fn report(app: &YeduApp) -> String {
         })
     };
     let peers = app.lan_server.as_ref().map(|s| s.paired_peers());
-    let active_lan = app.lan_server.as_ref().and_then(|s| s.activity.as_ref());
     let mut links: Vec<_> = peers
         .unwrap_or_default()
         .into_iter()
         .enumerate()
         .map(|(i, p)| {
-            let active = active_lan
-                .filter(|a| a.peer_id == p.id)
+            let active = app
+                .lan_server
+                .as_ref()
+                .and_then(|s| s.activity_of(&p.id))
                 .map(crate::sync_backend::SyncActivity::text)
                 .unwrap_or_default();
             sync_report::Link {

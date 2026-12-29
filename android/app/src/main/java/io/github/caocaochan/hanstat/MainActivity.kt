@@ -491,7 +491,6 @@ private fun YeduApp(
     val shelfSort = offlineLibrary.shelfPrefs.sort
     val shelfColumns = offlineLibrary.shelfPrefs.columns
     var largeShelf by rememberSaveable { mutableStateOf(false) }
-    var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
     val progressPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("progress", 0)
     var statsPage by rememberSaveable { mutableStateOf(StatsPage.Overview) }
     val activeLangCodes = remember(offlineLibrary.books, offlineLibrary.vocabulary, offlineLibrary.vocabVersion) {
@@ -519,13 +518,8 @@ private fun YeduApp(
             )
         }
     }
-    val allSeries = remember(series, offlineLibrary.books) {
-        buildMap {
-            putAll(series)
-            offlineLibrary.books.forEach { book ->
-                if (book.series.isNotBlank()) put(book.id, book.series) else remove(book.id)
-            }
-        }
+    val allSeries = remember(offlineLibrary.books) {
+        offlineLibrary.books.filter { it.series.isNotBlank() }.associate { it.id to it.series }
     }
     val fixtureLibrary = remember(library, fixtureBooks) {
         library.books + fixtureBooks
@@ -910,6 +904,16 @@ private fun YeduApp(
             }
         }
     }
+    val edited = offlineLibrary.edited ?: offlineLibrary.comics.edited
+    LaunchedEffect(edited) {
+        if (edited != null) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(edited.text, if (edited.undo != null) "Undo" else null, duration = SnackbarDuration.Long)
+            if (offlineLibrary.edited === edited) offlineLibrary.edited = null
+            if (offlineLibrary.comics.edited === edited) offlineLibrary.comics.edited = null
+            if (result == SnackbarResult.ActionPerformed) edited.undo?.invoke()
+        }
+    }
     val comicNotice = offlineLibrary.comicNotice ?: offlineLibrary.comics.notice ?: offlineLibrary.comics.web.notice
     LaunchedEffect(comicNotice) {
         if (comicNotice != null) {
@@ -1019,6 +1023,7 @@ private fun YeduApp(
         LocalSceneryPane provides remember { SceneryPane() },
         LocalMatchWordForms provides offlineLibrary.vocabulary.matchWordForms,
         LocalOpenSettings provides openSettings,
+        LocalEditBook provides remember { offlineLibrary::openEditor },
         LocalCardMaker provides review.maker.takeIf { review.enabled },
     ) {
     Box(Modifier.fillMaxSize()) {
@@ -1348,15 +1353,6 @@ private fun YeduApp(
                 defaultReadMinCount = offlineLibrary.shelfPrefs.readMinCount,
                 defaultReadPercent = offlineLibrary.shelfPrefs.readPercent,
                 sourceBadge = catalogueSourceBadge,
-                onSeries = { value, volTenths ->
-                    if (imported != null) {
-                        offlineLibrary.updateSeries(imported, value, volTenths)
-                    } else {
-                        series = HashMap(series).apply {
-                            if (value.isBlank()) remove(targetBook.id) else put(targetBook.id, value)
-                        }
-                    }
-                },
                 onAnalysis = {
                     bookId = targetBook.id
                     detail = DetailScreen.Analysis
@@ -2066,7 +2062,10 @@ private fun YeduApp(
                             DetailScreen.SettingsDetail -> renderSettingsDetailPane()
                             DetailScreen.Updates -> UpdatesScreen(updateToInstall)
                             DetailScreen.ComicSeries -> ComicSeriesScreen(offlineLibrary.comics, comicSeries.orEmpty(), comicActions) { detail = null }
-                            DetailScreen.ComicDetails -> ComicDetailsScreen(offlineLibrary.comics, comicId.orEmpty(), back)
+                            DetailScreen.ComicDetails -> ComicDetailsScreen(
+                                offlineLibrary.comics, comicId.orEmpty(),
+                                { offlineLibrary.books.map { it.author } + offlineLibrary.comics.list?.comics.orEmpty().map { it.author } }, back,
+                            )
                             DetailScreen.Reader, DetailScreen.Comic, DetailScreen.ComicWeb, DetailScreen.Bilibili -> Unit
                             null -> when (tab) {
                                 Destination.Home -> screenState.SaveableStateProvider("tab/home") {
@@ -2239,6 +2238,8 @@ private fun YeduApp(
         CardBringScreen(review, review.bringer)
     }
     review.maker.editor?.let { CardEditScreen(it) }
+    offlineLibrary.bookEditor?.let { EditBookScreen(it) }
+    offlineLibrary.comics.coverEditor?.let { ComicCoverScreen(it) }
     review.maker.question?.let { GoesSheet(it) }
     val activeReminder = offlineLibrary.breakReminders.active
     BreakReminderOverlay(

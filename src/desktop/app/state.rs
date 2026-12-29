@@ -239,7 +239,7 @@ pub enum ActiveModal {
     /// An EPUB made of pictures: as a comic or as a book?
     ComicEpub,
     ReadingDates,
-    EditSeries,
+    EditBook,
     DeleteBooksConfirm,
     DeleteFileConfirm,
     SetupWizard,
@@ -491,16 +491,6 @@ pub struct ReadingDates {
 }
 
 #[derive(Clone, Debug)]
-pub struct BookSeriesEdit {
-    pub book_id: String,
-    pub title: String,
-    pub has_existing: bool,
-    pub series: Entity<TextInput>,
-    pub volume: Entity<TextInput>,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
 pub struct HomeCoverMenu {
     pub book_id: String,
     pub position: gpui::Point<gpui::Pixels>,
@@ -630,6 +620,7 @@ pub enum AaTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DictSettingsTab {
     Popup,
+    Controls,
     Installed,
     Starter,
 }

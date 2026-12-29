@@ -67,6 +67,10 @@ pub fn clean_shelf(shelf: &mut ShelfMeta) {
     if let Some(i) = &mut shelf.series_index_tenths {
         *i = (*i).min(100_000);
     }
+    if let Some(a) = &mut shelf.author {
+        clean_title(a, 1024);
+    }
+    shelf.cover.take_if(|c| !c.is_valid());
 }
 
 pub fn clean_saved_items(items: &mut Vec<SavedItem>) {

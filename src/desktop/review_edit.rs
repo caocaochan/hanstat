@@ -654,7 +654,7 @@ impl CardEditor {
 
 /// Files that were copied. A file manager on Linux may give their paths as
 /// text.
-fn copied_files(item: &ClipboardItem) -> Option<Vec<PathBuf>> {
+pub fn copied_files(item: &ClipboardItem) -> Option<Vec<PathBuf>> {
     if let Some(files) = item.files() {
         return Some(files);
     }

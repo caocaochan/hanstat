@@ -12,6 +12,7 @@ import io.github.caocaochan.hanstat.readerbridge.DropboxEnd
 import io.github.caocaochan.hanstat.readerbridge.DropboxSpan
 import io.github.caocaochan.hanstat.readerbridge.SyncAskSpace
 import io.github.caocaochan.hanstat.readerbridge.SyncCloudFile
+import io.github.caocaochan.hanstat.readerbridge.coverPicturesOf
 import io.github.caocaochan.hanstat.readerbridge.reviewSyncCloud
 import java.io.File
 import java.io.IOException
@@ -512,6 +513,7 @@ internal class DropboxSyncModel(
             .associateBy { it.lowercase() }
         val ownHadExtra = ownExtraPath.lowercase() in extraPathsByLower
         val remotes = mutableListOf<DeviceCloudState>()
+        var allRead = true
         val warnings = mutableListOf<String>()
         var ownPreviousState: DeviceCloudState? = null
         for (path in devicePaths) {
@@ -519,17 +521,20 @@ internal class DropboxSyncModel(
             val own = path.equals(ownPath, ignoreCase = true)
             // What this phone said before is needed. Without an answer the sync stops.
             val bytes = if (own) dropbox.get(path, DropboxMaxStateBytes.toULong()) else {
-                dropbox.each(warnings, "Another device was left out") { dropbox.get(path, DropboxMaxStateBytes.toULong()) } ?: continue
+                dropbox.each(warnings, "Another device was left out") { dropbox.get(path, DropboxMaxStateBytes.toULong()) }
+                    ?: run { allRead = false; null } ?: continue
             }
             // Its words are in a second file if there are many.
             val extraPath = extraPathsByLower[path.lowercase().removeSuffix(".json") + "_extra.json"]
             val extra = extraPath?.let {
                 dropbox.each(warnings, "The words of a device were left out") { dropbox.get(it, DropboxMaxStateBytes.toULong()) }
+                    ?: run { allRead = false; null }
             }
             val notes = mutableListOf<String>()
             val parsed = try {
                 DeviceCloudState.read(bytes, extra, notes)
             } catch (failure: Exception) {
+                allRead = false
                 if (!own) warnings += "A device was left out: its list in Dropbox can’t be read. Update 夜读 on all your devices."
                 continue
             }
@@ -992,8 +997,14 @@ internal class DropboxSyncModel(
         // 4b. Fonts, reader backgrounds, the goal sound and dictionaries.
         val latestTombstones = library.tombstonesStore.load()
         if (prefs.dictBundles) migrateLegacyDropboxDictFolder(dropbox)
+        // Nothing is deleted there while a device could not be asked what it uses.
+        val theirCovers = if (!allRead) null else coverPicturesOf(
+            remotes.flatMap { r -> r.books.values.mapNotNull { it.shelf?.json()?.toString() } },
+            remotes.mapNotNull { it.settings.comicsJson?.toString() },
+        )
         val files = SyncFiles(appContext)
-            .syncCloud(library.dictStore.openEngine(), dropbox, prefs, currentConfig.dictBytesAllowed)
+            .syncCloud(library.dictStore.openEngine(), dropbox, prefs, currentConfig.dictBytesAllowed, theirCovers)
+        library.makeCovers()
         if (files.dictionariesChanged) runCatching { library.reloadDictionariesFromDisk() }
         warnings.addAll(files.warnings)
         dropbox.clockWarning()?.let { warnings += it }
@@ -1025,19 +1036,7 @@ internal class DropboxSyncModel(
                     }
                 }.getOrDefault(saved)
             }
-            val shelf = if (prefs.shelf) {
-                val serTs = library.getBookMetaTs("series", book.id)
-                LanShelfMeta(
-                    title = book.title.take(250),
-                    series = book.series.take(250),
-                    seriesIndexTenths = book.seriesIndexTenths,
-                    read = book.read,
-                    script = library.scriptMark(book.id),
-                    titleAt = library.getBookMetaTs("title", book.id),
-                    seriesAt = serTs,
-                    seriesCleared = book.series.isBlank() && serTs > 0L,
-                )
-            } else null
+            val shelf = if (prefs.shelf) library.shelfMeta(book) else null
             val savedItems = if (prefs.savedItems) library.exportSavedItems(book) else emptyList()
             val before = ownPreviousState?.books?.get(book.id)
             val audioPacks = when {

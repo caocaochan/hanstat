@@ -21,6 +21,7 @@ use crate::components::{
 use crate::icons::{Icon, icon};
 use crate::store::{BookRow, book_fallback_accent, fmt_duration, fmt_int};
 use crate::theme::{YeduTheme, with_alpha};
+use crate::views::edit_book::{Whose, drop_label, takes_cover};
 use gpui::{
     Context, CursorStyle, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
 };
@@ -32,6 +33,8 @@ use hanstat::search::Query as SearchQuery;
 use hanstat::settings::ReadFilter;
 use hanstat_reading_core::lang::Lang;
 use std::rc::Rc;
+
+pub(crate) use book_columns::{series_from_title, series_names};
 
 mod books;
 mod path;

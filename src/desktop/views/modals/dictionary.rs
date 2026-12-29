@@ -957,6 +957,20 @@ pub(super) fn render_settings_dictionary(
         )
         .child(
             segmented_item(
+                "set-dict-controls",
+                "Controls",
+                dict_tab == DictSettingsTab::Controls,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_dict_tab = DictSettingsTab::Controls;
+                this.settings_dict_theme_open = false;
+                this.settings_dict_lang_open = None;
+                cx.notify();
+            })),
+        )
+        .child(
+            segmented_item(
                 "set-dict-tab-inst",
                 format!("Installed ({})", dicts.len()),
                 dict_tab == DictSettingsTab::Installed,
@@ -2474,9 +2488,174 @@ pub(super) fn render_settings_dictionary(
         .child(div().flex().child(dict_tabs))
         .child(match dict_tab {
             DictSettingsTab::Popup => popup_card,
+            DictSettingsTab::Controls => popup_controls(app, th, cx),
             DictSettingsTab::Installed => list_card,
             DictSettingsTab::Starter => starter_card,
         })
+}
+
+fn save_popup_controls(app: &mut YeduApp, cx: &mut Context<YeduApp>) {
+    app.dict_engine.config.save_from_sync();
+    for rev in &mut app.popup_layout_rev {
+        *rev = rev.wrapping_add(1);
+    }
+    app.notify_dict_popup(cx);
+    cx.notify();
+}
+
+fn popup_controls(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    type Control = (&'static str, &'static str, Icon);
+    const GROUPS: &[(&str, &[Control])] = &[
+        (
+            "Word actions",
+            &[
+                ("known", "Mark known", Icon::KnownWord),
+                ("name", "Mark as name", Icon::ProperName),
+                ("save", "Save word", Icon::SaveWord),
+                ("history", "Word history", Icon::WordHistory),
+                ("card", "Add or edit card", Icon::AddCard),
+            ],
+        ),
+        (
+            "Reading and details",
+            &[
+                ("reading", "Readings and pinyin", Icon::Languages),
+                ("ipa", "Pronunciation (IPA)", Icon::Sound),
+                ("forms", "Other written forms", Icon::Copy),
+                ("article", "Gender article", Icon::Translate),
+                ("status", "Anki status", Icon::Flashcard),
+                ("grammar", "Grammar and word breakdown", Icon::Grammar),
+                ("fields", "Missing word fields", Icon::TextFile),
+            ],
+        ),
+        (
+            "Definitions",
+            &[
+                ("tags", "Dictionary tags", Icon::Tags),
+                ("examples", "Examples", Icon::Reader),
+                ("notes", "Usage notes", Icon::Notes),
+                ("sources", "Source credits", Icon::Info),
+                ("nested", "Look up words in definitions", Icon::Dictionary),
+                ("fold", "Expand and collapse dictionaries", Icon::Expand),
+                ("dividers", "Divider lines", Icon::List),
+            ],
+        ),
+        (
+            "Read aloud",
+            &[
+                ("replay", "Replay sentence", Icon::Replay),
+                ("play", "Play and pause", Icon::Play),
+                ("next", "Next sentence", Icon::Next),
+                ("jump", "Jump to sentence", Icon::GoToSource),
+            ],
+        ),
+        (
+            "Navigation and tools",
+            &[
+                ("help", "Help with icons and buttons", Icon::Help),
+                ("settings", "Dictionary settings", Icon::Settings),
+                ("close", "Close button (Esc still works)", Icon::Close),
+                ("resize", "Resize handle", Icon::Resize),
+            ],
+        ),
+    ];
+    let cfg = &app.dict_engine.config;
+    let mut list = card(th).flex().flex_col().child(setting_row(
+        "Customize the popup",
+        "Only on this computer. Hidden buttons keep their keyboard shortcuts. Turn off folding to leave every dictionary open.",
+        button("popup-controls-reset", "Show all", None, ButtonVariant::Secondary,
+            cfg.hidden_controls.is_empty(), th)
+            .on_click(cx.listener(|this, _, _, cx| {
+                for (_, options) in GROUPS {
+                    for (key, _, _) in *options {
+                        this.dict_engine.config.hidden_controls.remove(*key);
+                    }
+                }
+                save_popup_controls(this, cx);
+            })),
+        th,
+    ));
+    for &(title, options) in GROUPS {
+        let hide = options.iter().any(|(key, _, _)| cfg.shows(key));
+        let group_button = button(
+            gpui::SharedString::from(format!("popup-group-{title}")),
+            if hide { "Hide group" } else { "Show group" },
+            None,
+            ButtonVariant::Secondary,
+            false,
+            th,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let hidden = &mut this.dict_engine.config.hidden_controls;
+            for &(key, _, _) in options {
+                if hide {
+                    hidden.insert(key.to_owned());
+                } else {
+                    hidden.remove(key);
+                }
+            }
+            save_popup_controls(this, cx);
+        }));
+        let mut grid = div().flex().flex_wrap().gap(th.sz(8.0));
+        for &(key, label, glyph) in options {
+            let on = cfg.shows(key);
+            let hover = th.surface0;
+            grid = grid.child(
+                div()
+                    .id(gpui::SharedString::from(format!("popup-control-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap(th.sz(10.0))
+                    .flex_1()
+                    .min_w(th.sz(234.0))
+                    .min_h(th.sz(44.0))
+                    .px(th.sz(11.0))
+                    .py(th.sz(6.0))
+                    .rounded(th.sz(8.0))
+                    .border_1()
+                    .border_color(th.hairline)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(
+                        glyph,
+                        17.0,
+                        false,
+                        if on { th.text } else { th.muted },
+                    ))
+                    .child(div().flex_1().min_w_0().text_size(th.sz(13.0)).child(label))
+                    .child(toggle_switch(key, on, th))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cfg = &mut this.dict_engine.config;
+                        if !cfg.hidden_controls.remove(key) {
+                            cfg.hidden_controls.insert(key.to_owned());
+                        }
+                        save_popup_controls(this, cx);
+                    })),
+            );
+        }
+        list = list.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(th.sz(8.0))
+                .p(th.sz(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(th.sz(14.0))
+                                .child(title),
+                        )
+                        .child(group_button),
+                )
+                .child(grid),
+        );
+    }
+    list
 }
 
 /// A dictionary row dragged by its grip in Settings > Dictionary.

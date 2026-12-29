@@ -93,7 +93,12 @@ internal data class PopupSettings(
     val genderColorsWord: Boolean = false,
     /** Gender colour palette: 0 = Theme, 1 = Pastel, 2 = Bright. */
     val genderPalette: Int = 0,
+    val hiddenControls: Set<String> = emptySet(),
 ) {
+    fun shows(key: String) = key !in hiddenControls
+
+    fun withControl(key: String, on: Boolean) =
+        copy(hiddenControls = if (on) hiddenControls - key else hiddenControls + key)
     /** Resolve the effective palette for the dictionary popup (built-in or saved custom theme). */
     fun resolvePalette(
         readerPalette: YeduPalette,
@@ -224,6 +229,7 @@ internal class PopupSettingsStore(context: Context) {
         val collapsed = prefs.getStringSet("collapsed_dicts", null)?.toSet() ?: emptySet()
         val fontSize = prefs.getFloat("popup_font_size_sp", 0f).takeIf { it in 10f..28f }
         return PopupSettings(
+            hiddenControls = prefs.getStringSet("hidden_controls", null)?.toSet().orEmpty(),
             showCounts = prefs.getBoolean("show_counts", true),
             showLookups = prefs.getBoolean("show_lookups", true),
             showLevels = prefs.getBoolean("show_levels", true),
@@ -252,6 +258,7 @@ internal class PopupSettingsStore(context: Context) {
 
     fun save(settings: PopupSettings) {
         prefs.edit {
+            putStringSet("hidden_controls", settings.hiddenControls)
             putBoolean("show_counts", settings.showCounts)
             putBoolean("show_lookups", settings.showLookups)
             putBoolean("show_levels", settings.showLevels)
@@ -320,6 +327,7 @@ internal fun PopupDictionarySettingsSection(
     var pickTheme by rememberSaveable { mutableStateOf(false) }
 
     SectionHeading("Popup dictionary")
+    PopupControls(settings, onUpdate)
 
     // Frequency ordering
     val freqDicts = remember(dictionaries) {

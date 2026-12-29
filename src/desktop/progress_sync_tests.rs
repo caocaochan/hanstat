@@ -814,6 +814,7 @@ fn progress_isolated_peer() {
                     p.applied.send(Receipt::default()).unwrap();
                 }
                 PairingEvent::Done => break,
+                PairingEvent::Expired => panic!("the code ran out"),
                 PairingEvent::Error(e) => panic!("{e}: {}", instrument.join().unwrap()),
             }
         }
@@ -968,8 +969,8 @@ fn lan_phone_real_dictionaries_peer() {
             prefs: Default::default(),
         });
         slowest = slowest.max(at.elapsed());
-        let part = srv.activity.as_ref().and_then(|a| a.live.part());
-        if srv.activity.is_some() != busy {
+        let part = srv.activities().next().and_then(|a| a.live.part());
+        if srv.activities().next().is_some() != busy {
             busy = !busy;
             syncs += usize::from(busy);
         }
@@ -1005,6 +1006,57 @@ fn lan_phone_real_dictionaries_peer() {
     assert!(output.contains("OK (1 test)"), "{output}");
     assert!(gone);
     eprintln!("longest step on the window's thread: {slowest:?}");
+    std::fs::write(root.join("passed"), []).unwrap();
+}
+
+#[test]
+fn pairing_code_runs_out_during_a_sync() {
+    with_scratch_profile("pairing_code_runs_out_peer", |_| ());
+}
+
+#[test]
+#[ignore = "Child process of pairing_code_runs_out_during_a_sync only"]
+fn pairing_code_runs_out_peer() {
+    let root = std::path::PathBuf::from(std::env::var_os("HANSTAT_PAIR_TEST").unwrap());
+    assert_eq!(hanstat::models::app_dir(), root);
+    let mut store = YeduStore::load();
+    let mut srv = super::LanSyncServer::start_background().unwrap();
+    let peer = "phone-one";
+    srv.peers
+        .lock()
+        .unwrap()
+        .register(
+            peer.into(),
+            "Phone".into(),
+            "a".repeat(64),
+            String::new(),
+            Default::default(),
+            (0, String::new()),
+        )
+        .unwrap();
+    crate::sync_status::good(peer, "Synced".into(), Vec::new(), false);
+    // The code ends in one way or another while that phone syncs.
+    let mut end = |event| {
+        let mut pairing = Pairing::start(
+            std::net::Ipv4Addr::LOCALHOST,
+            &srv.identity,
+            0,
+            hanstat::noop_repaint(),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        pairing.events = rx;
+        tx.send(event).unwrap();
+        srv.pairing = Some(pairing);
+        srv.activity = Some(super::SyncActivity::new(peer, "Phone"));
+        let out = srv.poll(&mut store, || unreachable!());
+        assert!(srv.pairing.is_none());
+        assert!(srv.activity_of(peer).is_some(), "the sync goes on");
+        assert!(crate::sync_status::last(peer).unwrap().ok);
+        out.toast
+    };
+    assert_eq!(end(PairingEvent::Expired), None);
+    assert!(end(PairingEvent::Error("Wrong code".into())).is_some());
     std::fs::write(root.join("passed"), []).unwrap();
 }
 
@@ -1130,11 +1182,14 @@ fn lan_phone_peer() {
     assert_eq!(hanstat::models::app_dir(), root);
     let run = format!("run{}", hanstat::android_lan_core::transport::now_ms());
     let (mut shelf, _) = hanstat::history::History::load();
+    let covers = hanstat::covers::store();
+    let mut ids = Vec::new();
     for n in 0..2 {
         let title = format!("{run} {n}");
         let txt = root.join(format!("{title}.txt"));
         std::fs::write(&txt, format!("第一章\n灯塔旧事，{title}。\n").repeat(2000)).unwrap();
         let kept = hanstat::books::import(&root.join("books"), &txt, None).unwrap();
+        ids.push(kept.id.clone());
         shelf
             .record_uncounted(hanstat::history::Entry {
                 id: kept.id,
@@ -1150,6 +1205,14 @@ fn lan_phone_peer() {
             })
             .unwrap();
     }
+    // The first has a green cover here; the phone gives the second a blue one.
+    let green = hanstat_comics::covers::RgbaImage::from_pixel(400, 600, [0, 255, 0, 255].into());
+    let mark = hanstat_reading_core::cover::CoverMark {
+        at: hanstat::android_lan_core::transport::now_ms(),
+        picture: Some(covers.pictures().keep(&green).unwrap()),
+        ..Default::default()
+    };
+    covers.choose(&ids[0], mark).unwrap();
     let dictionary = |id: &str, title: String, bytes: usize| {
         super::dropbox_tests::add_dictionary(&root, id, &title, bytes);
     };
@@ -1220,6 +1283,15 @@ fn lan_phone_peer() {
     let output = instrument.join().unwrap();
     assert!(output.contains("OK (1 test)"), "{output}");
     assert!(root.join("shared").exists(), "the choice made on the phone");
+    let blue = covers.mark(&ids[1]).expect("the cover chosen on the phone");
+    let blue = covers.pictures().render(&blue).expect("its picture");
+    let middle = blue.get_pixel(blue.width() / 2, blue.height() / 2).0;
+    assert!(middle[2] > 200 && middle[1] < 60, "{middle:?}");
+    assert_eq!(store.author(&ids[1]), "Phone");
+    assert_eq!(
+        store.history.find(&ids[1]).unwrap().title,
+        format!("{run} renamed")
+    );
     eprintln!("entries of history: {entries:?}");
     assert!(
         entries[0] >= HISTORY as u64 && entries[1] < 1000,

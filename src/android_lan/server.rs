@@ -333,10 +333,15 @@ fn handle_connection(
             progress,
         }),
         Event::Partial { books, assets } => shared.tell(ServerEvent::Partial { books, assets }),
-        Event::Connected { .. } | Event::Paired(_) | Event::Done | Event::Error(_) => {}
+        Event::Connected { .. }
+        | Event::Paired(_)
+        | Event::Done
+        | Event::Expired
+        | Event::Error(_) => {}
     };
     let session = Session {
         wire: hello.wire,
+        covers: hello.covers,
         input,
         approved,
         applied,

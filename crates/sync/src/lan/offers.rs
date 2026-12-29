@@ -261,7 +261,7 @@ pub const MAX_LAN_ASSET_BYTES: u64 = 120 * 1024 * 1024;
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct AssetOffer {
-    /// `"font"`, `"vn_bg"`, `"goal_sound"`, `"voice"`, or `"dict_bundle"`.
+    /// `"font"`, `"vn_bg"`, `"goal_sound"`, `"voice"`, `"cover"`, or `"dict_bundle"`.
     pub kind: String,
     /// Single-segment safe filename (e.g. `"LXGWWenKai.ttf"`, `"local-abc.jpg"`, `"goal-sound.opus"`).
     pub name: String,
@@ -308,7 +308,7 @@ pub fn is_valid_asset_offer(offer: &AssetOffer) -> bool {
 pub fn is_safe_asset_offer(offer: &AssetOffer) -> bool {
     let kind_ok = matches!(
         offer.kind.as_str(),
-        "font" | "vn_bg" | "goal_sound" | "voice" | "dict_bundle"
+        "font" | "vn_bg" | "goal_sound" | "voice" | "cover" | "dict_bundle"
     );
     let name_ok = !offer.name.is_empty()
         && offer.name.len() <= 180
@@ -381,6 +381,9 @@ pub struct Manifest {
     pub sent_at: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub app: String,
+    /// It takes pictures of covers.
+    #[serde(skip_serializing_if = "is_false")]
+    pub covers: bool,
     /// The choices both devices use from now on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefs: Option<PeerSyncPrefs>,

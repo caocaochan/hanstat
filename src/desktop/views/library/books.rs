@@ -25,6 +25,7 @@ pub(super) fn lib_col_width_bounds(col: HistCol, custom_ty: Option<FieldType>) -
         UniqueChars | Words98 | ReadChars | DaysRead | Unknown => (100.0, 64.0, 260.0),
         KnownUnique | KnownChars | UnknownDensity => (110.0, 70.0, 260.0),
         Series => (180.0, 90.0, 600.0),
+        Author => (130.0, 70.0, 400.0),
         Field(_) => match custom_ty {
             Some(FieldType::Text) => (156.0, 80.0, 600.0),
             _ => (124.0, 76.0, 360.0),
@@ -39,7 +40,7 @@ pub(super) fn sort_first_asc(col: HistCol, ty: Option<FieldType>) -> bool {
     match col {
         // Shortest, easiest, quickest and plainest first.
         Title | Chars | Difficulty | Style | Time | TimeLeft => true,
-        Language | Segmenter | Format | Series => true,
+        Language | Segmenter | Format | Author | Series => true,
         Field(_) => matches!(ty, Some(FieldType::Text | FieldType::Date)),
         _ => false,
     }
@@ -151,17 +152,15 @@ pub(super) fn render_books_tab(
             .filter_map(|(i, b)| {
                 if !query.is_empty() {
                     let series_name = ctx.series.get(&b.id).map(|(n, _)| n.as_str());
-                    let hay = std::iter::once(b.title.as_str())
+                    let hay = [b.title.as_str(), b.author.as_str()]
+                        .into_iter()
                         .chain(series_name)
                         .chain(columns.texts(&b.id));
                     if !parsed_q.matches(hay) {
                         return None;
                     }
                 }
-                if !app
-                    .library_read
-                    .passes_with_progress(b.marked_read, b.progress)
-                {
+                if !app.library_read.passes(b.is_completed(), b.progress) {
                     return None;
                 }
                 if let Some(d) = app.library_diff_filter
@@ -303,19 +302,19 @@ pub(super) fn render_books_tab(
             "flt-read-no",
             "Unread",
             ReadFilter::Unread,
-            "Hide books marked as read (started books stay)",
+            "Books you have not started",
         ),
         (
             "flt-read-prog",
             "In progress",
             ReadFilter::InProgress,
-            "Books started (>0%) and not yet marked read",
+            "Books you have started and not finished",
         ),
         (
             "flt-read-yes",
             "Read",
             ReadFilter::Read,
-            "Only books marked as read",
+            "Books read to the end or marked as read",
         ),
     ] {
         read_track = read_track.child(
@@ -473,6 +472,7 @@ pub(super) fn render_books_tab(
                 .map(|f| HistCol::Field(f.id))
                 .collect();
             for c in [
+                HistCol::Author,
                 HistCol::Series,
                 HistCol::Chars,
                 HistCol::Known,
@@ -834,6 +834,7 @@ pub(super) fn render_books_tab(
                 | HistCol::Unique
                 | HistCol::UniqueChars
                 | HistCol::Time
+                | HistCol::Author
                 | HistCol::Series
                 | HistCol::Format
                 | HistCol::Sections
@@ -2017,8 +2018,10 @@ pub(super) fn render_books_tab(
         }
         let meta_line = meta_parts.join(" · ");
 
+        let row_group = SharedString::from(format!("lib-row-{idx}"));
         let mut book_cell = div()
             .id(("lib-book-open", idx))
+            .relative()
             .overflow_hidden()
             .pr(th.sz(12.0))
             .flex()
@@ -2067,15 +2070,17 @@ pub(super) fn render_books_tab(
                             .truncate()
                             .child(meta_line),
                     ),
-            );
+            )
+            .child(drop_label(row_group.clone(), "Set as cover", th));
         book_cell = if let Some(bw) = explicit_book_base {
             book_cell.w(th.sz(bw)).flex_shrink_0()
         } else {
             book_cell.flex_1().min_w(th.sz(200.0))
         };
 
-        let mut row = div()
-            .id(("lib-book-row", idx))
+        let whose = Whose::Book(book.id.clone());
+        let mut row = takes_cover(div().id(("lib-book-row", idx)), whose, th, cx)
+            .group(row_group)
             .flex()
             .items_center()
             .px(th.sz(16.0))

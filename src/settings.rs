@@ -32,6 +32,15 @@ pub struct BookSeriesOverride {
     pub updated_at: u64,
 }
 
+/// An author the user typed; empty for none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookAuthor {
+    pub author: String,
+    /// Unix milliseconds.
+    pub updated_at: u64,
+}
+
 /// What the comic reader keeps for all comics; the rest is each comic's own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -207,37 +216,36 @@ pub struct Settings {
     /// Per-book Unix ms timestamps when book titles were manually renamed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub book_titles_updated: BTreeMap<String, u64>,
+    /// What the files of renamed books say. Not synced.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_file_titles: BTreeMap<String, String>,
+    /// Authors the user typed, by book (synced with Android).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_authors: BTreeMap<String, BookAuthor>,
 }
 
-/// Which books the Library's Books table shows by their marked-read status.
+/// Which books the Library's Books table shows, by how far they are read. The
+/// same as Android's `ShelfStatusFilter`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReadFilter {
     #[default]
     All,
-    /// Not marked read: started books too.
+    /// Not started.
     Unread,
-    /// Started (>0% progress) and not yet marked read.
+    /// Started, but neither read to the end nor marked read.
     InProgress,
-    /// Marked read.
+    /// Read to the end or marked read.
     Read,
 }
 
 impl ReadFilter {
-    pub fn passes(self, marked_read: bool) -> bool {
+    pub fn passes(self, completed: bool, progress: f32) -> bool {
         match self {
             ReadFilter::All => true,
-            ReadFilter::Unread | ReadFilter::InProgress => !marked_read,
-            ReadFilter::Read => marked_read,
-        }
-    }
-
-    pub fn passes_with_progress(self, marked_read: bool, progress: f32) -> bool {
-        match self {
-            ReadFilter::All => true,
-            ReadFilter::Unread => !marked_read,
-            ReadFilter::InProgress => !marked_read && progress > 0.0,
-            ReadFilter::Read => marked_read,
+            ReadFilter::Unread => !completed && progress <= 0.0,
+            ReadFilter::InProgress => !completed && progress > 0.0,
+            ReadFilter::Read => completed,
         }
     }
 }
@@ -699,6 +707,8 @@ impl Default for Settings {
             book_series: BTreeMap::new(),
             book_inputs_updated: BTreeMap::new(),
             book_titles_updated: BTreeMap::new(),
+            book_file_titles: BTreeMap::new(),
+            book_authors: BTreeMap::new(),
         }
     }
 }
@@ -1116,9 +1126,17 @@ mod tests {
 
     #[test]
     fn read_filter_passes() {
-        assert!(ReadFilter::All.passes(true) && ReadFilter::All.passes(false));
-        assert!(ReadFilter::Unread.passes(false) && !ReadFilter::Unread.passes(true));
-        assert!(ReadFilter::Read.passes(true) && !ReadFilter::Read.passes(false));
+        use ReadFilter::*;
+        let shown =
+            |completed, progress| [Unread, InProgress, Read].map(|f| f.passes(completed, progress));
+        // Each book is in one of the three.
+        assert_eq!(shown(false, 0.0), [true, false, false]);
+        assert_eq!(shown(false, 0.004), [false, true, false]);
+        assert_eq!(shown(false, 0.99), [false, true, false]);
+        assert_eq!(shown(true, 1.0), [false, false, true]);
+        // Marked read without being opened here.
+        assert_eq!(shown(true, 0.0), [false, false, true]);
+        assert!(All.passes(true, 1.0) && All.passes(false, 0.0));
     }
 
     #[test]

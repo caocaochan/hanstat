@@ -1632,12 +1632,9 @@ fn record_history(
         fail(w);
     }
     if let Some(cover) = &book.cover {
-        let dest = hist.cover(&id);
-        if !dest.is_file() {
-            let _ = history::save_cover(cover, &dest);
-        }
+        hanstat::covers::keep_own(&id, cover);
     }
-    let entry = history::Entry {
+    let mut entry = history::Entry {
         id: id.clone(),
         path: std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()),
         title: r
@@ -1655,6 +1652,14 @@ fn record_history(
         // Unknown: the window brings the row up to date with its own inputs.
         inputs: String::new(),
     };
+    // A name the user gave stays.
+    if hanstat::settings::Settings::load()
+        .book_titles_updated
+        .contains_key(&id)
+        && let Some(old) = hist.find(&id)
+    {
+        entry.title.clone_from(&old.title);
+    }
     if let Err(e) = hist.record(entry, true) {
         fail(e);
     }

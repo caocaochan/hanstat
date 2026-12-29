@@ -115,28 +115,26 @@ private fun ComicEntry.shownName() = if (volume.isEmpty() || series.isEmpty()) t
 @Composable
 private fun fontOf(comic: ComicEntry): FontFamily? = if (comic.language == "zh") LocalChineseUiFont.current else null
 
-/** A comic's first page, 2 wide and 3 high. [made] changes when covers were made. */
+/** A comic's cover, 2 wide and 3 high: [shown] while it is being chosen. [made] changes when covers were made. */
 @Composable
-internal fun ComicCover(comic: ComicEntry, made: Int, modifier: Modifier = Modifier, radius: Dp = 8.dp) {
+internal fun ComicCover(comic: ComicEntry, made: Int, modifier: Modifier = Modifier, radius: Dp = 8.dp, shown: ShownCover? = null) {
     val p = LocalYedu.current
     val eink = LocalYeduSurface.current.eink
-    val picture by produceState(covers.get(comic.id), comic.id, made) {
-        if (value == null || covers.get(comic.id) == null) {
-            value = withContext(Dispatchers.IO) { readCover(comic.cover)?.also { covers.put(comic.id, it) } }
+    // Another choice is another file.
+    var isLooked by remember(comic.cover) { mutableStateOf(false) }
+    val read by produceState(covers.get(comic.cover)?.let { comic.cover to it }, comic.cover, made) {
+        if (value?.first != comic.cover || covers.get(comic.cover) == null) {
+            value = withContext(Dispatchers.IO) { readCover(comic.cover)?.also { covers.put(comic.cover, it) } }?.let { comic.cover to it }
         }
+        isLooked = true
     }
+    val picture = if (shown != null) shown.image else read?.takeIf { it.first == comic.cover }?.second
     val shape = RoundedCornerShape(radius)
     Box(modifier.aspectRatio(2f / 3f).clip(shape).background(p.surface)) {
-        val shown = picture
-        if (shown != null) {
+        if (picture != null) {
             val filter = if (LocalEInkSettings.current.grayscaleImages) EInkComposeGrayscaleFilter else null
-            Image(shown, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = filter)
-        } else {
-            Text(
-                comic.shownName(), Modifier.align(Alignment.Center).padding(8.dp), color = p.muted, fontFamily = fontOf(comic),
-                style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
-            )
-        }
+            CoverPart(shown ?: ShownCover(picture), picture, filter)
+        } else if (shown != null || isLooked) CoverCard(comic.shownName(), comic.language == "zh")
         Box(Modifier.matchParentSize().border(if (eink) 1.5.dp else 1.dp, if (eink) p.border else p.text.copy(alpha = 0.10f), shape))
     }
 }
@@ -575,7 +573,7 @@ internal fun ComicSeriesScreen(tab: ComicsTab, key: String, actions: ComicAction
 
 /** A comic's names, language and file. */
 @Composable
-internal fun ComicDetailsScreen(tab: ComicsTab, id: String, onDone: () -> Unit) {
+internal fun ComicDetailsScreen(tab: ComicsTab, id: String, authors: () -> List<String>, onDone: () -> Unit) {
     LaunchedEffect(tab) { if (tab.list == null) tab.reload() }
     val list = tab.list ?: return
     val comic = tab.comic(id)
@@ -583,6 +581,7 @@ internal fun ComicDetailsScreen(tab: ComicsTab, id: String, onDone: () -> Unit) 
     if (comic == null) return
     val p = LocalYedu.current
     var title by rememberSaveable(id) { mutableStateOf(comic.title) }
+    var author by rememberSaveable(id) { mutableStateOf(comic.author) }
     var series by rememberSaveable(id) { mutableStateOf(comic.series) }
     var number by rememberSaveable(id) { mutableStateOf(comic.number) }
     var language by rememberSaveable(id) { mutableStateOf(comic.language) }
@@ -606,14 +605,18 @@ internal fun ComicDetailsScreen(tab: ComicsTab, id: String, onDone: () -> Unit) 
             Button({ if (folder) folderAgain.launch(null) else again.launch(arrayOf("*/*")) }, enabled = free) { Text("Find it again") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            ComicCover(comic, tab.covers, Modifier.width(98.dp))
+            EditableCover("Change the cover", { tab.editCover(comic) }.takeIf { free }) { ComicCover(comic, tab.covers, Modifier.width(98.dp)) }
             Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) {
                 Text(comic.title, color = p.text, fontFamily = fontOf(comic), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(comic.whereabouts(), color = p.muted, style = MaterialTheme.typography.bodyMedium)
+                if (comic.author.isNotEmpty()) Text(comic.author, color = p.muted, fontFamily = fontOf(comic), style = MaterialTheme.typography.bodyMedium)
                 Text(aboutFile(comic), color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Title") }, singleLine = true)
+        Column {
+            NameField("Author", author, { author = it }, BookLanguage.languageGroups.firstOrNull { it.dictCode == comic.language }, authors)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(series, { series = it }, Modifier.weight(1f), label = { Text("Series") }, singleLine = true)
             OutlinedTextField(
@@ -625,7 +628,7 @@ internal fun ComicDetailsScreen(tab: ComicsTab, id: String, onDone: () -> Unit) 
         Choices("Pages run", listOf(false to "Left to right", true to "Right to left"), rightToLeft) { rightToLeft = it }
         tab.error?.let { Text(it, color = p.red) }
         Button(
-            { tab.save(comic, ComicDetails(title, series, number, language, rightToLeft), onDone) }, Modifier.fillMaxWidth(), enabled = free,
+            { tab.save(comic, ComicDetails(title, author, series, number, language, rightToLeft), onDone) }, Modifier.fillMaxWidth(), enabled = free,
         ) { Text("Save") }
         HorizontalDivider(color = p.border)
         Column {

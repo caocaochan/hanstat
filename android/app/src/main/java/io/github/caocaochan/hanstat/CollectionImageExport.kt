@@ -142,7 +142,7 @@ internal fun renderCollectionImage(
     paint.textSize = 26f
     paint.color = colors.muted.toArgb()
     val hasRealBooks = books.any { it.imported != null }
-    val finished = books.count { it.imported?.read == true || it.progress >= 100 }
+    val finished = books.count { it.isCompleted }
     val subtitle = if (hasRealBooks) {
         "夜读 · ${books.size} ${if (books.size == 1) "book" else "books"} · $finished finished"
     } else {

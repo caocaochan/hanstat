@@ -14,7 +14,7 @@ use hanstat_sync::lan::{self, AssetOffer, LocalSyncTombstones, PeerSyncPrefs};
 use hanstat_sync::sync_assets::{self, HashCache, mtime_ms};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -55,15 +55,51 @@ const VOICES: FileKind = FileKind {
     cloud: "",
 };
 
+/// Pictures the user's covers were cut from, named by their own SHA-256: the
+/// same name is the same picture, and none is ever changed.
+const COVERS: FileKind = FileKind {
+    kind: "cover",
+    exts: &["jpg"],
+    max_bytes: dropbox::MAX_COVER_BYTES,
+    cloud: dropbox::ASSETS_COVERS_FOLDER,
+};
+
+/// Which of those pictures books and comics use.
+#[derive(Clone, Debug, Default)]
+pub struct CoverNames {
+    pub here: BTreeSet<String>,
+    /// On the other devices in Dropbox. `None` if one could not be read: then
+    /// no picture is deleted there.
+    pub elsewhere: Option<BTreeSet<String>>,
+}
+
+impl CoverNames {
+    /// Whether nothing uses a picture in Dropbox any more.
+    fn is_unused(&self, name: &str) -> bool {
+        let elsewhere = self.elsewhere.as_ref();
+        !self.here.contains(name) && elsewhere.is_some_and(|e| !e.contains(name))
+    }
+}
+
+/// A new picture in Dropbox can be there before its device says who uses it.
+const COVER_WAITS: Duration = Duration::from_secs(3 * 24 * 3600);
+
 impl FileKind {
     fn takes(&self, name: &str, bytes: u64) -> bool {
         let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
         bundle::is_safe_file_name(name)
             && (self.kind != SOUND.kind || name.eq_ignore_ascii_case(GOAL_SOUND))
+            && (self.kind != COVERS.kind || cover_name(name).is_some())
             && ext.is_some_and(|e| self.exts.contains(&e.as_str()))
             && bytes > 0
             && bytes <= self.max_bytes
     }
+}
+
+/// The SHA-256 in the name of a cover's picture.
+fn cover_name(name: &str) -> Option<&str> {
+    name.strip_suffix(".jpg")
+        .filter(|n| hanstat_reading_core::cover::is_picture(n))
 }
 
 fn file_name(p: &Path) -> &str {
@@ -78,6 +114,7 @@ pub fn has_kind(prefs: &PeerSyncPrefs, kind: &str) -> bool {
         "goal_sound" => prefs.mascot_sound,
         "voice" => prefs.audio,
         "dict" => prefs.dict_bundles,
+        "cover" => prefs.shelf || prefs.comics,
         _ => false,
     }
 }
@@ -106,6 +143,7 @@ pub struct Folders<'a> {
     pub cache: PathBuf,
     /// The phone app: it makes no voices and can't draw WOFF2 fonts.
     pub phone: bool,
+    pub covers: CoverNames,
     /// Closes a dictionary, so its folder can be replaced or deleted.
     pub unload: &'a dyn Fn(&str) -> Result<(), String>,
 }
@@ -162,6 +200,7 @@ impl Folders<'_> {
         match k.kind {
             "font" => self.fonts.clone(),
             "vn_bg" => self.app.join("vn-backgrounds"),
+            "cover" => self.app.join("covers").join("custom"),
             _ => self.app.join("voices"),
         }
     }
@@ -189,7 +228,10 @@ impl Folders<'_> {
     }
 
     fn uses(&self, k: &FileKind, name: &str, bytes: u64) -> bool {
-        k.takes(name, bytes) && !(self.phone && name.to_ascii_lowercase().ends_with(".woff2"))
+        k.takes(name, bytes)
+            && !(self.phone && name.to_ascii_lowercase().ends_with(".woff2"))
+            && (k.kind != COVERS.kind
+                || cover_name(name).is_some_and(|n| self.covers.here.contains(n)))
     }
 
     /// Up to 2026.12.22.01 the phone put synced fonts next to its font folders,
@@ -224,6 +266,7 @@ impl Folders<'_> {
                 let bytes = path.metadata().ok()?.len();
                 let at = mtime_ms(&path);
                 if !k.takes(&name, bytes)
+                    || (k.kind == COVERS.kind && !self.uses(k, &name, bytes))
                     || marks.is_local_asset_deleted(k.kind, &[&name], at)
                     || (k.kind == SOUND.kind && !plays_everywhere(&path))
                 {
@@ -268,7 +311,7 @@ impl Folders<'_> {
     ) -> Vec<LocalAsset> {
         let mut hashes = self.hashes();
         let mut out = Vec::new();
-        for k in [&FONTS, &BACKGROUNDS, &VOICES, &SOUND] {
+        for k in [&FONTS, &BACKGROUNDS, &VOICES, &SOUND, &COVERS] {
             if has_kind(prefs, k.kind) && !(self.phone && k.kind == VOICES.kind) {
                 out.extend(self.plain_offers(k, marks, &mut hashes));
             }
@@ -329,6 +372,24 @@ impl Folders<'_> {
         placed
     }
 
+    /// Its own time is that of its arrival: one nothing uses is deleted after
+    /// a while, and what uses it may still be on its way.
+    fn place_cover(&self, offer: &AssetOffer, tmp: &Path) -> Result<bool, String> {
+        let name = cover_name(&offer.name).ok_or("This is not the name of a cover.")?;
+        let dir = self.dir(&COVERS);
+        let to = dir.join(&offer.name);
+        if to.is_file() {
+            return Ok(false);
+        }
+        let bytes = std::fs::read(tmp).map_err(|e| e.to_string())?;
+        if sync_assets::sha256_hex(&bytes) != name {
+            return Err("It did not arrive whole.".into());
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::rename(tmp, &to).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     fn place_file(&self, offer: &AssetOffer, tmp: &Path) -> Result<bool, String> {
         if offer.kind == "dict_bundle" {
             let max = lan::MAX_LAN_ASSET_BYTES;
@@ -342,6 +403,9 @@ impl Folders<'_> {
                 Placed::Kept => Ok(false),
                 Placed::OtherFormat => Err(OTHER_FORMAT.into()),
             };
+        }
+        if offer.kind == COVERS.kind {
+            return self.place_cover(offer, tmp);
         }
         let k = [&FONTS, &BACKGROUNDS, &VOICES, &SOUND]
             .into_iter()
@@ -424,6 +488,7 @@ impl Folders<'_> {
             (&FONTS, "Fonts"),
             (&BACKGROUNDS, "Reader backgrounds"),
             (&SOUND, "Goal sound"),
+            (&COVERS, "Covers"),
         ] {
             if has_kind(prefs, k.kind)
                 && let Err(e) = self.sync_plain(cloud, k, marks, &mut hashes, &mut out)
@@ -451,7 +516,10 @@ impl Folders<'_> {
         let mut remote = Vec::new();
         for f in cloud.list(k.cloud)? {
             let name = f.name().to_owned();
-            if marks.is_remote_asset_deleted(k.kind, &[&name], f.added_ms(), None) {
+            let unused = k.kind == COVERS.kind
+                && cover_name(&name).is_none_or(|n| self.covers.is_unused(n))
+                && f.added_ms() + (COVER_WAITS.as_millis() as u64) < now_ms();
+            if unused || marks.is_remote_asset_deleted(k.kind, &[&name], f.added_ms(), None) {
                 cloud.delete(&f.path)?;
             } else if self.uses(k, &name, f.bytes) {
                 let offer = AssetOffer {
@@ -908,6 +976,7 @@ mod tests {
             dicts: app.join("dictionaries"),
             cache: app.join("cache"),
             phone: false,
+            covers: CoverNames::default(),
             unload: &|_| Ok(()),
         }
     }
@@ -1019,6 +1088,69 @@ mod tests {
     }
 
     #[test]
+    fn pictures_of_covers_go_where_they_are_used() {
+        let t = tempfile::tempdir().unwrap();
+        let (pc, phone) = (t.path().join("pc"), t.path().join("phone"));
+        let [a, b, c] = ["a", "b", "c"].map(|s| sync_assets::sha256_hex(s.as_bytes()));
+        let file = |app: &Path, n: &str| app.join("covers/custom").join(format!("{n}.jpg"));
+        let custom = pc.join("covers/custom");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(file(&pc, &a), "a").unwrap();
+        std::fs::write(file(&pc, &b), "b").unwrap();
+        std::fs::write(custom.join("mine.jpg"), "x").unwrap();
+        let with = |app: &Path, used: &[&String]| Folders {
+            covers: CoverNames {
+                here: used.iter().map(|n| n.to_string()).collect(),
+                elsewhere: Some(BTreeSet::new()),
+            },
+            ..folders(app)
+        };
+        let cloud = Fake::default();
+        cloud.now.set(now_ms());
+        let cloud_c = format!("/assets/covers/{c}.jpg");
+        cloud.put(&cloud_c, b"c", now_ms() - DAY);
+        let prefs = PeerSyncPrefs {
+            shelf: true,
+            ..Default::default()
+        };
+        let mut marks = LocalSyncTombstones::default();
+        // Only what a book uses is sent. A picture nothing names yet stays.
+        let r = with(&pc, &[&a]).sync_cloud(&cloud, &prefs, &mut marks, 0);
+        assert_eq!((r.downloaded, r.uploaded), (0, 1), "{:?}", r.warnings);
+        let mut names = [format!("/assets/covers/{a}.jpg"), cloud_c.clone()];
+        names.sort();
+        assert_eq!(cloud.names(), names);
+        let r = with(&phone, &[&a]).sync_cloud(&cloud, &prefs, &mut marks, 0);
+        assert_eq!((r.downloaded, r.uploaded), (1, 0), "{:?}", r.warnings);
+        assert_eq!(std::fs::read(file(&phone, &a)).unwrap(), b"a");
+        // Later it goes, if every device could be read.
+        cloud.put(&cloud_c, b"c", now_ms() - 9 * DAY);
+        let mut unsure = with(&pc, &[&a]);
+        unsure.covers.elsewhere = None;
+        unsure.sync_cloud(&cloud, &prefs, &mut marks, 0);
+        assert_eq!(cloud.names().len(), 2);
+        let mut other = with(&pc, &[&a]);
+        other.covers.elsewhere = Some([c.clone()].into());
+        other.sync_cloud(&cloud, &prefs, &mut marks, 0);
+        assert_eq!(cloud.names().len(), 2);
+        assert!(!file(&pc, &c).exists(), "used, but not here");
+        with(&pc, &[&a]).sync_cloud(&cloud, &prefs, &mut marks, 0);
+        assert_eq!(cloud.names(), [format!("/assets/covers/{a}.jpg")]);
+
+        // Over LAN it must be what its name says.
+        let offers = with(&pc, &[&a, &b]).offers(&prefs, &marks, false);
+        assert_eq!(offers.iter().filter(|o| o.offer.kind == "cover").count(), 2);
+        let tmp = t.path().join("tmp");
+        let mut offer = offers[0].offer.clone();
+        offer.name = format!("{b}.jpg");
+        std::fs::write(&tmp, "wrong").unwrap();
+        assert!(folders(&phone).place(&offer, &tmp).is_err());
+        std::fs::write(&tmp, "b").unwrap();
+        assert!(folders(&phone).place(&offer, &tmp).unwrap());
+        assert_eq!(std::fs::read(file(&phone, &b)).unwrap(), b"b");
+    }
+
+    #[test]
     fn choices_that_are_off_touch_nothing() {
         let t = tempfile::tempdir().unwrap();
         let app = t.path();
@@ -1033,6 +1165,8 @@ mod tests {
             vn_backgrounds: false,
             mascot_sound: false,
             dict_bundles: false,
+            shelf: false,
+            comics: false,
             ..Default::default()
         };
         let r = folders(app).sync_cloud(&cloud, &none, &mut marks, 0);
@@ -1041,7 +1175,7 @@ mod tests {
         // A listing that fails is a warning, never "nothing there".
         cloud.broken.set(true);
         let r = folders(app).sync_cloud(&cloud, &everything(), &mut marks, 0);
-        assert_eq!((r.downloaded, r.uploaded, r.warnings.len()), (0, 0, 4));
+        assert_eq!((r.downloaded, r.uploaded, r.warnings.len()), (0, 0, 5));
         assert_eq!(cloud.names(), ["/assets/fonts/Gone.ttf"]);
     }
 

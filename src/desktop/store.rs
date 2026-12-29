@@ -167,6 +167,8 @@ pub struct CoverAsset {
 pub struct BookRow {
     pub id: String,
     pub title: String,
+    /// The one the user typed, else the file's; empty for none.
+    pub author: String,
     pub path: PathBuf,
     pub lang: Lang,
     pub variant: String,
@@ -928,6 +930,8 @@ pub struct YeduStore {
     pub books: Vec<BookRow>,
     pub books_rev: u64,
     pub covers: HashMap<String, CoverAsset>,
+    /// Authors in the files of books, as far as those were read.
+    pub file_authors: HashMap<String, String>,
     pub open_book: Option<OpenBook>,
     pub known_words_total: usize,
     pub left_out: HashSet<String>,
@@ -976,6 +980,15 @@ impl YeduStore {
         // so startup doesn't stall ~400 ms decoding 48 JPEGs on the UI thread.
         let covers = HashMap::new();
 
+        let authors = open_authors();
+        let mut file_authors = HashMap::new();
+        for row in &mut books {
+            if let Some(author) = authors.author(&row.id) {
+                file_authors.insert(row.id.clone(), author.to_owned());
+            }
+            row.author = author_of(&settings, &file_authors, &row.id).to_owned();
+        }
+
         let known_words_total = estimate_known_total(&known);
         let load_warning = hist_warn.or(known_warn).or(plan_warn);
 
@@ -990,6 +1003,7 @@ impl YeduStore {
             books,
             books_rev: 0,
             covers,
+            file_authors,
             open_book: None,
             known_words_total,
             left_out,
@@ -1046,16 +1060,113 @@ impl YeduStore {
         for entry in self.history.all() {
             let bs = book_stats_map.get(&entry.id);
             let place = places_map.get(&entry.id);
-            books.push(build_book_row(
+            let mut row = build_book_row(
                 entry,
                 bs,
                 place,
                 marked_read_map.get(entry.id.as_str()).copied(),
                 &self.settings,
                 &tracker,
-            ));
+            );
+            row.author = author_of(&self.settings, &self.file_authors, &row.id).to_owned();
+            books.push(row);
         }
         self.books = books;
+    }
+
+    pub fn author(&self, id: &str) -> &str {
+        author_of(&self.settings, &self.file_authors, id)
+    }
+
+    /// Whether the user gave book `id` its title, here or on another device.
+    pub fn is_renamed(&self, id: &str) -> bool {
+        self.settings.book_titles_updated.contains_key(id)
+    }
+
+    /// The title in the file of a renamed book, if that is known.
+    pub fn file_title(&self, id: &str) -> Option<&str> {
+        self.settings.book_file_titles.get(id).map(String::as_str)
+    }
+
+    /// A row from a new analysis has the title of the file. One the user gave
+    /// stays, and the file's is kept beside it.
+    fn keep_title(&mut self, entry: &mut Entry) {
+        if !self.is_renamed(&entry.id) {
+            return;
+        }
+        let Some(mine) = self.history.find(&entry.id).map(|e| e.title.clone()) else {
+            return;
+        };
+        let theirs = std::mem::replace(&mut entry.title, mine);
+        if self.file_title(&entry.id) != Some(theirs.as_str()) {
+            let titles = &mut self.settings.book_file_titles;
+            titles.insert(entry.id.clone(), theirs);
+            let _ = self.settings.save();
+        }
+    }
+
+    /// [`History::record`] for an analysis.
+    pub fn record_analysed(&mut self, mut entry: Entry) -> Result<bool, String> {
+        self.keep_title(&mut entry);
+        self.history.record(entry, false)
+    }
+
+    /// [`History::refresh`] for an analysis.
+    pub fn refresh_analysed(&mut self, mut entry: Entry) -> Result<bool, String> {
+        self.keep_title(&mut entry);
+        self.history.refresh(entry)
+    }
+
+    /// Renames a book at a time, `at` in Unix milliseconds. The settings are
+    /// the caller's to save.
+    pub fn rename(&mut self, id: &str, title: &str, at: u64) -> Result<(), String> {
+        let Some(mut entry) = self.history.find(id).cloned() else {
+            return Ok(());
+        };
+        if !self.is_renamed(id) {
+            let titles = &mut self.settings.book_file_titles;
+            titles.insert(id.to_owned(), entry.title.clone());
+        }
+        let titles = &mut self.settings.book_titles_updated;
+        titles.insert(id.to_owned(), at);
+        if entry.title != title {
+            title.clone_into(&mut entry.title);
+            self.history.record(entry, false)?;
+        }
+        if let Some(open) = self.open_book.as_mut().filter(|o| o.id == id) {
+            title.clone_into(&mut open.title);
+        }
+        rs::rename(id, title);
+        for mark in self.known.read.iter_mut().filter(|r| r.id == id) {
+            title.clone_into(&mut mark.title);
+        }
+        Ok(())
+    }
+
+    /// Takes in the author another device was given. `true` when it is newer.
+    pub fn merge_author(&mut self, id: &str, author: &str, at: u64) -> bool {
+        let mine = self.settings.book_authors.get(id);
+        if at == 0 || mine.is_some_and(|a| a.updated_at >= at) {
+            return false;
+        }
+        let author = author.to_owned();
+        let updated_at = at;
+        self.settings.book_authors.insert(
+            id.to_owned(),
+            hanstat::settings::BookAuthor { author, updated_at },
+        );
+        true
+    }
+
+    /// What the user typed about a deleted book goes with it. Another device
+    /// tells it again if the book comes back from there.
+    pub fn forget_names(&mut self, id: &str) {
+        let s = &mut self.settings;
+        s.book_titles_updated.remove(id);
+        s.book_file_titles.remove(id);
+        s.book_authors.remove(id);
+        self.file_authors.remove(id);
+        self.covers.remove(id);
     }
 
     /// Return `(book_id, file_path, spine, offset)` for books that have a saved
@@ -1444,6 +1555,16 @@ impl YeduStore {
         let _ = hanstat::android_lan_core::tombstones::LocalSyncTombstones::update(|ts| {
             ts.record_book_rekeyed(old, new, now_ms);
         });
+        let _ = hanstat::covers::store().rekey(old, new);
+        // The new edition may be in the list already, under its own title.
+        let given = self.is_renamed(old).then(|| self.history.find(old));
+        let given = given.flatten().map(|e| e.title.clone());
+        if let (Some(title), Some(mut entry)) = (given, self.history.find(new).cloned()) {
+            let theirs = std::mem::replace(&mut entry.title, title);
+            let titles = &mut self.settings.book_file_titles;
+            titles.insert(new.to_owned(), theirs);
+            let _ = self.history.record(entry, false);
+        }
         let _ = self.history.rekey(old, new);
         if self.columns.rekey(old, new) {
             self.columns_rev = self.columns_rev.wrapping_add(1);
@@ -1483,6 +1604,16 @@ impl YeduStore {
                 .book_titles_updated
                 .entry(new.to_owned())
                 .or_insert(ts);
+            settings_changed = true;
+        }
+        if let Some(title) = self.settings.book_file_titles.remove(old) {
+            let titles = &mut self.settings.book_file_titles;
+            titles.entry(new.to_owned()).or_insert(title);
+            settings_changed = true;
+        }
+        if let Some(author) = self.settings.book_authors.remove(old) {
+            let authors = &mut self.settings.book_authors;
+            authors.entry(new.to_owned()).or_insert(author);
             settings_changed = true;
         }
         if settings_changed {
@@ -1615,6 +1746,7 @@ fn build_book_row(
     let mut row = BookRow {
         id: e.id.clone(),
         title: e.title.clone(),
+        author: String::new(),
         path: e.path.clone(),
         lang: e.stats.language.lang(),
         variant: e.stats.variant.clone(),
@@ -1657,6 +1789,52 @@ fn mark_day(m: &known::ReadBook, day_start_hour: u32) -> i32 {
         .unwrap_or_else(|| rs::local_day(m.read as f64, day_start_hour))
 }
 
+/// What Progress read from the files of books, shared with it.
+fn open_authors() -> hanstat_progress::history::shelf::Authors {
+    let path = hanstat::models::app_dir().join("progress-books.json");
+    hanstat_progress::history::shelf::Authors::open(&path)
+}
+
+fn author_of<'a>(settings: &'a Settings, files: &'a HashMap<String, String>, id: &str) -> &'a str {
+    let typed = settings.book_authors.get(id).map(|a| &a.author);
+    typed.or_else(|| files.get(id)).map_or("", String::as_str)
+}
+
+/// Reads the authors of `books`, id and file, off the UI thread.
+pub fn read_file_authors(books: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
+    let mut authors = open_authors();
+    let dir = hanstat::books::dir_in(&History::path());
+    let mut found = Vec::new();
+    for (i, (id, path)) in books.into_iter().enumerate() {
+        let file = hanstat::books::stored(&dir, &id).unwrap_or(path);
+        if file.is_file() {
+            let author = authors.read(&id, &file).to_owned();
+            found.push((id, author));
+        }
+        if i % 50 == 49 {
+            authors.save();
+        }
+    }
+    authors.save();
+    found
+}
+
+/// Makes the covers that show something else than they should: chosen here,
+/// on another device, or for a new edition. Returns the ids of those books.
+pub fn make_due_covers(books: &HashMap<String, PathBuf>) -> Vec<String> {
+    let dir = hanstat::books::dir_in(&History::path());
+    let due = hanstat::covers::store().due().into_iter();
+    due.filter_map(|(id, wanted)| {
+        let path = books.get(&id)?;
+        let file = hanstat::books::stored(&dir, &id).unwrap_or_else(|| path.clone());
+        hanstat::covers::make(&id, &wanted, &file).ok()?;
+        // It goes by time in seconds and size.
+        let _ = std::fs::remove_file(cover_thumb_cache_path(&id));
+        Some(id)
+    })
+    .collect()
+}
+
 /// Fill in a row's reading figures from the reading stats.
 fn apply_reading(
     row: &mut BookRow,
@@ -1671,7 +1849,8 @@ fn apply_reading(
     row.last_read = bs
         .and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read))
         .max(place.map(|p| p.saved));
-    row.finished = bs.is_some_and(|b| b.finished.is_some());
+    row.finished =
+        bs.is_some_and(|b| b.finished.is_some()) || place.is_some_and(|p| p.is_finished());
     let completed = row.is_completed();
     let total_chars = bs
         .map(|b| b.han_total)
@@ -1748,7 +1927,10 @@ pub fn load_open_book_blocking(
             && let Some(cover_path) = &epub.cover
             && let Some(bytes) = epub.read(cover_path)
         {
-            cover_asset = decode_cover_bytes(&bytes);
+            cover_asset = match hanstat::covers::store().chosen(&id) {
+                Some(chosen) => chosen.and_then(|c| decode_cover_bytes(&c)),
+                None => decode_cover_bytes(&bytes),
+            };
         }
 
         let saved_place = rs::left_at(&id);

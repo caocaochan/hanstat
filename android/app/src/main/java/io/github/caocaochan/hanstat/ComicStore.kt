@@ -133,10 +133,19 @@ internal class ComicStore(private val context: Context) {
     fun setDetails(id: String, d: ComicDetails) =
         shelf.setDetails(id, d.title, d.series, d.number, d.language, d.rightToLeft)
 
+    /** [cover] is a mark as JSON; `null` leaves the cover. */
+    fun setLooks(id: String, author: String, cover: String? = null) =
+        shelf.setLooks(id, author, cover, System.currentTimeMillis().toULong())
+
     /** `false` when there is none to make. Archives that must be unpacked get theirs when they are opened. */
-    fun makeCover(comic: ComicEntry): Boolean = comic.kind != "7z" && comic.kind != "rar" && runCatching {
-        if (isTree(comic)) open(comic).use { shelf.hasCover(comic.id) }
-        else shelf.makeCover(comic.id, file(comic).detachFd())
+    fun makeCover(comic: ComicEntry): Boolean = runCatching {
+        when {
+            // What the user chose needs no file of the comic; a title card needs none at all.
+            shelf.makeChosenCover(comic.id) -> true
+            shelf.hasCover(comic.id) || comic.kind == "7z" || comic.kind == "rar" -> false
+            isTree(comic) -> open(comic).use { shelf.hasCover(comic.id) }
+            else -> shelf.makeCover(comic.id, file(comic).detachFd())
+        }
     }.getOrDefault(false)
 
     /** A copy in 夜读's own storage; the original is not needed any more. */
@@ -166,8 +175,12 @@ internal class ComicStore(private val context: Context) {
     /** Language, direction, mode and pairs. */
     fun setReading(comic: ComicEntry) = shelf.setReading(comic)
 
-    fun open(comic: ComicEntry): OpenComic {
-        if (!isTree(comic)) return shelf.open(comic.id, file(comic).detachFd(), quiet)
+    /** [report] hears how much of a packed comic is unpacked; `false` stops it. */
+    fun open(comic: ComicEntry, report: ((ULong, ULong) -> Boolean)? = null): OpenComic {
+        val progress = if (report == null) quiet else object : ComicProgress {
+            override fun report(done: ULong, total: ULong) = report(done, total)
+        }
+        if (!isTree(comic)) return shelf.open(comic.id, file(comic).detachFd(), progress)
         val files = documentsIn(root(Uri.parse(comic.location)))
         if (files.isEmpty()) throw FileNotFoundException(comic.location)
         return shelf.openFolder(comic.id, files.map { it.document }, opener(files))

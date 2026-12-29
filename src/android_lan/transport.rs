@@ -167,6 +167,8 @@ pub enum Event {
     },
     Applying(Box<AppliedTransfer>),
     Done,
+    /// The pairing code ran out before a phone used it.
+    Expired,
     Error(String),
 }
 
@@ -187,6 +189,8 @@ pub struct SessionInput {
 /// What one sync needs besides the connection.
 pub struct Session {
     pub wire: u32,
+    /// The phone takes pictures of covers.
+    pub covers: bool,
     pub input: mpsc::Receiver<Result<SessionInput, String>>,
     pub approved: mpsc::Receiver<TransferPlan>,
     pub applied: mpsc::Receiver<Receipt>,
@@ -296,8 +300,8 @@ impl Pairing {
                         repaint();
                     }
                 };
-                let result = (|| {
-                    let (mut stream, hello, peer_addr) = authenticate(
+                let result: io::Result<Event> = (|| {
+                    let Some((mut stream, hello, peer_addr)) = authenticate(
                         listener,
                         tls,
                         &token,
@@ -305,7 +309,10 @@ impl Pairing {
                         &fingerprint,
                         expires,
                         &worker_control,
-                    )?;
+                    )?
+                    else {
+                        return Ok(Event::Expired);
+                    };
                     worker_connected.store(true, Ordering::Relaxed);
                     let (give, input) = mpsc::channel();
                     report(Event::Connected {
@@ -349,6 +356,7 @@ impl Pairing {
                         &mut stream,
                         Session {
                             wire: hello.wire,
+                            covers: hello.covers,
                             input,
                             approved,
                             applied: receive_applied,
@@ -357,13 +365,11 @@ impl Pairing {
                             differed: None,
                         },
                         &report,
-                    )
+                    )?;
+                    Ok(Event::Done)
                 })();
                 if !worker_control.cancelled.load(Ordering::Relaxed) {
-                    match result {
-                        Ok(()) => report(Event::Done),
-                        Err(error) => report(Event::Error(plain_error(&error))),
-                    }
+                    report(result.unwrap_or_else(|e| Event::Error(plain_error(&e))));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -392,6 +398,7 @@ fn is_allowed_lan_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// `None`: the code ran out, or was cancelled, before a phone used it.
 fn authenticate(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
@@ -400,7 +407,7 @@ fn authenticate(
     cert_fingerprint: &str,
     expires: Instant,
     control: &Control,
-) -> io::Result<(Tls, Hello, String)> {
+) -> io::Result<Option<(Tls, Hello, String)>> {
     let mut pake_attempts: usize = 0;
     // Close the listening socket as soon as the first valid QR or word-code pairing succeeds.
     while Instant::now() < expires && !control.cancelled.load(Ordering::Relaxed) {
@@ -502,7 +509,7 @@ fn authenticate(
                 if let Some(hello) = authenticated {
                     stream.sock.set_read_timeout(Some(REVIEW_TIMEOUT))?;
                     stream.sock.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
-                    return Ok((stream, hello, peer.ip().to_string()));
+                    return Ok(Some((stream, hello, peer.ip().to_string())));
                 }
                 *control.socket.lock().unwrap() = None;
                 if too_many_pake {
@@ -517,9 +524,7 @@ fn authenticate(
             Err(error) => return Err(error),
         }
     }
-    Err(io::Error::other(
-        "Pairing code expired. Show a new code and try again.",
-    ))
+    Ok(None)
 }
 
 /// Wait for another thread's answer. Meanwhile tell the phone, if it knows
@@ -766,6 +771,7 @@ fn run_exchange(
 ) -> io::Result<()> {
     let Session {
         wire: version,
+        covers,
         input,
         approved,
         applied,
@@ -805,10 +811,13 @@ fn run_exchange(
         mut shelf,
         books_dir,
         audio_dir,
-        assets: local_assets,
+        assets: mut local_assets,
         assets_dir,
         mut notes,
     } = wait(stream, new, &input, "preparing")?.map_err(io::Error::other)?;
+    if !covers {
+        local_assets.retain(|a| a.offer.kind != "cover");
+    }
     let books_dir = books_dir.as_path();
     let partial = assets_dir.join(".sync-partial");
     transfer::prune(&partial);
@@ -844,6 +853,7 @@ fn run_exchange(
         manifest.wire = wire::WIRE;
         manifest.sent_at = now_ms();
         manifest.app = app_version();
+        manifest.covers = true;
         manifest.prefs = shared.map(|s| s.prefs);
         manifest.prefs_at = shared.map_or(0, |s| s.at);
         manifest.differed = differed;
@@ -1338,6 +1348,7 @@ pub fn asset_label(a: &lan::AssetOffer) -> String {
         _ if !a.title.is_empty() => a.title.clone(),
         "goal_sound" => "Goal sound".into(),
         "vn_bg" => "Reader background".into(),
+        "cover" => "Cover".into(),
         "dict_bundle" => "Dictionary".into(),
         _ => a.name.clone(),
     }
@@ -1581,6 +1592,8 @@ fn asset_folders(root: &Path) -> Folders<'static> {
         dicts: root.join("dictionaries"),
         cache: root.join("cache"),
         phone: false,
+        // Only to put files in place.
+        covers: Default::default(),
         unload: &crate::dict::unload,
     }
 }
@@ -2202,6 +2215,7 @@ mod tests {
                 passage: None,
                 history: Vec::new(),
                 updated_at: 0,
+                finished: false,
             }),
             options: None,
             shelf: Some(ShelfMeta {
@@ -2331,6 +2345,7 @@ mod tests {
                         passage: None,
                         history: Vec::new(),
                         updated_at: 0,
+                        finished: false,
                     }),
                     options: None,
                     shelf: Some(ShelfMeta {
@@ -2549,6 +2564,7 @@ mod tests {
                         .unwrap();
                 }
                 Event::Done => break,
+                Event::Expired => panic!("the code ran out"),
                 Event::Error(err) => panic!("unexpected sync error: {err}"),
             }
         }
@@ -2734,6 +2750,7 @@ mod tests {
                     pairing.applied.send(Receipt::default()).unwrap();
                 }
                 Event::Done => break,
+                Event::Expired => panic!("the code ran out"),
                 Event::Error(err) => panic!("unexpected manual pairing error: {err}"),
             }
         }

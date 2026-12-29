@@ -2061,7 +2061,7 @@ private fun StorageAndModelsSettings(
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             StorageRow(
-                "Books library",
+                "Books and covers",
                 "${snap.booksCount} book${if (snap.booksCount == 1) "" else "s"}",
                 formatStorageBytes(snap.booksBytes),
             )

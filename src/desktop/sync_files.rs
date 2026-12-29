@@ -4,7 +4,7 @@
 
 use crate::sync_backend::load_dropbox_config;
 use hanstat::android_lan_core::tombstones::{LocalSyncTombstones, now_unix_ms};
-use hanstat::dict::sync_files::{Folders, has_kind};
+use hanstat::dict::sync_files::{CoverNames, Folders, has_kind};
 use hanstat_sync::sync_assets;
 
 pub use hanstat::dict::sync_files::GOAL_SOUND;
@@ -18,6 +18,10 @@ pub fn folders() -> Folders<'static> {
         dicts: hanstat::dict::root(),
         cache: hanstat::models::cache_dir(),
         phone: false,
+        covers: CoverNames {
+            here: hanstat::covers::used_pictures().unwrap_or_default(),
+            elsewhere: None,
+        },
         unload: &hanstat::dict::unload,
     }
 }

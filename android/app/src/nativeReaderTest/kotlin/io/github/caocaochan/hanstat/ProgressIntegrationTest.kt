@@ -170,7 +170,7 @@ class ProgressIntegrationTest {
                         }
                         if (round >= 5) {
                             // The achievement earned on the desktop is here once, and is not announced again.
-                            val book = io.github.caocaochan.hanstat.readerbridge.ShelfBook("a".repeat(64), "山", "", "", null, false, emptyList(),
+                            val book = io.github.caocaochan.hanstat.readerbridge.ShelfBook("a".repeat(64), "山", "", "", null, false, false, emptyList(),
                                 20000, null, "", null, File(lan, "none").path, File(lan, "none.bin").path)
                             val shelf = io.github.caocaochan.hanstat.readerbridge.ProgressShelf(lan.path, listOf(book), "zh",
                                 io.github.caocaochan.hanstat.readerbridge.VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot())))

@@ -12,6 +12,8 @@ pub struct Info {
     pub volume: Option<String>,
     pub lang: Option<Lang>,
     pub right_to_left: bool,
+    /// Who wrote it, else who drew it.
+    pub author: Option<String>,
 }
 
 /// `None` when it is not readable XML: the comic opens without it.
@@ -34,6 +36,7 @@ pub fn parse(bytes: &[u8]) -> Option<Info> {
         number: field("Number"),
         // -1 is the format's "not set".
         volume: field("Volume").filter(|v| v != "-1"),
+        author: field("Writer").or_else(|| field("Penciller")),
         lang: field("LanguageISO").and_then(|l| language(&l)),
         right_to_left: field("Manga").is_some_and(|m| m.eq_ignore_ascii_case("YesAndRightToLeft")),
     })

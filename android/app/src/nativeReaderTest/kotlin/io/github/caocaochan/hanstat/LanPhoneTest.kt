@@ -76,6 +76,20 @@ class LanPhoneTest {
             assertTrue("showed how far it is", SyncStep.Receiving in seen)
             assertTrue("${history()} entries", history() - historyBefore >= arg("history").toInt())
             assertTrue(offers.all { o -> library.books.any { it.id == o.id } })
+            // One came with a cover chosen on the computer. The other gets one here.
+            val (green, plain) = offers.sortedBy { it.title }.map { it.id }
+            fun cover(id: String) = library.books.first { it.id == id }.takeIf { it.coverAt > 0 && it.coverFile.isFile }?.let {
+                android.graphics.BitmapFactory.decodeFile(it.coverFile.path).run { getPixel(width / 2, height / 2) }
+            }
+            until("the cover from the computer") { cover(green)?.let { android.graphics.Color.green(it) > 200 } == true }
+            assertEquals(null, cover(plain))
+            val picture = java.io.ByteArrayOutputStream().also {
+                android.graphics.Bitmap.createBitmap(400, 600, android.graphics.Bitmap.Config.ARGB_8888)
+                    .apply { eraseColor(android.graphics.Color.BLUE) }.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }.toByteArray()
+            val blue = io.github.caocaochan.hanstat.readerbridge.CoverPicture.read(picture).use { it.choice(app.filesDir.path, null, it.start(false), false) }
+            library.editBook(plain, BookEdit(title = "$run1 renamed", author = "Phone", cover = blue))
+            until("the cover chosen here") { cover(plain)?.let { android.graphics.Color.blue(it) > 200 } == true }
             val big = requireNotNull(dictionary("$run1 big"))
             assertEquals(arg("bytes").toLong(), File(big, "gloss.bin").length())
             val paired = lan.pairedDesktops.single()

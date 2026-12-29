@@ -88,6 +88,7 @@ pub(super) fn header(c: HistCol, columns: &Columns) -> String {
         FirstRead => "FIRST READ",
         LastRead => "LAST READ",
         Finished => "FINISHED",
+        Author => "AUTHOR",
         Series => "SERIES",
         TimeLeft => "TIME LEFT",
         ReadChars => "CHARS READ",
@@ -118,7 +119,16 @@ pub(super) fn right_aligned(c: HistCol) -> bool {
     use HistCol::*;
     !matches!(
         c,
-        Title | Language | Known | Difficulty | Segmenter | Format | Series | Read | Field(_)
+        Title
+            | Language
+            | Known
+            | Difficulty
+            | Segmenter
+            | Format
+            | Author
+            | Series
+            | Read
+            | Field(_)
     )
 }
 
@@ -129,28 +139,50 @@ pub(super) fn series_of(books: &[BookRow]) -> SeriesMap {
     series_of_with_overrides(books, &std::collections::BTreeMap::new())
 }
 
-pub(super) fn series_of_with_overrides(
-    books: &[BookRow],
-    overrides: &std::collections::BTreeMap<String, hanstat::settings::BookSeriesOverride>,
-) -> SeriesMap {
-    let named: Vec<(series::Volume, String)> = books
-        .iter()
-        .map(|b| series::named(&b.title, None))
-        .collect();
-    let vols: Vec<series::Volume> = named.iter().map(|(v, _)| v.clone()).collect();
+/// The series that titles tell, by the books' ids.
+fn series_of_titles<'a>(books: impl Iterator<Item = (&'a str, &'a str)>) -> SeriesMap {
+    let (ids, named): (Vec<_>, Vec<_>) = books
+        .map(|(id, title)| (id, series::named(title, None)))
+        .unzip();
+    let (vols, shown): (Vec<_>, Vec<_>) = named.into_iter().unzip();
     let groups = series::group(&vols);
     let mut names: HashMap<u32, String> = HashMap::new();
     for (i, g) in groups.iter().enumerate() {
         if let Some((gid, _)) = g {
-            names.entry(*gid).or_insert_with(|| named[i].1.clone());
+            names.entry(*gid).or_insert_with(|| shown[i].clone());
         }
     }
-    let mut map = SeriesMap::new();
-    for (i, g) in groups.into_iter().enumerate() {
-        if let Some((gid, vol)) = g {
-            map.insert(books[i].id.clone(), (names[&gid].clone(), vol));
-        }
-    }
+    let of = |(id, g): (&str, Option<(u32, Vec<u32>)>)| {
+        let (gid, vol) = g?;
+        Some((id.to_owned(), (names[&gid].clone(), vol)))
+    };
+    ids.into_iter().zip(groups).filter_map(of).collect()
+}
+
+/// The series name and volume that the titles of `books` give book `id`.
+pub(crate) fn series_from_title<'a>(
+    id: &str,
+    books: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<(String, String)> {
+    let (name, volume) = series_of_titles(books).remove(id)?;
+    Some((name, series::volume_label(&volume)))
+}
+
+/// All series of the Library.
+pub(crate) fn series_names(
+    books: &[BookRow],
+    settings: &hanstat::settings::Settings,
+) -> Vec<String> {
+    let map = series_of_with_overrides(books, &settings.book_series);
+    map.into_values().map(|(name, _)| name).collect()
+}
+
+pub(super) fn series_of_with_overrides(
+    books: &[BookRow],
+    overrides: &std::collections::BTreeMap<String, hanstat::settings::BookSeriesOverride>,
+) -> SeriesMap {
+    let titles = books.iter().map(|b| (b.id.as_str(), b.title.as_str()));
+    let mut map = series_of_titles(titles);
     for book in books {
         if let Some(ov) = overrides.get(&book.id) {
             match ov
@@ -309,6 +341,8 @@ impl ColCtx<'_> {
             FirstRead => x.first_read.map_or(Val::None, |t| Val::Time(t as f64)),
             LastRead => x.last_read_day.map_or(Val::None, Val::Day),
             Finished => x.finished_at.map_or(Val::None, |t| Val::Time(t as f64)),
+            Author if b.author.is_empty() => Val::None,
+            Author => Val::Text(b.author.clone()),
             Series => match self.series.get(&b.id) {
                 Some((name, vol)) => Val::Text(format!("{name} · {}", series::volume_label(vol))),
                 None => Val::None,
@@ -416,7 +450,7 @@ impl ColCtx<'_> {
                 tone: Tone::Good,
                 ..day(d)
             }),
-            Series => match &v {
+            Author | Series => match &v {
                 Val::Text(t) => Cell {
                     text: t.clone(),
                     tip: Some(t.clone()),
@@ -443,6 +477,7 @@ mod tests {
         BookRow {
             id: id.to_owned(),
             title: title.to_owned(),
+            author: String::new(),
             path: Default::default(),
             lang: hanstat_reading_core::lang::Lang::Zh,
             variant: "Simplified".to_owned(),

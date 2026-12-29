@@ -55,6 +55,7 @@ pub enum HistCol {
     DaysRead,
     DateRead,
     UnknownDensity,
+    Author,
     /// The user's own column of this id.
     Field(u32),
 }
@@ -87,7 +88,8 @@ pub fn is_default_shown(c: HistCol) -> bool {
 }
 
 /// The stat columns, in the Add menu's order.
-pub const STATS: [HistCol; 22] = [
+pub const STATS: [HistCol; 23] = [
+    HistCol::Author,
     HistCol::Progress,
     HistCol::TimeLeft,
     HistCol::Series,
@@ -159,6 +161,7 @@ impl HistCol {
             | HistCol::Language
             | HistCol::Segmenter
             | HistCol::Format
+            | HistCol::Author
             | HistCol::Series => false,
             HistCol::Field(id) => !matches!(field_type(fields, id), Some(FieldType::Text)),
             _ => true,
@@ -168,7 +171,7 @@ impl HistCol {
     pub fn filter_kind(self, fields: &[Field]) -> FilterKind {
         use HistCol::*;
         match self {
-            Title | Series => FilterKind::Text,
+            Title | Author | Series => FilterKind::Text,
             Language | Difficulty | Segmenter | Format => FilterKind::Choice,
             Analysed | Read | FirstRead | LastRead | Finished | DateRead => FilterKind::Age,
             Field(id) => match field_type(fields, id) {
@@ -744,6 +747,7 @@ pub fn name(c: HistCol) -> &'static str {
         FirstRead => "First read",
         LastRead => "Last read",
         Finished => "Finished",
+        Author => "Author",
         Series => "Series",
         TimeLeft => "Time left",
         ReadChars => "Characters read",
@@ -803,6 +807,7 @@ pub fn hover(c: HistCol) -> &'static str {
         FirstRead => "When the book was first read in the reader",
         LastRead => "The last day the book was read in the reader",
         Finished => "When the book was finished in the reader",
+        Author => "The author, from the book file or as you typed it",
         Series => {
             "The series and volume, from the title, when another book of the Library is in the same series"
         }

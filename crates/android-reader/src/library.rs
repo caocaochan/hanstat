@@ -942,6 +942,7 @@ mod tests {
                     id: id.into(),
                     title: "Title".into(),
                     author: String::new(),
+                    author_set: false,
                     series: String::new(),
                     volume: None,
                     guess: true,

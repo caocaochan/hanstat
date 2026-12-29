@@ -85,6 +85,8 @@ mod control_guide;
 mod data;
 #[path = "app/dictionaries.rs"]
 mod dictionaries;
+#[path = "app/edit_book.rs"]
+pub mod edit_book;
 #[path = "app/keys.rs"]
 mod keys;
 #[path = "app/library_ui.rs"]
@@ -130,6 +132,8 @@ pub struct AppToast {
     pub reminder_kind: Option<hanstat_reading_core::reminders::Kind>,
     /// A new flashcard, which can be taken back.
     pub card: Option<popup_cards::AddedCard>,
+    /// A changed book or comic, which can be changed back.
+    pub edit: Option<edit_book::EditUndo>,
 }
 
 pub struct YeduApp {
@@ -161,7 +165,8 @@ pub struct YeduApp {
     pub stats_book_menu: Option<StatsBookMenu>,
     pub reset_book_confirm: Option<ResetBookConfirm>,
     pub reading_dates: Option<ReadingDates>,
-    pub book_series_edit: Option<BookSeriesEdit>,
+    pub book_edit: Option<edit_book::BookEdit>,
+    pub authors_loading: bool,
     pub pending_book_undo: Option<PendingBookUndo>,
 
     // Library state
@@ -1808,7 +1813,8 @@ impl YeduApp {
             duplicate_book: None,
             comic_epub: None,
             reading_dates: None,
-            book_series_edit: None,
+            book_edit: None,
+            authors_loading: false,
             pending_book_undo: None,
             library_tab: LibraryTab::Books,
             library_stats_sub: LibraryStatsSub::Collection,
@@ -2310,10 +2316,13 @@ impl Render for YeduApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.history_foreground.is_none() {
             self.history_foreground = Some(window.is_window_active());
-            cx.observe_window_activation(window, |app, w, _| {
+            cx.observe_window_activation(window, |app, w, cx| {
                 app.history_foreground = Some(w.is_window_active());
                 if w.is_window_active() {
                     app.web_activated();
+                    if let Some(panel) = app.cover_panel() {
+                        panel.update(cx, |p, cx| p.look_at_clipboard(cx));
+                    }
                 }
             })
             .detach();
@@ -2334,6 +2343,10 @@ impl Render for YeduApp {
             && window.is_fullscreen()
         {
             window.toggle_fullscreen();
+        }
+        if let Some(panel) = self.cover_panel() {
+            let old = panel.update(cx, |p, _| std::mem::take(&mut p.retired));
+            self.comic_retired.extend(old);
         }
         for image in self.comic_retired.drain(..) {
             let _ = window.drop_image(image);
@@ -2414,6 +2427,7 @@ impl Render for YeduApp {
                 this.update_mascot_drag(ev, win, cx);
                 this.update_lib_col_resize(ev, cx);
                 this.update_modal_resize(ev, win, cx);
+                this.drag_cover(ev, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -2421,6 +2435,7 @@ impl Render for YeduApp {
                     this.finish_mascot_drag(cx);
                     this.finish_lib_col_resize(cx);
                     this.finish_modal_resize(cx);
+                    this.end_cover_drag(cx);
                 }),
             )
             .on_mouse_up_out(
@@ -2429,6 +2444,7 @@ impl Render for YeduApp {
                     this.finish_mascot_drag(cx);
                     this.finish_lib_col_resize(cx);
                     this.finish_modal_resize(cx);
+                    this.end_cover_drag(cx);
                 }),
             )
             .when(self.lib_col_resize_drag.is_some(), |d| {

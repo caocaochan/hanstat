@@ -10,6 +10,7 @@ mod comic_time;
 mod comic_view;
 mod comic_web;
 mod comics;
+mod covers;
 mod cut;
 mod dict;
 mod dict_legacy;

@@ -13,6 +13,7 @@ use crate::icons::{Icon, icon};
 use crate::motion;
 use crate::store::{BookRow, book_fallback_accent, fmt_duration, fmt_int, greeting_and_date};
 use crate::theme::{YeduTheme, with_alpha};
+use crate::views::edit_book::{Whose, drop_label, takes_cover};
 use gpui::{
     AnimationExt, Context, CursorStyle, Div, FontWeight, SharedString, Stateful, div,
     linear_color_stop, linear_gradient, prelude::*, px,
@@ -227,6 +228,7 @@ fn render_hero_card(
 
     let book_id_read = book.id.clone();
     let book_id_cover = book.id.clone();
+    let whose = Whose::Book(book.id.clone());
     let book_id_overview = book.id.clone();
     let book_id_more = book.id.clone();
     let hero_menu_open = app
@@ -258,8 +260,9 @@ fn render_hero_card(
                 .items_center()
                 .gap(px(24.0))
                 .child(
-                    div()
-                        .id("home-hero-cover")
+                    takes_cover(div().id("home-hero-cover"), whose, th, cx)
+                        .group("home-hero-cover")
+                        .relative()
                         .flex_none()
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -273,7 +276,8 @@ fn render_hero_card(
                             230.0,
                             false,
                             th,
-                        )),
+                        ))
+                        .child(drop_label("home-hero-cover".into(), "Set as cover", th)),
                 )
                 .child(
                     div()
@@ -933,8 +937,9 @@ fn render_cover_with_menu(
         with_alpha(gpui::hsla(0.0, 0.0, 0.0, 1.0), 0.14)
     };
 
-    div()
-        .id(slot_wrap)
+    let whose = Whose::Book(book.id.clone());
+    takes_cover(div().id(slot_wrap.clone()), whose, th, cx)
+        .group(slot_wrap.clone())
         .relative()
         .flex_none()
         .w(px(w))
@@ -950,6 +955,7 @@ fn render_cover_with_menu(
             }
         }))
         .child(book_cover(&book.title, cover_img, accent, w, h, false, th))
+        .child(drop_label(slot_wrap, "Set as cover", th))
         .when(show_btn, |d| {
             d.child(
                 div()
@@ -1181,7 +1187,7 @@ fn comic_card(
         From::File(c) => {
             app.comics.next_frame();
             let lang = c.lang.as_deref().and_then(Lang::from_code);
-            (c.id.clone(), lang, app.comic_cover(&c.id, pixels, cx))
+            (c.id.clone(), lang, app.comic_cover(c, pixels, cx))
         }
         From::Bilibili(of) => {
             // Asks the site only once the user has read what this is.
@@ -1225,9 +1231,12 @@ fn comic_card(
     let font = lang.filter(|l| l.is_zh());
     let font = font.and_then(|_| app.chinese_ui_font_family());
     let line = |size: f32| div().w(px(w)).text_size(gpui::rems(size / 16.0)).truncate();
-    div()
-        .id(("recent-comic", i))
-        .w(px(w))
+    let tile = div().id(("recent-comic", i));
+    let tile = match &going.from {
+        From::File(c) => takes_cover(tile, Whose::Comic(c.id.clone()), th, cx),
+        From::Bilibili(_) => tile,
+    };
+    tile.w(px(w))
         .flex()
         .flex_col()
         .gap(px(8.0))

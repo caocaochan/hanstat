@@ -10,6 +10,14 @@ pub struct SyncActivity {
 }
 
 impl SyncActivity {
+    pub(super) fn new(peer_id: &str, name: &str) -> Self {
+        Self {
+            peer_id: peer_id.to_owned(),
+            name: name.to_owned(),
+            live: Live::default(),
+        }
+    }
+
     pub fn text(&self) -> String {
         self.live.text(&self.name)
     }
@@ -287,6 +295,7 @@ pub(super) fn build_lan_snapshot(
         })?;
     }
     let script_marks = crate::script_view::SavedState::load();
+    let covers = hanstat::covers::store().marks();
     let mut local = Vec::new();
     for book in &shelf {
         let bytes = if prefs.book_files {
@@ -301,6 +310,7 @@ pub(super) fn build_lan_snapshot(
         let place = places.remove(&book.id);
         let shelf_meta = if prefs.shelf {
             let ser = store.settings.book_series.get(&book.id);
+            let author = store.settings.book_authors.get(&book.id);
             Some(ShelfMeta {
                 title: Some(book.title.chars().take(250).collect()),
                 series: ser.and_then(|s| s.series.clone()),
@@ -315,6 +325,9 @@ pub(super) fn build_lan_snapshot(
                     .unwrap_or(0),
                 series_at: ser.map_or(0, |s| s.updated_at),
                 series_cleared: ser.is_some_and(|s| s.series.is_none() && s.updated_at > 0),
+                author: author.map(|a| a.author.clone()),
+                author_at: author.map_or(0, |a| a.updated_at),
+                cover: covers.get(&book.id).cloned(),
             })
         } else {
             None
@@ -862,10 +875,27 @@ pub(super) fn build_transfer_plan(
         .into_iter()
         .map(|a| a.offer)
         .collect();
+    // Pictures of books that are not here would only be deleted again.
+    let mut pictures = hanstat::covers::used_pictures().unwrap_or_default();
+    let here = |o: &&Offer| {
+        shelf.iter().any(|b| b.id == o.id) || upload.iter().any(|p| p.id == o.id && p.file)
+    };
+    pictures.extend(lan::cover_pictures(
+        proposal
+            .upload
+            .iter()
+            .filter(here)
+            .filter_map(|o| o.shelf.as_ref()),
+        proposal.upload_settings.comics.as_ref(),
+    ));
     let theirs: Vec<lan::AssetOffer> = proposal
         .upload_assets
         .iter()
         .filter(|a| hanstat::dict::sync_files::has_kind(&prefs, &a.kind))
+        .filter(|a| {
+            let picture = a.name.strip_suffix(".jpg");
+            a.kind != "cover" || picture.is_some_and(|p| pictures.contains(p))
+        })
         .cloned()
         .collect();
     let upload_assets =
@@ -1110,13 +1140,26 @@ pub(super) fn apply_lan_transfer(
                 out.need_recompute = true;
             }
         }
-        if let Some(mut entry) = store.history.find(&id).cloned() {
+        if let Some(author) = &meta.author
+            && store.merge_author(&id, author, meta.author_at)
+        {
+            lan_settings_dirty = true;
+            applied_any = true;
+            out.need_recompute = true;
+        }
+        if let Some(cover) = &meta.cover {
+            match hanstat::covers::store().merge(&id, cover) {
+                Ok(new) => applied_any |= new,
+                Err(e) => desktop.errors.push(e),
+            }
+        }
+        if let Some(entry) = store.history.find(&id).cloned() {
             if let Some(title) = meta
                 .title
                 .as_deref()
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
-                && entry.title != title
+                && (entry.title != title || meta.title_at > 0)
             {
                 let local_title_ts = store
                     .settings
@@ -1125,16 +1168,10 @@ pub(super) fn apply_lan_transfer(
                     .copied()
                     .unwrap_or(0);
                 if lan::should_apply_scalar_setting(local_title_ts, meta.title_at) {
-                    entry.title = title.to_owned();
-                    match store.history.record(entry.clone(), false) {
-                        Ok(_) => {
-                            if meta.title_at > 0 {
-                                store
-                                    .settings
-                                    .book_titles_updated
-                                    .insert(id.clone(), meta.title_at);
-                                lan_settings_dirty = true;
-                            }
+                    match store.rename(&id, title, meta.title_at) {
+                        Ok(()) => {
+                            lan_settings_dirty = true;
+                            known_dirty = true;
                             applied_any = true;
                             out.need_recompute = true;
                         }

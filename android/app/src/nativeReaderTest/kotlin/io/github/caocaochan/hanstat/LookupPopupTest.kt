@@ -2,6 +2,12 @@ package io.github.caocaochan.hanstat
 
 import android.content.ClipboardManager
 import android.content.Intent
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -15,6 +21,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
@@ -73,9 +84,57 @@ class LookupPopupTest {
     private fun sense(dict: String, vararg lines: GlossLine) =
         DictionarySense(dict, dict, "", "", lines.map { l -> l.spans.joinToString("") { it.text } }, 0, lines.toList())
 
+    private fun polyphonic() = listOf("cháng", "zhǎng").mapIndexed { i, reading ->
+        fun source(title: String, vararg meanings: String) = sense(title, *meanings.mapIndexed { n, text ->
+            line(span(text), marker = "${n + 1}.")
+        }.toTypedArray()).copy(reading = reading)
+        DictionaryLookupGroup("长", matchedLength = 1, readings = listOf(reading), freqs = emptyList(),
+            senses = if (i == 0) listOf(
+                source("Chinese–English", "long in distance or time", "length"),
+                source("现代汉语", "距离远或时间久，跟“短”相对。"),
+            ) else listOf(
+                source("Chinese–English", "to grow or develop", "the head of a group or organization"),
+                source("现代汉语", "生长，发育。如春天草木长得快。"),
+                source("Character dictionary", "to grow", "to become older"),
+            ))
+    }
+
+    @Test fun eInkGroupsKeepReadingsWithTheirDictionary() {
+        val raw = polyphonic()
+        val group = eInkLookupGroups(raw).single()
+        assertEquals(listOf("cháng", "zhǎng"), group.readings)
+        val sections = lookupSections(group, true)
+        assertEquals(listOf("Chinese–English", "现代汉语", "Character dictionary"),
+            sections.map { it.senses.first().value.dictionaryId })
+        assertEquals(listOf("cháng", "zhǎng"), sections.first().senses.map { it.value.reading })
+        assertEquals(listOf(0, 1, 2, 3, 4), sections.flatMap { it.senses }.map { it.index }.sorted())
+        assertEquals(4, sections.first().senseCount())
+        assertEquals(5, lookupSections(group, false).size)
+        assertEquals(2, eInkLookupGroups(listOf(raw[0], raw[1].copy(vocabWord = "other"))).size)
+        assertEquals(2, eInkLookupGroups(listOf(raw[0], raw[1].copy(pitch = listOf(1)))).size)
+    }
+
+    @Test fun controlsAreIndependentAndDoNotChangeSavedGlosses() {
+        val plain = line(span("meaning"))
+        val source = listOf(plain, plain.copy(kind = GlossLineKind.EXAMPLE), plain.copy(kind = GlossLineKind.NOTE))
+        val defaults = PopupSettings()
+        val reduced = defaults.withControl("examples", false).withControl("save", false)
+        assertEquals(false, reduced.shows("save"))
+        assertTrue(reduced.shows("card"))
+        assertEquals(listOf(source.first(), source.last()), reduced.visibleGloss(source))
+        assertEquals(source, defaults.visibleGloss(source))
+        val header = line(span("Examples"), summary = 1u)
+        val example = source[1].copy(folds = listOf(1u))
+        assertEquals(listOf(plain), reduced.visibleGloss(listOf(plain, header, example)))
+        assertEquals(listOf(header), reduced.visibleGloss(listOf(header)))
+        assertEquals(listOf(header, plain.copy(folds = listOf(1u))),
+            reduced.visibleGloss(listOf(header, example, plain.copy(folds = listOf(1u)))))
+        assertEquals(defaults, reduced.withControl("examples", true).withControl("save", true))
+    }
+
     private fun groups(case: String): List<DictionaryLookupGroup> {
         val cedict = sense(
-            "CC-CEDICT", line(span("verb", GlossPill.PART_OF_SPEECH), span("spoken", GlossPill.PART_OF_SPEECH)),
+            "CC-CEDICT", line(span("verb", GlossPill.PART_OF_SPEECH), span("spoken", GlossPill.PART_OF_SPEECH).copy(pillId = 2u)),
             line(span("to speak; to talk; to say something to somebody"), marker = "1."),
             line(span("to gossip about someone, see also "), span("闲话", link = "闲话"), marker = "2."),
             line(span("Examples"), summary = 1u), line(span("他们在说话。They are talking."), folds = listOf(1u)),
@@ -90,6 +149,15 @@ class LookupPopupTest {
             line(span("어떤 사실이나 내용을 부정하는 뜻을 나타내는 말.", muted = true)),
         )
         return when (case) {
+            "poly" -> polyphonic()
+            "idiom" -> listOf(DictionaryLookupGroup("塞翁失马，焉知非福", matchedLength = 9,
+                readings = listOf("sài wēng shī mǎ, yān zhī fēi fú"), freqs = emptyList(),
+                senses = listOf(
+                    sense("Chinese–English", line(span("a blessing in disguise"), marker = "1."),
+                        line(span("Who can say that a setback won’t turn out for the best?"), marker = "2.")),
+                    sense("现代汉语", line(span("比喻眼前的坏事，日后也可能变成好事。"))),
+                    sense("Idiom origins", line(span("An old man lost his horse near the frontier. It later came back with another horse."))),
+                )))
             "ko" -> listOf(
                 DictionaryLookupGroup(
                     term = "아니다",
@@ -128,6 +196,87 @@ class LookupPopupTest {
                 DictionaryLookupGroup("说话", matchedLength = 2, readings = listOf("shuōhuà", "shuōhua"), freqs = freqs, senses = listOf(cedict, modern), forms = listOf("說話")),
                 DictionaryLookupGroup("说", matchedLength = 1, readings = listOf("shuō", "shuì"), freqs = freqs, senses = listOf(cedict), forms = listOf("說")),
             )
+        }
+    }
+
+    @Test fun visibilitySurvivesReopeningSettings() {
+        val wrapped = object : android.content.ContextWrapper(inst.targetContext) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                super.getSharedPreferences(if (name == "popup") "popup-controls-test" else name, mode)
+        }
+        val prefs = wrapped.getSharedPreferences("popup", 0)
+        try {
+            prefs.edit().clear().putBoolean("show_counts", false).commit()
+            val old = PopupSettingsStore(wrapped).load()
+            assertTrue(old.shows("history"))
+            assertEquals(false, old.showCounts)
+            val chosen = old.withControl("history", false).withControl("replay", false)
+            PopupSettingsStore(wrapped).save(chosen)
+            val next = PopupSettingsStore(wrapped).load()
+            assertEquals(chosen.hiddenControls, next.hiddenControls)
+            assertTrue(next.shows("play"))
+            assertEquals(false, next.showCounts)
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    private fun root(view: android.view.View): RootForTest? {
+        if (view is RootForTest) return view
+        val group = view as? android.view.ViewGroup ?: return null
+        return (0 until group.childCount).firstNotNullOfOrNull { root(group.getChildAt(it)) }
+    }
+
+    private fun button(node: SemanticsNode, label: String): (() -> Boolean)? {
+        val text = node.config.getOrNull(SemanticsProperties.Text)
+        if (text?.any { it.text == label } == true) {
+            node.config.getOrNull(SemanticsActions.OnClick)?.action?.let { return it }
+        }
+        return node.children.firstNotNullOfOrNull { button(it, label) }
+    }
+
+    @Test fun changingControlsAndRestoringDefaults() {
+        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        var state by mutableStateOf(PopupSettings())
+        var rendered: PopupSettings? = null
+        fun press(label: String) {
+            repeat(60) {
+                inst.waitForIdleSync()
+                var clicked = false
+                inst.runOnMainSync {
+                    // Idle between frames does not imply the previous toggle has recomposed.
+                    if (rendered != state) return@runOnMainSync
+                    val tree = root(activity.window.decorView)?.semanticsOwner?.rootSemanticsNode
+                    if (tree != null) clicked = button(tree, label)?.invoke() == true
+                }
+                if (clicked) return
+                Thread.sleep(50)
+            }
+            error("Could not activate $label")
+        }
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    YeduTheme(Appearance.Light) {
+                        val snapshot = state
+                        PopupControlList(snapshot, { transform -> state = transform(state) }) {}
+                        androidx.compose.runtime.SideEffect { rendered = snapshot }
+                    }
+                }
+            }
+            press("Mark known")
+            assertEquals(setOf("known"), state.hiddenControls)
+            press("Hide group")
+            assertEquals(setOf("known", "name", "save", "history", "card"), state.hiddenControls)
+            press("Show group")
+            assertTrue(state.hiddenControls.isEmpty())
+            press("Save word")
+            assertEquals(setOf("save"), state.hiddenControls)
+            press("Show all")
+            assertTrue(state.hiddenControls.isEmpty())
+        } finally {
+            inst.runOnMainSync { activity.finish() }
         }
     }
 
@@ -189,29 +338,48 @@ class LookupPopupTest {
                     var open by remember { mutableStateOf(true) }
                     var playing by remember { mutableStateOf(false) }
                     var known by remember { mutableStateOf(false) }
-                    Box(Modifier.fillMaxSize().background(LocalYedu.current.base).clickable { open = true }.safeDrawingPadding()) {
-                        Text(sampleText, color = LocalYedu.current.text)
-                        ReaderLookupSheet(
-                            visible = open, groups = groups, selectedText = groups.firstOrNull()?.written?.ifBlank { groups.firstOrNull()?.term } ?: "凵凵", language = language, sample = false,
-                            knownWords = emptySet(), hasDictionaries = true, vocabVersion = if (known) 1 else 0,
-                            knowledgeStatus = { w, _ -> if (w == "说") WordKnowledgeStatus.ANKI_MATURE else if (known) WordKnowledgeStatus.KNOWN_LISTED else WordKnowledgeStatus.UNKNOWN },
-                            onMarkKnown = { _, _, on -> known = on; log("known $on") },
-                            isName = { _, _ -> false }, onToggleName = { w, _ -> log("name $w") },
-                            onWordHistory = { _, w -> log("history $w") }, onToggleSaveWord = { g, _ -> log("save ${g.term}") },
-                            wordInfo = { _, _ -> "×12 in book$HiddenInfo · Looked up 1×" }, wordInfoVersion = 0,
-                            onSampleMarkKnown = { _, _ -> }, onAnki = { w, _ -> log("anki $w") },
-                            playback = if (args.getString("strip") == "false") null else
-                                LookupPlayback(playing, { playing = !playing; log("play") }, { log("replay") }, { log("next") }),
-                            onTools = { log("tools") }, performance = remember { ReaderPerformance() }, performanceId = null,
-                            onDismiss = { open = false; log("dismiss") }, wordSpan = word..(word + 60f), wordX = args.getString("x")?.toFloat() ?: 300f,
-                            onNestedLookup = { r, l ->
-                                log("nested ${r.text} ${r.utf16Offset}")
-                                koStore?.lookupInPopup(r, l) ?: PopupLookupResult(groups("short"), l)
-                            },
-                            onExplainKoreanGrammar = koStore?.let { s ->
-                                { surface, headword, trace -> s.explainKoreanGrammar(surface, headword, trace) }
-                            },
-                        )
+                    val leaf = args.getString("leaf") != null
+                    val density = if (leaf) Density(350f / 160f, 1f) else LocalDensity.current
+                    val window = if (leaf) YeduWindowSizeClass(YeduWidthClass.Compact, (1264 / density.density).dp, 768.dp)
+                        else LocalWindowSizeClass.current
+                    CompositionLocalProvider(LocalDensity provides density, LocalWindowSizeClass provides window) {
+                        val area = if (leaf) Modifier.requiredSize(window.widthDp, window.heightDp) else Modifier.fillMaxSize()
+                        val preview = PopupSettings(hiddenControls = args.getString("hidden").orEmpty().split(",").filter { it.isNotBlank() }.toSet(),
+                            collapsedDictIds = setOf("Character dictionary"))
+                        Box(area.background(LocalYedu.current.base).clickable { open = true }.safeDrawingPadding()) {
+                            if (case == "controls") {
+                                var choices by remember { mutableStateOf(preview) }
+                                PopupControlList(choices, { transform -> choices = transform(choices) }) { open = false }
+                                return@Box
+                            }
+                            when (case) {
+                                "poly" -> Text("　　春雨过后，院子里的竹笋又长高了一截。", color = LocalYedu.current.text, fontSize = 22.sp)
+                                "idiom" -> Text("　　他笑着说：“塞翁失马，焉知非福。”", color = LocalYedu.current.text, fontSize = 22.sp)
+                                else -> Text(sampleText, color = LocalYedu.current.text)
+                            }
+                            ReaderLookupSheet(
+                                popupSettings = preview,
+                                visible = open, groups = groups, selectedText = groups.firstOrNull()?.written?.ifBlank { groups.firstOrNull()?.term } ?: "凵凵", language = language, sample = false,
+                                knownWords = emptySet(), hasDictionaries = true, vocabVersion = if (known) 1 else 0,
+                                knowledgeStatus = { w, _ -> if (w == "说") WordKnowledgeStatus.ANKI_MATURE else if (known) WordKnowledgeStatus.KNOWN_LISTED else WordKnowledgeStatus.UNKNOWN },
+                                onMarkKnown = { _, _, on -> known = on; log("known $on") },
+                                isName = { _, _ -> false }, onToggleName = { w, _ -> log("name $w") },
+                                onWordHistory = { _, w -> log("history $w") }, onToggleSaveWord = { g, _ -> log("save ${g.term}") },
+                                wordInfo = { _, _ -> "×12 in book$HiddenInfo · Looked up 1×" }, wordInfoVersion = 0,
+                                onSampleMarkKnown = { _, _ -> }, onAnki = { w, _ -> log("anki $w") },
+                                playback = if (args.getString("strip") == "false") null else
+                                    LookupPlayback(playing, { playing = !playing; log("play") }, { log("replay") }, { log("next") }),
+                                onTools = { log("tools") }, performance = remember { ReaderPerformance() }, performanceId = null,
+                                onDismiss = { open = false; log("dismiss") }, wordSpan = word..(word + 60f), wordX = args.getString("x")?.toFloat() ?: 300f,
+                                onNestedLookup = { r, l ->
+                                    log("nested ${r.text} ${r.utf16Offset}")
+                                    koStore?.lookupInPopup(r, l) ?: PopupLookupResult(groups("short"), l)
+                                },
+                                onExplainKoreanGrammar = koStore?.let { s ->
+                                    { surface, headword, trace -> s.explainKoreanGrammar(surface, headword, trace) }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -219,6 +387,23 @@ class LookupPopupTest {
         inst.waitForIdleSync()
         log("shown")
         Thread.sleep(hold * 1000)
+        if (args.getString("capture") != null) {
+            // Capture only this test activity. No system UI or other foreground windows.
+            val done = java.util.concurrent.CountDownLatch(1)
+            val view = activity.window.decorView
+            val pixels = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            var copied = -1
+            android.view.PixelCopy.request(activity.window, pixels, {
+                copied = it
+                done.countDown()
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(android.view.PixelCopy.SUCCESS, copied)
+            inst.targetContext.cacheDir.resolve("popup-preview.png").outputStream().use {
+                pixels.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            pixels.recycle()
+        }
         koStore?.close()
         if (koStore != null) java.io.File(inst.targetContext.filesDir, koStoreDirName).deleteRecursively()
         activity.finish()

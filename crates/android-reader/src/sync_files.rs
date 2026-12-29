@@ -5,7 +5,7 @@
 use crate::dict::{DictError, DictionaryEngine};
 use crate::dropbox::Dropbox;
 use hanstat_dict::bundle;
-use hanstat_dict::sync_files::{self, Folders};
+use hanstat_dict::sync_files::{self, CoverNames, Folders};
 use hanstat_sync::lan::{AssetOffer, LocalSyncTombstones, PeerSyncPrefs, SyncTombstones};
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
@@ -97,7 +97,22 @@ pub fn sync_wanted_files(
 
 impl DictionaryEngine {
     fn with_folders<R>(&self, dirs: &SyncDirs, f: impl FnOnce(&Folders) -> R) -> R {
+        self.with_covers(dirs, None, f)
+    }
+
+    /// `elsewhere`: pictures of covers that other devices in Dropbox use, if
+    /// all of them could be read.
+    fn with_covers<R>(
+        &self,
+        dirs: &SyncDirs,
+        elsewhere: Option<Vec<String>>,
+        f: impl FnOnce(&Folders) -> R,
+    ) -> R {
         let app = PathBuf::from(&dirs.files);
+        let here = crate::covers::used(&app);
+        // Nothing is deleted there when what is used here is not known.
+        let elsewhere = elsewhere.filter(|_| here.is_ok());
+        let here = here.unwrap_or_default();
         let folders = Folders {
             fonts: app.join("fonts/own"),
             sound: app.join("goal-sound"),
@@ -105,6 +120,10 @@ impl DictionaryEngine {
             dicts: self.root().to_path_buf(),
             cache: PathBuf::from(&dirs.cache),
             phone: true,
+            covers: CoverNames {
+                here: here.into_iter().collect(),
+                elsewhere: elsewhere.map(|e| e.into_iter().collect()),
+            },
             unload: &|id| {
                 self.unload(id);
                 Ok(())
@@ -183,10 +202,11 @@ impl DictionaryEngine {
         prefs: String,
         marks: String,
         allowed: u64,
+        covers_elsewhere: Option<Vec<String>>,
     ) -> Result<SyncFilesResult, DictError> {
         let prefs: PeerSyncPrefs = parse(&prefs)?;
         let mut marks: LocalSyncTombstones = parse(&marks)?;
-        let r = self.with_folders(&dirs, |f| {
+        let r = self.with_covers(&dirs, covers_elsewhere, |f| {
             f.sync_cloud(&dropbox.client, &prefs, &mut marks, allowed)
         });
         if r.dictionaries > 0 {

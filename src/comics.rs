@@ -199,22 +199,36 @@ pub fn save_details(comic: &Comic) -> Result<(), String> {
     now.volume.clone_from(&comic.volume);
     now.lang.clone_from(&comic.lang);
     now.right_to_left = comic.right_to_left;
-    store.set_details(&now)
+    store.set_details(&now)?;
+    if now.author != comic.author.trim() {
+        store.set_author(&comic.id, &comic.author)?;
+    }
+    if let Some(cover) = comic
+        .cover
+        .as_ref()
+        .filter(|c| now.cover.as_ref() != Some(c))
+    {
+        store.set_cover(&comic.id, cover)?;
+    }
+    Ok(())
 }
 
-/// It could have a cover without unpacking anything.
-pub fn has_no_cover(comic: &Comic) -> bool {
-    let shelf = shelf();
-    !matches!(comic.kind.as_str(), "7z" | "rar")
-        && !shelf.cover(&comic.id).is_file()
-        && shelf.path(&comic.location).exists()
-}
-
+/// Makes the cover a comic lacks, unless its archive would have to be
+/// unpacked. `true` when there is a new one.
 pub fn make_cover(comic: &Comic) -> bool {
     let shelf = shelf();
+    if !shelf.needs_cover(comic) {
+        return false;
+    }
+    if shelf.make_chosen_cover(comic) {
+        return true;
+    }
+    if matches!(comic.kind.as_str(), "7z" | "rar") || !shelf.path(&comic.location).exists() {
+        return false;
+    }
     Input::at(&shelf.path(&comic.location))
         .and_then(|i| shelf.open(i, &mut |_, _| true))
-        .is_ok_and(|mut book| shelf.make_cover(&comic.id, &mut book))
+        .is_ok_and(|mut book| shelf.make_cover(comic, &mut book))
 }
 
 /// Mokuro's text for a comic that has none beside it. Returns how many pages
@@ -243,7 +257,7 @@ pub fn open(comic: &Comic, progress: Progress) -> Result<(Book, Option<Volume>),
         return Err(MISSING.into());
     }
     let mut book = shelf().open(Input::at(path)?, progress)?;
-    shelf().make_cover(&comic.id, &mut book);
+    shelf().make_cover(comic, &mut book);
     let text = comic
         .text
         .as_deref()

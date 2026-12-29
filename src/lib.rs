@@ -29,6 +29,7 @@ pub mod korean;
 pub mod lastingtales;
 pub use hanstat_analysis::lexicon;
 pub mod comics;
+pub mod covers;
 pub mod library_columns;
 pub mod llm;
 pub mod models;

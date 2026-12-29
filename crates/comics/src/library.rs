@@ -82,6 +82,7 @@ pub fn describe(book: &mut Book, name: &str, text: Option<&mokuro::Volume>) -> C
         // What the user sets on another device is to count.
         changed: 0,
         title,
+        author: info.author.clone().unwrap_or_default(),
         ..Comic::default()
     }
 }

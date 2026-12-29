@@ -2,8 +2,30 @@
 
 ## [Unreleased]
 
+## [2026.12.29.01] - 2026-12-29
+
+### Added
+
+- **Change the cover of a book or comic**, on the computer and Android. Use a picture of your own, paste one you copied, take a picture from the book or a page of the comic, or show a card with the title. *Find online* opens a search for covers in your browser. Move and zoom the picture to choose the part you see, or show all of it. Pictures from chapters and pages you haven't read stay hidden until you ask for them.
+- **Edit book:** change a book's title, author, series and volume in one place, together with the cover. It opens from the book's menu and its page. The book file is never changed, and what the file says is one click away. Comics have an author now too, under *Details*.
+- **Library: a column for the author**, which can also sort the books.
+- Covers, titles and authors you chose are synced over Wi-Fi and Dropbox and are part of backups. A backup that holds cover pictures needs this version or a newer one to restore.
+- **Choose what the dictionary popup shows**, on the computer and Android. Each button and detail can be hidden, alone or as a group: marking and saving words, cards, readings, tags, examples, notes, sources, read aloud, help and the resize handle. *Show all* brings everything back. On the computer it is under *Settings → Dictionary → Controls*, on Android under *Settings → Dictionaries → Popup → Customize popup*. The choice stays on the device, and hidden buttons keep their keyboard shortcuts.
+- **Android: *Mark as read* at the end of a book in every reading mode**, not only in Visual Novel. In pages it shows under the text of the last page. If the page is full, turn once more to see it. When scrolling it is at the bottom, where *Next chapter* is in other chapters.
+
+### Changed
+
+- **E-reader edition: a clearer dictionary popup.** A word with several readings is one entry, with each reading beside its definitions, and a dictionary has one heading instead of one per reading. Read aloud, the page arrows and the tools share one bar at the bottom. The popup can be up to about half the screen high.
+- **Library on the computer: *Unread* now shows only books you have not started**, as on Android. Books you have started are under *In progress*, and books read to the end are under *Read*, even when they are not marked as read.
+
 ### Fixed
 
+- **A book finished on one device stayed unfinished on the other.** The place in the book was synced, but not that it was the last page, so a book read to the end on the phone showed 99% or less on the computer. Books you have already finished are corrected with the next sync; both devices need this version. Known words still change only when you mark a book as read.
+- **Android: a book of many short chapters counted as finished when its last chapter began.** That now takes the last page.
+- **A title that came by sync could go back to the old one** when the book was analysed again.
+- **Changes to a book made on the phone did not reach the computer over Wi-Fi.** This was so for the title, the series, the 简/繁 switch, the read mark and the import options of books that are on both. They are sent now, and changes you made earlier follow with the next sync.
+- **Sync on the computer said *Pairing code expired* although the phone was syncing.** The Sync page shows a code for pairing another phone, which runs out after three minutes. If a paired phone was syncing at that moment, its sync was shown as stopped, and its progress disappeared until it was done. The sync itself was never interrupted. Now the code just runs out, and the sync stays on the page.
+- **Notes synced from the phone did not show on the computer until a restart.** This happened with the first notes of a book. They now appear in the book and under *Vocabulary → Notes & passages* as soon as the sync is done, also when a Dropbox sync stops halfway.
 - **Boox: the screen flashed black when you tapped a word.** Opening the dictionary switched the Boox to its fast refresh mode, which clears the whole screen. The dictionary now keeps the refresh mode you read with. The setting *In menus and lookup* is now *In menus*.
 - **E-reader edition: *Script* in the reader's settings was split over two pages.** It stays together now. The names of other settings no longer stand alone at the foot of a page either, such as the display contrast and light of a Boox.
 - **Settings → Anki → Decks & fields on the computer: scrolling a list also scrolled the page.** The wheel now moves only the list of decks or note types, until its end is reached. It no longer pushes the fields of a note type sideways; hold Shift for that.

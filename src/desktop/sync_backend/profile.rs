@@ -133,6 +133,20 @@ pub fn reset_portable_profile_for_replace(
     store.books.retain(|b| keep_book_ids.contains(&b.id));
     store.books_rev = store.books_rev.wrapping_add(1);
 
+    // Kept books go back to what their files say, before the backup is read.
+    hanstat::covers::store().replace(Default::default())?;
+    let settings = &mut store.settings;
+    settings.book_authors.clear();
+    settings.book_series.clear();
+    settings.book_titles_updated.clear();
+    for (id, title) in std::mem::take(&mut settings.book_file_titles) {
+        if let Some(mut entry) = store.history.find(&id).cloned() {
+            entry.title = title;
+            store.history.record(entry, false)?;
+        }
+    }
+    store.settings.save()?;
+
     crate::saved_words::clear_all()?;
     let saved_items_dir = hanstat::models::app_dir().join("saved-items");
     if saved_items_dir.is_dir() {

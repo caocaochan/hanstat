@@ -413,6 +413,11 @@ impl LeftAt {
         }
     }
 
+    /// Whether the last page of the book was on screen.
+    pub fn is_finished(self) -> bool {
+        self.progress.is_some_and(|p| p >= 1.0)
+    }
+
     /// Whether two saved places refer to the exact same location and save timestamp,
     /// ignoring cached display `progress`.
     pub fn same_location(self, other: Self) -> bool {
@@ -946,6 +951,18 @@ pub fn remove_book(id: &str) {
         if !sid.trim().is_empty() {
             crate::progress_history::send(serde_json::json!({"op":"erase","session":sid}));
         }
+    }
+}
+
+/// The user renamed book `id`. [`save`] persists it.
+pub fn rename(id: &str, title: &str) {
+    let s = &mut *store();
+    if let Some(b) = s.stats.books.get_mut(id)
+        && b.title != title
+    {
+        title.clone_into(&mut b.title);
+        s.dirty.insert(id.to_owned());
+        s.revision += 1;
     }
 }
 

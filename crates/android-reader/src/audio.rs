@@ -2,6 +2,7 @@
 //! playback, `.hbook` import/export, Azure TTS helpers, native SMIL/DuChinese
 //! narration, MP3 clip slicing, and chaptered MP3 audiobook + subtitle export.
 
+use crate::covers::BookCovers;
 use crate::{ReaderBook, ReaderError};
 use hanstat_media::audio as core_audio;
 use hanstat_media::audio::{
@@ -758,6 +759,8 @@ pub fn export_audiobook_chapters(
     fallback_azure_rate: i32,
     selected_spines: Vec<u32>,
     format: String,
+    covers: Arc<BookCovers>,
+    book_id: String,
     dest_audio_path: Option<String>,
     dest_srt_path: Option<String>,
     dest_vtt_path: Option<String>,
@@ -782,6 +785,7 @@ pub fn export_audiobook_chapters(
         format: parsed_fmt,
         tts_only: false,
         native_only: false,
+        cover: covers.chosen(&book_id),
     };
     let res = core_audio::export_audiobook(
         book.epub_ref(),

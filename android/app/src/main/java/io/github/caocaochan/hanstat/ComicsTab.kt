@@ -12,6 +12,7 @@ import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.ComicEntry
 import io.github.caocaochan.hanstat.readerbridge.ComicGoing
 import io.github.caocaochan.hanstat.readerbridge.ComicList
+import io.github.caocaochan.hanstat.readerbridge.coverPlain
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,12 +23,13 @@ import kotlinx.coroutines.withContext
 /** What the user typed in a comic's details. */
 internal data class ComicDetails(
     val title: String,
+    val author: String,
     val series: String,
     val number: String,
     val language: String?,
     val rightToLeft: Boolean,
 ) {
-    constructor(comic: ComicEntry) : this(comic.title, comic.series, comic.number, comic.language, comic.rightToLeft)
+    constructor(comic: ComicEntry) : this(comic.title, comic.author, comic.series, comic.number, comic.language, comic.rightToLeft)
 }
 
 /** The Comics tab: the shelf as it is shown, and what is done with its comics (docs/comics-plan.md §4.2). */
@@ -79,6 +81,16 @@ internal class ComicsTab(private val context: Context, private val store: ComicS
     /** What was done, to say once. */
     var notice by mutableStateOf<String?>(null)
 
+    /** What was changed about a comic, to say once. */
+    var edited by mutableStateOf<Edited?>(null)
+
+    /** The comic whose cover is chosen. */
+    var coverEditor by mutableStateOf<ComicCoverEditor?>(null)
+
+    fun editCover(comic: ComicEntry) {
+        coverEditor = ComicCoverEditor(context, comic, this, store, scope)
+    }
+
     /** A picked file, or folder, that is another comic. */
     var other by mutableStateOf<Uri?>(null)
 
@@ -88,8 +100,9 @@ internal class ComicsTab(private val context: Context, private val store: ComicS
     private var reading: Job? = null
     private var making: Job? = null
 
-    /** Comics without a cover that got none: not tried again until the app starts anew. */
-    private val without = mutableSetOf<String>()
+    /** Files of covers that could not be made: not tried again until the app starts anew or a sync brought pictures. */
+    private val without = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var toMake: List<ComicEntry>? = null
 
     fun reload() {
         reading?.cancel()
@@ -118,6 +131,7 @@ internal class ComicsTab(private val context: Context, private val store: ComicS
 
     /** A sync brought something. */
     fun synced() {
+        without.clear()
         reload()
         reloadHome()
         web.reload()
@@ -149,11 +163,18 @@ internal class ComicsTab(private val context: Context, private val store: ComicS
 
     /** Covers the cache lost or a backup came without. */
     private fun makeCovers(comics: List<ComicEntry>) {
+        toMake = comics
         if (making?.isActive == true) return
         making = scope.launch(Dispatchers.IO) {
-            for (comic in comics) {
-                if (comic.id in without || File(comic.cover).isFile) continue
-                if (store.makeCover(comic)) withContext(Dispatchers.Main) { covers++ } else without += comic.id
+            // The list may change meanwhile, as when another cover is chosen.
+            while (true) {
+                val now = toMake ?: break
+                toMake = null
+                for (comic in now) {
+                    if (toMake != null) break
+                    if (comic.cover in without || File(comic.cover).isFile) continue
+                    if (store.makeCover(comic)) withContext(Dispatchers.Main) { covers++ } else without += comic.cover
+                }
             }
         }
     }
@@ -182,8 +203,25 @@ internal class ComicsTab(private val context: Context, private val store: ComicS
         error = null
     }
 
-    fun save(comic: ComicEntry, details: ComicDetails, saved: () -> Unit) = work("Saving…", saved) {
+    fun save(comic: ComicEntry, details: ComicDetails, saved: () -> Unit) {
+        val before = ComicDetails(comic)
+        if (details == before) return saved()
+        work("Saving…", {
+            edited = Edited("Comic updated") { change(listOf(comic)) { write(it, before) } }
+            saved()
+        }) { write(comic, details) }
+    }
+
+    private fun write(comic: ComicEntry, details: ComicDetails) {
         store.setDetails(comic.id, details)
+        store.setLooks(comic.id, details.author)
+    }
+
+    /** [mark] is the choice as JSON. The author stays as it is now. */
+    fun setCover(comic: ComicEntry, mark: String) {
+        fun set(to: String) = change(listOf(comic)) { store.setLooks(it.id, store.get(it.id)?.author ?: it.author, to) }
+        set(mark)
+        edited = Edited("Cover changed") { set(comic.chosen ?: coverPlain(false)) }
     }
 
     private fun work(what: String, done: () -> Unit = {}, work: () -> Unit) {

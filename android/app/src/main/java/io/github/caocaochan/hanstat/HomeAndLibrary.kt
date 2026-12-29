@@ -772,6 +772,7 @@ private fun HomeBookMenu(
             leadingIcon = { Symbol(Glyph.BookAnalysis, p.text, 18) },
             onClick = onOverview,
         )
+        book.imported?.let { EditBookItem(it, onDismiss) }
         onLastingTales?.let { fn ->
             DropdownMenuItem(
                 text = {
@@ -1759,6 +1760,7 @@ internal fun LibraryScreen(
                                                     leadingIcon = { Symbol(Glyph.BookAnalysis, p.text, 18) },
                                                     onClick = { rowMenuOpen = false; onBook(book) },
                                                 )
+                                                EditBookItem(imp) { rowMenuOpen = false }
                                                 onPrepare?.let { fn ->
                                                     DropdownMenuItem(
                                                         text = { Text("Prepare to read") },
@@ -2254,7 +2256,13 @@ private fun formatShelfColumnValue(
         ShelfColumn.Language -> book.language.label
         ShelfColumn.Format -> book.format
         ShelfColumn.Series -> seriesLabel?.takeIf(String::isNotBlank)
-        ShelfColumn.ReadStatus -> if (imp?.read == true) "Read" else "Unread"
+        ShelfColumn.Author -> imp?.author?.takeIf(String::isNotBlank)
+        ShelfColumn.ReadStatus -> when {
+            imp?.read == true -> "Read"
+            book.isCompleted -> "Finished"
+            book.progress > 0 -> "In progress"
+            else -> "Unread"
+        }
         ShelfColumn.Progress -> if (imp?.read == true) "100%" else "${book.progress}%"
         ShelfColumn.Coverage -> summary?.let { "${it.coveragePercent.roundToInt()}% known" }
         ShelfColumn.Difficulty -> effectiveDifficultyBand(summary?.coveragePercent, styleInfo?.styleOffset ?: 0.0, styleWeight)?.label
@@ -2330,12 +2338,12 @@ internal data class ShelfFilter(
         val filtered = books.filterIndexed { idx, book ->
             val langOk = language == null || book.language == language
             val queryOk = matchingIndices == null || idx in matchingIndices
-            val isRead = book.imported?.read == true || book.progress >= 100
+            // The same as the desktop's `ReadFilter`.
             val statusOk = when (statusFilter) {
                 ShelfStatusFilter.All -> true
-                ShelfStatusFilter.Unread -> !isRead && book.progress <= 0
-                ShelfStatusFilter.Reading -> !isRead && book.progress in 1..99
-                ShelfStatusFilter.Read -> isRead
+                ShelfStatusFilter.Unread -> !book.isCompleted && book.progress <= 0
+                ShelfStatusFilter.Reading -> !book.isCompleted && book.progress > 0
+                ShelfStatusFilter.Read -> book.isCompleted
             }
             val cov: Float? = summaries[book.id]?.coveragePercent
                 ?: book.coverage.removeSuffix("%").toFloatOrNull()
@@ -2424,9 +2432,18 @@ internal data class ShelfFilter(
             }
             ShelfSort.Sessions, ShelfSort.DaysRead -> sortByKey { bookSeconds[it.id] ?: 0 }
             ShelfSort.FirstRead, ShelfSort.LastRead -> sortByKey { places[it.id]?.openedAt ?: 0L }
-            ShelfSort.Finished, ShelfSort.DateRead, ShelfSort.ReadStatus -> sortByKey { if (it.imported?.read == true) 1 else 0 }
+            ShelfSort.Finished, ShelfSort.DateRead -> sortByKey { if (it.imported?.read == true) 1 else 0 }
+            ShelfSort.ReadStatus -> sortByKey {
+                when {
+                    it.imported?.read == true -> 3
+                    it.isCompleted -> 2
+                    it.progress > 0 -> 1
+                    else -> 0
+                }
+            }
             ShelfSort.Analysed -> sortByKey { if (summaries[it.id] != null) 1 else 0 }
             ShelfSort.Series -> sortByKey { series[it.id].orEmpty().lowercase() }
+            ShelfSort.Author -> sortByKey { it.imported?.author.orEmpty().lowercase() }
             ShelfSort.Format -> sortByKey { it.format.lowercase() }
             ShelfSort.Segmenter -> sortByKey { it.language.label }
             ShelfSort.Sections -> sortByKey { it.chapters.size }
@@ -2443,7 +2460,6 @@ internal fun BookScreen(
     customColumns: CustomColumnsState,
     defaultReadMinCount: Int,
     defaultReadPercent: Int,
-    onSeries: (String, Int?) -> Unit,
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
     onOptions: () -> Unit,
@@ -2473,9 +2489,8 @@ internal fun BookScreen(
     onSelectSession: ((io.github.caocaochan.hanstat.readerbridge.MergedBookSessionRecord) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
-    var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
-    var seriesDraft by rememberSaveable(book.id) { mutableStateOf("") }
-    var volumeDraft by rememberSaveable(book.id) { mutableStateOf("") }
+    val editor = LocalEditBook.current
+    val edit: (() -> Unit)? = if (editor == null || book.imported == null) null else ({ editor(book.imported) })
     var editingColumnId by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
     var columnDraft by rememberSaveable(book.id) { mutableStateOf("") }
     var confirmingReset by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -2529,10 +2544,11 @@ internal fun BookScreen(
     ) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(book, Modifier.width(100.dp))
+                EditableCover("Edit book", edit) { Cover(book, Modifier.width(100.dp)) }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         book.title,
+                        if (edit == null) Modifier else Modifier.clickable(onClickLabel = "Edit book", role = Role.Button, onClick = edit),
                         style = MaterialTheme.typography.displaySmall,
                         fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
                     )
@@ -2684,39 +2700,14 @@ internal fun BookScreen(
                 }
             }
         }
-        item {
-            val currentVolTenths = book.imported?.seriesIndexTenths
-            if (editingSeries) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnalysisSearch("Series", seriesDraft, { seriesDraft = it })
-                    AnalysisSearch("Volume # (optional, e.g. 1 or 1.5)", volumeDraft, { volumeDraft = it })
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            onSeries(seriesDraft.trim(), parseSeriesIndexTenths(volumeDraft))
-                            editingSeries = false
-                        }) { Text("Save series") }
-                        val detected = remember(book.title) { detectSeriesFromTitle(book.title) }
-                        if (detected != null) {
-                            OutlinedButton(onClick = {
-                                seriesDraft = detected.series
-                                volumeDraft = formatSeriesIndexTenths(detected.indexTenths)
-                            }) { Text("Detect") }
-                        }
-                        TextButton(onClick = { editingSeries = false }) { Text("Cancel") }
-                    }
-                }
-            } else {
-                val seriesLabel = when {
-                    series.isEmpty() -> "Add to a series"
-                    currentVolTenths != null -> "$series · Vol. ${formatSeriesIndexTenths(currentVolTenths)}"
-                    else -> series
-                }
-                ActionRow("Series", seriesLabel, Glyph.Series) {
-                    seriesDraft = series
-                    volumeDraft = currentVolTenths?.let(::formatSeriesIndexTenths).orEmpty()
-                    editingSeries = true
-                }
+        if (edit != null) item {
+            val volume = book.imported?.seriesIndexTenths
+            val seriesLabel = when {
+                series.isEmpty() -> "Add to a series"
+                volume != null -> "$series · Vol. ${formatSeriesIndexTenths(volume)}"
+                else -> series
             }
+            ActionRow("Series", seriesLabel, Glyph.Series, onClick = edit)
         }
         if (customColumns.columns.isNotEmpty()) {
             item { SectionHeading("Custom fields") }

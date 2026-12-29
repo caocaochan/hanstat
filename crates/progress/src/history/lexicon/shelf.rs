@@ -39,7 +39,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 pub(super) mod view;
-pub use authors::Authors;
+pub use authors::{Authors, Unsaid};
 pub(super) use store::{Days, Wanted};
 use store::{Lists, Packed, Place, Spellings};
 

@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// What the Undo of a toast takes back.
+#[derive(Clone)]
+enum ToastUndo {
+    Card(popup_cards::AddedCard),
+    Edit(edit_book::EditUndo),
+}
+
 impl YeduApp {
     pub fn begin_lib_col_resize(&mut self, drag: LibColResizeDrag, cx: &mut Context<Self>) {
         self.lib_col_resize_drag = Some(drag);
@@ -211,6 +218,7 @@ impl YeduApp {
             until: Instant::now() + Duration::from_secs(secs.max(1)),
             reminder_kind,
             card: None,
+            edit: None,
         });
         cx.notify();
     }
@@ -1419,7 +1427,7 @@ impl YeduApp {
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
         let menu_w = 228.0_f32 * th.ui_scale;
-        let row_count = 3
+        let row_count = 4
             + usize::from(cfg!(feature = "lastingtales"))
             + usize::from(show_recent_opt)
             + usize::from(show_reset_opt);
@@ -1452,6 +1460,11 @@ impl YeduApp {
                 this.home_cover_menu = None;
                 this.open_book_in_analysis(&id_ov, cx);
             })),
+        );
+        let id_edit = book_id.clone();
+        pop = pop.child(
+            menu_row("hc-edit", "Edit book…", Some(Icon::Edit), None, &th)
+                .on_click(cx.listener(move |this, _, _, cx| this.edit_book(&id_edit, None, cx))),
         );
         #[cfg(feature = "lastingtales")]
         {
@@ -2070,11 +2083,14 @@ impl YeduApp {
     ) -> Option<Div> {
         let th = self.theme();
         let now = Instant::now();
-        let active_toast = self
-            .toast
-            .as_ref()
-            .filter(|t| now < t.until)
-            .map(|t| (t.msg.clone(), t.reminder_kind, t.card.clone()));
+        let active_toast = self.toast.as_ref().filter(|t| now < t.until).map(|t| {
+            let undo = match (&t.card, &t.edit) {
+                (Some(card), _) => Some(ToastUndo::Card(card.clone())),
+                (_, Some(edit)) => Some(ToastUndo::Edit(edit.clone())),
+                _ => None,
+            };
+            (t.msg.clone(), t.reminder_kind, undo)
+        });
         let active_undo = self
             .pending_book_undo
             .as_ref()
@@ -2166,7 +2182,7 @@ impl YeduApp {
             );
         }
 
-        if let Some((msg, reminder_kind, card)) = active_toast {
+        if let Some((msg, reminder_kind, undo)) = active_toast {
             let mut toast = div()
                 .id("floating-toast")
                 .relative()
@@ -2227,10 +2243,10 @@ impl YeduApp {
                             .text_color(th.text)
                             .child(msg),
                     );
-                if let Some(card) = card {
+                if let Some(undo) = undo {
                     toast = toast.child(
                         div()
-                            .id("undo-added-card")
+                            .id("undo-toast")
                             .flex_none()
                             .flex()
                             .items_center()
@@ -2244,8 +2260,9 @@ impl YeduApp {
                             .text_size(th.sz(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(th.mauve_ink)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.undo_added_card(card.clone(), cx);
+                            .on_click(cx.listener(move |this, _, _, cx| match undo.clone() {
+                                ToastUndo::Card(card) => this.undo_added_card(card, cx),
+                                ToastUndo::Edit(edit) => this.undo_edit(edit, cx),
                             }))
                             .child(icon(Icon::Undo, 12.0, false, th.mauve_ink))
                             .child("Undo"),

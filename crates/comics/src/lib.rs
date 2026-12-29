@@ -19,6 +19,7 @@ pub mod book;
 pub mod bubbles;
 pub mod card;
 pub mod cards;
+pub mod covers;
 pub mod drawn;
 mod epub;
 pub mod home;

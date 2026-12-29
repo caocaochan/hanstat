@@ -79,6 +79,8 @@ internal data class LanPlace(
     val passage: LanPassage? = null,
     val history: List<String> = emptyList(),
     val updatedAt: Long = 0L,
+    /** The last page was on screen; the place is only where that page begins. */
+    val finished: Boolean = false,
 ) {
     fun hasAncestor(rev: String): Boolean = base == rev || history.contains(rev)
 
@@ -90,6 +92,7 @@ internal data class LanPlace(
         .apply {
             if (history.isNotEmpty()) put("history", JSONArray(history))
             if (updatedAt > 0L) put("updated_at", updatedAt)
+            if (finished) put("finished", true)
         }
 }
 
@@ -113,7 +116,21 @@ internal data class LanShelfMeta(
     val titleAt: Long = 0L,
     val seriesAt: Long = 0L,
     val seriesCleared: Boolean = false,
+    /** The author the user typed, who may be nobody. `null` when the file's stands. */
+    val author: String? = null,
+    val authorAt: Long = 0L,
+    /** The cover the user chose, a `CoverMark` as JSON. */
+    val cover: String? = null,
 ) {
+    /** Whether [other], what the peer has, would change by this. Older peers know neither authors nor covers. */
+    fun isNewerThan(other: LanShelfMeta?, takesCovers: Boolean, isUnmarked: Boolean): Boolean {
+        fun coverAt(mark: String?) = mark?.let { JSONObject(it).optLong("at") } ?: 0L
+        return titleAt > (other?.titleAt ?: 0L) || seriesAt > (other?.seriesAt ?: 0L) ||
+            (script?.at ?: 0L) > (other?.script?.at ?: 0L) ||
+            read == true && other?.read != true && !isUnmarked ||
+            takesCovers && (authorAt > (other?.authorAt ?: 0L) || coverAt(cover) > coverAt(other?.cover))
+    }
+
     fun json(): JSONObject = JSONObject()
         .put("title", title ?: JSONObject.NULL)
         .put("series", series ?: JSONObject.NULL)
@@ -124,6 +141,8 @@ internal data class LanShelfMeta(
             if (titleAt > 0L) o.put("title_at", titleAt)
             if (seriesAt > 0L) o.put("series_at", seriesAt)
             if (seriesCleared) o.put("series_cleared", true)
+            if (author != null && authorAt > 0L) o.put("author", author).put("author_at", authorAt)
+            cover?.let { o.put("cover", JSONObject(it)) }
         }
 }
 
@@ -1377,6 +1396,7 @@ internal data class LanAssetOffer(
         title.isNotEmpty() -> title
         kind == "goal_sound" -> "Goal sound"
         kind == "vn_bg" -> "Reader background"
+        kind == "cover" -> "Cover"
         kind == "dict_bundle" -> "Dictionary"
         else -> name
     }
@@ -1406,7 +1426,7 @@ internal data class LanAssetOffer(
 }
 
 internal fun isValidLanAssetOffer(a: LanAssetOffer): Boolean =
-    a.kind in setOf("font", "vn_bg", "goal_sound", "voice", "dict_bundle") &&
+    a.kind in setOf("font", "vn_bg", "goal_sound", "voice", "cover", "dict_bundle") &&
         a.name.isNotEmpty() && a.name.length <= 180 && !a.name.startsWith('.') &&
         '/' !in a.name && '\\' !in a.name && ".." !in a.name &&
         a.name.none(Char::isISOControl) && a.bytes >= 1L
@@ -1430,6 +1450,8 @@ internal data class LanManifest(
     val assets: List<LanAssetOffer> = emptyList(),
     /** The messages the computer knows. 0 for an older app, which sends none of the rest. */
     val wire: Int = 0,
+    /** It takes pictures of covers. */
+    val covers: Boolean = false,
     val app: String = "",
     val rejected: String? = null,
     val sentAt: Long = 0L,
@@ -1611,6 +1633,7 @@ internal fun JSONObject.manifest(): LanManifest {
         tombstones = optJSONObject("tombstones")?.readSyncTombstones() ?: LanSyncTombstones(),
         assets = optJSONArray("assets")?.readAssetOffers().orEmpty(),
         wire = optInt("wire", 0),
+        covers = optBoolean("covers"),
         app = optString("app").take(40),
         rejected = optString("rejected").takeIf { it.isNotEmpty() },
         sentAt = optLong("sent_at", 0L),
@@ -1936,6 +1959,7 @@ internal fun JSONObject.readLanPlace(): LanPlace {
         },
         history,
         optLong("updated_at", 0L).coerceAtLeast(0L),
+        optBoolean("finished"),
     )
 }
 
@@ -1955,7 +1979,10 @@ internal fun JSONObject.readShelfMeta(): LanShelfMeta {
     val titleAt = optLong("title_at", 0L).coerceAtLeast(0L)
     val seriesAt = optLong("series_at", 0L).coerceAtLeast(0L)
     val seriesCleared = optBoolean("series_cleared", false)
-    return LanShelfMeta(title, series, seriesIndex, read, script, titleAt, seriesAt, seriesCleared)
+    val author = if (isNull("author")) null else optString("author", "").takeIf { it.encodeToByteArray().size <= 1024 }
+    val authorAt = optLong("author_at", 0L).coerceAtLeast(0L)
+    val cover = optJSONObject("cover")?.toString()
+    return LanShelfMeta(title, series, seriesIndex, read, script, titleAt, seriesAt, seriesCleared, author, authorAt, cover)
 }
 
 private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoice(

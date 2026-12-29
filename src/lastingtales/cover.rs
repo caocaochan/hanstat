@@ -36,6 +36,10 @@ pub fn extract_book_cover(book_path: &Path, book_id: &str) -> Option<Vec<u8>> {
     {
         return Some(bytes);
     }
+    // A cover the user made is theirs. It is not sent.
+    if crate::covers::store().wanted(book_id) != crate::covers::Wanted::Own {
+        return None;
+    }
     let large = crate::history::large_cover_path(book_id);
     if let Ok(bytes) = std::fs::read(&large)
         && !bytes.is_empty()

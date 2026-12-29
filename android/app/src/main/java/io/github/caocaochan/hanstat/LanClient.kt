@@ -137,6 +137,7 @@ internal class LanClient(
         .put("wire", syncWire().toInt())
         .put("sent_at", System.currentTimeMillis())
         .put("app", BuildConfig.VERSION_NAME)
+        .put("covers", true)
         .apply {
             if (!deviceId.isNullOrBlank()) put("device_id", deviceId)
             if (!deviceName.isNullOrBlank()) put("device_name", deviceName)

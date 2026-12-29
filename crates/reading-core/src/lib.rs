@@ -3,6 +3,7 @@
 pub mod anki_template;
 pub mod chapter;
 pub mod chars;
+pub mod cover;
 pub mod css;
 pub mod de;
 pub mod de_compound;

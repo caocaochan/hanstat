@@ -87,12 +87,12 @@ class SyncFilesTest {
             File(a.files, "goal-sound").writeBytes("ID3 a sound".toByteArray())
             File(a.files, "fonts").apply { mkdirs() }.resolve("Kai.ttf").writeText("font")
             DictionaryEngine.open(a.dictionaries.path).use { engine ->
-                val r = engine.syncWithCloud(a.dirs, Dropbox(cloud, "r", a.files.path), prefs, a.marks, 0u)
+                val r = engine.syncWithCloud(a.dirs, Dropbox(cloud, "r", a.files.path), prefs, a.marks, 0u, null)
                 assertEquals(r.warnings.toString(), 3, r.uploaded.toInt())
             }
             assertTrue("moved to where the reader looks", File(a.files, "fonts/own/Kai.ttf").isFile)
             DictionaryEngine.open(b.dictionaries.path).use { engine ->
-                val r = engine.syncWithCloud(b.dirs, Dropbox(cloud, "r", b.files.path), prefs, b.marks, 0u)
+                val r = engine.syncWithCloud(b.dirs, Dropbox(cloud, "r", b.files.path), prefs, b.marks, 0u, null)
                 assertEquals(r.warnings.toString(), 3, r.downloaded.toInt())
                 assertTrue(r.dictionariesChanged)
                 assertEquals(listOf("Moe"), engine.list().map { it.title })
@@ -110,8 +110,8 @@ class SyncFilesTest {
                 assertEquals(0, engine.list().size)
 
                 cloud.failing = true
-                val failed = engine.syncWithCloud(b.dirs, Dropbox(cloud, "r", b.files.path), prefs, b.marks, 0u)
-                assertEquals(4, failed.warnings.size)
+                val failed = engine.syncWithCloud(b.dirs, Dropbox(cloud, "r", b.files.path), prefs, b.marks, 0u, null)
+                assertEquals(5, failed.warnings.size)
                 assertTrue(failed.warnings.toString(), failed.warnings.all { "can’t be reached" in it })
             }
         } finally {

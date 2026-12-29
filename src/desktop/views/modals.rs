@@ -308,7 +308,7 @@ pub fn render_modal_overlay(
             crate::views::extra_modals::render_voice_designer_modal(app, &th, window, cx)
         }
         ActiveModal::ReadingDates => render_reading_dates(app, &th, window, cx),
-        ActiveModal::EditSeries => render_edit_series(app, &th, window, cx),
+        ActiveModal::EditBook => crate::views::edit_book::render(app, &th, window, cx)?,
         ActiveModal::ComicEpub => {
             let content = div()
                 .p(px(20.0))

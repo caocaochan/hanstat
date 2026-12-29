@@ -265,6 +265,9 @@ impl AnkiCardSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PopupConfig {
+    /// Local to this device. Absent keys keep today's UI, including controls added later.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden_controls: std::collections::BTreeSet<String>,
     pub lookup_key: LookupModifier,
     pub dismiss_on_lookup_key: bool,
     pub scan_delay_ms: u32,
@@ -315,6 +318,7 @@ pub struct PopupConfig {
 impl Default for PopupConfig {
     fn default() -> Self {
         Self {
+            hidden_controls: Default::default(),
             lookup_key: LookupModifier::Shift,
             dismiss_on_lookup_key: true,
             scan_delay_ms: 250,
@@ -352,6 +356,66 @@ impl Default for PopupConfig {
 }
 
 impl PopupConfig {
+    pub fn shows(&self, key: &str) -> bool {
+        !self.hidden_controls.contains(key)
+    }
+
+    pub fn show_gloss(&self, line: &hanstat_dict::gloss::GlossLine) -> bool {
+        use hanstat_dict::gloss::{GlossLineKind::*, GlossPill};
+        if line.summary != 0 {
+            return true;
+        }
+        if !self.shows("tags")
+            && line.spans.iter().all(|span| {
+                span.link.is_none()
+                    && match span.pill {
+                        GlossPill::None => span.text.trim().is_empty(),
+                        GlossPill::Own
+                        | GlossPill::Variant
+                        | GlossPill::Simplified
+                        | GlossPill::Traditional => false,
+                        _ => true,
+                    }
+            })
+        {
+            return false;
+        }
+        match line.kind {
+            Example => self.shows("examples"),
+            Note => self.shows("notes"),
+            Footer => self.shows("sources"),
+            Plain => true,
+        }
+    }
+
+    /// A summary can still be useful when only some of its children are hidden.
+    pub fn hidden_gloss_folds(
+        &self,
+        lines: &[hanstat_dict::gloss::GlossLine],
+    ) -> std::collections::HashSet<u32> {
+        let mut hidden = std::collections::HashSet::new();
+        if ["tags", "examples", "notes", "sources"]
+            .iter()
+            .all(|k| self.shows(k))
+        {
+            return hidden;
+        }
+        for line in lines.iter().filter(|l| !self.show_gloss(l)) {
+            hidden.extend(line.folds.iter().copied());
+        }
+        if !hidden.is_empty() {
+            for line in lines
+                .iter()
+                .filter(|l| l.summary == 0 && self.show_gloss(l))
+            {
+                for fold in &line.folds {
+                    hidden.remove(fold);
+                }
+            }
+        }
+        hidden
+    }
+
     /// Keep the colour tied to the installed list even when some lists miss this word.
     pub fn frequency_badges(
         &self,
@@ -3554,6 +3618,40 @@ mod lookup_key_close_tests {
     fn popup_config_dismiss_on_lookup_key_defaults_true() {
         let cfg: PopupConfig = serde_json::from_str("{}").unwrap();
         assert!(cfg.dismiss_on_lookup_key);
+    }
+
+    #[test]
+    fn popup_controls_are_opt_out_and_independent() {
+        let mut cfg = PopupConfig::parse_tolerant(br#"{"show_levels":false}"#).unwrap();
+        assert!(cfg.shows("card"));
+        cfg.hidden_controls.insert("card".into());
+        let restored = PopupConfig::parse_tolerant(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert!(!restored.shows("card"));
+        assert!(restored.shows("save"));
+        assert!(!restored.show_levels);
+    }
+
+    #[test]
+    fn popup_example_controls_drop_only_empty_folds() {
+        use hanstat_dict::gloss::{GlossLine, GlossLineKind};
+        let example = GlossLine {
+            folds: vec![1],
+            kind: GlossLineKind::Example,
+            ..Default::default()
+        };
+        let meaning = GlossLine {
+            folds: vec![1],
+            ..Default::default()
+        };
+        let mut cfg = PopupConfig::default();
+        assert!(cfg.show_gloss(&example));
+        cfg.hidden_controls.insert("examples".into());
+        assert!(!cfg.show_gloss(&example));
+        assert!(
+            cfg.hidden_gloss_folds(std::slice::from_ref(&example))
+                .contains(&1)
+        );
+        assert!(cfg.hidden_gloss_folds(&[meaning, example]).is_empty());
     }
 
     #[test]

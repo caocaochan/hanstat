@@ -413,7 +413,10 @@ mod imp {
                 (None, None) => 0,
             };
 
-            set_input(&self.lt.inputs.search_title, book_title.clone(), cx);
+            // A name the user gave stays on this device; the site knows the file's.
+            let own = self.store.file_title(book_id).filter(|t| !t.is_empty());
+            let own = own.map_or_else(|| book_title.clone(), str::to_owned);
+            set_input(&self.lt.inputs.search_title, own.clone(), cx);
             set_input(&self.lt.inputs.search_author, "", cx);
             set_input(
                 &self.lt.inputs.progress_num,
@@ -421,7 +424,7 @@ mod imp {
                 cx,
             );
             set_input(&self.lt.inputs.progress_comment, "", cx);
-            set_input(&self.lt.inputs.suggest_name, book_title.clone(), cx);
+            set_input(&self.lt.inputs.suggest_name, own.clone(), cx);
             set_input(&self.lt.inputs.suggest_author, "", cx);
             set_input(&self.lt.inputs.suggest_chars, "", cx);
             set_input(&self.lt.inputs.suggest_main, "", cx);
@@ -441,7 +444,7 @@ mod imp {
                 tab,
                 preparing: true,
                 metadata: BookMetadata {
-                    title: book_title,
+                    title: own,
                     language: "zh-Hans",
                     ..Default::default()
                 },

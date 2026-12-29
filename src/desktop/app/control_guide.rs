@@ -85,9 +85,7 @@ impl YeduApp {
                 BookAudioDashboard | AudiobookExport => ("read-aloud", Some("Book audio")),
                 VoiceDesigner => ("read-aloud", Some("Voices")),
                 Catalogues | DuplicateBook | ComicEpub => ("library", Some("Import")),
-                ReadingDates | EditSeries | ResetBookConfirm => {
-                    ("library", Some("Status & series"))
-                }
+                ReadingDates | EditBook | ResetBookConfirm => ("library", Some("Status & series")),
                 DeleteBooksConfirm => ("library", None),
                 ComicDetails | RemoveComics => ("comics", None),
                 SetupWizard | CustomThemeEditor => ("settings", Some("Appearance & setup")),

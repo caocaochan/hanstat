@@ -70,6 +70,7 @@ impl Revisions {
             spine: local.spine,
             source: local.source?,
         };
+        let finished = local.is_finished();
         let previous = self.records.get(id);
         if let Some(record) =
             previous.filter(|r| r.saved == local.saved && r.place.locator == locator)
@@ -78,6 +79,7 @@ impl Revisions {
             if place.updated_at == 0 {
                 place.updated_at = local.saved.saturating_mul(1000);
             }
+            place.finished = finished;
             return Some(place);
         }
         let mut random = [0; 32];
@@ -96,6 +98,7 @@ impl Revisions {
             passage: None,
             history,
             updated_at: local.saved.saturating_mul(1000),
+            finished,
         };
         self.record(id, local, place.clone());
         Some(place)
@@ -110,7 +113,13 @@ impl Revisions {
         if let Some(error) = reading_stats::problem() {
             return Err(error);
         }
-        reading_stats::set_left_at(id, locator.spine as usize, offset, Some(locator.source));
+        reading_stats::set_left_at_progress(
+            id,
+            locator.spine as usize,
+            offset,
+            Some(locator.source),
+            incoming.finished.then_some(1.0),
+        );
         reading_stats::save()?;
         let saved = reading_stats::left_at(id).ok_or("Could not save reading position.")?;
         let mut incoming = incoming;
@@ -186,6 +195,7 @@ mod tests {
             passage: None,
             history: Vec::new(),
             updated_at: 0,
+            finished: false,
         };
         let phone_place = Place {
             locator: BookPosition {
@@ -197,6 +207,7 @@ mod tests {
             passage: None,
             history: Vec::new(),
             updated_at: 0,
+            finished: false,
         };
         // Initially both devices conflict.
         assert_eq!(

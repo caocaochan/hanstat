@@ -7,14 +7,17 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-/// 2 added the Progress history, 3 the list of comics, 4 Review cards and media.
-pub const VERSION: u32 = 4;
+/// 2 added the Progress history, 3 the list of comics, 4 Review cards and media,
+/// 5 pictures of covers.
+pub const VERSION: u32 = 5;
 /// Progress as the pages of sync. Not in a backup of version 1.
 pub const PROGRESS: &str = "progress.jsonl";
 /// The list of comics, without their files. Missing when there are none.
 pub const COMICS: &str = "comics.json";
 /// Compressed copy of `review.db` (undo tables stripped). Missing when there are no cards.
 pub const REVIEW: &str = "review.db.zst";
+/// Pictures the user's covers were cut from, by SHA-256.
+pub const COVERS: &str = "covers/";
 const MANIFEST_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 
@@ -71,9 +74,16 @@ pub struct Progress {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+pub fn is_cover(path: &str) -> bool {
+    path.strip_prefix(COVERS)
+        .and_then(|n| n.strip_suffix(".jpg"))
+        .is_some_and(hanstat_reading_core::cover::is_picture)
+}
 fn valid_scope(path: &str, scope: &Scope) -> bool {
     match scope {
-        Scope::Profile => ["profile.json", PROGRESS, COMICS, REVIEW].contains(&path),
+        Scope::Profile => {
+            ["profile.json", PROGRESS, COMICS, REVIEW].contains(&path) || is_cover(path)
+        }
         Scope::Books => path.starts_with("books/"),
         Scope::FontsAndBackgrounds => {
             path.starts_with("fonts/") || path.starts_with("vn-backgrounds/")
@@ -189,12 +199,14 @@ pub fn export(
             .large_file(true);
         let mut manifest = Manifest {
             // Keep the lowest version that covers the included files so older 夜读
-            // still opens backups without comics or review cards.
-            format_version: if inputs
+            // still opens backups without comics, review cards or covers.
+            format_version: if inputs.iter().any(|i| is_cover(&i.path)) {
+                VERSION
+            } else if inputs
                 .iter()
                 .any(|i| i.path == REVIEW || i.scope == Scope::ReviewMedia)
             {
-                VERSION
+                4
             } else if inputs.iter().any(|i| i.path == COMICS) {
                 3
             } else {
@@ -213,7 +225,9 @@ pub fn export(
         for input in inputs {
             // Text of our own shrinks to a tenth. Already-compressed files stay stored.
             let method = match input.scope {
-                Scope::Profile if input.path != REVIEW => CompressionMethod::Deflated,
+                Scope::Profile if input.path != REVIEW && !is_cover(&input.path) => {
+                    CompressionMethod::Deflated
+                }
                 _ => CompressionMethod::Stored,
             };
             zip.start_file(&input.path, options.compression_method(method))
@@ -369,6 +383,32 @@ mod tests {
         fs::create_dir(&path).unwrap();
         path
     }
+    #[test]
+    fn only_pictures_of_covers_need_the_newest_format() {
+        let root = workspace();
+        let source = root.join("source");
+        fs::write(&source, "x").unwrap();
+        let version = |paths: &[String]| {
+            let inputs: Vec<Input> = paths
+                .iter()
+                .map(|p| Input {
+                    path: p.clone(),
+                    scope: Scope::Profile,
+                    source: source.clone(),
+                })
+                .collect();
+            let to = root.join("b.yedubak");
+            let _ = fs::remove_file(&to);
+            export(&to, "test", &inputs, |_| {}).map(|m| m.format_version)
+        };
+        let cover = format!("{COVERS}{}.jpg", "a".repeat(64));
+        assert_eq!(version(&["profile.json".into()]), Ok(2));
+        assert_eq!(version(&["profile.json".into(), REVIEW.into()]), Ok(4));
+        assert_eq!(version(&["profile.json".into(), cover]), Ok(5));
+        assert!(version(&["covers/other.jpg".into()]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn streams_large_file_and_rejects_tampering_before_restore() {
         let root = workspace();

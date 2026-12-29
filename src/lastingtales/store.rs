@@ -342,7 +342,12 @@ pub fn read_book_metadata(
     book_id: &str,
     entry: Option<&crate::history::Entry>,
 ) -> BookMetadata {
-    let entry_title = entry.map(|e| e.title.as_str());
+    // A name the user gave stays here: the file's is sent.
+    let settings = crate::settings::Settings::load();
+    let entry_title = match settings.book_titles_updated.contains_key(book_id) {
+        true => settings.book_file_titles.get(book_id).map(String::as_str),
+        false => entry.map(|e| e.title.as_str()),
+    };
     let entry_variant = entry.map(|e| e.stats.variant.as_str());
     let entry_chars = entry
         .map(|e| e.stats.han_total)

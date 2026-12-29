@@ -347,6 +347,9 @@ internal fun detectLtChaptersFromToc(contents: List<ContentsEntry>): LtDetectedC
 }
 
 internal fun readLtBookMetadata(book: ImportedBook, totalCharacters: Long?): LtBookMetadata {
+    // A name the user gave stays here: the file's is sent.
+    val title = book.fileTitle ?: book.title
+    val author = book.fileAuthor ?: book.author
     val chars = totalCharacters?.takeIf { it > 0L && it <= Int.MAX_VALUE }?.toUInt()
     val variant = when (book.language) {
         BookLanguage.Traditional -> "Traditional"
@@ -356,7 +359,7 @@ internal fun readLtBookMetadata(book: ImportedBook, totalCharacters: Long?): LtB
     val native = runCatching {
         io.github.caocaochan.hanstat.readerbridge.ltReadBookMetadata(
             path = book.document.absolutePath,
-            titleOverride = book.title.takeIf { it.isNotBlank() },
+            titleOverride = title.takeIf { it.isNotBlank() },
             scriptVariant = variant,
             analyzedChars = chars,
             analyzedSections = book.chapterCount.takeIf { it > 0 }?.toUInt(),
@@ -365,7 +368,7 @@ internal fun readLtBookMetadata(book: ImportedBook, totalCharacters: Long?): LtB
     if (native != null) {
         return LtBookMetadata(
             title = native.title.ifBlank { book.filename.substringBeforeLast('.') },
-            author = native.author.ifBlank { book.author },
+            author = native.author.ifBlank { author },
             language = native.language,
             characterCount = native.characterCount?.toInt(),
             mainChapterCount = native.chapterCount?.toInt(),
@@ -379,8 +382,8 @@ internal fun readLtBookMetadata(book: ImportedBook, totalCharacters: Long?): LtB
         else -> "zh-Hans"
     }
     return LtBookMetadata(
-        title = book.title.ifBlank { book.filename.substringBeforeLast('.') },
-        author = book.author,
+        title = title.ifBlank { book.filename.substringBeforeLast('.') },
+        author = author,
         language = fallbackLang,
         characterCount = chars?.toInt(),
         mainChapterCount = book.chapterCount.takeIf { it > 0 },
@@ -394,6 +397,8 @@ internal fun readLtBookMetadata(book: ImportedBook, totalCharacters: Long?): LtB
 // -----------------------------------------------------------------------------
 
 internal fun extractLtBookCoverBytes(book: ImportedBook): ByteArray? {
+    // A cover the user made is theirs. It is not sent.
+    if (book.coverAt != 0L) return null
     runCatching {
         book.open().use { reader ->
             val raw = reader.cover()

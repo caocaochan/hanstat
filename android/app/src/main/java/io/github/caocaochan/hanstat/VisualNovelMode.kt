@@ -51,7 +51,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -739,7 +738,7 @@ internal fun VisualNovelViewport(
             if (illustration) {
                 if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
                     Spacer(Modifier.height(10.dp))
-                    VnEndOfBookBanner(
+                    EndOfBookBanner(
                         isBookRead = isBookRead,
                         palette = palette,
                         onMarkBookRead = onMarkBookRead,
@@ -971,7 +970,7 @@ internal fun VisualNovelViewport(
                             )
                         }
                     if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
-                        VnEndOfBookBanner(isBookRead, palette, onMarkBookRead)
+                        EndOfBookBanner(isBookRead, palette, onMarkBookRead)
                     }
                     Box(Modifier.fillMaxWidth().height(2.dp).background(accent.copy(alpha = .22f))) {
                         Box(Modifier.fillMaxWidth((safeIndex + 1f) / slides.size).height(2.dp).background(accent))
@@ -1210,49 +1209,6 @@ internal fun VnSpoilerBlurPill(
                         tmpRect.set(blob.left, blob.top, blob.right, blob.bottom)
                         native.drawBitmap(bitmap, null, tmpRect, paint)
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VnEndOfBookBanner(
-    isBookRead: Boolean,
-    palette: YeduPalette,
-    onMarkBookRead: (() -> Unit)?,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier
-            .widthIn(max = 720.dp)
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.base.copy(alpha = 0.94f))
-            .border(1.dp, (if (isBookRead) palette.green else palette.accent).copy(alpha = 0.45f), shape)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                if (isBookRead) "Finished · Marked as read" else "End of book",
-                color = if (isBookRead) palette.green else palette.text,
-                style = MaterialTheme.typography.titleSmall,
-            )
-            if (!isBookRead) {
-                Text(
-                    "Mark this book read to add its words to your known vocabulary.",
-                    color = palette.muted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-        if (!isBookRead && onMarkBookRead != null) {
-            FilledTonalButton(onClick = onMarkBookRead, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Symbol(Glyph.Complete, androidx.compose.material3.LocalContentColor.current, 16)
-                    Text("Mark as read")
                 }
             }
         }

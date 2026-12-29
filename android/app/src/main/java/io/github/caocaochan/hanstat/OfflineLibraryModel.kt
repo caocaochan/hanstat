@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.caocaochan.hanstat.readerbridge.ReviewFile
@@ -198,6 +199,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         homePrefs.getStringSet("hidden_recent", emptySet())?.toSet() ?: emptySet(),
     )
         private set
+    /** What was changed about a book, to say once. */
+    var edited by mutableStateOf<Edited?>(null)
+
+    /** *Edit book*, while it is open. */
+    var bookEditor by mutableStateOf<BookEditor?>(null)
+
+    fun openEditor(book: ImportedBook) {
+        if (bookEditor == null) bookEditor = BookEditor(appContext, book, this, viewModelScope)
+    }
+
     var pendingDeleteUndo by mutableStateOf<PendingBookDelete?>(null)
         private set
     private var pendingDeleteJob: kotlinx.coroutines.Job? = null
@@ -458,6 +469,125 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal fun getBookMetaTs(kind: String, bookId: String): Long =
         bookMetaTs.getLong("$kind:$bookId", 0L).coerceAtLeast(0L)
 
+    private fun forgetEdits(bookId: String) {
+        bookMetaTs.edit { listOf("title", "author", "series").forEach { remove("$it:$bookId") } }
+        runCatching { covers.forget(bookId) }
+    }
+
+    /** What the user chose for a book goes over to its new edition. IO only. */
+    private fun carryEdits(from: ImportedBook, to: ImportedBook): ImportedBook {
+        for (kind in listOf("title", "author", "series")) touchBookMetaTs(kind, to.id, getBookMetaTs(kind, from.id))
+        runCatching { covers.rekey(from.id, to.id) }
+        return storage.updateShelf(
+            to,
+            title = from.title.takeIf { getBookMetaTs("title", from.id) > 0L },
+            author = from.author.takeIf { getBookMetaTs("author", from.id) > 0L },
+        )
+    }
+
+    private val covers by lazy { io.github.caocaochan.hanstat.readerbridge.BookCovers(appContext.filesDir.path) }
+    private val makingCovers = kotlinx.coroutines.sync.Mutex()
+
+    internal fun coverMark(bookId: String): String? = covers.mark(bookId)
+
+    /** Lets every screen show the chosen covers. One whose picture is not here yet waits for the next time. */
+    internal fun makeCovers(clean: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            makingCovers.withLock {
+                for (due in covers.due()) {
+                    val book = books.firstOrNull { it.id == due.id } ?: continue
+                    val file = File(book.directory, "cover-${due.at}.jpg")
+                    try {
+                        if (due.mark != null) covers.make(due, file.path)
+                        val updated = storage.updateShelf(book, coverAt = due.at.toLong())
+                        withContext(Dispatchers.Main) { books = books.map { if (it.id == book.id) updated else it } }
+                        book.directory.listFiles { f -> f.name.startsWith("cover-") && f != file }?.forEach { it.delete() }
+                        covers.made(due)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        continue
+                    }
+                }
+                if (clean) covers.clean()
+            }
+        }
+    }
+
+    /** What sync tells of a book on the shelf. */
+    internal fun shelfMeta(book: ImportedBook): LanShelfMeta {
+        val seriesAt = getBookMetaTs("series", book.id)
+        val authorAt = getBookMetaTs("author", book.id)
+        return LanShelfMeta(
+            title = book.title.take(250),
+            series = book.series.take(250),
+            seriesIndexTenths = book.seriesIndexTenths,
+            read = book.read,
+            script = scriptMark(book.id),
+            titleAt = getBookMetaTs("title", book.id),
+            seriesAt = seriesAt,
+            seriesCleared = book.series.isBlank() && seriesAt > 0L,
+            author = book.author.take(250).takeIf { authorAt > 0L },
+            authorAt = authorAt,
+            cover = coverMark(book.id),
+        )
+    }
+
+    /** Whether the series of a book comes from its title and goes with it. */
+    internal fun isSeriesFromTitle(book: ImportedBook): Boolean = getBookMetaTs("series", book.id) == 0L &&
+        (book.series.isBlank() || detectSeriesFromTitle(book.title).let { it?.series == book.series && it.indexTenths == book.seriesIndexTenths })
+
+    /** Changes what the user can edit of a book, and offers to undo it. */
+    fun editBook(id: String, edit: BookEdit) {
+        if (edit == BookEdit()) return
+        viewModelScope.launch {
+            edited = try {
+                val before = changeBook(id, edit) ?: return@launch
+                Edited(edit.said) { viewModelScope.launch { runCatching { changeBook(id, before) } } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Edited("The book was not changed: ${bookError(failure)}", null)
+            }
+        }
+    }
+
+    /** Returns what it was before. */
+    private suspend fun changeBook(id: String, edit: BookEdit): BookEdit? {
+        val book = books.firstOrNull { it.id == id } ?: return null
+        val now = System.currentTimeMillis()
+        fun touch(kind: String) = touchBookMetaTs(kind, id, maxOf(now, getBookMetaTs(kind, id) + 1))
+        val (updated, cover) = withContext(Dispatchers.IO) {
+            val before = edit.cover?.let { chosen ->
+                val old = covers.mark(id) ?: io.github.caocaochan.hanstat.readerbridge.coverPlain(false)
+                covers.choose(id, chosen, now.toULong())
+                old
+            }
+            // A series from the title follows it.
+            val series = edit.series ?: edit.title?.takeIf { isSeriesFromTitle(book) }?.let {
+                detectSeriesFromTitle(it).let { found -> BookSeries(found?.series.orEmpty(), found?.indexTenths) }
+            }
+            val updated = storage.updateShelf(
+                book, title = edit.title, series = series?.name, seriesIndexTenths = series?.tenths, author = edit.author,
+            )
+            if (edit.title != null) touch("title")
+            if (edit.author != null) touch("author")
+            if (edit.series != null) touch("series")
+            updated to before
+        }
+        books = books.map { if (it.id == id) updated else it }
+        if (edit.cover != null) makeCovers()
+        if (edit.title != null || edit.author != null || edit.series != null) statsVersion++
+        lan.notifyLocalChange()
+        dropbox.notifyLocalChange()
+        return BookEdit(
+            title = book.title.takeIf { edit.title != null },
+            author = book.author.takeIf { edit.author != null },
+            series = BookSeries(book.series, book.seriesIndexTenths).takeIf { edit.series != null },
+            cover = cover,
+        )
+    }
+
     internal fun touchSyncSettingTs(vararg keys: String) {
         val now = System.currentTimeMillis()
         val editor = syncSettingsTs.edit()
@@ -609,6 +739,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.popupSettings = phase1.popup
             this.dictAutoCheckUpdates = phase1.dictAutoCheck
             ready = true
+            makeCovers(clean = true)
 
             // Phase 2: background hydration (dictionaries, vocabulary, cached Anki snapshot,
             // VocabMatcher, shelf summaries, audio/catalogue Keystore configs, model disk presence).
@@ -1959,6 +2090,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 seriesIndexTenths = previous.seriesIndexTenths,
                 read = previous.read,
             )
+            shelved = carryEdits(previous, shelved)
             stats.rekeyBook(previous.id, book.id)
             bookStarts.rekey(previous.id, book.id)
             history.send(JSONObject().put("op", "alias").put("old", previous.id).put("book", book.id))
@@ -1978,6 +2110,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
             storage.delete(previous)
+            forgetEdits(previous.id)
             audioStore.clearBookAudio(previous.id)
             analysisCacheDir.listFiles()?.filter { it.name.startsWith("${previous.id}_") }?.forEach { it.delete() }
         }
@@ -1994,6 +2127,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             customColumns = columns
             vocabVersion++
         }
+        makeCovers()
         viewModelScope.launch { ensureBookProfile(shelved) }
         shelved
     }
@@ -2619,7 +2753,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         } else if (dir.isFile) dir.length() else 0L
 
-        val booksBytes = dirBytes(File(appContext.filesDir, "books"))
+        val booksBytes = dirBytes(File(appContext.filesDir, "books")) + dirBytes(File(appContext.filesDir, "covers"))
         val dictsBytes = dirBytes(File(appContext.filesDir, "dictionaries"))
         val analysisBytes = dirBytes(analysisCacheDir)
         val audioBytes = dirBytes(audioStore.audioRoot) + dirBytes(File(appContext.cacheDir, "smil_audio"))
@@ -2993,6 +3127,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val collapsedChanged = next.collapsedDictIds != prev.collapsedDictIds
         popupSettings = next
         popupStore.save(next)
+        // Device-only controls must not win a sync conflict with another device's shared preferences.
+        if (next.hiddenControls != prev.hiddenControls && next.copy(hiddenControls = prev.hiddenControls) == prev) return
         if (collapsedChanged) {
             val added = next.collapsedDictIds - prev.collapsedDictIds
             val removed = prev.collapsedDictIds - next.collapsedDictIds
@@ -4691,6 +4827,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             shown.map { b ->
                 io.github.caocaochan.hanstat.readerbridge.ShelfBook(
                     id = b.id, title = b.title, author = b.author, series = b.series, volume = b.seriesIndexTenths,
+                    authorSet = getBookMetaTs("author", b.id) > 0L,
                     guess = getBookMetaTs("series", b.id) == 0L,
                     collections = columns.columns.filter { it.type == CustomColumnType.Text }.mapNotNull { c ->
                         columns.valueFor(b.id, c.id).takeIf(String::isNotBlank)?.let { c.name + " · " + it }
@@ -5179,7 +5316,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val existing = books.firstOrNull { it.id == book.id }
         if (existing == null) {
             val title = normalizeTitleForConflict(book.title)
-            val conflict = books.firstOrNull { normalizeTitleForConflict(it.title) == title }
+            // The user may have renamed the one that is here.
+            val conflict = books.firstOrNull { b -> listOfNotNull(b.title, b.fileTitle).any { normalizeTitleForConflict(it) == title } }
             if (conflict != null) {
                 pendingImportConflict = PendingImportConflict(book, conflict, read, source, bundle)
                 return
@@ -5253,12 +5391,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     storage.savePlace(incoming, moved, commit = true)
                     carriedPlace = moved
                 }
-                val shelved = storage.updateShelf(
+                val keep = previous.series.isNotBlank() || getBookMetaTs("series", previous.id) > 0L
+                val shelved = carryEdits(previous, storage.updateShelf(
                     incoming,
-                    series = previous.series.ifBlank { incoming.series },
-                    seriesIndexTenths = previous.seriesIndexTenths ?: incoming.seriesIndexTenths,
+                    series = previous.series.takeIf { keep },
+                    seriesIndexTenths = previous.seriesIndexTenths,
                     read = previous.read,
-                )
+                ))
                 stats.rekeyBook(previous.id, incoming.id)
                 history.send(JSONObject().put("op", "alias").put("old", previous.id).put("new", incoming.id))
                 history.reconcile(incoming.id)
@@ -5282,6 +5421,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
                 storage.delete(previous)
+                forgetEdits(previous.id)
                 audioStore.clearBookAudio(previous.id)
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${previous.id}_") }?.forEach { it.delete() }
                 Quad(shelved, carriedPlace, overrides, Triple(stats.allBookSeconds(), vocabStore.load(), libraryMetaStore.loadCustomColumns()))
@@ -5296,6 +5436,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             customColumns = extras.third
             vocabVersion++
             finishImport(shelved, conflict.read, conflict.source, conflict.bundle)
+            makeCovers()
             viewModelScope.launch { ensureBookProfile(shelved) }
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
@@ -5308,7 +5449,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val updatedList = withContext(Dispatchers.IO) {
             var count = 0
             val next = current.map { book ->
-                if (book.series.isNotBlank()) return@map book
+                // Without one because the user wants it so.
+                if (book.series.isNotBlank() || getBookMetaTs("series", book.id) > 0L) return@map book
                 val detected = detectSeriesFromTitle(book.title) ?: return@map book
                 count++
                 storage.updateShelf(book, series = detected.series, seriesIndexTenths = detected.indexTenths)
@@ -5406,6 +5548,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     tombstonesStore.recordBookDeletedLocal(book.id)
                 }
                 storage.delete(book)
+                forgetEdits(book.id)
                 audioStore.clearBookAudio(book.id)
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                 libraryMetaStore.removeBookValues(book.id)
@@ -5493,6 +5636,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     libraryMetaStore.rekeyBook(oldId, newId)
                     savedWordsStore.rekeyBook(oldId, newId)
                     libraryMetaStore.rekeyBookAnalysisOverrides(oldId, newId)
+                    booksById[newId]?.let { carryEdits(booksById.getValue(oldId), it) }
                     if (lastingTales.dataStore.rekey(oldId, newId)) {
                         lastingTales.reloadFromSync()
                     }
@@ -5519,6 +5663,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         }
                     }
                     storage.delete(book)
+                    forgetEdits(book.id)
                     audioStore.clearBookAudio(book.id)
                     analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                     libraryMetaStore.removeBookValues(book.id)
@@ -5578,21 +5723,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         )
     }
 
-    fun updateSeries(book: ImportedBook, series: String, indexTenths: Int? = book.seriesIndexTenths) {
-        val clean = series.trim()
-        val nextIndex = if (clean.isEmpty()) null else indexTenths
-        if (book.series == clean && book.seriesIndexTenths == nextIndex) return
-        touchBookMetaTs("series", book.id)
-        viewModelScope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                storage.updateShelf(book, series = clean, seriesIndexTenths = nextIndex)
-            }
-            books = books.map { if (it.id == book.id) updated else it }
-            lan.notifyLocalChange()
-            dropbox.notifyLocalChange()
-        }
-    }
-
     private val scriptStore by lazy { ReaderScriptStore(getApplication()) }
 
     /** This book's 简/繁 switch for sync. */
@@ -5619,6 +5749,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             localTitleAt == 0L && book.title.isBlank() -> meta.title
             else -> null
         }
+        val localAuthorAt = getBookMetaTs("author", id)
+        val applyAuthor = meta.author?.takeIf { meta.authorAt > localAuthorAt }
+        if (applyAuthor != null) touchBookMetaTs("author", id, meta.authorAt)
+        val newCover = meta.cover != null && withContext(Dispatchers.IO) {
+            runCatching { covers.merge(id, meta.cover) }.getOrDefault(false)
+        }
+        if (newCover) makeCovers()
         val localSeriesAt = getBookMetaTs("series", id)
         val (applySeries, applySeriesIdx) = when {
             meta.seriesCleared && meta.seriesAt > localSeriesAt -> {
@@ -5629,10 +5766,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (meta.seriesAt > 0L) touchBookMetaTs("series", id, meta.seriesAt)
                 meta.series to meta.seriesIndexTenths
             }
+            applyTitle != null && isSeriesFromTitle(book) ->
+                detectSeriesFromTitle(applyTitle).let { it?.series.orEmpty() to it?.indexTenths }
             else -> null to null
         }
-        if (applyTitle == null && applySeries == null && read == null) return true
-        val updated = storage.updateShelf(book, applyTitle, applySeries, applySeriesIdx, read)
+        if (applyTitle == null && applySeries == null && read == null && applyAuthor == null) return true
+        val updated = storage.updateShelf(book, applyTitle, applySeries, applySeriesIdx, read, applyAuthor)
         withContext(Dispatchers.Main) {
             books = books.map { if (it.id == id) updated else it }
         }
@@ -5645,8 +5784,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         for (book in books) {
             val place = withContext(Dispatchers.IO) { storage.place(book)?.portable }
             offers.put(LanOffer(book.id, book.title, book.filename, book.format, book.document.length(), place,
-                book.options, LanShelfMeta(title = book.title, series = book.series, seriesIndexTenths = book.seriesIndexTenths,
-                    read = book.read, script = scriptMark(book.id), titleAt = getBookMetaTs("title", book.id), seriesAt = getBookMetaTs("series", book.id)),
+                book.options, shelfMeta(book),
                 exportSavedItems(book), addedAt = tombstonesStore.load().addedAt(book.id), optionsUpdatedAt = getBookMetaTs("options", book.id)).json())
         }
         return JSONObject().put("settings", exportPortableSettings(prefs.settingsChoice(), false).json())
@@ -5657,9 +5795,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal suspend fun mergeBackupProfile(directory: File, replace: Boolean = false) {
         val profile = withContext(Dispatchers.IO) { JSONObject(File(directory, "profile.json").readText()) }
         withContext(Dispatchers.IO) {
-            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio", "review-media")) {
+            for (name in listOf("fonts", "vn-backgrounds", "dictionaries", "audio", "review-media", "covers")) {
                 val source = File(directory, name)
-                val target = File(appContext.filesDir, name)
+                val target = File(appContext.filesDir, if (name == "covers") CoverPictures else name)
                 source.walkTopDown().filter { it.isFile }.forEach { file ->
                     val output = File(target, file.relativeTo(source).path)
                     if (!output.exists()) {
@@ -5705,6 +5843,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 io.github.caocaochan.hanstat.readerbridge.reviewDeleteAll(appContext.filesDir.path)
             }
         }
+        makeCovers()
         comics.reload()
         review.onSynced()
         history.reconcile()
@@ -5753,6 +5892,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val profileFile = File(temp, "profile.json").apply { writeText(portableCurrent) }
                 add("profile.json", "profile", profileFile)
                 add(ProgressBackup, "profile", File(temp, ProgressBackup).also(history::writeBackup))
+                collect(File(appContext.filesDir, CoverPictures), "covers", "profile")
                 comicStore.writeBackup(temp)?.let { add(it.name, "profile", it) }
                 val rollbackReview = File(temp, "review.db.zst")
                 if (io.github.caocaochan.hanstat.readerbridge.reviewBackupExport(appContext.filesDir.path, rollbackReview.path)) {
@@ -5809,8 +5949,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 if (existing.id !in keepBookIds) {
                     closeCachedSession(existing.id)
                     existing.directory.deleteRecursively()
+                } else {
+                    // Names the user gave here give way to the backup's.
+                    val title = existing.fileTitle ?: existing.title
+                    val series = detectSeriesFromTitle(title)
+                    storage.updateShelf(
+                        existing, title = title, author = existing.fileAuthor ?: existing.author,
+                        series = series?.series.orEmpty(), seriesIndexTenths = series?.indexTenths, coverAt = 0L,
+                    )
                 }
             }
+            bookMetaTs.edit(commit = true) { clear() }
+            covers.clear()
             savedWordsStore.clearAll()
             stats.resetForReplace()
             // The old profile's goals, finished dates and hidden books would mix with the new one's.
@@ -8075,7 +8225,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             return false
         }
         if (book.options == options) return true
-        val updated = storage.update(book, options)
+        val updated = storage.update(book, options, getBookMetaTs("title", id) > 0L, getBookMetaTs("author", id) > 0L)
         closeCachedSession(id)
         val place = storage.place(updated)
         withContext(Dispatchers.Main) {
@@ -8103,7 +8253,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return withContext(Dispatchers.Main) {
             val current = currentPlace(offer.id)
             if (current?.revision != expected?.revision) return@withContext false
-            val progress = current?.takeIf { it.position == incoming.position }?.progress
+            val progress = if (incoming.finished) 100 else current?.takeIf { it.position == incoming.position }?.progress
                 ?: (100L * incoming.position.spine.toLong() / book.chapterCount).toInt()
             val mergedHistory = appendPlaceHistory(
                 appendPlaceHistory(incoming.history, incoming.base),
@@ -8236,6 +8386,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         tombstonesStore.recordBookDeletedLocal(book.id)
                     }
                     storage.delete(book)
+                    forgetEdits(book.id)
                     audioStore.clearBookAudio(book.id)
                     analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                     libraryMetaStore.removeBookValues(book.id)

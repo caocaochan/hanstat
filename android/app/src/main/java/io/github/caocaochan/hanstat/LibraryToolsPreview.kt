@@ -106,6 +106,7 @@ internal enum class ShelfSort(val label: String) {
     DateRead("Date read"),
     Analysed("Analysed"),
     Series("Series"),
+    Author("Author"),
     Format("Format"),
     Segmenter("Segmenter"),
     Sections("Sections"),
@@ -113,7 +114,7 @@ internal enum class ShelfSort(val label: String) {
 }
 
 internal enum class ShelfColumn(val label: String, val category: ShelfColumnCategory) {
-    // Core (11 + Title)
+    // Core (12 + Title)
     Title("Book", ShelfColumnCategory.Core),
     Language("Language", ShelfColumnCategory.Core),
     Characters("Characters", ShelfColumnCategory.Core),
@@ -122,6 +123,7 @@ internal enum class ShelfColumn(val label: String, val category: ShelfColumnCate
     UniqueChars("Unique characters", ShelfColumnCategory.Core),
     EstTime("Est. reading time", ShelfColumnCategory.Core),
     Series("Series", ShelfColumnCategory.Core),
+    Author("Author", ShelfColumnCategory.Core),
     Format("Format", ShelfColumnCategory.Core),
     Sections("Sections", ShelfColumnCategory.Core),
     Segmenter("Segmenter", ShelfColumnCategory.Core),
@@ -472,7 +474,7 @@ internal fun CollectionPreview(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Metric(selected.size.toString(), "Books", Modifier.weight(1f))
                     Metric(formatCount(selected.sumOf { it.chapters.size }), "Chapters", Modifier.weight(1f))
-                    Metric(selected.count { it.imported?.read == true || it.progress >= 100 }.toString(), "Finished", Modifier.weight(1f))
+                    Metric(selected.count { it.isCompleted }.toString(), "Finished", Modifier.weight(1f))
                 }
                 if (importedInLang.isNotEmpty()) {
                     val s = report

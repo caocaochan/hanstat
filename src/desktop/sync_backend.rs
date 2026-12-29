@@ -19,8 +19,7 @@ use hanstat::android_lan_core::saved as lan_saved;
 use hanstat::android_lan_core::server::{PersistentServer, ServerEvent};
 use hanstat::android_lan_core::tombstones::LocalSyncTombstones;
 use hanstat::android_lan_core::transport::{
-    AppliedTransfer, Event as PairingEvent, LocalOffer, Pairing, PendingPeer, Progress,
-    SessionInput,
+    AppliedTransfer, Event as PairingEvent, LocalOffer, Pairing, PendingPeer, SessionInput,
 };
 use hanstat::dict::cloud::{self, Cloud, CloudFile, Span};
 use hanstat::dict::dropbox_client::Client;
@@ -211,8 +210,10 @@ pub struct LanSyncServer {
     pub word_code: String,
     pub pairing_port: u16,
     pub status: String,
-    /// The sync that is running.
+    /// The running sync of a paired phone.
     pub activity: Option<SyncActivity>,
+    /// The one of the phone that has used the code. It waits for the other one.
+    pairing_activity: Option<SyncActivity>,
     /// What was agreed for it, filled in by the thread that made the plan.
     active: Arc<Mutex<Option<ActiveSyncCtx>>>,
     pending_peer: Option<PendingPeer>,
@@ -248,6 +249,7 @@ impl LanSyncServer {
             pairing_port: lan::DEFAULT_PAIRING_PORT,
             status: format!("Ready on {ip}"),
             activity: None,
+            pairing_activity: None,
             active: Arc::default(),
             pending_peer: None,
             pairing_prefs: SharedPrefs::default(),
@@ -370,7 +372,7 @@ impl LanSyncServer {
             match event {
                 ServerEvent::NeedSnapshot { peer, reply } => {
                     let reader = reader_slot.get_or_insert_with(|| (make_reader.take().unwrap())());
-                    self.begin(&peer.id, &peer.name);
+                    self.activity = Some(SyncActivity::new(&peer.id, &peer.name));
                     let input = LanSnapshotInput::of(store, reader);
                     prepare_snapshot(input, peer.prefs, peer.wire, reply);
                 }
@@ -381,7 +383,9 @@ impl LanSyncServer {
                     reply,
                 } => self.prepare_plan(store, *proposal, offered, peer.prefs, peer.name, reply),
                 ServerEvent::Progress { peer_id, progress } => {
-                    self.set_progress(&peer_id, progress);
+                    if let Some(a) = self.activity.as_mut().filter(|a| a.peer_id == peer_id) {
+                        a.live.set(progress);
+                    }
                 }
                 ServerEvent::Partial { books, assets } => {
                     keep_partial(store, books, &assets, &mut out)
@@ -466,17 +470,18 @@ impl LanSyncServer {
                         },
                         at: 0,
                     });
-                    self.begin("", "the phone");
+                    self.pairing_activity = Some(SyncActivity::new("", "the phone"));
                     let input = LanSnapshotInput::of(store, reader);
                     prepare_snapshot(input, self.pairing_prefs.prefs, wire, reply);
                 }
                 PairingEvent::Paired(peer) => {
-                    self.begin(&peer.id, &peer.name);
+                    self.pairing_activity = Some(SyncActivity::new(&peer.id, &peer.name));
                     self.pending_peer = Some(peer);
                 }
                 PairingEvent::Progress(progress) => {
-                    let id = self.activity.as_ref().map(|a| a.peer_id.clone());
-                    self.set_progress(&id.unwrap_or_default(), progress);
+                    if let Some(a) = &mut self.pairing_activity {
+                        a.live.set(progress);
+                    }
                 }
                 PairingEvent::Partial { books, assets } => {
                     keep_partial(store, books, &assets, &mut out);
@@ -526,7 +531,7 @@ impl LanSyncServer {
                 }
                 PairingEvent::Applying(applied) => {
                     let prefs = self.pairing_prefs.prefs;
-                    let peer = self.activity.as_ref().map(|a| a.peer_id.clone());
+                    let peer = self.pairing_activity.as_ref().map(|a| a.peer_id.clone());
                     let peer = peer.unwrap_or_default();
                     let receipt = self.apply(store, *applied, &prefs, &mut out, &peer);
                     if let Some(p) = &self.pairing {
@@ -534,8 +539,14 @@ impl LanSyncServer {
                     }
                 }
                 PairingEvent::Done => self.end_pairing(),
+                // Nothing has failed, and nobody has to be told.
+                PairingEvent::Expired => {
+                    self.end_pairing();
+                    self.status =
+                        "The code has run out. Click New code to pair a phone.".to_owned();
+                }
                 PairingEvent::Error(err) => {
-                    if let Some(a) = &self.activity
+                    if let Some(a) = &self.pairing_activity
                         && !a.peer_id.is_empty()
                         && self.paired_peers().iter().any(|p| p.id == a.peer_id)
                     {
@@ -553,46 +564,34 @@ impl LanSyncServer {
             }
         }
 
-        // The code runs out only while no phone is using it.
+        // Another network: the address in the code no longer works.
         if let Some(p) = &self.pairing
             && !p.connected.load(Ordering::Relaxed)
+            && self.chosen_ip.is_none()
+            && let Some(ip) = self.network.lock().ok().and_then(|n| *n)
+            && ip != self.ip
         {
-            if Instant::now() >= p.expires {
-                self.end_pairing();
-                self.status = "The code has run out. Click New code to pair a phone.".to_owned();
-                out.changed = true;
-            } else if self.chosen_ip.is_none()
-                && let Some(ip) = self.network.lock().ok().and_then(|n| *n)
-                && ip != self.ip
-            {
-                // Another network: the address in the code no longer works.
-                let _ = self.start_pairing(None);
-                out.changed = true;
-            }
+            let _ = self.start_pairing(None);
+            out.changed = true;
         }
 
         out
     }
 
-    fn begin(&mut self, peer_id: &str, name: &str) {
-        self.activity = Some(SyncActivity {
-            peer_id: peer_id.to_owned(),
-            name: name.to_owned(),
-            live: Live::default(),
-        });
+    /// The syncs that are running or waiting, the one of the code first.
+    pub fn activities(&self) -> impl Iterator<Item = &SyncActivity> {
+        self.pairing_activity.iter().chain(&self.activity)
     }
 
-    fn set_progress(&mut self, peer_id: &str, progress: Progress) {
-        if let Some(a) = self.activity.as_mut().filter(|a| a.peer_id == peer_id) {
-            a.live.set(progress);
-        }
+    pub fn activity_of(&self, peer_id: &str) -> Option<&SyncActivity> {
+        self.activities().find(|a| a.peer_id == peer_id)
     }
 
     fn end_pairing(&mut self) {
         self.pairing = None;
         self.pending_peer = None;
         self.word_code.clear();
-        self.activity = None;
+        self.pairing_activity = None;
     }
 
     fn peer_name(&self, id: &str) -> String {
@@ -670,25 +669,31 @@ impl LanSyncServer {
         receipt
     }
 
-    /// Stop the running LAN sync. What has arrived stays.
-    pub fn cancel_sync(&mut self) {
+    /// Stop the sync with this phone. What has arrived stays.
+    pub fn cancel_sync(&mut self, peer_id: &str) {
         if self
-            .pairing
+            .pairing_activity
             .as_ref()
-            .is_some_and(|p| p.connected.load(Ordering::Relaxed))
+            .is_some_and(|a| a.peer_id == peer_id)
         {
-            self.end_pairing();
-        } else if let Some(srv) = &self.persistent {
-            srv.cancel(None);
-        }
-        if self.activity.take().is_some() {
+            self.cancel_pairing();
+        } else if self.activity.take_if(|a| a.peer_id == peer_id).is_some() {
+            if let Some(srv) = &self.persistent {
+                srv.cancel(Some(peer_id));
+            }
             self.status = "Sync cancelled.".to_owned();
         }
     }
 
+    /// Stop the sync of the phone that has used the code.
+    pub fn cancel_pairing(&mut self) {
+        self.end_pairing();
+        self.status = "Sync cancelled.".to_owned();
+    }
+
     pub fn status_text(&self) -> String {
-        self.activity
-            .as_ref()
+        self.activities()
+            .next()
             .map_or_else(|| self.status.clone(), SyncActivity::text)
     }
 }

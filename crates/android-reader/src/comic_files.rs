@@ -33,6 +33,7 @@ fn failed(detail: String) -> ReaderError {
 pub struct ComicEntry {
     pub id: String,
     pub title: String,
+    pub author: String,
     pub series: String,
     /// Entries with the same one are volumes of one series.
     pub series_key: String,
@@ -61,6 +62,8 @@ pub struct ComicEntry {
     pub page: u32,
     pub offset: f32,
     pub cover: String,
+    /// The choice of a cover, if the user made one.
+    pub chosen: Option<String>,
 }
 
 /// A comic or a series on the shelf. Numbers are places in the list.
@@ -152,6 +155,7 @@ pub struct ComicShelf(pub(crate) Arc<Shelf>);
 
 impl ComicShelf {
     fn entry(&self, c: Comic) -> ComicEntry {
+        let cover = self.0.cover(&c).to_string_lossy().into_owned();
         ComicEntry {
             volume: c.volume_name().unwrap_or_default(),
             number: match series::volume_label(&c.volume) {
@@ -161,9 +165,11 @@ impl ComicShelf {
             place: cards::place(&c),
             progress: cards::progress(&c),
             kind: c.kind,
-            cover: self.0.cover(&c.id).to_string_lossy().into_owned(),
+            cover,
+            chosen: c.cover.as_ref().and_then(|m| serde_json::to_string(m).ok()),
             id: c.id,
             title: c.title,
+            author: c.author,
             series: c.series,
             series_key: c.series_key,
             language: c.lang,
@@ -341,14 +347,16 @@ impl ComicShelf {
     }
 
     /// Whether [`Self::make_cover`] would have something to do.
-    pub fn has_cover(&self, id: String) -> bool {
-        self.0.cover(&id).is_file()
+    pub fn has_cover(&self, id: String) -> Result<bool, ReaderError> {
+        let comic = self.0.store().and_then(|s| s.get(&id)).map_err(failed)?;
+        Ok(comic.is_none_or(|c| !self.0.needs_cover(&c)))
     }
 
     /// Makes a cover the cache has lost.
     pub fn make_cover(&self, id: String, fd: i32) -> Result<bool, ReaderError> {
         let mut book = self.0.open(input(fd)?, &mut |_, _| true).map_err(failed)?;
-        Ok(self.0.make_cover(&id, &mut book))
+        let comic = self.0.store().and_then(|s| s.get(&id)).map_err(failed)?;
+        Ok(comic.is_some_and(|c| self.0.make_cover(&c, &mut book)))
     }
 
     /// Copies a comic into the app's own storage.
@@ -583,7 +591,9 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl OpenComic {
     fn new(id: String, mut book: Book, shelf: &Arc<Shelf>) -> Arc<Self> {
-        shelf.make_cover(&id, &mut book);
+        if let Ok(Some(comic)) = shelf.store().and_then(|s| s.get(&id)) {
+            shelf.make_cover(&comic, &mut book);
+        }
         let texts = shelf.texts().ok();
         if let Some(texts) = &texts {
             texts.trim();

@@ -201,10 +201,11 @@ impl YeduApp {
                 let mut left_out_changed = false;
                 for (_, entry) in &taken {
                     self.store.history.forget(&entry.id);
-                    self.store.covers.remove(&entry.id);
+                    self.store.forget_names(&entry.id);
                     cols_changed |= self.store.columns.forget(&entry.id);
                     left_out_changed |= self.store.left_out.remove(&entry.id);
                 }
+                let _ = self.store.settings.save();
                 if cols_changed {
                     let _ = self.store.columns.save();
                 }
@@ -313,10 +314,11 @@ impl YeduApp {
         });
         for (_, entry) in taken {
             self.store.history.forget(&entry.id);
-            self.store.covers.remove(&entry.id);
+            self.store.forget_names(&entry.id);
             cols_changed |= self.store.columns.forget(&entry.id);
             left_out_changed |= self.store.left_out.remove(&entry.id);
         }
+        let _ = self.store.settings.save();
         if cols_changed {
             let _ = self.store.columns.save();
         }

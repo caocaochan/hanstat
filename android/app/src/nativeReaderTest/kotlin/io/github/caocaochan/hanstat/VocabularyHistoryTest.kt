@@ -219,7 +219,7 @@ class VocabularyHistoryTest {
                             io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile(book, none, profile.path, "zh")
                         } finally { book.destroy() }
                         io.github.caocaochan.hanstat.readerbridge.ShelfBook("$i", title, "林一", if (i < 2) "海边" else "",
-                            if (i < 2) (i + 1) * 10 else null, false, emptyList(), if (i == 0) today - 1 else null, null, "jieba", null,
+                            if (i < 2) (i + 1) * 10 else null, false, false, emptyList(), if (i == 0) today - 1 else null, null, "jieba", null,
                             file.path, profile.path)
                     }
                     val all = books.flatMap { b ->
@@ -288,7 +288,7 @@ class VocabularyHistoryTest {
                         val book = b.open()
                         try { io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile(book, none, profile.path, "zh") }
                         finally { book.destroy() }
-                        io.github.caocaochan.hanstat.readerbridge.ShelfBook(b.id, b.title, b.author, "", null, false, emptyList(),
+                        io.github.caocaochan.hanstat.readerbridge.ShelfBook(b.id, b.title, b.author, "", null, false, false, emptyList(),
                             null, null, "jieba", null, b.document.path, profile.path)
                     }
                     val hard = setOf("罗盘", "渔船", "灯塔", "老灯塔", "港口")

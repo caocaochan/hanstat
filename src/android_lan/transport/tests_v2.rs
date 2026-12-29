@@ -74,6 +74,7 @@ fn serve(
         let out = Mutex::new(Outcome::default());
         let session = Session {
             wire: version,
+            covers: version == wire::WIRE,
             input: receive,
             approved,
             applied,
@@ -156,6 +157,7 @@ fn book(dir: &Path, text: &str, format: BookFormat) -> LocalOffer {
                 passage: None,
                 history: vec![],
                 updated_at: 0,
+                finished: false,
             }),
             id,
             options: None,
@@ -264,9 +266,26 @@ fn an_older_phone_gets_one_list_it_can_read() {
     let mut input = input(dir.path());
     input.offers = books(dir.path());
     let first = std::fs::read(&input.offers[0].path).unwrap();
+    // It would call the picture of a cover damaged.
+    for (kind, name) in [
+        ("cover", "ab".repeat(32) + ".jpg"),
+        ("font", "a.ttf".into()),
+    ] {
+        let path = dir.path().join(&name);
+        std::fs::write(&path, b"abc").unwrap();
+        let offer = AssetOffer {
+            kind: kind.into(),
+            name,
+            bytes: 3,
+            ..Default::default()
+        };
+        input.assets.push(LocalAsset { offer, path });
+    }
     let (mut phone, server) = serve(dir.path(), 0, Duration::from_millis(900), input);
     let (manifest, busy) = message::<Manifest>(&mut phone);
     assert_eq!((busy, manifest.more, manifest.wire), (0, false, 0));
+    let kinds: Vec<_> = manifest.assets.iter().map(|a| a.kind.as_str()).collect();
+    assert_eq!(kinds, ["font"]);
     lan::validate_offers(&manifest.offers).unwrap();
     assert_eq!(manifest.offers.len(), lan::MAX_BOOKS);
     let proposal = Proposal {

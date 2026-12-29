@@ -137,6 +137,7 @@ impl History {
         // A replaced entry of another file (same path, changed contents) takes
         // its cover and vocabulary profile with it.
         for old in self.all().filter(|e| same(e) && e.id != entry.id) {
+            let _ = self.covers().rekey(&old.id, &entry.id);
             self.delete_files(&old.id);
         }
         for list in &mut self.lists.0 {
@@ -174,6 +175,7 @@ impl History {
         });
         if !self.read_only {
             for id in &stale {
+                let _ = self.covers().rekey(id, &entry.id);
                 self.delete_files(id);
             }
         }
@@ -390,9 +392,15 @@ impl History {
     fn delete_files(&self, id: &str) {
         let _ = std::fs::remove_file(self.cover(id));
         let _ = std::fs::remove_file(self.large_cover(id));
+        let _ = self.covers().forget(id);
         let _ = std::fs::remove_file(self.profile(id));
         let _ = std::fs::remove_file(self.positions(id));
         crate::books::delete(&self.books(), id);
+    }
+
+    /// The covers the user chose.
+    fn covers(&self) -> hanstat_comics::covers::Covers {
+        hanstat_comics::covers::Covers::new(self.path.parent().unwrap_or(&self.path))
     }
 
     /// The Library's own copies of its books ([`crate::books`]).

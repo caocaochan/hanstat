@@ -652,7 +652,7 @@ pub struct ShelfInput {
 const SHELF_CHUNK: usize = 4;
 pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Shelf {
     use hanstat::library_columns::FieldType;
-    use hanstat_progress::history::shelf::{Authors, Edition, Shelf};
+    use hanstat_progress::history::shelf::{Authors, Edition, Shelf, Unsaid};
     let ShelfInput {
         lang,
         entries,
@@ -709,12 +709,14 @@ pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Sh
         let book = loaded.pop_front().flatten();
         let file = books::stored(&books, &entry.id).unwrap_or_else(|| entry.path.clone());
         let chosen = settings.book_series.get(&entry.id);
+        let author = settings.book_authors.get(&entry.id);
         let mark = read
             .get(&entry.id)
             .and_then(|m| m.0.or_else(|| (m.1 > 0).then(|| day(m.1))));
         let mut info = Edition {
             id: entry.id.clone(),
             title: entry.title.clone(),
+            author: author.map(|a| a.author.clone()).unwrap_or_default(),
             series: chosen.and_then(|s| s.series.clone()).unwrap_or_default(),
             volume: chosen.and_then(|s| s.series_index_tenths).map(|n| n as i32),
             collections: columns
@@ -751,7 +753,11 @@ pub fn progress_shelf(input: ShelfInput) -> hanstat_progress::history::shelf::Sh
             style: styles.get(entry.id.as_str()).copied(),
             ..Default::default()
         };
-        authors.fill(&mut info, &file, chosen.is_none_or(|s| s.updated_at == 0));
+        let unsaid = Unsaid {
+            author: author.is_none(),
+            series: chosen.is_none_or(|s| s.updated_at == 0),
+        };
+        authors.fill(&mut info, &file, unsaid);
         let Some((prof, pos)) = book else {
             shelf.missing(info);
             continue;
@@ -1235,16 +1241,8 @@ pub fn analyze_book_full(
     let lang = book.lang;
     let zh = lang.is_zh();
 
-    // Save cover thumbnails if present and not already cached on disk.
-    if let Some(cover_bytes) = &book.cover {
-        let small = history::cover_path(&id);
-        if !small.is_file() {
-            let _ = history::save_cover(cover_bytes, &small);
-        }
-        let large = history::large_cover_path(&id);
-        if !large.is_file() {
-            let _ = history::save_large_cover(cover_bytes, &large);
-        }
+    if let Some(cover) = &book.cover {
+        hanstat::covers::keep_own(&id, cover);
     }
 
     let (knowledge, _) = load_combined_knowledge(known_settings, lang);
@@ -1426,15 +1424,8 @@ pub fn reanalyse_library_entry(
     )?;
 
     let id = analysed.file_id.clone().unwrap_or_else(|| entry.id.clone());
-    if let Some(cover_bytes) = &analysed.book.cover {
-        let small = history::cover_path(&id);
-        if !small.is_file() {
-            let _ = history::save_cover(cover_bytes, &small);
-        }
-        let large = history::large_cover_path(&id);
-        if !large.is_file() {
-            let _ = history::save_large_cover(cover_bytes, &large);
-        }
+    if let Some(cover) = &analysed.book.cover {
+        hanstat::covers::keep_own(&id, cover);
     }
 
     let names_set: HashSet<String> = analysed.names.iter().cloned().collect();

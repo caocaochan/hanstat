@@ -2801,6 +2801,7 @@ pub fn export_book_audiobook(
         format: Some(format),
         tts_only,
         native_only,
+        cover: hanstat::covers::store().chosen(book_id),
     };
     let res = hanstat_media::audio::export_audiobook(
         &epub,

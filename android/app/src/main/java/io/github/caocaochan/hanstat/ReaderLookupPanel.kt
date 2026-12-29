@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import kotlin.math.max
 
-/** Height of the popup in dp: up to a third of the window, or exactly the [share] the user chose. */
+/** Automatic height is capped at a third on phones. A supplied share can also serve as the e-reader cap. */
 internal fun lookupPanelHeight(window: Float, share: Float?): Float {
     if (share == null) return max(window / 3f, minOf(220f, window * 0.6f))
     val most = window * 0.8f
@@ -202,14 +202,20 @@ internal fun LookupStrip(
     backTo: String?,
     depth: String,
     onBack: () -> Unit,
+    settings: PopupSettings,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalYedu.current
     val openGuide = LocalOpenGuide.current
+    val audio = playback != null && settings.hasPlayback()
+    if (backTo == null && !audio && !settings.shows("help") && (playback == null || onTools == null || !settings.shows("tools"))) {
+        if (settings.shows("resize")) Box(modifier.fillMaxWidth().height(LOOKUP_MARK_IN))
+        return
+    }
     Column {
         // The buttons start below the mark's touch area.
         Box(modifier.fillMaxWidth().height(48.dp).padding(horizontal = 6.dp)) {
-            if (backTo == null) {
+            if (backTo == null && settings.shows("help")) {
                 GlyphButton(Glyph.Help, "Icons & buttons", Modifier.align(Alignment.CenterStart)) {
                     openGuide("dictionary")
                 }
@@ -234,9 +240,9 @@ internal fun LookupStrip(
                     style = MaterialTheme.typography.labelSmall, color = p.muted,
                 )
             } else if (playback != null) {
-                Row(Modifier.align(Alignment.Center).padding(top = LOOKUP_MARK_IN), verticalAlignment = Alignment.CenterVertically) {
-                    LookupStripButton(Glyph.Replay, "Replay sentence", playback.onReplay)
-                    if (playback.loading) {
+                if (audio) Row(Modifier.align(Alignment.Center).padding(top = LOOKUP_MARK_IN), verticalAlignment = Alignment.CenterVertically) {
+                    if (settings.shows("replay")) LookupStripButton(Glyph.Replay, "Replay sentence", playback.onReplay)
+                    if (settings.shows("play")) if (playback.loading) {
                         Box(Modifier.size(40.dp, 24.dp), contentAlignment = Alignment.Center) {
                             if (BuildConfig.EREADER_BUILD) {
                                 Symbol(Glyph.Duration, p.muted, 15)
@@ -251,14 +257,14 @@ internal fun LookupStrip(
                             playback.onPlayPause,
                         )
                     }
-                    LookupStripButton(Glyph.Next, "Next sentence", playback.onNext)
+                    if (settings.shows("next")) LookupStripButton(Glyph.Next, "Next sentence", playback.onNext)
                 }
-                if (onTools != null) {
+                if (onTools != null && settings.shows("tools")) {
                     Box(Modifier.align(Alignment.CenterEnd)) { LookupStripButton(Glyph.More, "Tools", onTools, filled = false) }
                 }
             }
         }
-        if (backTo == null) playback?.error?.let {
+        if (backTo == null && audio) playback.error?.let {
             Text(it, Modifier.padding(horizontal = 14.dp), color = p.red, style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -297,7 +303,7 @@ internal fun LookupIcon(
     longClickLabel: String? = null,
 ) {
     val p = LocalYedu.current
-    val size = Modifier.size(32.dp, 40.dp).semantics {
+    val size = Modifier.size(if (BuildConfig.EREADER_BUILD) 41.dp else 32.dp, 40.dp).semantics {
         contentDescription = label
         if (on != null) stateDescription = if (on) "On" else "Off"
     }

@@ -112,7 +112,7 @@ pub(super) fn render_settings_analysis(
                                 &this.store.settings,
                                 &this.store.known,
                             );
-                            let _ = this.store.history.refresh(entry);
+                            let _ = this.store.refresh_analysed(entry);
                             this.store.rebuild_books_from_history();
                         }
                         this.auto_refresh_done_key = None;

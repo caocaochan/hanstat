@@ -112,42 +112,40 @@ impl BookmarksStore {
     pub fn load() -> Self {
         let mut store = Self::default();
         let dir = hanstat::models::app_dir().join("saved-items");
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) != Some("json") {
-                    continue;
-                }
-                let Some(book_id) = p.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
+        // A sync reloads at once, before the first notes of a book are on disk.
+        for p in hanstat::saver::list(&dir) {
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(book_id) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let items = hanstat::android_lan_core::saved::load_book(book_id);
+            for it in items {
+                let is_passage = it.passage.is_some();
+                let row = SavedItem {
+                    id: it.id,
+                    chapter: it.spine as usize,
+                    start: it.start,
+                    end: it.end,
+                    chapter_label: format!("Chapter {}", it.spine + 1),
+                    excerpt: it.passage.unwrap_or_default(),
+                    note: it.note,
+                    created: it.updated_at / 1000,
+                    updated_at: it.updated_at,
                 };
-                let items = hanstat::android_lan_core::saved::load_book(book_id);
-                for it in items {
-                    let is_passage = it.passage.is_some();
-                    let row = SavedItem {
-                        id: it.id,
-                        chapter: it.spine as usize,
-                        start: it.start,
-                        end: it.end,
-                        chapter_label: format!("Chapter {}", it.spine + 1),
-                        excerpt: it.passage.unwrap_or_default(),
-                        note: it.note,
-                        created: it.updated_at / 1000,
-                        updated_at: it.updated_at,
-                    };
-                    if is_passage {
-                        store
-                            .passages
-                            .entry(book_id.to_owned())
-                            .or_default()
-                            .push(row);
-                    } else {
-                        store
-                            .bookmarks
-                            .entry(book_id.to_owned())
-                            .or_default()
-                            .push(row);
-                    }
+                if is_passage {
+                    store
+                        .passages
+                        .entry(book_id.to_owned())
+                        .or_default()
+                        .push(row);
+                } else {
+                    store
+                        .bookmarks
+                        .entry(book_id.to_owned())
+                        .or_default()
+                        .push(row);
                 }
             }
         }
@@ -3258,6 +3256,56 @@ mod tests {
             marked(WordHighlightMode::UnknownOnly, 0),
             [NotInAnki, New, Learning]
         );
+    }
+
+    #[test]
+    fn the_first_synced_notes_of_a_book_show_at_once() {
+        use hanstat::android_lan_core::saved;
+        const HOME: &str = "HANSTAT_NOTES_FIXTURE";
+        let Some(home) = std::env::var_os(HOME) else {
+            // The queue and the profile are the whole process's.
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "reader_state::tests::the_first_synced_notes_of_a_book_show_at_once",
+                    "--nocapture",
+                ])
+                .env(HOME, home.path())
+                .env("HANSTAT_DATA_DIR", home.path())
+                .env("HANSTAT_NO_SYNC", "1")
+                .env("APPDATA", home.path())
+                .env("LOCALAPPDATA", home.path())
+                .status()
+                .unwrap();
+            assert!(status.success() && home.path().join("passed").exists());
+            return;
+        };
+        let home = std::path::PathBuf::from(home);
+        assert_eq!(home, hanstat::models::app_dir());
+        hanstat::saver::defer();
+        let book = "a".repeat(64);
+        let note = LanSavedItem {
+            id: "n1".into(),
+            spine: 14,
+            start: 3,
+            end: 8,
+            passage: Some("像还没……".into()),
+            note: "from the phone".into(),
+            updated_at: 1,
+        };
+        assert!(saved::merge_book(&book, &[note]).unwrap());
+        let file = BookmarksStore::book_path(&book);
+        let queued = BookmarksStore::load();
+        assert!(!file.exists(), "loaded while the file was still queued");
+        hanstat::saver::flush();
+        assert!(file.exists());
+        for store in [queued, BookmarksStore::load()] {
+            let notes = &store.passages[&book];
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].note, "from the phone");
+        }
+        std::fs::write(home.join("passed"), []).unwrap();
     }
 
     #[test]

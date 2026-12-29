@@ -2,8 +2,10 @@
 //! shown, and their corrections of recognised text. The files themselves stay
 //! where they are.
 
+use hanstat_reading_core::cover::CoverMark;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::path::Path;
 
 const VERSION: i32 = 1;
@@ -141,6 +143,15 @@ pub struct Comic {
     pub placed: i64,
     /// When the user last changed the title or how it is shown; 0 for never.
     pub changed: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    /// When the user last changed the author. Not `changed`: an older 夜读
+    /// sends the list on without the fields it does not know.
+    #[serde(default)]
+    pub author_at: i64,
+    /// The cover the user chose; its time is its own as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<CoverMark>,
 }
 
 impl Comic {
@@ -388,14 +399,16 @@ impl Store {
         if added != Added::New {
             tx.execute(
                 "UPDATE comics SET location=?2, copied=?3, kind=?4, text=coalesce(?5,text),
-                 volume_uuid=coalesce(?6,volume_uuid) WHERE id=?1",
+                 volume_uuid=coalesce(?6,volume_uuid),
+                 author=iif(author_at=0 AND author='',?7,author) WHERE id=?1",
                 params![
                     new.id,
                     new.location,
                     new.copied,
                     new.kind,
                     new.text,
-                    new.volume_uuid
+                    new.volume_uuid,
+                    new.author
                 ],
             )
             .map_err(text)?;
@@ -495,6 +508,20 @@ impl Store {
             0 => Err("This comic is no longer in the list.".into()),
             _ => Ok(()),
         }
+    }
+
+    pub fn set_author(&self, id: &str, author: &str) -> Result<(), String> {
+        let sql = "UPDATE comics SET author=?2, author_at=max(?3,author_at+1) WHERE id=?1";
+        self.set(sql, params![id, author.trim(), now()])
+    }
+
+    /// The user's choice, which counts from now on.
+    pub fn set_cover(&self, id: &str, mark: &CoverMark) -> Result<(), String> {
+        let mine = self.get(id)?.and_then(|c| c.cover);
+        let mut mark = mark.clone();
+        mark.at = mark.at.max(mine.map_or(0, |m| m.at) + 1);
+        let sql = "UPDATE comics SET cover=?2 WHERE id=?1";
+        self.set(sql, params![id, cover_text(Some(&mark))])
     }
 
     /// Takes a comic off the list. Its file is the caller's.
@@ -990,11 +1017,20 @@ fn take_comic(db: &Connection, c: &Comic) -> rusqlite::Result<()> {
     };
     let placed = if c.stamp() > mine.stamp() { c } else { &mine };
     let details = if c.changed > mine.changed { c } else { &mine };
+    let author = match c.author_at.cmp(&mine.author_at) {
+        Ordering::Greater => c,
+        Ordering::Equal if mine.author.is_empty() => c,
+        _ => &mine,
+    };
+    let cover = match &c.cover {
+        Some(theirs) if CoverMark::newer(mine.cover.as_ref(), theirs) => Some(theirs),
+        _ => mine.cover.as_ref(),
+    };
     // Not a REPLACE, which would drop the corrections.
     db.execute(
         "UPDATE comics SET title=?2, series=?3, series_key=?4, volume=?5, lang=?6, rtl=?7,
          mode=?8, shift=?9, changed=?10, page=min(?11,pages-1), offset=?12, opened=?13,
-         placed=?14, finished=?15, added=?16 WHERE id=?1",
+         placed=?14, finished=?15, added=?16, author=?17, author_at=?18, cover=?19 WHERE id=?1",
         params![
             c.id,
             details.title,
@@ -1012,6 +1048,9 @@ fn take_comic(db: &Connection, c: &Comic) -> rusqlite::Result<()> {
             placed.stamp(),
             mine.finished.max(c.finished),
             mine.added.min(c.added),
+            author.author,
+            author.author_at,
+            cover_text(cover),
         ],
     )
     .map(drop)
@@ -1142,18 +1181,30 @@ fn connect(path: &Path) -> rusqlite::Result<Result<Connection, String>> {
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.execute_batch(WEB)?;
-    for (table, column) in [("comics", "placed"), ("site_chapters", "changed")] {
+    const NUMBER: &str = "INTEGER NOT NULL DEFAULT 0";
+    const TEXT: &str = "TEXT NOT NULL DEFAULT ''";
+    for (table, column, kind) in [
+        ("comics", "placed", NUMBER),
+        ("site_chapters", "changed", NUMBER),
+        ("comics", "author", TEXT),
+        ("comics", "author_at", NUMBER),
+        ("comics", "cover", TEXT),
+    ] {
         let sql = "SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2";
         if tx.query_row(sql, [table, column], |r| r.get::<_, i64>(0))? == 0 {
-            tx.execute_batch(&format!(
-                "ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
-            ))?;
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
         }
     }
     // A damaged table shows only when it is read.
     tx.query_row("SELECT count(title) FROM comics", [], |_| Ok(()))?;
     tx.commit()?;
     Ok(Ok(db))
+}
+
+/// A mark as it is kept in the table; empty for none.
+fn cover_text(mark: Option<&CoverMark>) -> String {
+    mark.and_then(|m| serde_json::to_string(m).ok())
+        .unwrap_or_default()
 }
 
 fn numbers(volume: &[u32]) -> String {
@@ -1192,6 +1243,9 @@ fn comic(r: &Row) -> rusqlite::Result<Comic> {
         offset: r.get("offset")?,
         placed: r.get("placed")?,
         changed: r.get("changed")?,
+        author: r.get("author")?,
+        author_at: r.get("author_at")?,
+        cover: serde_json::from_str(&r.get::<_, String>("cover")?).ok(),
     })
 }
 
@@ -1199,8 +1253,8 @@ fn insert(db: &Connection, c: &Comic) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO comics(id,title,series,series_key,volume,lang,rtl,mode,shift,pages,kind,
          location,copied,text,volume_uuid,added,opened,finished,page,offset,placed,
-         changed) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,
-         ?20,?21,?22)",
+         changed,author,author_at,cover) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,
+         ?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
         params![
             c.id,
             c.title,
@@ -1223,7 +1277,10 @@ fn insert(db: &Connection, c: &Comic) -> rusqlite::Result<()> {
             c.page,
             c.offset,
             c.placed,
-            c.changed
+            c.changed,
+            c.author,
+            c.author_at,
+            cover_text(c.cover.as_ref().filter(|m| m.is_valid()))
         ],
     )
     .map(drop)
@@ -1516,6 +1573,57 @@ mod tests {
         assert_eq!(one.list().unwrap().len(), 2);
         sync(&one, &mut two);
         assert!(two.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn authors_and_covers_have_times_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut one = Store::open(&dir.path().join("1.sqlite")).unwrap();
+        let mut two = Store::open(&dir.path().join("2.sqlite")).unwrap();
+        let a = a('a', None);
+        one.add(&a).unwrap();
+        one.set_author(&a.id, " 鳥山 明 ").unwrap();
+        one.set_cover(&a.id, &CoverMark::title_card(5)).unwrap();
+        two.sync_in(&one.sync_out().unwrap().unwrap()).unwrap();
+        let get = |s: &Store| s.get(&a.id).unwrap().unwrap();
+        assert_eq!(get(&two).author, "鳥山 明");
+        assert!(get(&two).cover.unwrap().card);
+
+        // An older version renames the comic and drops what it does not know.
+        two.set_details(&Comic {
+            title: "New".into(),
+            ..get(&two)
+        })
+        .unwrap();
+        two.db
+            .execute("UPDATE comics SET changed=changed+1000", [])
+            .unwrap();
+        let mut sent = two.sync_out().unwrap().unwrap();
+        let comic = sent["comics"][0].as_object_mut().unwrap();
+        for new in ["author", "author_at", "cover"] {
+            comic.remove(new);
+        }
+        one.sync_in(&sent).unwrap();
+        let c = get(&one);
+        assert_eq!((c.title.as_str(), c.author.as_str()), ("New", "鳥山 明"));
+        assert!(c.cover.unwrap().card);
+
+        // No author, and the own cover again: choices like any other.
+        two.set_author(&a.id, "").unwrap();
+        two.set_cover(&a.id, &CoverMark::original(1)).unwrap();
+        one.sync_in(&two.sync_out().unwrap().unwrap()).unwrap();
+        let c = get(&one);
+        assert!(c.author.is_empty() && c.cover.unwrap().is_original());
+        // The file's author does not come back when it is added again.
+        one.add(&Comic {
+            author: "File".into(),
+            ..a.clone()
+        })
+        .unwrap();
+        assert_eq!(get(&one).author, "");
+        let saved = one.save().unwrap();
+        two.restore(&saved, true).unwrap();
+        assert_eq!(two.save().unwrap(), saved);
     }
 
     #[test]

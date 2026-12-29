@@ -147,7 +147,10 @@ internal data class LibraryBook(
     val coverage: String,
     val chapters: List<ReaderChapter>,
     val imported: ImportedBook? = null,
-)
+) {
+    /** Marked read, or read to the end here or on another device. The desktop's `BookRow::is_completed`. */
+    val isCompleted get() = imported?.read == true || progress >= 100
+}
 
 internal interface LibraryReader {
     val books: List<LibraryBook>

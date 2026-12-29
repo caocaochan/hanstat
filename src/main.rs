@@ -22,10 +22,15 @@ mod comic_reader;
 mod comics_tab;
 #[path = "desktop/components.rs"]
 mod components;
+#[path = "desktop/cover_panel.rs"]
+mod cover_panel;
 #[path = "desktop/diagnostics.rs"]
 mod diagnostics;
 #[path = "desktop/dict_popup.rs"]
 mod dict_popup;
+#[cfg(test)]
+#[path = "desktop/edit_book_tests.rs"]
+mod edit_book_tests;
 #[path = "desktop/emblems.rs"]
 mod emblems;
 #[path = "desktop/fonts.rs"]

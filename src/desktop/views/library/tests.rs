@@ -6,6 +6,7 @@ fn sample_book(title: &str, marked_read: bool, marked_read_at: Option<u64>) -> B
     BookRow {
         id: title.to_owned(),
         title: title.to_owned(),
+        author: String::new(),
         path: PathBuf::new(),
         lang: hanstat_reading_core::lang::Lang::Zh,
         variant: String::new(),

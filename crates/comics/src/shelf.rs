@@ -3,6 +3,7 @@
 //! open a file.
 
 use crate::book::{Book, Input, Progress, copy_file, trim, write_file};
+use crate::covers::{Covers, Frame};
 use crate::reading::TextCache;
 use crate::store::{Added, Comic, Store};
 use crate::{library, mokuro};
@@ -43,8 +44,80 @@ impl Shelf {
         self.cache.join("unpacked")
     }
 
-    pub fn cover(&self, id: &str) -> PathBuf {
+    fn own_cover(&self, id: &str) -> PathBuf {
         self.cache.join("covers").join(format!("{id}.jpg"))
+    }
+
+    /// The pictures the user chose, for books as well.
+    pub fn covers(&self) -> Covers {
+        Covers::new(&self.data)
+    }
+
+    /// The file with a comic's cover. Another choice is another file, so that
+    /// nothing shows an old one. There is none for a title card.
+    pub fn cover(&self, comic: &Comic) -> PathBuf {
+        let named = |what: &str| self.own_cover(&format!("{}.{what}", comic.id));
+        match &comic.cover {
+            Some(mark) if mark.card => named("card"),
+            Some(mark) => match mark.picture.as_deref() {
+                // Until its picture arrives the comic keeps its own.
+                Some(p) if self.covers().pictures().has(p) => {
+                    let Frame { x, y, w, h } = mark.frame;
+                    named(&match mark.whole {
+                        true => format!("{}.whole", &p[..16]),
+                        false => format!("{}.{x}-{y}-{w}-{h}", &p[..16]),
+                    })
+                }
+                _ => self.own_cover(&comic.id),
+            },
+            None => self.own_cover(&comic.id),
+        }
+    }
+
+    /// Whether [`Self::make_cover`] or [`Self::make_chosen_cover`] has
+    /// something to do.
+    pub fn needs_cover(&self, comic: &Comic) -> bool {
+        !comic.cover.as_ref().is_some_and(|m| m.card) && !self.cover(comic).is_file()
+    }
+
+    /// Makes the cover the user chose, which needs no file of the comic.
+    /// `false` when the comic's own is wanted.
+    pub fn make_chosen_cover(&self, comic: &Comic) -> bool {
+        let to = self.cover(comic);
+        let made = comic
+            .cover
+            .as_ref()
+            .filter(|_| to != self.own_cover(&comic.id) && !to.is_file())
+            .and_then(|mark| self.covers().pictures().render(mark))
+            .and_then(|image| crate::covers::jpeg(&image).ok());
+        made.is_some_and(|jpeg| {
+            self.remove_chosen_covers(&comic.id);
+            save(&to, &jpeg)
+        })
+    }
+
+    fn remove_chosen_covers(&self, id: &str) {
+        let start = format!("{id}.");
+        for file in fs::read_dir(self.cache.join("covers"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&start) && name[start.len()..].contains('.') {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
+    /// Pictures that marks of comics name.
+    pub fn used_pictures(&self) -> Result<std::collections::HashSet<String>, String> {
+        if !self.has_store() {
+            return Ok(Default::default());
+        }
+        let store = self.store()?;
+        let comics = store.list()?.into_iter().chain(store.elsewhere()?);
+        Ok(comics.filter_map(|c| c.cover?.picture).collect())
     }
 
     /// The last lists of a website, for [`crate::bilibili::Browse`].
@@ -95,11 +168,13 @@ impl Shelf {
         comic.location = location.to_owned();
         comic.copied = copied;
         comic.text = text.and_then(|(at, _)| at);
-        self.make_cover(&comic.id, &mut book);
+        self.make_cover(&comic, &mut book);
         let mut store = self.store()?;
         let earlier = store.get(&comic.id)?;
         let added = store.add(&comic)?;
         let comic = store.get(&comic.id)?.unwrap_or(comic);
+        // It may have come with a choice made on another device.
+        self.make_chosen_cover(&comic);
         // The copy a new location replaces has no owner now.
         if let Some(old) = earlier.filter(|e| e.copied && e.location != comic.location) {
             self.delete_copy(&old);
@@ -107,18 +182,17 @@ impl Shelf {
         Ok((comic, added))
     }
 
-    /// Makes the cover of a listed comic if there is none: the cache may have
+    /// Makes the own cover of a listed comic if there is none: the cache may have
     /// been emptied, or the list come from a backup. A comic whose first pages
     /// are damaged goes without. `true` when there is a new one.
-    pub fn make_cover(&self, id: &str, book: &mut Book) -> bool {
-        let cover = self.cover(id);
-        !cover.is_file()
-            && library::cover(book).is_ok_and(|jpeg| {
-                write_file(&cover, |out| {
-                    std::io::Write::write_all(out, &jpeg).map_err(|e| e.to_string())
-                })
-                .is_ok()
-            })
+    pub fn make_cover(&self, comic: &Comic, book: &mut Book) -> bool {
+        let cover = self.own_cover(&comic.id);
+        !cover.is_file() && library::cover(book).is_ok_and(|jpeg| save(&cover, &jpeg))
+    }
+
+    /// The comic's own cover, whatever the user chose. It may not be there.
+    pub fn first_page_cover(&self, comic: &Comic) -> PathBuf {
+        self.own_cover(&comic.id)
     }
 
     /// Copies a file into 夜读's own folder and adds the copy, for files that
@@ -228,13 +302,13 @@ impl Shelf {
             }
             store.set_pages(id, found.pages)?;
             // What was made from the old file's pages.
-            let _ = fs::remove_file(self.cover(id));
+            let _ = fs::remove_file(self.own_cover(id));
             if let Ok(texts) = self.texts() {
                 texts.keep_sizes(id, &[]);
             }
         }
         store.set_location(id, location, false)?;
-        self.make_cover(id, &mut book);
+        self.make_cover(&comic, &mut book);
         Ok(true)
     }
 
@@ -259,7 +333,8 @@ impl Shelf {
         let store = self.store()?;
         let comic = store.get(id)?;
         store.remove(id)?;
-        let _ = fs::remove_file(self.cover(id));
+        let _ = fs::remove_file(self.own_cover(id));
+        self.remove_chosen_covers(id);
         if let Some(comic) = comic.filter(|c| c.copied) {
             self.delete_copy(&comic);
         }
@@ -284,6 +359,13 @@ impl Shelf {
             let _ = fs::remove_dir_all(self.copies().join(id));
         }
     }
+}
+
+fn save(to: &Path, bytes: &[u8]) -> bool {
+    write_file(to, |out| {
+        std::io::Write::write_all(out, bytes).map_err(|e| e.to_string())
+    })
+    .is_ok()
 }
 
 #[cfg(test)]
@@ -317,7 +399,7 @@ mod tests {
             .add(input(), "本 第2巻.cbz", &at, false, None, &mut yes)
             .unwrap();
         assert_eq!((added, comic.text.clone()), (Added::New, None));
-        assert!(shelf.cover(&comic.id).is_file());
+        assert!(shelf.cover(&comic).is_file());
         assert_eq!(shelf.add_text(&comic.id, input(), &text), Ok(2));
 
         // Its own copy outlives the original, with the text.
@@ -346,10 +428,38 @@ mod tests {
         assert_eq!(find(false), Ok(false));
         assert_eq!(find(true), Ok(true));
         assert_eq!(store.get(&comic.id).unwrap().unwrap().pages, 1);
-        fs::remove_file(shelf.cover(&comic.id)).unwrap();
+        fs::remove_file(shelf.cover(&comic)).unwrap();
         let mut book = shelf.open(input(), &mut yes).unwrap();
-        assert!(shelf.make_cover(&comic.id, &mut book));
-        assert!(!shelf.make_cover(&comic.id, &mut book));
+        assert!(shelf.make_cover(&comic, &mut book));
+        assert!(!shelf.make_cover(&comic, &mut book));
+
+        // A chosen picture is a file of its own, and going back is instant.
+        let own = shelf.cover(&comic);
+        let pictures = shelf.covers().pictures();
+        let page = crate::covers::read_picture(&png(40, 60)).unwrap();
+        let mark = crate::covers::CoverMark {
+            picture: Some(pictures.keep(&page).unwrap()),
+            ..crate::covers::CoverMark::original(5)
+        };
+        store.set_cover(&comic.id, &mark).unwrap();
+        let get = || store.get(&comic.id).unwrap().unwrap();
+        let chosen = shelf.cover(&get());
+        assert!(chosen != own && shelf.needs_cover(&get()));
+        assert!(shelf.make_chosen_cover(&get()) && chosen.is_file());
+        assert!(!shelf.make_chosen_cover(&get()) && own.is_file());
+        assert_eq!(shelf.used_pictures().unwrap().len(), 1);
+        // Its picture is not here yet.
+        let missing = crate::covers::CoverMark {
+            picture: Some("ab".repeat(32)),
+            ..crate::covers::CoverMark::original(5)
+        };
+        store.set_cover(&comic.id, &missing).unwrap();
+        assert_eq!(shelf.cover(&get()), own);
+        let card = crate::covers::CoverMark::title_card(5);
+        store.set_cover(&comic.id, &card).unwrap();
+        assert!(!shelf.cover(&get()).is_file() && !shelf.needs_cover(&get()));
+        store.set_cover(&comic.id, &mark).unwrap();
+        assert!(shelf.make_chosen_cover(&get()) || chosen.is_file());
 
         // A file that is only lent.
         let mut lent = fs::File::open(&other).unwrap();
@@ -357,6 +467,7 @@ mod tests {
         assert!(added == Added::New && lent.copied && lent.location.ends_with("comic.zip"));
         shelf.remove(&lent.id).unwrap();
         shelf.remove(&comic.id).unwrap();
+        assert!(!own.is_file() && !chosen.is_file());
         assert!(!shelf.path(&lent.location).exists() && other.is_file() && file.is_file());
         assert_eq!(
             fs::read_dir(dir.path().join("data/comics"))

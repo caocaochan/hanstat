@@ -130,7 +130,7 @@ folder|Choose a folder|Select a folder containing comics or images.|Show in fold
 text-file|Add a text file|Associate a .mokuro file with the pages.|A matching file beside the comic can supply text for lookups.
 copy|Keep a copy|Copy the comic into app storage.|The app copy remains usable if you move the original.
 find|Search comics|Find a series or volume by title.
-more edit|Details|Open comic options and change metadata.|Save keeps the changes. Use it anyway confirms a proposed match.
+more edit|Details|Open comic options and change the cover, title, author, series and language.|Save keeps the changes. Use it anyway confirms a proposed match.
 library|Volumes|See all volumes of a series.|All comics returns to the shelf.
 reader|Read / continue|Open the selected volume at the saved position.|For a title on another device, add the same file here to resume.
 complete undo|Mark as finished / not started|Change the reading status for the selected comic.||Mark as not started
@@ -202,7 +202,14 @@ complete|Mark as read or started|Record when you began or finished one or more b
 learned|Words from this book|Review the words a completed book contributes to known vocabulary.|Choose Don’t add words to my vocabulary to skip that contribution.|view learned words
 undo|Unmark read|Remove the book’s read status.|Check the associated word changes before saving.
 restore|Reset reading data|Clear the selected book’s recorded progress and statistics.|Check the scope in the confirmation. Reset stats is separate from deleting the book.
-series edit|Edit series|Assign a series title and volume number.|Save series keeps the assignment. Clear series removes it.
+series edit|Edit book|Change the cover, title, author, series and volume.|The book file stays as it is. In the file with Use this goes back to its own title or author.|rename book edit series volume metadata
+#Covers
+picture|Choose picture|Use a picture of your own as the cover of a book or comic.|JPEG, PNG and WebP work, among others. On desktop you can also drop a picture on the cover.|change replace cover image
+paste|Paste copied picture|Use the picture you copied, for example in a browser.|Copy the picture itself, not its address.|clipboard cover
+website|Find online|Search the web for covers in your browser.|Copy a picture there, come back and paste it.|search cover
+-|Original / title card|Return to the book’s own cover, or show its title instead.|Pictures in the book and pages of a comic can be the cover too. Later ones stay hidden until you ask for them.|reset cover first page
+A:previous next|Earlier / later pictures|Turn through the pictures of a book or the pages of a comic.|Shown in the e-reader edition.|earlier pictures later pictures
+-|Fill / whole picture|Cut the picture to the shape of a cover, or show all of it with a border.|Move the picture to choose the part and zoom in. Double-click or double-tap starts again.|crop frame position
 refresh|Auto-detect series|Infer series and volume numbers from titles.|Manual assignments are preserved.|detect auto-detect series & volumes
 #Columns
 columns|Columns|Choose which fields appear in the book list.|Reset columns restores the default layout while retaining custom values.
@@ -567,6 +574,7 @@ D:-|Mouse wheel turns pages|Use wheel steps for page navigation.
 -|Korean paragraph indent|Set the first-line indentation for Korean paragraphs.
 #Dictionaries
 dictionary|Popup & display|Choose the lookup trigger, language and which information appears in each entry.|On desktop No key, Alt, Ctrl or Shift selects the lookup modifier.
+-|Customize the popup|Choose which buttons and details the dictionary popup shows.|Hide group and Show group switch a whole set. Show all brings everything back. The choice stays on this device.|Customize popup controls hide buttons
 import|Import dictionary|Install a Yomitan .zip or import a collection definition.|Import collection uses the selected JSON file.|Import .zip Import collection (.json) Import Yomitan dictionary
 drag|Dictionary priority|Drag to reorder dictionaries or change language category.|Move earlier / later or enter the exact rank. Position 1 appears first.|up down ▲ ▼
 confirm|Enable dictionary|Include the dictionary in matching lookups.|Choose whether its definitions start expanded or collapsed.

@@ -301,7 +301,9 @@ pub(super) fn render_popup_row(
                 .first()
                 .map(|&p| hanstat_reading_core::ja::Accent::of(p, morae.len()));
             let accent_color = accent.map(|a| resolve_pitch_color(a, pop_cfg, app_th));
-            if let (Some(&downstep), false) = (g.pitch.first(), morae.is_empty()) {
+            if pop_cfg.shows("reading")
+                && let (Some(&downstep), false) = (g.pitch.first(), morae.is_empty())
+            {
                 let heights = hanstat_reading_core::ja::pitch_heights(downstep, morae.len());
                 let col = match accent_color {
                     Some(c) if pop_cfg.pitch_colors => c,
@@ -345,7 +347,7 @@ pub(super) fn render_popup_row(
                         )),
                 );
             }
-            if morae.is_empty() && !g.reading_tones.is_empty() {
+            if pop_cfg.shows("reading") && morae.is_empty() && !g.reading_tones.is_empty() {
                 // One word and one text, so that it is selected and copied as one.
                 let mut reading = String::new();
                 let mut tones = Vec::new();
@@ -370,8 +372,9 @@ pub(super) fn render_popup_row(
                     reading_row.child(pctx.text(ix, 100, "\n", reading).highlights(tones));
             }
             // The IPA stands over the word when nothing else does.
-            let read = !morae.is_empty() || !g.reading_tones.is_empty();
-            let mut pron = (!g.pron.is_empty()).then(|| {
+            let read =
+                pop_cfg.shows("reading") && (!morae.is_empty() || !g.reading_tones.is_empty());
+            let mut pron = (pop_cfg.shows("ipa") && !g.pron.is_empty()).then(|| {
                 div()
                     .text_size(px(pctx.read_fs))
                     .text_color(rth.subtle())
@@ -386,7 +389,10 @@ pub(super) fn render_popup_row(
                 reading_row = reading_row.child(pron);
             }
 
-            let gender_article = g.gender.and_then(|gd| gd.article(lang_for_word));
+            let gender_article = g
+                .gender
+                .filter(|_| pop_cfg.shows("article"))
+                .and_then(|gd| gd.article(lang_for_word));
             let gender_color = g.gender.map(|gd| resolve_gender_color(gd, pop_cfg, app_th));
             let word_before = if gender_article.is_some() { " " } else { "\n" };
             let word_color = match (accent_color, gender_color) {
@@ -414,7 +420,9 @@ pub(super) fn render_popup_row(
                 .flex_col()
                 .items_center()
                 .min_w_0()
-                .when(read || !g.pron.is_empty(), |d| d.child(reading_row))
+                .when(read || (pop_cfg.shows("ipa") && !g.pron.is_empty()), |d| {
+                    d.child(reading_row)
+                })
                 .child(
                     div()
                         .text_size(px(pctx.head_fs))
@@ -465,7 +473,7 @@ pub(super) fn render_popup_row(
                         .child(headword_el)
                         .children(pron)
                         .when(
-                            matches!(
+                            pop_cfg.shows("status") && matches!(
                                 anki_raw_status,
                                 Some(hanstat::anki::Status::New | hanstat::anki::Status::Learning)
                             ),
@@ -497,7 +505,7 @@ pub(super) fn render_popup_row(
                         .flex()
                         .flex_none()
                         .items_center()
-                        .child(match known_state {
+                        .when(pop_cfg.shows("known"), |slot| slot.child(match known_state {
                             WordKnownState::Unknown => action(("pop-known", id_base + gi), Icon::KnownWord, false, rth.text(), true, rth)
                                 .tooltip(tip("Mark word as Known (A)", app_th.dark))
                                 .on_click({
@@ -536,8 +544,8 @@ pub(super) fn render_popup_row(
                                     app_th.dark,
                                 ))
                                 .into_any_element(),
-                        })
-                        .child(
+                        }))
+                        .when(pop_cfg.shows("name"), |slot| slot.child(
                             action(("pop-name", id_base + gi), Icon::ProperName, is_name_active, if is_name_active { rth.accent() } else { rth.text() }, true, rth)
                                 .tooltip(tip(
                                     if is_name_active {
@@ -556,8 +564,8 @@ pub(super) fn render_popup_row(
                                         });
                                     }
                                 }),
-                        )
-                        .child({
+                        ))
+                        .when(pop_cfg.shows("save"), |slot| slot.child({
                             let saved = app.saved_words.contains(&g.book_word);
                             let saving = app.saving_words.contains(&g.book_word);
                             let app_c = pctx.app_ent.clone();
@@ -579,8 +587,8 @@ pub(super) fn render_popup_row(
                                         },
                                     )
                                 })
-                        })
-                        .child({
+                        }))
+                        .when(pop_cfg.shows("history"), |slot| slot.child({
                             let word=g.book_word.clone();
                             let entity=pctx.app_ent.clone();
                             action(("popup-timeline", id_base + gi), Icon::WordHistory, false, rth.text(), true, rth)
@@ -595,8 +603,8 @@ pub(super) fn render_popup_row(
                                         );
                                     })
                                 })
-                        })
-                        .when(pop_cfg.anki.enabled && configured || app.store.settings.review, |d| {
+                        }))
+                        .when(pop_cfg.shows("card") && ((pop_cfg.anki.enabled && configured) || app.store.settings.review), |d| {
                             let own_cards =
                                 app.cards_go(lang_for_word) != Some(hanstat_review::make::Goes::Anki);
                             let group_for_anki = g.clone();
@@ -877,7 +885,7 @@ pub(super) fn render_popup_row(
                     }
                 }
             }
-            if !g.trace.is_empty() {
+            if pop_cfg.shows("grammar") && !g.trace.is_empty() {
                 if lang_for_word.is_ko() {
                     let gkey = format!("ko-gram/{level}/{gi}");
                     let gram_open = app.popup_open_folds.get(&gkey).copied().unwrap_or(false);
@@ -991,9 +999,10 @@ pub(super) fn render_popup_row(
                 meta_parts.push(format!("Looked up {count}×"));
             }
             let has_meta = !meta_parts.is_empty();
-            if !g.forms.is_empty() || any_badge || has_meta {
+            let show_forms = pop_cfg.shows("forms") && !g.forms.is_empty();
+            if show_forms || any_badge || has_meta {
                 let mut hdr_col = div().flex().flex_col().gap(px(5.0)).child(header);
-                if !g.forms.is_empty() {
+                if show_forms {
                     hdr_col = hdr_col.child(
                         div()
                             .id(("pop-forms", id_base + gi))
@@ -1032,7 +1041,7 @@ pub(super) fn render_popup_row(
                 .w_full()
                 .min_w_0()
                 .pb(px(4.0))
-                .when(gi > 0, |d| {
+                .when(gi > 0 && pop_cfg.shows("dividers"), |d| {
                     d.mt(px(6.0))
                         .pt(px(10.0))
                         .border_t_1()
@@ -1367,6 +1376,15 @@ pub(super) fn render_popup_row(
             let is_collapsed = *is_collapsed;
             let dt_tog = entry.dict_title.clone();
             let show_name = app.dict_engine.config.show_dict_names;
+            let cfg = &app.dict_engine.config;
+            if !cfg.shows("fold") {
+                return div()
+                    .py(px(3.0))
+                    .text_size(px(pctx.read_fs))
+                    .text_color(rth.accent())
+                    .child(pctx.text(ix, 0, "\n", entry.dict_title.clone()))
+                    .into_any_element();
+            }
             let app_c = pctx.app_ent.clone();
             let bar_el = if show_name {
                 section_bar(
@@ -1374,7 +1392,7 @@ pub(super) fn render_popup_row(
                     pctx.text(ix, 0, "\n", entry.dict_title.clone()).action(),
                     is_collapsed,
                     rth.accent(),
-                    with_alpha(rth.border(), 0.75),
+                    with_alpha(rth.border(), if cfg.shows("dividers") { 0.75 } else { 0.0 }),
                     with_alpha(rth.muted(), 0.14),
                     app_th,
                 )
@@ -1396,7 +1414,9 @@ pub(super) fn render_popup_row(
                         false,
                         rth.subtle(),
                     ))
-                    .child(div().flex_1().h(px(1.0)).bg(rth.border()))
+                    .when(cfg.shows("dividers"), |d| {
+                        d.child(div().flex_1().h(px(1.0)).bg(rth.border()))
+                    })
             };
             div()
                 .w_full()
@@ -1486,6 +1506,7 @@ pub(super) fn render_popup_row(
                     if !label.is_empty() {
                         let (bg, fg) = gloss_pill_colors(first, rth, app_th);
                         let is_lookupable_chip = level < 2
+                            && app.dict_engine.config.shows("nested")
                             && matches!(
                                 first.pill,
                                 GlossPill::Own
@@ -1533,14 +1554,15 @@ pub(super) fn render_popup_row(
             let is_callout = matches!(line.kind, GlossLineKind::Example | GlossLineKind::Note);
             let (top_pad, bot_pad) = gloss_line_gaps(line, prev_kind);
 
-            let track_hover = !is_summary && level < 2;
+            let nested = app.dict_engine.config.shows("nested");
+            let track_hover = nested && !is_summary && level < 2;
             let marked = line.depth > 0 && !line.marker.is_empty();
             let mut text_el = pctx
                 .piece(ix, 1, if marked { " " } else { "\n" }, arrow_len, buf)
                 .highlights(highlights)
                 .lookup(
                     entry.dict_idx,
-                    links,
+                    if nested { links } else { Vec::new() },
                     line.kind == GlossLineKind::Example,
                     track_hover,
                 );

@@ -364,8 +364,69 @@ impl YeduApp {
         .detach();
     }
 
+    /// Covers that were chosen here or on another device, for all screens.
+    pub fn make_due_covers(&mut self, cx: &mut Context<Self>) {
+        let books = self.store.books.iter();
+        let books = books.map(|b| (b.id.clone(), b.path.clone())).collect();
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                    let _one = ONE.lock();
+                    let made = crate::store::make_due_covers(&books);
+                    let load = |id: String| (crate::store::load_cover_from_disk(&id), id);
+                    made.into_iter().map(load).collect::<Vec<_>>()
+                })
+                .await;
+            if made.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| {
+                for (cover, id) in made {
+                    match cover {
+                        Some(cover) => app.store.covers.insert(id, cover),
+                        None => app.store.covers.remove(&id),
+                    };
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The authors in files that Progress has not read yet.
+    fn read_missing_authors(&mut self, cx: &mut Context<Self>) {
+        let known = &self.store.file_authors;
+        let books = self.store.books.iter();
+        let books = books.filter(|b| b.format.eq_ignore_ascii_case("epub"));
+        let books = books.filter(|b| !known.contains_key(&b.id));
+        let books: Vec<_> = books.map(|b| (b.id.clone(), b.path.clone())).collect();
+        if books.is_empty() || self.authors_loading {
+            return;
+        }
+        self.authors_loading = true;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { crate::store::read_file_authors(books) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.authors_loading = false;
+                if !found.is_empty() {
+                    app.store.file_authors.extend(found);
+                    app.store.rebuild_books_from_history();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Decode missing book covers off the UI thread (priority Home covers first, then remaining in parallel).
     pub fn load_missing_covers_async(&mut self, cx: &mut Context<Self>) {
+        self.make_due_covers(cx);
+        self.read_missing_authors(cx);
         let missing = self.store.missing_cover_ids();
         if missing.is_empty() {
             return;

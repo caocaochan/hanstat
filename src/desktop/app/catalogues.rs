@@ -796,7 +796,7 @@ impl YeduApp {
                 // A download must not replace the current reader or close the catalogue.
                 match res.and_then(|entry| {
                     let id = entry.id.clone();
-                    app.store.history.record(entry, false)?;
+                    app.store.record_analysed(entry)?;
                     Ok(id)
                 }) {
                     Ok(id) => {

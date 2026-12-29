@@ -1,5 +1,6 @@
 //! Wire records for the desktop and Android LAN transfer.
 
+use hanstat_reading_core::cover::CoverMark;
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::lang::Lang;
 use hanstat_reading_core::position::BookPosition;
@@ -120,6 +121,10 @@ pub struct Place {
     /// Unix milliseconds when this reading place was last updated (0 = legacy/unknown).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub updated_at: u64,
+    /// The last page of the book was on screen. The place is only where that
+    /// page begins, and another screen may need more pages from there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -193,7 +198,12 @@ pub fn compare_places(local: Option<&Place>, incoming: &Place) -> PlaceChange {
         return PlaceChange::Apply;
     };
     if local.locator == incoming.locator {
-        PlaceChange::Same
+        // The end of the book reached on one device counts on the other.
+        match (local.finished, incoming.finished) {
+            (false, true) => PlaceChange::Apply,
+            (true, false) => PlaceChange::Older,
+            _ => PlaceChange::Same,
+        }
     } else if local.revision == incoming.revision {
         PlaceChange::Conflict
     } else if incoming.has_ancestor(&local.revision) {
@@ -229,6 +239,69 @@ pub struct ShelfMeta {
     /// True when `series` was explicitly cleared at `series_at`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub series_cleared: bool,
+    /// The author the user typed, which may be empty, and when (Unix
+    /// milliseconds). Not told without a time: the file says it already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub author_at: u64,
+    /// The cover the user chose. Its picture syncs as a file ("cover").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<CoverMark>,
+}
+
+impl ShelfMeta {
+    /// Takes in what another device says of the same book, each thing by its
+    /// own time. One device may not know what another one changed.
+    pub fn take_newer(&mut self, other: &Self) {
+        if self.title.is_none() || other.title.is_some() && other.title_at > self.title_at {
+            self.title.clone_from(&other.title);
+            self.title_at = other.title_at;
+        }
+        let tells = |m: &Self| m.series.is_some() || m.series_cleared;
+        if !tells(self) || tells(other) && other.series_at > self.series_at {
+            self.series.clone_from(&other.series);
+            self.series_index_tenths = other.series_index_tenths;
+            self.series_cleared = other.series_cleared;
+            self.series_at = other.series_at;
+        }
+        if other.author.is_some() && other.author_at > self.author_at {
+            self.author.clone_from(&other.author);
+            self.author_at = other.author_at;
+        }
+        if let Some(cover) = &other.cover
+            && CoverMark::newer(self.cover.as_ref(), cover)
+        {
+            self.cover = Some(cover.clone());
+        }
+        if let Some(script) = other.script
+            && ScriptMark::newer(self.script, script)
+        {
+            self.script = Some(script);
+        }
+        self.read = match (self.read, other.read) {
+            (Some(a), Some(b)) => Some(a || b),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
+/// The kept pictures that covers of books and of a synced comics list were cut
+/// from.
+pub fn cover_pictures<'a>(
+    shelves: impl IntoIterator<Item = &'a ShelfMeta>,
+    comics: Option<&serde_json::Value>,
+) -> BTreeSet<String> {
+    let books = shelves
+        .into_iter()
+        .filter_map(|m| m.cover.as_ref()?.picture.clone());
+    let comics = comics.and_then(|c| c["comics"].as_array());
+    let comics = comics.into_iter().flatten();
+    let comics = comics.filter_map(|c| c["cover"]["picture"].as_str().map(str::to_owned));
+    books
+        .chain(comics)
+        .filter(|n| hanstat_reading_core::cover::is_picture(n))
+        .collect()
 }
 
 /// Whether a book is shown in the other Chinese script, and when that last

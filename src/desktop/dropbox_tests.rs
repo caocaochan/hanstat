@@ -259,6 +259,14 @@ fn dropbox_step() {
             }
             "delete dictionary" => delete_dictionary(&home, arg(1), row[2] == true),
             "comic" => read_comic(arg(1), row[2].as_u64().unwrap() as u32),
+            "place" => {
+                let (shelf, _) = History::load();
+                let id = &shelf.all().find(|e| e.title == arg(1)).unwrap().id;
+                let spine = row[2].as_u64().unwrap() as usize;
+                let progress = row[3].as_f64().map(|p| p as f32);
+                reading_stats::set_left_at_progress(id, spine, 0, Some(0), progress);
+                reading_stats::save().unwrap();
+            }
             "bookmark" => {
                 let store = hanstat::comics::shelf().store().unwrap();
                 store.bookmark(arg(1), row[2].as_str()).unwrap();
@@ -282,6 +290,10 @@ fn dropbox_step() {
     let mut books: Vec<_> = shelf.all().map(|e| e.title.clone()).collect();
     books.sort();
     said["books"] = json!(books);
+    let at_end = |id: &str| reading_stats::left_at(id).is_some_and(|p| p.is_finished());
+    let finished = shelf.all().filter(|e| at_end(&e.id));
+    let finished: Vec<_> = finished.map(|e| e.title.clone()).collect();
+    said["finished"] = json!(finished);
     said["dictionaries"] = json!(dictionary_titles(&home));
     said["comics"] = comics_here();
     std::fs::write(home.join("step.json"), said.to_string()).unwrap();
@@ -530,6 +542,32 @@ fn comics_between_computers() {
     for name in ["b", "a"] {
         let r = step(&at(name), port, json!([["sync"]]));
         assert_eq!(r["comics"]["bookmarks"], json!([]), "{r}");
+        assert_eq!(r["said"], "Everything is up to date.");
+    }
+}
+
+#[test]
+fn the_end_of_a_book_reaches_the_other_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeDropbox::default());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fake.serve(listener);
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
+
+    let todo = json!([["book", "山"], ["place", "山", 3, 0.5], ["sync"]]);
+    let r = step(&a, port, todo);
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let r = step(&b, port, json!([["book", "山"], ["sync"]]));
+    assert_eq!(r["finished"], json!([]), "{r}");
+    // The last page begins at the place both know already.
+    step(&a, port, json!([["place", "山", 3, 1.0], ["sync"]]));
+    let r = step(&b, port, json!([["sync"]]));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    assert_eq!(r["finished"], json!(["山"]), "{r}");
+    for home in [&a, &b] {
+        let r = step(home, port, json!([["sync"]]));
+        assert_eq!(r["finished"], json!(["山"]), "{r}");
         assert_eq!(r["said"], "Everything is up to date.");
     }
 }

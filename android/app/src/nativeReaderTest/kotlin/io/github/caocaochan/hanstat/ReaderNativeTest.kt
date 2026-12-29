@@ -70,6 +70,35 @@ class ReaderNativeTest {
     private val cacheDir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
 
     @Test
+    fun aBookReadToTheEndCountsAsReadOnBothSides() {
+        // Only the last page is 100, not the last chapter of a long book.
+        assertEquals(99, bookPercent(299, 0f, 300))
+        assertEquals(99, bookPercent(299, 0.99f, 300))
+        assertEquals(100, bookPercent(299, 1f, 300))
+        assertEquals(50, bookPercent(0, 1f, 2))
+
+        val rev = "1".repeat(64)
+        fun place(percent: Int) = ImportedPlace(SourcePosition(9u, 120u), percent, 1_000L, rev, null).portable
+        assertEquals(LanPlaceChange.Apply, comparePlaces(place(97), place(100)))
+        assertEquals(LanPlaceChange.Older, comparePlaces(place(100), place(97)))
+        assertEquals(LanPlaceChange.Same, comparePlaces(place(100), place(100)))
+        assertTrue(place(100).json().readLanPlace().finished)
+        assertFalse(place(99).json().has("finished"))
+
+        val book = PreviewLibrary.books.first()
+        fun shown(percent: Int) = listOf(ShelfStatusFilter.Unread, ShelfStatusFilter.Reading, ShelfStatusFilter.Read)
+            .filter {
+                ShelfFilter(
+                    listOf(book.copy(progress = percent)), ShelfSort.Title, query = "", language = null, statusFilter = it,
+                    series = emptyMap(), summaries = emptyMap(), bookSeconds = emptyMap(), customColumns = CustomColumnsState(),
+                ).apply().isNotEmpty()
+            }
+        assertEquals(listOf(ShelfStatusFilter.Unread), shown(0))
+        assertEquals(listOf(ShelfStatusFilter.Reading), shown(99))
+        assertEquals(listOf(ShelfStatusFilter.Read), shown(100))
+    }
+
+    @Test
     fun readingDatesBackfillAndTimedTotals() {
         val today = localReadingDayEpoch(4)
         val day = today - 4

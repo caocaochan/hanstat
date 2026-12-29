@@ -2,7 +2,9 @@
 //! be done with them (docs/comics-plan.md §4.2). Drawing is in
 //! `views/comics.rs`; what the cards say is `hanstat_comics::cards`.
 
+use crate::app::edit_book::EditUndo;
 use crate::app::{ActiveModal, Route, YeduApp};
+use crate::cover_panel::{Choice, CoverPanel, Given, Of};
 use crate::text_input::TextInput;
 use crate::web_tab::Section;
 use gpui::{
@@ -10,6 +12,7 @@ use gpui::{
     px,
 };
 use hanstat::comics::{self, Comic, shelf};
+use hanstat::covers::CoverMark;
 use hanstat_comics::cards::{self, Card, Sort};
 use hanstat_comics::home::{From, Going};
 use hanstat_comics::picture;
@@ -26,6 +29,8 @@ const COVERS: usize = 120;
 struct Cover {
     /// `None` while it is read, or when there is none.
     image: Option<Arc<RenderImage>>,
+    /// The choice it shows.
+    mark: Option<CoverMark>,
     width: u32,
     used: u64,
 }
@@ -41,6 +46,8 @@ pub struct CardMenu {
 /// The dialog about one comic.
 pub struct Details {
     pub comic: Comic,
+    /// As it was, for Undo.
+    before: Comic,
     /// Opened because the file is gone.
     pub missing: bool,
     /// What the file is and how large.
@@ -48,6 +55,10 @@ pub struct Details {
     pub title: Entity<TextInput>,
     pub series: Entity<TextInput>,
     pub volume: Entity<TextInput>,
+    pub author: Entity<TextInput>,
+    pub cover: Entity<CoverPanel>,
+    /// The choices for the cover are open.
+    pub choosing: bool,
     pub busy: Option<&'static str>,
     pub error: Option<String>,
     /// A picked file that is another comic.
@@ -173,8 +184,8 @@ impl ComicsTab {
     }
 }
 
-fn read_cover(id: &str, width: u32) -> Option<Arc<RenderImage>> {
-    let bytes = std::fs::read(shelf().cover(id)).ok()?;
+fn read_cover(comic: &Comic, width: u32) -> Option<Arc<RenderImage>> {
+    let bytes = std::fs::read(shelf().cover(comic)).ok()?;
     let image = picture::decode(&bytes).ok()?;
     // As wide as the card, or wider when the page is not as tall: it is cut.
     let shape = image.width() as f32 / image.height().max(1) as f32;
@@ -384,8 +395,9 @@ impl YeduApp {
             let made = cx
                 .background_executor()
                 .spawn(async move {
-                    let lost = all.into_iter().filter(comics::has_no_cover);
-                    lost.filter(comics::make_cover)
+                    hanstat::covers::clean();
+                    all.into_iter()
+                        .filter(comics::make_cover)
                         .map(|c| c.id)
                         .collect::<Vec<_>>()
                 })
@@ -406,13 +418,23 @@ impl YeduApp {
     /// A cover for a place `width` screen pixels wide, as soon as it is read.
     pub fn comic_cover(
         &mut self,
-        id: &str,
+        comic: &Comic,
         width: u32,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
+        let id = &comic.id;
         let frame = self.comics.frame;
         let known = self.comics.covers.get_mut(id);
         let shown = match known {
+            Some(cover) if cover.mark != comic.cover => {
+                cover.used = frame;
+                cover.width = width;
+                cover.mark.clone_from(&comic.cover);
+                if comic.cover.as_ref().is_some_and(|m| m.card) {
+                    self.comic_retired.extend(cover.image.take());
+                }
+                cover.image.clone()
+            }
             Some(cover) => {
                 cover.used = frame;
                 // One a little too small is not worth another decode.
@@ -425,6 +447,7 @@ impl YeduApp {
             None => {
                 let cover = Cover {
                     image: None,
+                    mark: comic.cover.clone(),
                     width,
                     used: frame,
                 };
@@ -432,18 +455,18 @@ impl YeduApp {
                 None
             }
         };
-        let id = id.to_owned();
+        let comic = comic.clone();
         cx.spawn(async move |this, cx| {
-            let (at, id) = (id.clone(), id);
+            let (id, mark) = (comic.id.clone(), comic.cover.clone());
             let image = cx
                 .background_executor()
-                .spawn(async move { read_cover(&at, width) })
+                .spawn(async move { read_cover(&comic, width) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let Some(cover) = app.comics.covers.get_mut(&id) else {
                     return;
                 };
-                if cover.width == width && image.is_some() {
+                if cover.width == width && cover.mark == mark && image.is_some() {
                     app.comic_retired
                         .extend(std::mem::replace(&mut cover.image, image));
                     cx.notify();
@@ -678,19 +701,35 @@ impl YeduApp {
         let Some(comic) = known.or_else(store) else {
             return;
         };
-        let mut field = |hint: &'static str, value: String| {
+        let app = cx.weak_entity();
+        let field = |hint: &'static str, value: String, cx: &mut Context<Self>| {
             cx.new(|cx| {
-                let mut field = TextInput::new(hint, None, cx);
+                let pasted = app.clone();
+                let mut field = TextInput::new(hint, None, cx).on_paste(move |item, _, cx| {
+                    Given::copied(item).is_some_and(|given| {
+                        let taken = pasted.update(cx, |app, cx| app.give_cover(given, cx));
+                        taken.unwrap_or(false)
+                    })
+                });
                 field.set_value(value);
                 field
             })
         };
         let volume = series::volume_label(&comic.volume);
         let volume = if volume == "0" { String::new() } else { volume };
+        let of = Of::Comic(Box::new(comic.clone()));
+        let mark = comic.cover.clone().filter(|m| m.at > 0);
+        let cover = cx.new(|cx| CoverPanel::new(of, mark, cx));
+        cx.observe(&cover, |_, _, cx| cx.notify()).detach();
+        self.let_go_of_covers(cx);
         self.comics.details = Some(Details {
-            title: field("Title", comic.title.clone()),
-            series: field("Series", comic.series.clone()),
-            volume: field("Number", volume),
+            title: field("Title", comic.title.clone(), cx),
+            series: field("Series", comic.series.clone(), cx),
+            volume: field("Number", volume, cx),
+            author: field("Author", comic.author.clone(), cx),
+            cover,
+            choosing: false,
+            before: comic.clone(),
             about: comics::about(&comic),
             comic,
             missing,
@@ -716,12 +755,44 @@ impl YeduApp {
             cx.notify();
             return;
         }
-        let comic = d.comic.clone();
+        d.author
+            .read(cx)
+            .value
+            .trim()
+            .clone_into(&mut d.comic.author);
+        let choice = d.cover.read(cx).choice();
+        let (comic, before) = (d.comic.clone(), d.before.clone());
+        let shown = |c: &Comic| {
+            let names = (c.title.clone(), c.series.clone(), c.volume.clone());
+            (names, c.author.clone(), c.lang.clone(), c.right_to_left)
+        };
+        let (names, cover) = (shown(&comic) != shown(&before), !choice.is_same());
         self.close_active_modal(None, cx);
+        if !names && !cover {
+            return;
+        }
+        let said = if names {
+            "Comic updated"
+        } else {
+            "Cover changed"
+        };
+        self.write_comic(comic, choice, cx);
+        self.say_edited(said, EditUndo::comic(before, cover), cx);
+    }
+
+    pub fn write_comic(&mut self, mut comic: Comic, cover: Choice, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let done = cx
                 .background_executor()
-                .spawn(async move { comics::save_details(&comic) })
+                .spawn(async move {
+                    // Without a new choice another device may have made one.
+                    comic.cover = cover.settle()?;
+                    comics::save_details(&comic)?;
+                    if let Ok(Some(now)) = shelf().store().and_then(|s| s.get(&comic.id)) {
+                        comics::make_cover(&now);
+                    }
+                    Ok::<(), String>(())
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if let Err(e) = done {

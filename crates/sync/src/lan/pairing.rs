@@ -43,6 +43,8 @@ pub struct Hello {
     /// Its clock, Unix ms, and its app version.
     pub sent_at: u64,
     pub app: String,
+    /// It takes pictures of covers. Another device would call them left out.
+    pub covers: bool,
     /// What it syncs with this computer, and when that was last changed.
     pub prefs: Option<PeerSyncPrefs>,
     pub prefs_at: u64,

@@ -499,6 +499,9 @@ internal fun LastingTalesBookDialog(
     val isStandalone = standaloneInitial != null
     val bookId = book?.id.orEmpty()
     val bookTitle = book?.title ?: standaloneInitial?.title.orEmpty()
+    // The public catalogue gets what the file says, not a name the user gave the book.
+    val publicTitle = book?.fileTitle ?: bookTitle
+    val publicAuthor = book?.let { it.fileAuthor ?: it.author }.orEmpty()
 
     val existingLink = if (!isStandalone) model.linkFor(bookId) else null
     val liveStandalone = remember(standaloneInitial, model.journeys) {
@@ -525,15 +528,15 @@ internal fun LastingTalesBookDialog(
 
     // Book metadata & cover preparation
     var preparing by remember(bookId) { mutableStateOf(book != null) }
-    var metadata by remember(bookId) { mutableStateOf(LtBookMetadata(title = bookTitle)) }
+    var metadata by remember(bookId) { mutableStateOf(LtBookMetadata(title = publicTitle)) }
     var defaultOffset by remember(bookId) { mutableIntStateOf(1) }
 
     // Edited field tracking (so async prepare never clobbers user typing)
     val editedInputs = remember(target) { mutableSetOf<String>() }
 
     // Search state
-    var searchTitle by remember(target) { mutableStateOf(bookTitle) }
-    var searchAuthor by remember(target) { mutableStateOf(book?.author.orEmpty()) }
+    var searchTitle by remember(target) { mutableStateOf(publicTitle) }
+    var searchAuthor by remember(target) { mutableStateOf(publicAuthor) }
     var searchPage by remember(target) { mutableIntStateOf(1) }
     var searchBusy by remember(target) { mutableStateOf(false) }
     var searchResult by remember(target) { mutableStateOf<LtSearchResponse?>(null) }
@@ -625,8 +628,8 @@ internal fun LastingTalesBookDialog(
 
     // Suggest title state
     var suggestType by remember(target) { mutableStateOf(LtMediaType.WebNovel) }
-    var suggestName by remember(target) { mutableStateOf(bookTitle) }
-    var suggestAuthor by remember(target) { mutableStateOf(book?.author.orEmpty()) }
+    var suggestName by remember(target) { mutableStateOf(publicTitle) }
+    var suggestAuthor by remember(target) { mutableStateOf(publicAuthor) }
     var suggestLanguage by remember(target) {
         mutableStateOf(
             when (book?.language) {

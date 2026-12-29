@@ -584,8 +584,10 @@ impl YeduApp {
         cx: &mut Context<Self>,
     ) {
         let cur_prog = rs::with(|st| {
-            let place_p = st.places.get(&book_id).and_then(|p| p.progress);
-            let finished = st.books.get(&book_id).is_some_and(|b| b.finished.is_some());
+            let place = st.places.get(&book_id);
+            let place_p = place.and_then(|p| p.progress);
+            let finished = st.books.get(&book_id).is_some_and(|b| b.finished.is_some())
+                || place.is_some_and(|p| p.is_finished());
             let read_and_listen = st
                 .books
                 .get(&book_id)

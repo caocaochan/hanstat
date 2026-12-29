@@ -2,6 +2,7 @@
 //! The reader is in `views/comic.rs`.
 
 use crate::app::YeduApp;
+use crate::app::edit_book::NameField;
 use crate::comics_tab::CardMenu;
 use crate::components::{
     ButtonVariant, book_cover, button, card, divider_h, icon_button, inline_banner, kicker,
@@ -10,7 +11,11 @@ use crate::components::{
 };
 use crate::icons::{Icon, icon};
 use crate::store::book_fallback_accent;
+use crate::text_input::TextInput;
 use crate::theme::{YeduTheme, with_alpha};
+use crate::views::edit_book::{
+    Card as Shown, Whose, choices, drop_label, labelled, name_field, preview, takes_cover,
+};
 use crate::views::home::format_relative_read_age;
 use gpui::{
     AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
@@ -411,7 +416,7 @@ fn cover(
     let height = (width * 1.5).round();
     let pixels = (width * window.scale_factor()).ceil() as u32;
     let radius = px((width * 0.06).clamp(4.0, 10.0));
-    let Some(image) = app.comic_cover(&comic.id, pixels, cx) else {
+    let Some(image) = app.comic_cover(comic, pixels, cx) else {
         let accent = book_fallback_accent(&comic.id, th);
         return book_cover(&comic.title, None, accent, width, height, false, th);
     };
@@ -560,9 +565,13 @@ fn draw_tile(
         })
         .child(icon(Icon::More, 16.0, false, th.text));
     let edge = if th.dark { th.surface0 } else { th.surface1 };
-    div()
-        .id(tile.id)
-        .group(group)
+    let drop = match tile.cover.volume_name().filter(|_| tile.stacked) {
+        Some(volume) => format!("Set as cover of {}", volume.to_lowercase()),
+        None => "Set as cover".to_owned(),
+    };
+    let whose = Whose::Comic(tile.cover.id.clone());
+    takes_cover(div().id(tile.id), whose, th, cx)
+        .group(group.clone())
         .flex_none()
         .w(px(width))
         .flex()
@@ -589,7 +598,11 @@ fn draw_tile(
                             .bg(edge),
                     )
                 })
-                .child(picture.child(dots)),
+                .child(
+                    picture
+                        .child(drop_label(group.clone(), drop, th))
+                        .child(dots),
+                ),
         )
         .child(
             div()
@@ -1107,19 +1120,11 @@ fn render_menu(app: &YeduApp, window: &Window, cx: &mut Context<YeduApp>) -> Opt
 
 // ---------------------------------------------------------------- dialogs
 
-fn field(label: &'static str, control: impl IntoElement, th: &YeduTheme) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(th.sz(12.0))
-                .text_color(th.subtext1)
-                .child(label),
-        )
-        .child(control)
+fn read_volume(comic: &Comic) -> String {
+    match hanstat_reading_core::series::volume_label(&comic.volume) {
+        v if v == "0" => String::new(),
+        v => v,
+    }
 }
 
 pub fn render_details(
@@ -1129,7 +1134,40 @@ pub fn render_details(
     cx: &mut Context<YeduApp>,
 ) -> Option<Div> {
     let comic = app.comics.details.as_ref()?.comic.clone();
-    let picture = cover(app, &comic, 132.0 * th.ui_scale, th, window, cx);
+    let d = app.comics.details.as_ref()?;
+    let (panel, choosing) = (d.cover.clone(), d.choosing);
+    let read = |t: &gpui::Entity<TextInput>| t.read(cx).value.trim().to_owned();
+    let (title, author) = (read(&d.title), read(&d.author));
+    let reading = panel.read(cx).reading;
+    let shown = || Shown {
+        id: comic.id.clone(),
+        title: title.clone(),
+    };
+    let picture = preview(&panel, &shown(), choosing, th, window, cx);
+    let toggle = button(
+        "comic-cover",
+        if choosing { "Done" } else { "Change cover…" },
+        Some(Icon::Picture),
+        ButtonVariant::Secondary,
+        false,
+        th,
+    )
+    .on_click(cx.listener(|app, _, _, cx| {
+        if let Some(d) = app.comics.details.as_mut() {
+            d.choosing = !d.choosing;
+            cx.notify();
+        }
+    }));
+    let picture = picture.child(div().flex().child(toggle));
+    let choices = choosing.then(|| {
+        let lang = comic.lang.as_deref().and_then(Lang::from_code);
+        let words = match comic.series.is_empty() {
+            true => title.clone(),
+            false => format!("{} {}", comic.series, read_volume(&comic)),
+        };
+        let search = hanstat::covers::search_page(&words, &author, lang.unwrap_or_default());
+        choices(&panel, shown(), search, th, window, cx)
+    });
     let d = app.comics.details.as_ref()?;
     let busy = d.busy.is_some();
 
@@ -1173,20 +1211,29 @@ pub fn render_details(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(field("Title", text_input(&d.title, th, window, cx), th))
+        .child(labelled("Title", text_input(&d.title, th, window, cx), th))
+        .child(name_field(
+            app,
+            NameField::Author,
+            &d.author,
+            true,
+            th,
+            window,
+            cx,
+        ))
         .child(
             div()
                 .flex()
                 .gap(px(12.0))
-                .child(field("Series", text_input(&d.series, th, window, cx), th).flex_1())
+                .child(name_field(app, NameField::Series, &d.series, true, th, window, cx).flex_1())
                 .child(
-                    field("Volume", text_input(&d.volume, th, window, cx), th)
+                    labelled("Volume", text_input(&d.volume, th, window, cx), th)
                         .w(th.sz(96.0))
                         .flex_none(),
                 ),
         )
-        .child(field("Language", div().flex().child(languages), th))
-        .child(field("Pages run", div().flex().child(direction), th));
+        .child(labelled("Language", div().flex().child(languages), th))
+        .child(labelled("Pages run", div().flex().child(direction), th));
 
     let small = |id: &'static str, label: &'static str, ic| {
         button(id, label, Some(ic), ButtonVariant::Secondary, busy, th)
@@ -1281,7 +1328,12 @@ pub fn render_details(
         .flex_col()
         .gap(px(18.0))
         .children(banner)
+        .on_drop(cx.listener(|app, files: &gpui::ExternalPaths, _, cx| {
+            cx.stop_propagation();
+            app.drop_on_dialog(files, cx);
+        }))
         .child(div().flex().gap(px(20.0)).child(picture).child(fields))
+        .children(choices)
         .child(
             div()
                 .flex()
@@ -1326,13 +1378,20 @@ pub fn render_details(
             .on_click(cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx))),
         )
         .child(
-            button("comic-save", "Save", None, ButtonVariant::Primary, busy, th)
-                .on_click(cx.listener(|app, _, _, cx| app.save_comic_details(cx))),
+            button(
+                "comic-save",
+                "Save",
+                None,
+                ButtonVariant::Primary,
+                busy || reading,
+                th,
+            )
+            .on_click(cx.listener(|app, _, _, cx| app.save_comic_details(cx))),
         );
     let close = icon_button("comic-details-close", Icon::Close, false, None, th)
         .on_click(cx.listener(|app, _, window, cx| app.close_active_modal(Some(window), cx)));
     Some(modal_frame(
-        640.0,
+        720.0,
         None,
         "Comic details",
         None,

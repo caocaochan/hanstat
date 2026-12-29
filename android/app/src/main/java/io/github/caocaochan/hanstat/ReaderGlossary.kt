@@ -314,7 +314,9 @@ internal fun GlossBatchBlock(
             GlossLineKind.FOOTER -> MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp)
             GlossLineKind.NOTE -> MaterialTheme.typography.bodySmall.copy(lineHeight = 17.5.sp)
             GlossLineKind.EXAMPLE -> MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.5.sp)
-            GlossLineKind.PLAIN -> MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp)
+            GlossLineKind.PLAIN -> if (BuildConfig.EREADER_BUILD && LocalLookupSelection.current != null) {
+                MaterialTheme.typography.bodyMedium
+            } else MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp)
         }
     }
     val baseColor = if (kind == GlossLineKind.FOOTER) palette.muted else Color.Unspecified

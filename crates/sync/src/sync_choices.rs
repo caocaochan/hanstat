@@ -81,7 +81,7 @@ pub const CHOICES: &[Choice] = &[
         group: READING,
         name: "Comics",
         about: "Where you stopped, bookmarks and corrected text in Comics (experimental). \
-                Not the files, pictures or sign-ins",
+                Not the files, pages or sign-ins",
         parts: &[part("comics", "Comics")],
     },
     Choice {
@@ -214,10 +214,11 @@ pub const CHOICES: &[Choice] = &[
     Choice {
         id: "library",
         group: SETTINGS,
-        name: "Library columns and titles",
-        about: "Titles you changed, tags, read marks, your own columns and where books came from",
+        name: "Library columns, titles and covers",
+        about: "Titles, authors and covers you changed, tags, read marks, your own columns and where \
+                books came from",
         parts: &[
-            part("shelf", "Titles, tags and read marks"),
+            part("shelf", "Titles, covers, tags and read marks"),
             part("custom_columns", "Your own columns"),
             part("book_style_ratings", "Style ratings"),
             part("catalogues", "Catalogue books"),

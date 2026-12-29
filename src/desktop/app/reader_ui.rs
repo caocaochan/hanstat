@@ -238,7 +238,7 @@ impl YeduApp {
         self.reset_book_confirm = None;
         self.duplicate_book = None;
         self.comic_epub = None;
-        self.comics.details = None;
+        self.let_go_of_covers(cx);
         self.comics.removing = None;
         self.reading_dates = None;
         self.capturing_shortcut = None;
@@ -411,7 +411,22 @@ impl YeduApp {
                         let exact_off = first_para
                             .map(|p| ch.utf16_for_para_byte(p, 0) as usize)
                             .unwrap_or((before as usize).min(ch.char_count));
-                        (exact_off, vis.min(ch.char_count as u64))
+                        // What is on screen is a guess, but not whether the
+                        // last paragraph is (item 0 is the title).
+                        let total = ch.char_count as u64;
+                        let view = ls.viewport_bounds();
+                        let last = ch.blocks.len();
+                        let at_end = top_item > last
+                            || view.size.height > gpui::px(0.0)
+                                && ls
+                                    .bounds_for_item(last)
+                                    .is_some_and(|b| b.bottom() <= view.bottom() + gpui::px(2.0));
+                        let through = if at_end {
+                            total
+                        } else {
+                            vis.min(total.saturating_sub(1))
+                        };
+                        (exact_off, through)
                     } else {
                         (0, 0)
                     }

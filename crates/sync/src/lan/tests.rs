@@ -164,6 +164,36 @@ fn large_and_small_text_sizes_are_sent_beside_one_old_versions_take() {
 }
 
 #[test]
+fn what_two_devices_say_of_a_book_is_joined() {
+    use hanstat_reading_core::cover::CoverMark;
+    let one = ShelfMeta {
+        title: Some("Mine".into()),
+        title_at: 9,
+        cover: Some(CoverMark::title_card(4)),
+        read: Some(true),
+        ..Default::default()
+    };
+    // Synced last, but it never heard of the new name.
+    let two = ShelfMeta {
+        title: Some("File".into()),
+        author: Some(String::new()),
+        author_at: 3,
+        series_cleared: true,
+        series_at: 2,
+        cover: Some(CoverMark::original(5)),
+        read: Some(false),
+        ..Default::default()
+    };
+    for (mut a, b) in [(one.clone(), two.clone()), (two, one)] {
+        a.take_newer(&b);
+        assert_eq!((a.title.as_deref(), a.title_at), (Some("Mine"), 9));
+        assert_eq!((a.author.as_deref(), a.author_at), (Some(""), 3));
+        assert!(a.series_cleared && a.series_at == 2 && a.read == Some(true));
+        assert!(a.cover.unwrap().is_original());
+    }
+}
+
+#[test]
 fn shelf_only_offer_validates_and_selects() {
     let offer = Offer {
         id: id('a'),
@@ -219,6 +249,7 @@ fn compare_places_handles_backward_and_conflicts() {
         passage: None,
         history: Vec::new(),
         updated_at: 0,
+        finished: false,
     };
     // Peer intentionally moved backward from our synced revision: must apply, not conflict.
     let backward = Place {
@@ -231,6 +262,7 @@ fn compare_places_handles_backward_and_conflicts() {
         passage: None,
         history: vec![base_rev.clone()],
         updated_at: 0,
+        finished: false,
     };
     assert_eq!(compare_places(Some(&local), &backward), PlaceChange::Apply);
 
@@ -246,6 +278,7 @@ fn compare_places_handles_backward_and_conflicts() {
         passage: None,
         history: vec![base_rev.clone(), next_rev],
         updated_at: 0,
+        finished: false,
     };
     assert_eq!(
         compare_places(Some(&local), &multi_step),
@@ -267,11 +300,37 @@ fn compare_places_handles_backward_and_conflicts() {
         passage: None,
         history: Vec::new(),
         updated_at: 0,
+        finished: false,
     };
     assert_eq!(
         compare_places(Some(&local), &divergent),
         PlaceChange::Conflict
     );
+}
+
+#[test]
+fn the_end_of_a_book_counts_on_the_other_device() {
+    let place = |finished| Place {
+        locator: BookPosition {
+            spine: 9,
+            source: 120,
+        },
+        revision: id('1'),
+        base: None,
+        passage: None,
+        history: Vec::new(),
+        updated_at: 0,
+        finished,
+    };
+    let (at_end, before) = (place(true), place(false));
+    assert_eq!(compare_places(Some(&before), &at_end), PlaceChange::Apply);
+    assert_eq!(compare_places(Some(&at_end), &before), PlaceChange::Older);
+    assert_eq!(compare_places(Some(&at_end), &at_end), PlaceChange::Same);
+
+    // Older versions say nothing of it and are sent nothing new before the end.
+    let json = serde_json::to_string(&before).unwrap();
+    assert!(!json.contains("finished"));
+    assert_eq!(serde_json::from_str::<Place>(&json).unwrap(), before);
 }
 
 #[test]

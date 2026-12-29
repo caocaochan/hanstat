@@ -16,6 +16,8 @@ import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
 import io.github.caocaochan.hanstat.readerbridge.Dropbox
 import io.github.caocaochan.hanstat.readerbridge.SyncDirs
 import io.github.caocaochan.hanstat.readerbridge.SyncFilesResult
+import io.github.caocaochan.hanstat.readerbridge.coverPicturesHere
+import io.github.caocaochan.hanstat.readerbridge.coverPicturesOf
 import io.github.caocaochan.hanstat.readerbridge.syncHasKind
 import io.github.caocaochan.hanstat.readerbridge.syncWantedFiles
 import java.io.File
@@ -23,6 +25,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val GoalSoundSyncName = "goal-sound.opus"
+
+/** Where the pictures that covers were cut from are kept, in the app's files. */
+internal const val CoverPictures = "covers/custom"
 
 /**
  * Fonts, reader backgrounds, the goal sound and dictionaries in sync. Which copy wins, what a
@@ -82,6 +87,14 @@ internal class SyncFiles(context: Context) {
         theirMarks.json().toString(),
     )
 
+    /** Leaves out pictures of covers that nothing here uses: they would only be deleted again. */
+    fun withoutUselessCovers(theirs: List<LanAssetOffer>, shelves: List<LanShelfMeta>, comics: String?): List<LanAssetOffer> {
+        if (theirs.none { it.kind == "cover" }) return theirs
+        val used = coverPicturesHere(app.filesDir.path).toHashSet()
+        used += coverPicturesOf(shelves.map { it.json().toString() }, listOfNotNull(comics))
+        return theirs.filter { it.kind != "cover" || it.name.removeSuffix(".jpg") in used }
+    }
+
     /** Where files are received before [place], and what is left of a sync that broke off. On the same disk. */
     val partial: File = File(app.filesDir, ".sync-partial")
 
@@ -105,10 +118,15 @@ internal class SyncFiles(context: Context) {
         return result.dictionariesChanged
     }
 
-    /** With [allowed] bytes of dictionaries or less it doesn't ask about the space in Dropbox. */
-    fun syncCloud(engine: DictionaryEngine, dropbox: Dropbox, prefs: LanPeerSyncPrefs, allowed: Long): SyncFilesResult {
+    /**
+     * With [allowed] bytes of dictionaries or less it doesn't ask about the space in Dropbox. [covers] are
+     * the pictures of covers other devices use, or `null` when not all of them could be asked.
+     */
+    fun syncCloud(
+        engine: DictionaryEngine, dropbox: Dropbox, prefs: LanPeerSyncPrefs, allowed: Long, covers: List<String>?,
+    ): SyncFilesResult {
         val result = engine.syncWithCloud(
-            dirs, dropbox, prefs.json().toString(), marks.load().json().toString(), allowed.coerceAtLeast(0L).toULong(),
+            dirs, dropbox, prefs.json().toString(), marks.load().json().toString(), allowed.coerceAtLeast(0L).toULong(), covers,
         )
         marks.absorb(result.marks)
         return result
