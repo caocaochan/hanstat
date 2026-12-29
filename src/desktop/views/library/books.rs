@@ -1820,7 +1820,12 @@ pub(super) fn render_books_tab(
         let right = book_columns::right_aligned(col);
         let inner = sort_col_header(
             ("lib-sort-col", ci).into(),
-            book_columns::header(col, columns),
+            if col == HistCol::Chars && (app.library_all_langs || app.library_lang.is_latin()) {
+                // Counted in words there.
+                "LENGTH".to_owned()
+            } else {
+                book_columns::header(col, columns)
+            },
             LibrarySort::Col(col),
             sort_first_asc(col, ty),
             right,

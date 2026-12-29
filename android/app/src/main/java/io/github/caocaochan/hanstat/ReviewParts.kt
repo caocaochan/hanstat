@@ -37,8 +37,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -128,7 +126,7 @@ internal fun ReviewPageFrame(
 internal fun PartTitle(text: String) = Text(text.uppercase(), Modifier.padding(top = 6.dp).semantics { heading() }, style = kickerStyle(), color = LocalYedu.current.accentText)
 
 @Composable
-internal fun ThinLine() = LocalYedu.current.let { p -> HorizontalDivider(thickness = 1.dp, color = if (p.isEInk) p.border else p.border.copy(alpha = 0.5f)) }
+internal fun ThinLine() = LocalYedu.current.let { p -> HorizontalDivider(thickness = 1.dp, color = if (p.isEInk) p.border else p.border.soft(0.5f)) }
 
 /** A name with a control at its right, and a line below. */
 @Composable

@@ -740,6 +740,8 @@ impl gpui::Render for DictPopupOverlay {
 pub(super) struct PopupRenderCtx {
     pub(super) app_ent: gpui::Entity<YeduApp>,
     pub(super) level: usize,
+    /// The popup's width, px; 0 where nothing is drawn.
+    pub(super) width: f32,
     pub(super) lang: Lang,
     pub(super) book_title: String,
     pub(super) para_excerpt: String,
@@ -1120,6 +1122,7 @@ pub(super) fn popup_render_ctx(
     PopupRenderCtx {
         app_ent: app_ent.clone(),
         level,
+        width: 0.0,
         lang: popup_lang,
         book_title: source.title.clone(),
         para_excerpt,
@@ -1190,7 +1193,8 @@ pub(super) fn render_lookup_popup(
     let actual_max_h = placement.max_height;
     let place_above = placement.placed_above;
 
-    let pctx = popup_render_ctx(app, app_ent, level, lookup, source, rth, app_th);
+    let mut pctx = popup_render_ctx(app, app_ent, level, lookup, source, rth, app_th);
+    pctx.width = popup_w;
     let popup_lang = pctx.lang;
     let popup_font = pctx.popup_font.clone();
     let (source_para_idx, source_byte_start) = (pctx.source_para_idx, pctx.source_byte_start);

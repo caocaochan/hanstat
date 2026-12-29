@@ -544,6 +544,22 @@ pub fn kicker(label: impl Into<SharedString>, color: Hsla) -> Div {
         .child(label.into())
 }
 
+/// Whether the literary font suits `text`: it is a font for Chinese, Japanese
+/// and Korean, and its Latin letters are a handwriting.
+pub fn has_east_asian(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0xD7FF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF))
+}
+
+/// The literary font, or the interface's for a text in Latin letters.
+pub fn literary_font(text: &str) -> &'static str {
+    if has_east_asian(text) {
+        FONT_LITERARY
+    } else {
+        FONT_UI
+    }
+}
+
 /// Realistic paperback book cover (`1 : 1.42` ratio) with subtle left spine crease,
 /// soft shadow, real EPUB image when available, or bespoke Catppuccin literary fallback.
 pub fn book_cover(
@@ -580,8 +596,23 @@ pub fn book_cover(
         // Literary typographic paperback fallback using LXGW WenKai + Catppuccin tones
         let top_c = mix(accent, th.crust, if th.dark { 0.36 } else { 0.24 });
         let bot_c = mix(accent, th.mantle, if th.dark { 0.14 } else { 0.10 });
-        let title_size = (width_px * 0.13).clamp(11.0, 22.0);
-        let pad = (width_px * 0.11).clamp(8.0, 18.0);
+        let mut title_size = (width_px * 0.13).clamp(11.0, 22.0);
+        let mut pad = (width_px * 0.11).clamp(8.0, 18.0);
+        if !has_east_asian(title) {
+            // Small enough that no word breaks in two.
+            pad = (width_px * 0.11).clamp(4.0, 18.0);
+            let longest = title
+                .split_inclusive([' ', '-'])
+                .map(|w| {
+                    w.trim_end()
+                        .chars()
+                        .map(crate::reader_state::char_width_em)
+                        .sum::<f32>()
+                })
+                .fold(1.0, f32::max);
+            title_size = title_size.min((width_px - 2.0 - pad * 2.0) / (longest * 1.12));
+            title_size = title_size.max(4.0);
+        }
         frame = frame
             .bg(linear_gradient(
                 155.0,
@@ -604,7 +635,7 @@ pub fn book_cover(
                     )
                     .child(
                         div()
-                            .font_family(SharedString::from(FONT_LITERARY))
+                            .font_family(SharedString::from(literary_font(title)))
                             .text_size(px(title_size))
                             .line_height(px(title_size * 1.32))
                             .text_color(th.text)

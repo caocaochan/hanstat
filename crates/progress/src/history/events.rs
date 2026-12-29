@@ -238,6 +238,7 @@ pub(super) fn event(c: &Connection, v: &Value) -> Result<()> {
     f.insert(c, true)?;
     Ok(())
 }
+/// The curriculum a client names in its word lists.
 fn curriculum(code: &str) -> Result<Curriculum> {
     Ok(match code {
         "hsk" => Curriculum::Hsk2025,
@@ -250,6 +251,7 @@ fn curriculum(code: &str) -> Result<Curriculum> {
         "de" => Curriculum::CefrDe,
         "fr" => Curriculum::CefrFr,
         "es" => Curriculum::CefrEs,
+        "id" => Curriculum::CefrId,
         _ => return Err("Invalid curriculum".into()),
     })
 }
@@ -456,4 +458,23 @@ fn scan_one(c: &Connection, v: &Value) -> Result<()> {
     )?;
     c.execute("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,(SELECT coalesce(max(seq),0) FROM events),?)",params![lang,source,f.day,count])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hanstat_reading_core::lang::Lang;
+
+    #[test]
+    fn every_european_language_has_its_curriculum() {
+        for lang in Lang::ALL {
+            if lang.is_latin() {
+                assert_eq!(
+                    curriculum(lang.tag()).ok(),
+                    Curriculum::for_european(lang),
+                    "{lang:?}"
+                );
+            }
+        }
+    }
 }

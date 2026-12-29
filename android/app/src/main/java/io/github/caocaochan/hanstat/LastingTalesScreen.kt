@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -185,8 +184,8 @@ internal fun LastingTalesSettingsScreen(
                         Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(p.mauve.copy(alpha = if (p.dark) 0.22f else 0.14f))
-                            .border(1.dp, p.mauve.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                            .background(p.mauve.tint(if (p.dark) 0.22f else 0.14f))
+                            .border(1.dp, p.mauve.soft(0.35f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         LastingTalesIcon(24.dp, p.mauve)
@@ -247,7 +246,7 @@ internal fun LastingTalesSettingsScreen(
                     }
                 }
 
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = p.border.soft(0.6f))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         "Refresh token stored in Android Keystore. Access tokens stay in memory only.",
@@ -304,7 +303,7 @@ internal fun LastingTalesSettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = p.muted,
                 )
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = p.border.soft(0.6f))
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -415,7 +414,7 @@ private fun LtSettingsJourneyRow(
             .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .border(1.dp, p.border.soft(0.7f), RoundedCornerShape(12.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -831,6 +830,7 @@ internal fun LastingTalesBookDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
+        NoDim()
         Column(
             Modifier
                 .fillMaxSize()
@@ -851,8 +851,8 @@ internal fun LastingTalesBookDialog(
                     Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(9.dp))
-                        .background(p.mauve.copy(alpha = if (p.dark) 0.20f else 0.14f))
-                        .border(1.dp, p.mauve.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+                        .background(p.mauve.tint(if (p.dark) 0.20f else 0.14f))
+                        .border(1.dp, p.mauve.soft(0.35f), RoundedCornerShape(9.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     LastingTalesIcon(19.dp, p.mauve)
@@ -875,7 +875,7 @@ internal fun LastingTalesBookDialog(
                 }
                 GlyphButton(Glyph.Close, "Close", onClick = onDismiss)
             }
-            HorizontalDivider(color = p.border.copy(alpha = 0.7f))
+            HorizontalDivider(color = p.border.soft(0.7f))
 
             // Tab Strip (when connected)
             if (model.connected && !(isStandalone && finishDone != null)) {
@@ -924,7 +924,7 @@ internal fun LastingTalesBookDialog(
                         )
                     }
                 }
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = p.border.soft(0.6f))
             }
 
             // Scrollable Body
@@ -947,8 +947,8 @@ internal fun LastingTalesBookDialog(
                                 Modifier
                                     .size(56.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(p.mauve.copy(alpha = if (p.dark) 0.18f else 0.12f))
-                                    .border(1.dp, p.mauve.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+                                    .background(p.mauve.tint(if (p.dark) 0.18f else 0.12f))
+                                    .border(1.dp, p.mauve.soft(0.35f), RoundedCornerShape(16.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 LastingTalesIcon(30.dp, p.mauve)
@@ -1655,7 +1655,7 @@ internal fun LastingTalesBookDialog(
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(p.mantle)
-                                                    .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                                    .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(10.dp))
                                                     .padding(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1727,7 +1727,7 @@ internal fun LastingTalesBookDialog(
 
                                 searchResult?.let { sr ->
                                     val totalPages = ((sr.totalResults + 9) / 10).coerceAtLeast(1)
-                                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                                    HorizontalDivider(color = p.border.soft(0.6f))
                                     Row(
                                         Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1778,7 +1778,7 @@ internal fun LastingTalesBookDialog(
                                                         .fillMaxWidth()
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(p.mantle)
-                                                        .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                                        .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(10.dp))
                                                         .padding(10.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1788,7 +1788,7 @@ internal fun LastingTalesBookDialog(
                                                             .size(46.dp, 64.dp)
                                                             .clip(RoundedCornerShape(6.dp))
                                                             .background(p.surface)
-                                                            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
+                                                            .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(6.dp)),
                                                         contentAlignment = Alignment.Center,
                                                     ) {
                                                         if (thumb != null) {
@@ -1962,7 +1962,7 @@ internal fun LastingTalesBookDialog(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(p.mantle)
-                                            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(10.dp))
                                             .padding(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1972,7 +1972,7 @@ internal fun LastingTalesBookDialog(
                                                 .size(48.dp, 66.dp)
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(p.surface)
-                                                .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
+                                                .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(6.dp)),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             if (coverPreview != null) {
@@ -2115,8 +2115,8 @@ private fun LtPill(text: String, accent: Color, glyph: Glyph? = null, filled: Bo
     Row(
         Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(accent.copy(alpha = if (p.dark) 0.18f else 0.13f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            .background(accent.tint(if (p.dark) 0.18f else 0.13f))
+            .border(1.dp, accent.soft(0.35f), RoundedCornerShape(999.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2139,8 +2139,8 @@ private fun LtBanner(text: String, accent: Color) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(accent.copy(alpha = if (p.dark) 0.16f else 0.11f))
-            .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
+            .background(accent.tint(if (p.dark) 0.16f else 0.11f))
+            .border(1.dp, accent.soft(0.40f), RoundedCornerShape(10.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(
@@ -2164,8 +2164,8 @@ private fun LtCapRecoveryBanner(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(p.peach.copy(alpha = if (p.dark) 0.16f else 0.11f))
-            .border(1.dp, p.peach.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
+            .background(p.peach.tint(if (p.dark) 0.16f else 0.11f))
+            .border(1.dp, p.peach.soft(0.40f), RoundedCornerShape(10.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -2201,8 +2201,8 @@ private fun LtChoiceChip(
         colors = FilterChipDefaults.filterChipColors(
             containerColor = p.mantle,
             labelColor = p.text,
-            selectedContainerColor = p.mauve.copy(alpha = if (p.dark) 0.24f else 0.16f),
-            selectedLabelColor = activeInk,
+            selectedContainerColor = if (p.isEInk) p.text else p.mauve.copy(alpha = if (p.dark) 0.24f else 0.16f),
+            selectedLabelColor = if (p.isEInk) p.base else activeInk,
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,

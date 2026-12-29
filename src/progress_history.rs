@@ -172,44 +172,60 @@ pub fn flush() {
     // A data-directory move must not strand the tail of a long scan in the old path.
     let _ = rx.recv();
 }
+/// Outcome of one [`tidy_step`] pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tidy {
+    /// Still cleaning; value is percent done (0..=100).
+    More(u64),
+    /// Nothing left to clean.
+    Done,
+    /// Could not run a step (e.g., DB busy); retry on the next sync rather than
+    /// sending untidied entries.
+    Retry,
+}
+
 /// Remove what older versions of the phone app recorded by mistake
 /// (`history::sync::tidy`). A small step, so that others can write between
-/// them. Tells how many percent are done, or nothing if all of it is, or if
-/// nothing can be done about it now.
-pub fn tidy_step() -> Option<u64> {
+/// them.
+pub fn tidy_step() -> Tidy {
     let run = || -> Result<Value> { Store::open(&path())?.apply(json!({"op":"tidy"})) };
     match run() {
-        Ok(v) if v["more"] == true => v["percent"].as_u64(),
-        Ok(_) => None,
+        Ok(v) if v["more"] == true => Tidy::More(v["percent"].as_u64().unwrap_or(0)),
+        Ok(_) => Tidy::Done,
         Err(e) => {
             eprintln!("Progress: {e}");
-            None
+            Tidy::Retry
         }
     }
 }
 /// The same before a sync, for as long as it can wait. `step` runs one, and
-/// `say` shows how far it is. True if there is nothing left of it.
+/// `say` shows how far it is. True only if all of it is done.
 pub fn tidy_first<E>(
-    mut step: impl FnMut() -> std::result::Result<Option<u64>, E>,
-    say: impl Fn(&str, u64, u64),
+    mut step: impl FnMut() -> std::result::Result<Tidy, E>,
+    mut say: impl FnMut(&str, u64, u64),
 ) -> std::result::Result<bool, E> {
     let start = std::time::Instant::now();
-    while let Some(percent) = step()? {
-        say(
-            &format!("Cleaning up progress history, only this once: {percent}%"),
-            percent,
-            100,
-        );
-        if start.elapsed() > TIDY_WAIT {
-            return Ok(false);
+    loop {
+        match step()? {
+            Tidy::Done => return Ok(true),
+            Tidy::Retry => return Ok(false),
+            Tidy::More(percent) => {
+                say(
+                    &format!("Cleaning up progress history, only this once: {percent}%"),
+                    percent,
+                    100,
+                );
+                if start.elapsed() > TIDY_WAIT {
+                    return Ok(false);
+                }
+            }
         }
     }
-    Ok(true)
 }
 /// The same in the background, once at the start of the app.
 pub fn tidy_later() {
     enqueue(|| {
-        if tidy_step().is_some() {
+        if matches!(tidy_step(), Tidy::More(_)) {
             tidy_later()
         }
         Ok(())
@@ -219,6 +235,29 @@ pub fn tidy_later() {
 pub const NOT_TIDY: &str = "The progress history of this computer is being cleaned up. That happens only once and can take a few minutes. It is sent with the next sync.";
 /// How long a sync waits for the rest of it.
 const TIDY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(test)]
+#[test]
+fn tidy_first_stops_sending_on_retry() {
+    let mut seen = Vec::new();
+    let ok = tidy_first::<()>(
+        || Ok(Tidy::Retry),
+        |msg, done, total| seen.push((msg.to_owned(), done, total)),
+    )
+    .unwrap();
+    assert!(!ok);
+    assert!(seen.is_empty());
+
+    let mut steps = [Tidy::More(40), Tidy::Done].into_iter();
+    let ok = tidy_first::<()>(
+        || Ok(steps.next().unwrap()),
+        |msg, done, total| seen.push((msg.to_owned(), done, total)),
+    )
+    .unwrap();
+    assert!(ok);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1, 40);
+}
 pub fn send(v: Value) {
     enqueue(move || {
         request(v)?;

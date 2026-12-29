@@ -204,7 +204,7 @@ internal fun VnArtworkPicker(settings: VnSettings, onChange: (VnSettings) -> Uni
             Triple("page", "Paper", palette.base),
             Triple("desk", "Margins", palette.crust),
             Triple("bar", "Toolbar", palette.surface),
-        )) {
+        ).take(if (BuildConfig.EREADER_BUILD) 1 else 3)) { // There all three are white.
             FilterChip(settings.backgroundId == id, { onChange(settings.copy(background = id)) },
                 label = { Text(label) },
                 leadingIcon = {

@@ -254,10 +254,7 @@ impl BookOverviewPrecomputed {
 
         let mut word_length_unique = [0u64; 5];
         for (i, (w, c)) in report.word_freq.iter().enumerate() {
-            let char_len = w.chars().count();
-            if char_len > 0 {
-                word_length_unique[(char_len - 1).min(4)] += 1;
-            }
+            word_length_unique[report.lang.word_length_group(w)] += 1;
             acc += *c as u64;
             let words_so_far = (i + 1) as u64;
             while m_idx < 5 && acc >= target_counts[m_idx] {
@@ -326,13 +323,9 @@ impl BookOverviewPrecomputed {
             counts
         });
 
-        let section_char_counts = book
-            .sections
-            .iter()
-            .map(|sec| sec.paragraphs.iter().map(|p| p.chars().count()).sum())
-            .collect();
+        let section_char_counts = report.sections.iter().map(|sec| sec.han as usize).collect();
 
-        let ja = report.segmenter.lang().is_ja();
+        let ja = report.lang.is_ja();
         let (jlpt, jlpt_approx) = if ja {
             let mut exact = [0u64; 6];
             let mut approx = [0u64; 6];
@@ -369,7 +362,7 @@ impl BookOverviewPrecomputed {
             c
         });
 
-        let lang = report.segmenter.lang();
+        let lang = report.lang;
         let cefr = hanstat_reading_core::vocab::Curriculum::for_european(lang).map(|curr| {
             let mut counts = [0u64; 7];
             for (w, n) in &report.word_freq {
@@ -485,9 +478,8 @@ pub fn lang_inputs_digest(
         Lang::Zh => {}
         Lang::Ko => text(&mut h, &segment::model_identity(SegmenterKind::Kiwi)),
         Lang::Ja => text(&mut h, &segment::model_identity(SegmenterKind::Sudachi)),
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-            text(&mut h, &segment::model_identity(SegmenterKind::European))
-        }
+        l if l.is_latin() => text(&mut h, &segment::model_identity(SegmenterKind::European)),
+        _ => {}
     }
     h.update([u8::from(fold)]);
     text(&mut h, if llm { hanstat::seg_llm::method() } else { "" });
@@ -876,7 +868,8 @@ pub fn compute_library_stats_and_plan(
             Lang::Ko => hanstat::korean::is_syllable,
             Lang::Ja => hanstat::japanese::is_counted_char,
             Lang::Zh => hanstat::chars::is_han,
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => char::is_alphabetic,
+            l if l.is_latin() => char::is_alphabetic,
+            _ => hanstat::chars::is_han,
         };
         let mut collector = libstats::Collector::new(lang, counted, fold);
         for (entry, prof) in &loaded_profiles {

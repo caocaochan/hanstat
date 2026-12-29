@@ -135,6 +135,8 @@ pub struct HeatmapDay {
 pub fn activity_heatmap_interactive(
     id_prefix: &'static str,
     days: &[HeatmapDay],
+    // What `chars` counts ("chars", "words").
+    unit: &str,
     cell_px: f32,
     gap_px: f32,
     th: &YeduTheme,
@@ -158,13 +160,13 @@ pub fn activity_heatmap_interactive(
                 let mut lines = Vec::new();
                 if day.secs >= 1.0 || day.chars > 0 {
                     lines.push(format!(
-                        "{} · {} chars",
+                        "{} · {} {unit}",
                         fmt_duration(day.secs),
                         fmt_int(day.chars)
                     ));
                     for (btitle, bsecs, bchars) in day.books.iter().take(6) {
                         lines.push(format!(
-                            "• {btitle} — {} · {} chars",
+                            "• {btitle} — {} · {} {unit}",
                             fmt_duration(*bsecs),
                             fmt_int(*bchars)
                         ));

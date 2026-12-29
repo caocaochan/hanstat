@@ -1,7 +1,7 @@
 //! EPUB 2/3 loading: container → OPF → spine order, with TOC labels.
 
 use super::html;
-use super::{Book, Section, SectionKind};
+use super::{Book, LanguageChoice, Section, SectionKind};
 use crate::lang::Lang;
 use encoding_rs::Encoding;
 use rayon::prelude::*;
@@ -208,14 +208,14 @@ pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
     let opf_dir = dir_of(&opf_path).to_owned();
     let manifest = manifest_of(&opf, &opf_dir);
     let spine = spine_of(opf.descendants().find(|n| n.tag_name().name() == "spine"));
-    let (lang, locale) = detect_lang_and_locale(
+    let (lang, locale) = try_detect_lang_and_locale(
         metadata(&opf, "language"),
         spine
             .iter()
             .filter_map(|(id, _)| manifest.get(id))
             .filter_map(|i| z.read(&i.href))
             .map(|b| decode_markup(&b).0),
-    );
+    )?;
     Ok(Package {
         title: first_title(&opf),
         lang,
@@ -245,41 +245,80 @@ pub fn detect_lang<'a>(
     tags: impl IntoIterator<Item = &'a str>,
     docs: impl IntoIterator<Item = String>,
 ) -> Lang {
-    detect_lang_and_locale(tags, docs).0
+    try_detect_lang_and_locale(tags, docs).map_or(Lang::Zh, |(l, _)| l)
 }
 
-fn detect_lang_and_locale<'a>(
+fn is_undetermined_tag(tag: &str) -> bool {
+    let primary = tag.split(['-', '_']).next().unwrap_or("");
+    primary.is_empty()
+        || primary.eq_ignore_ascii_case("und")
+        || primary.eq_ignore_ascii_case("mul")
+        || primary.eq_ignore_ascii_case("zxx")
+        || primary.eq_ignore_ascii_case("mis")
+        || primary.eq_ignore_ascii_case("root")
+}
+
+/// Detect the book's language and optional BCP 47 locale tag from OPF
+/// `<dc:language>` tags and sampled body documents, returning an error for
+/// explicitly unsupported language tags (e.g. `ms`, `it`, `pt`) or
+/// unsupported Latin-script body text instead of silently treating it as Chinese.
+pub fn try_detect_lang_and_locale<'a>(
     tags: impl IntoIterator<Item = &'a str>,
     docs: impl IntoIterator<Item = String>,
-) -> (Lang, Option<String>) {
+) -> Result<(Lang, Option<String>), String> {
     let mut cjk_tagged: Option<(Lang, String)> = None;
     let mut latin_tagged: Option<(Lang, String)> = None;
+    let mut unsupported_tag: Option<String> = None;
     for t in tags {
         let trimmed = t.trim();
         match Lang::from_code(trimmed) {
-            Some(Lang::Ko) => return (Lang::Ko, Some(trimmed.to_owned())),
+            Some(Lang::Ko) => return Ok((Lang::Ko, Some(trimmed.to_owned()))),
             Some(l) if l.is_cjk() => {
                 cjk_tagged.get_or_insert_with(|| (l, trimmed.to_owned()));
             }
             Some(l) => {
                 latin_tagged.get_or_insert_with(|| (l, trimmed.to_owned()));
             }
+            None if !is_undetermined_tag(trimmed) => {
+                unsupported_tag.get_or_insert_with(|| trimmed.to_owned());
+            }
             None => {}
         }
     }
     if let Some((l, loc)) = cjk_tagged {
-        return (l, Some(loc));
+        return Ok((l, Some(loc)));
     }
     if let Some((l, loc)) = latin_tagged {
         // Guard against CJK EPUBs carrying a tool's default `<dc:language>en</dc:language>`.
         let (hangul, kana, cjk, latin, _) = sample_scripts(docs, 4000);
         if cjk >= 20 && cjk * 5 >= (cjk + latin) {
             let detected = cjk_lang_from_counts(hangul, kana, cjk);
-            return (detected, None);
+            return Ok((detected, None));
         }
-        return (l, Some(loc));
+        return Ok((l, Some(loc)));
     }
-    (script_lang(docs), None)
+    if let Some(tag) = unsupported_tag {
+        // Still guard against mistagged CJK EPUBs, otherwise honour the explicit unsupported tag
+        // (e.g. `<dc:language>ms</dc:language>` for Malay).
+        let (hangul, kana, cjk, latin, _) = sample_scripts(docs, 4000);
+        if cjk >= 20 && cjk * 5 >= (cjk + latin) {
+            return Ok((cjk_lang_from_counts(hangul, kana, cjk), None));
+        }
+        let primary = tag.split(['-', '_']).next().unwrap_or(&tag);
+        let hint = if primary.eq_ignore_ascii_case("ms")
+            || primary.eq_ignore_ascii_case("msa")
+            || primary.eq_ignore_ascii_case("may")
+            || primary.eq_ignore_ascii_case("zsm")
+        {
+            format!("Malay ({tag})")
+        } else {
+            tag
+        };
+        return Err(format!(
+            "Unsupported book language: {hint}. Choose a supported language manually to open it anyway."
+        ));
+    }
+    Ok((try_script_lang(docs)?, None))
 }
 
 /// Strip XML/HTML tags and `<head>`/`<style>`/`<script>` blocks when sampling
@@ -404,21 +443,44 @@ fn sample_scripts(
 
 /// The language the scripts of `docs` say: CJK rules when CJK letters are
 /// present (Hangul > 50% → Ko, kana ≥ 5% → Ja, else Zh), or Latin language
-/// identification (En / De / Fr) when Latin letters dominate.
+/// identification (En / De / Fr / Es / Id) when Latin letters dominate.
 pub fn script_lang(docs: impl IntoIterator<Item = String>) -> Lang {
+    try_script_lang(docs).unwrap_or(Lang::Zh)
+}
+
+/// Like [`script_lang`], but returns an error for clearly unsupported
+/// Latin-script text (such as Malay, Italian, Portuguese, or Dutch) instead of
+/// silently falling back to Chinese.
+pub fn try_script_lang(docs: impl IntoIterator<Item = String>) -> Result<Lang, String> {
     let (hangul, kana, cjk, latin, sample) = sample_scripts(docs, 4000);
     if cjk >= 3 && cjk * 4 >= latin {
-        return cjk_lang_from_counts(hangul, kana, cjk);
+        return Ok(cjk_lang_from_counts(hangul, kana, cjk));
     }
-    if latin >= 20
-        && let Some(l) = super::latin_detect::detect_latin_lang(&sample)
-    {
-        return l;
+    if latin >= 20 {
+        match super::latin_detect::detect_latin_lang_detailed(&sample) {
+            super::latin_detect::LatinDetect::Supported(l) => return Ok(l),
+            super::latin_detect::LatinDetect::Unsupported(Some(hint)) => {
+                return Err(format!(
+                    "Unsupported book language ({hint}). Choose a supported language manually to open it anyway."
+                ));
+            }
+            super::latin_detect::LatinDetect::Unsupported(None) => {
+                return Err(
+                    "Unsupported Latin-script language. Supported languages: Chinese, Korean, Japanese, English, German, French, Spanish, Indonesian. Choose a language manually to open it anyway."
+                        .into(),
+                );
+            }
+            super::latin_detect::LatinDetect::TooShort => {}
+        }
     }
-    cjk_lang_from_counts(hangul, kana, cjk)
+    Ok(cjk_lang_from_counts(hangul, kana, cjk))
 }
 
 pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
+    load_for_language(bytes, LanguageChoice::Auto)
+}
+
+pub fn load_for_language(bytes: Vec<u8>, language: LanguageChoice) -> Result<Book, String> {
     let mut z = open_zip(bytes)?;
     let mut notes = Vec::new();
 
@@ -640,10 +702,24 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
 
     let cover = find_cover(&mut z, &opf, &manifest, &spine, &opf_dir);
     let languages = metadata(&opf, "language");
-    let (lang, locale) = detect_lang_and_locale(
-        languages,
-        sections.iter().map(|section| section.paragraphs.join("\n")),
-    );
+    let (lang, locale) = match language {
+        LanguageChoice::Auto => try_detect_lang_and_locale(
+            languages,
+            sections.iter().map(|section| section.paragraphs.join("\n")),
+        )?,
+        explicit => {
+            let detected = try_detect_lang_and_locale(
+                languages,
+                sections.iter().map(|section| section.paragraphs.join("\n")),
+            )
+            .ok();
+            let loc = detected
+                .as_ref()
+                .filter(|(l, _)| *l == explicit.resolve(*l))
+                .and_then(|(_, loc)| loc.clone());
+            (explicit.resolve(Lang::Zh), loc)
+        }
+    };
 
     Ok(Book {
         title,

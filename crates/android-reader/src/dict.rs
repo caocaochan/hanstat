@@ -144,6 +144,26 @@ pub struct GlossRef {
     pub block: u32,
     pub offset: u32,
     pub len: u32,
+    /// The word it defines, where it stands under another word's entry
+    /// (`hanstat_dict::lookup::Gloss::base`).
+    pub base: Option<String>,
+}
+
+impl GlossRef {
+    /// Its glossary as the lookup gave it.
+    fn json(&self, engine: &mut hanstat_dict::lookup::Engine, dict: usize) -> Option<String> {
+        let json = engine.glossary(dict, self.block)?;
+        Some(match &self.base {
+            Some(word) => crate::gloss::with_base_word(&json, word),
+            None => json,
+        })
+    }
+}
+
+/// One short meaning out of a word's definitions, for a list of words.
+#[uniffi::export]
+pub fn dict_first_sense(definitions: Vec<String>) -> String {
+    crate::gloss::first_sense(&definitions)
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -781,7 +801,7 @@ impl DictionaryEngine {
         let Some(pos) = l.position(&gloss.dictionary_id) else {
             return Vec::new();
         };
-        let Some(json) = l.engine.glossary(pos, gloss.block) else {
+        let Some(json) = gloss.json(&mut l.engine, pos) else {
             return Vec::new();
         };
         let (mut lines, plain) =
@@ -801,7 +821,7 @@ impl DictionaryEngine {
         let Some(pos) = l.position(&gloss.dictionary_id) else {
             return String::new();
         };
-        let Some(json) = l.engine.glossary(pos, gloss.block) else {
+        let Some(json) = gloss.json(&mut l.engine, pos) else {
             return String::new();
         };
         hanstat_dict::sc::glossary_for_anki(&json).unwrap_or_default()
@@ -1058,6 +1078,7 @@ fn convert_with_paragraph(
                     block: gl.slot,
                     offset: 0,
                     len: 0,
+                    base: gl.base.clone(),
                 };
                 if styled >= EAGER_STYLED_SENSES {
                     if json.len() <= 2 || hanstat_dict::lookup::is_deinflection_only_glossary(json)

@@ -216,7 +216,7 @@ impl Season {
     }
 
     /// Where the headwear's top left corner lies in a frame of the sprite.
-    pub fn hat_origin(self, design: u8, frame: usize) -> (u8, u8) {
+    pub fn hat_origin(self, design: u8, frame: usize) -> (u8, i16) {
         let (x, y) = BRIMS[design.clamp(1, DESIGNS) as usize - 1];
         let (ax, ay) = self.hat().anchor;
         // The original flutist sways down, designs 2–11 keep their heads still,
@@ -226,7 +226,8 @@ impl Season {
             (12.., 4..=7) => y - 1,
             _ => y,
         };
-        (x - ax, y - ay)
+        // Tall hats can extend above the frame on the higher-set faces.
+        (x - ax, i16::from(y) - i16::from(ay))
     }
 
     pub fn hat_rgba(self) -> Vec<u8> {
@@ -247,7 +248,7 @@ impl Season {
     }
 }
 
-// Centre of the brim and its bottom edge in the 70×78 source frames, in
+// Centre of the brim and its bottom edge in 70×78 layout units, in
 // design-number order. Day and night sheets share the same face placement.
 const BRIMS: [(u8, u8); DESIGNS as usize] = [
     (31, 28),
@@ -298,6 +299,12 @@ const BRIMS: [(u8, u8); DESIGNS as usize] = [
     (40, 27),
     (36, 27),
     (39, 27),
+    (36, 15),
+    (39, 14),
+    (36, 14),
+    (36, 14),
+    (36, 15),
+    (36, 15),
 ];
 
 #[cfg(test)]

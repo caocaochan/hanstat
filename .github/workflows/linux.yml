@@ -47,16 +47,16 @@ jobs:
           key: models-${{ runner.os }}-${{ hashFiles('src/models.rs') }}
 
       - name: Clippy
-        run: cargo clippy --release --all-targets --locked -- -D warnings
+        run: cargo clippy --profile check-release --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --profile check-release --locked --lib --bins --tests
 
       - name: Test review crate
-        run: cargo test --release --locked -p hanstat-review --lib --tests
+        run: cargo test --profile check-release --locked -p hanstat-review --lib --tests
 
       - name: Korean morphology with Kiwi
-        run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+        run: cargo test --profile check-release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
 
       # The JJWXC page helper (WebKitGTK 6.0) over its protocol, on a virtual
       # display. Ubuntu's AppArmor stops the unprivileged user namespaces
@@ -65,12 +65,12 @@ jobs:
       - name: JJWXC page helper
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          xvfb-run -a cargo test --release --locked --test jjwxc_helper -- --ignored
+          xvfb-run -a cargo test --profile check-release --locked --test jjwxc_helper -- --ignored
 
       # Web pages of the Comics section, drawn by WebKitGTK for the compositor
       # in the app; no display.
       - name: Web pages in the window
-        run: cargo test --release --locked --test web_page -- --ignored
+        run: cargo test --profile check-release --locked --test web_page -- --ignored
 
   after:
     name: Next

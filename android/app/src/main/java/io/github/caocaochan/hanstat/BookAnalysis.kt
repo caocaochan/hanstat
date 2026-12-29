@@ -476,7 +476,9 @@ private fun RealBookAnalysisScreen(
     ) {
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.filter { it != AnalysisTab.Grammar || report?.lang == "ko" }.forEach { option ->
+                AnalysisTab.entries.filter {
+                    (it != AnalysisTab.Grammar || report?.lang == "ko") && (it != AnalysisTab.Characters || !effectiveBookLang.isLatin)
+                }.forEach { option ->
                     FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
                 }
             }
@@ -581,8 +583,8 @@ private fun RealBookAnalysisScreen(
                             Box(
                                 Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(bandColor.copy(alpha = 0.16f))
-                                    .border(1.dp, bandColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .background(bandColor.tint(0.16f))
+                                    .border(1.dp, bandColor.soft(0.4f), RoundedCornerShape(8.dp))
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                             ) {
                                 Text(bandLabel, style = MaterialTheme.typography.labelSmall, color = bandColor)
@@ -606,9 +608,17 @@ private fun RealBookAnalysisScreen(
                     val cpm = (customSimCpm ?: defaultCpm).coerceIn(50, 800)
                     val estSeconds = ((current.totalCharacters.toDouble() / cpm.toDouble()) * 60.0).roundToInt()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric(formatCount(current.totalCharacters.toInt()), "Characters", Modifier.weight(1f))
-                        Metric(formatCount(current.uniqueCharacters.toInt()), "Unique chars", Modifier.weight(1f))
-                        Metric(formatReadingDuration(estSeconds), "~at $cpm/m", Modifier.weight(1f))
+                        if (reportLang.isLatin) {
+                            // Its letters say nothing about a book.
+                            europeanReadability?.let {
+                                Metric(formatCount(it.sentences.toInt()), "Sentences", Modifier.weight(1f))
+                                Metric("%.1f".format(it.avgSentenceLen), "Words / sentence", Modifier.weight(1f))
+                            }
+                        } else {
+                            Metric(formatCount(current.totalCharacters.toInt()), reportLang.countUnitPlural.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
+                            Metric(formatCount(current.uniqueCharacters.toInt()), "Unique ${reportLang.countUnitShort}", Modifier.weight(1f))
+                        }
+                        Metric(formatReadingDuration(estSeconds), "At $cpm ${reportLang.speedUnitShort}", Modifier.weight(1f))
                     }
                 }
                 item {
@@ -646,6 +656,7 @@ private fun RealBookAnalysisScreen(
                     val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: ts.fallbackSpeed(reportLang)).coerceIn(50, 800)
                     val activeCpm = (customSimCpm ?: defaultCpm).coerceIn(50, 800)
                     ReadingSpeedAndProgressCard(
+                        language = reportLang,
                         totalCharacters = current.totalCharacters.toLong(),
                         progressPct = if (imported.read) 100 else book.progress,
                         bookTotals = bookTotals,
@@ -661,7 +672,7 @@ private fun RealBookAnalysisScreen(
                         BookReadingSessionsCard(
                             sessions = mergedSessions,
                             language = reportLang,
-                            bookTotalChars = if (reportLang.isLatin) current.totalWords.toInt() else current.totalCharacters.toInt(),
+                            bookTotalChars = current.totalCharacters.toInt(),
                             trackerSettings = offlineLibrary.trackerSettings,
                             onSelectSession = onSelectSession,
                         )
@@ -716,7 +727,7 @@ private fun RealBookAnalysisScreen(
                     item { AnkiBreakdownCard(current.ankiBreakdown) }
                 }
                 if (current.wordLengthCounts.sum() > 0u) {
-                    item { WordLengthCard(current.wordLengthTokens, current.wordLengthCounts, current.totalWords) }
+                    item { WordLengthCard(reportLang.wordLengthLabels, current.wordLengthTokens, current.wordLengthCounts, current.totalWords) }
                 }
                 if (isKorean && current.grammar.isNotEmpty()) {
                     item {
@@ -734,7 +745,7 @@ private fun RealBookAnalysisScreen(
                                 .pageGroup()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(p.mantle)
-                                .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -904,7 +915,8 @@ private fun RealBookAnalysisScreen(
                         Box(Modifier.weight(1f)) {
                             AnalysisCheckRow(
                                 title = section.title,
-                                detail = "${formatCount(section.characters.toInt())} characters · ${formatCount(section.words.toInt())} words",
+                                detail = if (reportLang.isLatin) "${formatCount(section.characters.toInt())} words"
+                                else "${formatCount(section.characters.toInt())} ${reportLang.countUnitPlural} · ${formatCount(section.words.toInt())} words",
                                 checked = spine !in excluded,
                             ) { checked ->
                                 val next = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
@@ -1161,7 +1173,7 @@ private fun RealBookAnalysisScreen(
                     color = p.muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = p.border.soft(0.6f))
                 OutlinedButton(
                     onClick = {
                         optionsOpen = false
@@ -1223,7 +1235,7 @@ private fun RealBookAnalysisScreen(
                                     Text(plain.take(600), style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
-                            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                            HorizontalDivider(color = p.border.soft(0.5f))
                         }
                     }
                 }
@@ -1317,7 +1329,7 @@ private fun RealBookAnalysisScreen(
                         onOpenAudioExports()
                     }
                 }
-                ActionRow("Characters (.csv)", "All characters with Unicode codepoint, count, %, cumulative %", Glyph.Hanzi) {
+                if (!effectiveBookLang.isLatin) ActionRow("Characters (.csv)", "All characters with Unicode codepoint, count, %, cumulative %", Glyph.Hanzi) {
                     launchExport(AnalysisExportKind.CharsCsv)
                 }
                 ActionRow("Unknown words (.txt)", "One unknown word per line in frequency order", Glyph.MarkUnknown) {
@@ -1331,7 +1343,7 @@ private fun RealBookAnalysisScreen(
                         launchExport(AnalysisExportKind.EpubCopy)
                     }
                 }
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = p.border.soft(0.6f))
                 ActionRow("Copy unique words", "Copy all unique words in frequency order", Glyph.Copy) {
                     exportOpen = false
                     val activeSession = session ?: return@ActionRow
@@ -1345,7 +1357,7 @@ private fun RealBookAnalysisScreen(
                         exportStatus = "Copied ${formatCount(text.lineSequence().count { it.isNotEmpty() })} unique words."
                     }
                 }
-                ActionRow("Copy unique characters", "Copy all unique characters in frequency order", Glyph.Copy) {
+                if (!effectiveBookLang.isLatin) ActionRow("Copy unique characters", "Copy all unique characters in frequency order", Glyph.Copy) {
                     exportOpen = false
                     val activeSession = session ?: return@ActionRow
                     val matcher = offlineLibrary.currentVocabMatcher() ?: return@ActionRow
@@ -1393,6 +1405,7 @@ internal fun difficultyExplanation(bandIdx: Int, milestones: List<CoverageMilest
 
 @Composable
 private fun ReadingSpeedAndProgressCard(
+    language: BookLanguage,
     totalCharacters: Long,
     progressPct: Int,
     bookTotals: BookReadingTotals,
@@ -1420,7 +1433,7 @@ private fun ReadingSpeedAndProgressCard(
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1437,22 +1450,22 @@ private fun ReadingSpeedAndProgressCard(
             val readSoFarParts = buildList {
                 add("${progressPct.coerceIn(0, 100)}% read")
                 if (spentSecs > 0) add("${formatReadingDuration(spentSecs)} spent")
-                if (spentChars > 0) add("${formatCompactCount(spentChars.toLong())} chars")
+                if (spentChars > 0) add("${formatCompactCount(spentChars.toLong())} ${language.countUnitShort}")
                 if (progressPct < 100 && remainingSecs > 0) add("~${formatReadingDuration(remainingSecs)} left")
             }.joinToString(" · ")
             Text("Read so far: $readSoFarParts", color = p.tealText, style = MaterialTheme.typography.labelMedium)
         } else if (totalEstSecs > 0) {
             Text(
-                "Estimated full read: ${formatReadingDuration(totalEstSecs)} at $activeCpm chars/min",
+                "Estimated full read: ${formatReadingDuration(totalEstSecs)} at $activeCpm ${language.countUnitShort}/min",
                 color = p.muted,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         NumericSliderHeader(
             label = "Reading speed",
-            displayValue = "$activeCpm cpm",
+            displayValue = "$activeCpm ${language.speedUnitShort}",
             initialInput = activeCpm.toString(),
-            rangeHint = "50–800 chars/min",
+            rangeHint = "50–800 ${language.countUnitShort}/min",
             min = 50f,
             max = 800f,
             step = 10f,
@@ -1476,15 +1489,17 @@ private fun EuropeanReadabilityCard(r: EuropeanReadability) {
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("Readability", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Metric("%.1f".format(r.primaryScore), r.primaryName, Modifier.weight(1f))
-            Metric("%.1f".format(r.secondaryScore), r.secondaryName, Modifier.weight(1f))
-            Metric("%.1f".format(r.lix), "LIX", Modifier.weight(1f))
+            if (r.secondaryName.isNotEmpty() && r.secondaryName != "LIX") {
+                Metric("%.1f".format(r.secondaryScore), r.secondaryName, Modifier.weight(1f))
+            }
+            if (r.primaryName != "LIX") Metric("%.1f".format(r.lix), "LIX", Modifier.weight(1f))
         }
         Text(
             "${"%.1f".format(r.avgSentenceLen)} words/sentence · ${"%.2f".format(r.avgSyllablesPerWord)} syllables/word · ${formatCount(r.sentences.toInt())} sentences",
@@ -1507,17 +1522,14 @@ private fun BookCompositionCard(
     val avgCharsPerSection = if (includedSections > 0) (totalCharacters / includedSections).toInt() else 0
     val avgWordLen = if (totalWords > 0L) totalCharacters.toDouble() / totalWords.toDouble() else 0.0
     val avgRepeats = if (uniqueWords > 0L) totalWords.toDouble() / uniqueWords.toDouble() else 0.0
-    val unitLabel = when (language) {
-        BookLanguage.Korean -> "syllables"
-        else -> "chars"
-    }
+    val unitLabel = language.countUnitShort
     Column(
         Modifier
             .fillMaxWidth()
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1528,7 +1540,8 @@ private fun BookCompositionCard(
             style = MaterialTheme.typography.bodySmall,
         )
         Text(
-            "Avg word length: ${"%.2f".format(avgWordLen)} $unitLabel · Avg repetition: ${"%.1f".format(avgRepeats)}× per unique word",
+            (if (language.isLatin) "" else "Avg word length: ${"%.2f".format(avgWordLen)} $unitLabel · ") +
+                "Avg repetition: ${"%.1f".format(avgRepeats)}× per unique word",
             color = p.muted,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -1548,7 +1561,7 @@ private fun KoreanGrammarSummaryCard(
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1572,7 +1585,7 @@ private fun KoreanGrammarSummaryCard(
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(p.surface)
+                        .tile(p.surface, RoundedCornerShape(8.dp))
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -1595,7 +1608,7 @@ private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1606,7 +1619,7 @@ private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
                 Column(
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(p.surface)
+                        .tile(p.surface, RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Text("${m.targetPercent}%", style = MaterialTheme.typography.labelLarge, color = p.accentText)
@@ -1646,7 +1659,7 @@ private fun AnkiBreakdownCard(anki: AnkiBreakdown) {
         Triple("Mature", anki.matureUnique.toInt(), p.green),
         Triple("Young", anki.youngUnique.toInt(), p.teal),
         Triple("Learning", anki.learningUnique.toInt(), p.yellow),
-        Triple("New", anki.newUnique.toInt(), p.accent),
+        Triple("New", anki.newUnique.toInt(), p.blue),
         Triple("Other", anki.unseenUnique.toInt(), p.border),
     )
     Column(
@@ -1655,7 +1668,7 @@ private fun AnkiBreakdownCard(anki: AnkiBreakdown) {
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1679,9 +1692,8 @@ private fun AnkiBreakdownCard(anki: AnkiBreakdown) {
 }
 
 @Composable
-private fun WordLengthCard(tokens: List<UInt>, uniqueCounts: List<UInt>, totalWords: UInt) {
+private fun WordLengthCard(labels: List<String>, tokens: List<UInt>, uniqueCounts: List<UInt>, totalWords: UInt) {
     val p = LocalYedu.current
-    val labels = listOf("1 ch", "2 ch", "3 ch", "4 ch", "5+ ch")
     val useTokens = tokens.size >= 5 && tokens.any { it > 0u }
     val primary = if (useTokens) tokens else uniqueCounts
     val denom = (if (useTokens) totalWords else uniqueCounts.sum()).toFloat().coerceAtLeast(1f)
@@ -1691,7 +1703,7 @@ private fun WordLengthCard(tokens: List<UInt>, uniqueCounts: List<UInt>, totalWo
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1761,7 +1773,7 @@ private fun SampleBookAnalysisScreen(
                 item { Text("Sample analysis · ${language.label}", color = p.muted) }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric(analysis.characters.sumOf { it.second }.toString(), "Characters", Modifier.weight(1f))
+                        Metric(analysis.characters.sumOf { it.second }.toString(), if (language.isLatin) "Letters" else "Characters", Modifier.weight(1f))
                         Metric(analysis.sections.count { it.index !in excluded }.toString(), "Included sections", Modifier.weight(1f))
                     }
                 }
@@ -1803,7 +1815,7 @@ private fun SampleBookAnalysisScreen(
             AnalysisTab.Sections -> {
                 item { SectionHeading("Include in analysis") }
                 items(analysis.sections, key = { it.index }) { section ->
-                    AnalysisCheckRow(section.title, "${section.characters} characters", section.index !in excluded) { checked ->
+                    AnalysisCheckRow(section.title, "${section.characters} ${if (language.isLatin) "letters" else "characters"}", section.index !in excluded) { checked ->
                         excluded = if (checked) excluded.filter { it != section.index }.toIntArray() else excluded + section.index
                     }
                 }
@@ -2047,12 +2059,7 @@ private fun CumulativeCoverageCurveCard(
             val plotH = (h - padT - padB).coerceAtLeast(1f)
             for (pct in listOf(0.5f, 0.8f, 0.95f, 0.98f)) {
                 val y = padT + (1f - pct) * plotH
-                drawLine(
-                    color = if (pct >= 0.95f) p.teal.copy(alpha = 0.45f) else p.border.copy(alpha = 0.45f),
-                    start = androidx.compose.ui.geometry.Offset(0f, y),
-                    end = androidx.compose.ui.geometry.Offset(w, y),
-                    strokeWidth = if (pct >= 0.95f) 1.5f else 1f,
-                )
+                gridLine(p, y, color = if (pct >= 0.95f) p.teal.copy(alpha = 0.45f) else p.border.copy(alpha = 0.45f), wide = if (pct >= 0.95f) 1.5f else 1f)
             }
             val path = androidx.compose.ui.graphics.Path()
             pts.forEachIndexed { idx, (xF, yF) ->
@@ -2081,29 +2088,27 @@ private fun RunningKnownBreakdownCard(
     val p = LocalYedu.current
     val total = (matureOcc + youngOcc + listedOcc + learningOcc + newOcc + unknownOcc).coerceAtLeast(1L)
     val segs = listOf(
-        Triple("Mature", matureOcc, p.green),
-        Triple("Young", youngOcc, p.teal),
-        Triple("Listed", listedOcc, p.accent),
-        Triple("Learning", learningOcc, p.yellow),
-        Triple("New", newOcc, p.peach),
-        Triple("Unknown", unknownOcc, p.red.copy(alpha = 0.72f)),
+        Triple("Mature", matureOcc, 0 to p.green),
+        Triple("Young", youngOcc, 1 to p.teal),
+        Triple("Listed", listedOcc, 2 to p.blue),
+        Triple("Learning", learningOcc, 3 to p.yellow),
+        Triple("New", newOcc, 4 to p.peach),
+        Triple("Unknown", unknownOcc, NO_LEVEL to p.red.copy(alpha = 0.72f)),
     ).filter { it.second > 0L }
     if (segs.isEmpty()) return
     YeduCard(verticalSpacing = 8.dp) {
         Text("Running words breakdown", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        Row(
-            Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)),
-        ) {
-            segs.forEach { (_, count, col) ->
+        PartBar {
+            segs.forEachIndexed { i, (_, count, fill) ->
                 val weight = (count.toFloat() / total.toFloat()).coerceAtLeast(0.005f)
-                Box(Modifier.weight(weight).fillMaxSize().background(col))
+                PartBarPart(weight, fill.first, fill.second, last = i == segs.lastIndex)
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            segs.forEach { (lbl, count, col) ->
+            segs.forEach { (lbl, count, fill) ->
                 val pct = (count.toDouble() / total.toDouble()) * 100.0
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(col))
+                    PartSwatch(fill.first, fill.second)
                     Text(
                         "$lbl ${"%.1f%%".format(pct)}",
                         style = MaterialTheme.typography.labelSmall,
@@ -2119,39 +2124,28 @@ private fun RunningKnownBreakdownCard(
 private fun BookLevelStackedBarCard(bar: io.github.caocaochan.hanstat.readerbridge.BookLevelBar) {
     val p = LocalYedu.current
     val total = bar.segments.sumOf { it.count.toLong() }.coerceAtLeast(1L)
-    val palette = listOf(
-        p.green,
-        p.teal,
-        p.accent,
-        p.yellow,
-        p.peach,
-        p.red,
-        p.accentText,
-        p.muted.copy(alpha = 0.55f),
-        p.border,
-    )
+    val palette = p.levelColors
     YeduCard(verticalSpacing = 8.dp) {
         Text(bar.title, style = MaterialTheme.typography.titleSmall)
         if (bar.note.isNotBlank()) {
             Text(bar.note, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        Row(
-            Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)),
-        ) {
-            bar.segments.forEachIndexed { idx, seg ->
+        fun fill(seg: io.github.caocaochan.hanstat.readerbridge.LevelBarSegment) =
+            if (seg.label == "Other" || seg.label == "Unlisted") NO_LEVEL to p.muted.copy(alpha = 0.45f)
+            else (seg.level.toInt() % palette.size).let { it to palette[it] }
+        PartBar {
+            bar.segments.forEachIndexed { i, seg ->
                 val weight = (seg.count.toDouble() / total.toDouble()).toFloat().coerceAtLeast(0.005f)
-                val col = if (seg.label == "Other" || seg.label == "Unlisted") p.muted.copy(alpha = 0.45f)
-                else palette[idx % palette.size]
-                Box(Modifier.weight(weight).fillMaxSize().background(col))
+                val (slot, color) = fill(seg)
+                PartBarPart(weight, slot, color, last = i == bar.segments.lastIndex)
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            bar.segments.forEachIndexed { idx, seg ->
+            bar.segments.forEach { seg ->
                 val pct = (seg.count.toDouble() / total.toDouble()) * 100.0
-                val col = if (seg.label == "Other" || seg.label == "Unlisted") p.muted.copy(alpha = 0.45f)
-                else palette[idx % palette.size]
+                val (slot, color) = fill(seg)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(col))
+                    PartSwatch(slot, color)
                     Text(
                         "${seg.label} ${"%.1f%%".format(pct)}",
                         style = MaterialTheme.typography.labelSmall,

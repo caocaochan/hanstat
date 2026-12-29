@@ -111,10 +111,11 @@ pub enum VoiceLangSlot {
     German,
     French,
     Spanish,
+    Indonesian,
 }
 
 impl VoiceLangSlot {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Simplified,
         Self::Traditional,
         Self::Korean,
@@ -123,6 +124,7 @@ impl VoiceLangSlot {
         Self::German,
         Self::French,
         Self::Spanish,
+        Self::Indonesian,
     ];
 
     pub fn lang(self) -> Lang {
@@ -134,7 +136,13 @@ impl VoiceLangSlot {
             Self::German => Lang::De,
             Self::French => Lang::Fr,
             Self::Spanish => Lang::Es,
+            Self::Indonesian => Lang::Id,
         }
+    }
+
+    /// True when the bundled Qwen3-TTS local engine speaks this language (§7.1).
+    pub const fn supports_local(self) -> bool {
+        !matches!(self, Self::Indonesian)
     }
 
     pub fn label(self) -> &'static str {
@@ -147,6 +155,7 @@ impl VoiceLangSlot {
             Self::German => "German",
             Self::French => "French",
             Self::Spanish => "Spanish",
+            Self::Indonesian => "Indonesian",
         }
     }
 
@@ -160,6 +169,7 @@ impl VoiceLangSlot {
             Self::German => "german",
             Self::French => "french",
             Self::Spanish => "spanish",
+            Self::Indonesian => "indonesian",
         }
     }
 
@@ -174,6 +184,7 @@ impl VoiceLangSlot {
             Self::German => "de-DE-KatjaNeural",
             Self::French => "fr-FR-DeniseNeural",
             Self::Spanish => "es-ES-ElviraNeural",
+            Self::Indonesian => "id-ID-GadisNeural",
         }
     }
 
@@ -244,6 +255,10 @@ impl VoiceLangSlot {
                 ("es-MX-JorgeNeural", "Jorge (Mexico Male)"),
                 ("es-US-PalomaNeural", "Paloma (US Latin America Female)"),
             ],
+            Self::Indonesian => &[
+                ("id-ID-GadisNeural", "Gadis (Indonesian Female)"),
+                ("id-ID-ArdiNeural", "Ardi (Indonesian Male)"),
+            ],
         }
     }
 }
@@ -264,6 +279,7 @@ pub struct TtsConfig {
     pub voice_de: String,
     pub voice_fr: String,
     pub voice_es: String,
+    pub voice_id: String,
     pub azure_rate: i32,
     pub prefer_duchinese_audio: bool,
     pub local_speaker: String,
@@ -298,6 +314,7 @@ impl Default for TtsConfig {
             voice_de: "de-DE-KatjaNeural".to_owned(),
             voice_fr: "fr-FR-DeniseNeural".to_owned(),
             voice_es: "es-ES-ElviraNeural".to_owned(),
+            voice_id: "id-ID-GadisNeural".to_owned(),
             azure_rate: 0,
             prefer_duchinese_audio: true,
             local_speaker: "vivian".to_owned(),
@@ -427,6 +444,15 @@ impl TtsConfig {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("es-ES-ElviraNeural")
             .to_owned();
+        let voice_id = val
+            .and_then(|v| {
+                v.get("indonesian")
+                    .and_then(|s| s.get("voice"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("id-ID-GadisNeural")
+            .to_owned();
         let playback_speed = slot_val
             .and_then(|s| s.get("playback"))
             .or_else(|| val.and_then(|v| v.get("playback")))
@@ -459,10 +485,17 @@ impl TtsConfig {
             .and_then(Value::as_str)
             .map(|s| s.to_ascii_lowercase());
         let source = match saved_source.as_deref() {
-            Some("local") => TtsSource::Local,
+            Some("local") if slot.supports_local() => TtsSource::Local,
+            Some("local") => {
+                if has_azure_key {
+                    TtsSource::Azure
+                } else {
+                    TtsSource::System
+                }
+            }
             Some("system") => TtsSource::System,
             Some("azure") => TtsSource::Azure,
-            _ if !has_azure_key && local_models_ready => TtsSource::Local,
+            _ if !has_azure_key && local_models_ready && slot.supports_local() => TtsSource::Local,
             _ if !has_azure_key => TtsSource::System,
             _ => TtsSource::Azure,
         };
@@ -485,7 +518,8 @@ impl TtsConfig {
                 VoiceLangSlot::English
                 | VoiceLangSlot::German
                 | VoiceLangSlot::French
-                | VoiceLangSlot::Spanish => "ryan",
+                | VoiceLangSlot::Spanish
+                | VoiceLangSlot::Indonesian => "ryan",
                 VoiceLangSlot::Simplified | VoiceLangSlot::Traditional => "vivian",
             })
             .to_owned();
@@ -548,6 +582,7 @@ impl TtsConfig {
             voice_de,
             voice_fr,
             voice_es,
+            voice_id,
             azure_rate,
             prefer_duchinese_audio,
             local_speaker,
@@ -579,6 +614,7 @@ impl TtsConfig {
             VoiceLangSlot::German => &self.voice_de,
             VoiceLangSlot::French => &self.voice_fr,
             VoiceLangSlot::Spanish => &self.voice_es,
+            VoiceLangSlot::Indonesian => &self.voice_id,
         }
     }
 
@@ -592,6 +628,7 @@ impl TtsConfig {
             VoiceLangSlot::German => self.voice_de = voice,
             VoiceLangSlot::French => self.voice_fr = voice,
             VoiceLangSlot::Spanish => self.voice_es = voice,
+            VoiceLangSlot::Indonesian => self.voice_id = voice,
         }
     }
 
@@ -749,6 +786,7 @@ impl TtsConfig {
             Lang::De => VoiceLangSlot::German,
             Lang::Fr => VoiceLangSlot::French,
             Lang::Es => VoiceLangSlot::Spanish,
+            Lang::Id => VoiceLangSlot::Indonesian,
         }
     }
 
@@ -1267,6 +1305,7 @@ impl TtsController {
             Lang::De => VoiceLangSlot::German,
             Lang::Fr => VoiceLangSlot::French,
             Lang::Es => VoiceLangSlot::Spanish,
+            Lang::Id => VoiceLangSlot::Indonesian,
             Lang::Zh if traditional => VoiceLangSlot::Traditional,
             Lang::Zh => VoiceLangSlot::Simplified,
         };
@@ -2033,6 +2072,8 @@ const VOICE_PREVIEW_GERMAN: &str =
     "Der Abendregen fiel leise auf die Dächer, als sie das Buch im ersten Kapitel aufschlug.";
 const VOICE_PREVIEW_FRENCH: &str = "La pluie du soir tombait doucement sur les toits tandis qu’elle ouvrait le livre au premier chapitre.";
 const VOICE_PREVIEW_SPANISH: &str = "La lluvia de la tarde caía suavemente sobre los tejados mientras ella abría el libro por el primer capítulo.";
+const VOICE_PREVIEW_INDONESIAN: &str =
+    "Hujan sore turun perlahan di atas atap ketika ia membuka buku pada bab pertama.";
 
 pub fn voice_preview_sentence(slot: VoiceLangSlot) -> &'static str {
     match slot {
@@ -2044,6 +2085,7 @@ pub fn voice_preview_sentence(slot: VoiceLangSlot) -> &'static str {
         VoiceLangSlot::German => VOICE_PREVIEW_GERMAN,
         VoiceLangSlot::French => VOICE_PREVIEW_FRENCH,
         VoiceLangSlot::Spanish => VOICE_PREVIEW_SPANISH,
+        VoiceLangSlot::Indonesian => VOICE_PREVIEW_INDONESIAN,
     }
 }
 
@@ -2060,6 +2102,8 @@ pub fn voice_preview_sentence_for_azure(voice: &str, slot: VoiceLangSlot) -> &'s
         VOICE_PREVIEW_FRENCH
     } else if voice.starts_with("es-") {
         VOICE_PREVIEW_SPANISH
+    } else if voice.starts_with("id-") {
+        VOICE_PREVIEW_INDONESIAN
     } else if voice.starts_with("zh-TW") || voice.starts_with("zh-HK") {
         VOICE_PREVIEW_TRADITIONAL
     } else if voice.starts_with("zh-CN") {
@@ -2669,16 +2713,7 @@ pub fn export_hbook_package(
 }
 
 fn lang_choice_for(lang: Lang) -> hanstat_reading_core::extract::LanguageChoice {
-    use hanstat_reading_core::extract::LanguageChoice;
-    match lang {
-        Lang::Zh => LanguageChoice::Chinese,
-        Lang::Ko => LanguageChoice::Korean,
-        Lang::Ja => LanguageChoice::Japanese,
-        Lang::En => LanguageChoice::English,
-        Lang::De => LanguageChoice::German,
-        Lang::Fr => LanguageChoice::French,
-        Lang::Es => LanguageChoice::Spanish,
-    }
+    hanstat_reading_core::extract::LanguageChoice::from_lang(lang)
 }
 
 fn collect_extra_native_for_epub(
@@ -4443,6 +4478,7 @@ pub fn resolve_card_tts_audio(
         Lang::De => VoiceLangSlot::German,
         Lang::Fr => VoiceLangSlot::French,
         Lang::Es => VoiceLangSlot::Spanish,
+        Lang::Id => VoiceLangSlot::Indonesian,
         Lang::Zh if ctx.traditional => VoiceLangSlot::Traditional,
         Lang::Zh => VoiceLangSlot::Simplified,
     };

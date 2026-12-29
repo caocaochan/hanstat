@@ -23,8 +23,13 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  version:
+    name: Version
+    uses: ./.github/workflows/version.yml
+
   macos:
     name: macOS
+    needs: version
     runs-on: macos-latest # Apple Silicon
     steps:
       - uses: actions/checkout@v7
@@ -42,33 +47,36 @@ jobs:
           key: models-${{ runner.os }}-${{ hashFiles('src/models.rs') }}
 
       - name: Clippy
-        run: cargo clippy --release --all-targets --locked -- -D warnings
+        run: cargo clippy --profile check-release --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --profile check-release --locked --lib --bins --tests
 
       - name: Test review crate
-        run: cargo test --release --locked -p hanstat-review --lib --tests
+        run: cargo test --profile check-release --locked -p hanstat-review --lib --tests
 
       - name: Korean morphology with Kiwi
-        run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+        run: cargo test --profile check-release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
 
       # Nobody runs the app on a Mac before a release: this is the only check
       # that the JJWXC sign-in window opens there.
       - name: JJWXC page helper
-        run: cargo test --release --locked --test jjwxc_helper -- --ignored
+        run: cargo test --profile check-release --locked --test jjwxc_helper -- --ignored
 
       - name: Build
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         run: cargo build --release --locked --bins
 
       # hanstat.app as hanstat-aarch64-apple-darwin.zip, the asset the
       # in-app updater looks for on macOS.
       - name: Package
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         run: |
           sh macos/bundle.sh dist
           unzip -l dist/hanstat-aarch64-apple-darwin.zip
 
       - uses: actions/upload-artifact@v7
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         with:
           name: hanstat-aarch64-apple-darwin
           path: dist/hanstat-aarch64-apple-darwin.zip*
@@ -77,7 +85,7 @@ jobs:
 
   after:
     name: Next
-    needs: macos
+    needs: [version, macos]
     if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       actions: write
@@ -85,4 +93,4 @@ jobs:
       contents: read
     uses: ./.github/workflows/after.yml
     with:
-      result: ${{ needs.macos.result }}
+      result: ${{ needs.macos.result == 'success' && 'success' || 'failure' }}

@@ -501,6 +501,7 @@ pub fn line_text(design: u8, kind: Kind, line: usize) -> &'static str {
         Lang::Es => &ES_LINES,
         Lang::De => &DE_LINES,
         Lang::Fr => &FR_LINES,
+        Lang::Id => &ID_LINES,
     };
     table[kind.index()][l]
 }
@@ -649,6 +650,24 @@ const FR_LINES: [[&str; LINES_PER_KIND]; 3] = [
         "C'est l'heure de boire un peu d'eau !",
         "Tu lis depuis un moment. Bois une gorgée d'eau.",
         "Tu as soif ? Va te chercher un verre d'eau.",
+    ],
+];
+
+pub const ID_LINES: [[&str; LINES_PER_KIND]; 3] = [
+    [
+        "Sudah waktunya rehat sebentar—alihkan pandangan ke kejauhan dulu ya.",
+        "Mata juga butuh jeda. Tutup sebentar selama dua puluh detik.",
+        "Kamu sudah fokus cukup lama—ambil jeda singkat dulu ya.",
+    ],
+    [
+        "Istirahat sejenak! Regangkan bahu dan kedipkan mata beberapa kali.",
+        "Berdiri dan berjalan sebentar, lalu kembali lagi kalau sudah nyaman.",
+        "Regangkan leher dan tangan, bacaannya tidak akan ke mana-mana.",
+    ],
+    [
+        "Minum air dulu yuk, biar tetap segar saat lanjut membaca.",
+        "Rehat sebentar sambil minum air membantu ingatan mengendapkan kata-kata baru.",
+        "Istirahat sejenak dan minum segelas air, nanti lanjut lagi dengan kepala yang lebih ringan.",
     ],
 ];
 

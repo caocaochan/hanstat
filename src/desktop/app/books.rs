@@ -50,6 +50,13 @@ impl YeduApp {
             .find(|b| b.id == book_id)
             .map(|b| b.title.clone());
         let in_library = lib_title.is_some();
+        // A book that has left the Library has only its totals.
+        let lang = self
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == book_id)
+            .map_or(self.library_lang, |b| b.lang);
         let (stats_title, read_secs, read_chars, listen_secs, finished) = rs::with(|st| {
             st.books
                 .get(book_id)
@@ -73,6 +80,7 @@ impl YeduApp {
             title,
             read_secs,
             read_chars,
+            lang,
             listen_secs,
             finished,
             in_library,

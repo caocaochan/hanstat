@@ -1,6 +1,7 @@
 //! The Stats tab: reading activity.
 
 use super::*;
+use hanstat_reading_core::lang::CountUnit;
 
 pub(super) fn month_start_day(y: i64, m: i64) -> i32 {
     let (y, m) = (y + (m - 1).div_euclid(12), (m - 1).rem_euclid(12) + 1);
@@ -90,7 +91,7 @@ pub(super) fn render_reading_activity_stats(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let korean = app.library_lang.is_ko();
+    let counted_in = app.library_lang.spec().count_unit;
     let activity = reading_activity(app);
     let summary = &activity.summary;
     let tracker_settings = &activity.settings;
@@ -183,7 +184,7 @@ pub(super) fn render_reading_activity_stats(
             parts.push(format!(
                 "{} {}",
                 fmt_int(g.chars),
-                if korean { "syl" } else { "ch" }
+                counted_in.plural_short()
             ));
         }
         if parts.is_empty() {
@@ -230,11 +231,9 @@ pub(super) fn render_reading_activity_stats(
                     let val = bar_val(&sum);
                     let detail = match measure {
                         ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
-                        ReadingMeasure::Chars => format!(
-                            "{} {}",
-                            fmt_int(val as u64),
-                            if korean { "syllables" } else { "chars" }
-                        ),
+                        ReadingMeasure::Chars => {
+                            format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                        }
                     };
                     BarItem {
                         label: SharedString::from(MONTHS_SHORT[(m - 1) as usize]),
@@ -257,11 +256,9 @@ pub(super) fn render_reading_activity_stats(
                     let val = bar_val(&d);
                     let detail = match measure {
                         ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
-                        ReadingMeasure::Chars => format!(
-                            "{} {}",
-                            fmt_int(val as u64),
-                            if korean { "syllables" } else { "chars" }
-                        ),
+                        ReadingMeasure::Chars => {
+                            format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                        }
                     };
                     BarItem {
                         label: SharedString::from(if day_of_m == 1 || day_of_m % 5 == 0 {
@@ -297,11 +294,9 @@ pub(super) fn render_reading_activity_stats(
                     let val = bar_val(&d);
                     let detail = match measure {
                         ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
-                        ReadingMeasure::Chars => format!(
-                            "{} {}",
-                            fmt_int(val as u64),
-                            if korean { "syllables" } else { "chars" }
-                        ),
+                        ReadingMeasure::Chars => {
+                            format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                        }
                     };
                     BarItem {
                         label: SharedString::from(wd[i % 7]),
@@ -343,7 +338,7 @@ pub(super) fn render_reading_activity_stats(
                         "{} · {} {}",
                         fmt_duration(d.read_secs),
                         fmt_int(d.read_chars),
-                        if korean { "syllables" } else { "chars" }
+                        counted_in.plural_short()
                     )),
                     book_id: None,
                     drill_day: None,
@@ -357,7 +352,7 @@ pub(super) fn render_reading_activity_stats(
                         "{} · {} {}",
                         fmt_duration(d.listen_secs),
                         fmt_int(d.listen_chars),
-                        if korean { "syllables" } else { "chars" }
+                        counted_in.plural_short()
                     )),
                     book_id: None,
                     drill_day: None,
@@ -375,11 +370,9 @@ pub(super) fn render_reading_activity_stats(
                     let val = bar_val(&d);
                     let detail = match measure {
                         ReadingMeasure::Time => fmt_duration((val as f64) * 60.0),
-                        ReadingMeasure::Chars => format!(
-                            "{} {}",
-                            fmt_int(val as u64),
-                            if korean { "syllables" } else { "chars" }
-                        ),
+                        ReadingMeasure::Chars => {
+                            format!("{} {}", fmt_int(val as u64), counted_in.plural_short())
+                        }
                     };
                     BarItem {
                         label: SharedString::from(if off == 0 {
@@ -549,7 +542,7 @@ pub(super) fn render_reading_activity_stats(
                 .child(
                     segmented_item(
                         "rm-chars",
-                        if korean { "Syllables" } else { "Characters" },
+                        counted_in.plural_title(),
                         measure == ReadingMeasure::Chars,
                         th,
                     )
@@ -592,7 +585,7 @@ pub(super) fn render_reading_activity_stats(
         let total: u64 = steps.iter().map(|s| s.1).sum::<f64>().round() as u64;
 
         if total > 0 {
-            let unit_word = if korean { "syllables" } else { "characters" };
+            let unit_word = counted_in.plural();
             let subtitle = match &bounds {
                 None => match first_read {
                     Some(d) => format!(
@@ -757,10 +750,10 @@ pub(super) fn render_reading_activity_stats(
             th,
         ))
         .child(kpi_tile(
-            if korean {
-                "HANGUL SYLLABLES READ"
-            } else {
-                "CHARACTERS READ"
+            match counted_in {
+                CountUnit::Syllables => "HANGUL SYLLABLES READ",
+                CountUnit::Words => "WORDS READ",
+                _ => "CHARACTERS READ",
             },
             fmt_int(counted_period.read_chars),
             if manual_chars > 0 {
@@ -934,7 +927,7 @@ pub(super) fn render_reading_activity_stats(
             format!(
                 "{} {}",
                 fmt_int(period_day.listen_chars),
-                if korean { "syllables" } else { "chars" }
+                counted_in.plural_short()
             ),
             th.teal_ink,
             th,
@@ -962,13 +955,8 @@ pub(super) fn render_reading_activity_stats(
                             period_label.to_uppercase()
                         },
                         match measure {
-                            ReadingMeasure::Time => "MINUTES",
-                            ReadingMeasure::Chars =>
-                                if korean {
-                                    "SYLLABLES"
-                                } else {
-                                    "CHARACTERS"
-                                },
+                            ReadingMeasure::Time => "MINUTES".to_owned(),
+                            ReadingMeasure::Chars => counted_in.plural().to_uppercase(),
                         }
                     ),
                     th.subtext1,
@@ -998,11 +986,7 @@ pub(super) fn render_reading_activity_stats(
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(kicker(
-                                if korean {
-                                    "SYLLABLES READ OVER TIME"
-                                } else {
-                                    "CHARACTERS READ OVER TIME"
-                                },
+                                format!("{} READ OVER TIME", counted_in.plural().to_uppercase()),
                                 th.subtext1,
                             ))
                             .when(!rt_sub.is_empty(), |row| {
@@ -1059,7 +1043,11 @@ pub(super) fn render_reading_activity_stats(
         .when(speed_pts.len() >= 2, |root| {
             let avg_cpm = speed_pts.iter().map(|(_, v)| *v).sum::<f32>() / speed_pts.len() as f32;
             let peak_cpm = speed_pts.iter().map(|(_, v)| *v).fold(0.0f32, f32::max);
-            let unit_lbl = if korean { "syl/min" } else { "ch/min" };
+            let unit_lbl = match counted_in {
+                CountUnit::Syllables => "syl/min",
+                CountUnit::Words => "wpm",
+                _ => "ch/min",
+            };
             root.child(
                 card(th)
                     .p(px(20.0))
@@ -1074,10 +1062,10 @@ pub(super) fn render_reading_activity_stats(
                             .justify_between()
                             .gap(px(8.0))
                             .child(kicker(
-                                if korean {
-                                    "READING SPEED TREND (SYLLABLES/MIN)"
-                                } else {
-                                    "READING SPEED TREND (CH/MIN)"
+                                match counted_in {
+                                    CountUnit::Syllables => "READING SPEED TREND (SYLLABLES/MIN)",
+                                    CountUnit::Words => "READING SPEED TREND (WORDS/MIN)",
+                                    _ => "READING SPEED TREND (CH/MIN)",
                                 },
                                 th.subtext1,
                             ))
@@ -1115,6 +1103,7 @@ pub(super) fn render_reading_activity_stats(
                         .child(activity_heatmap_interactive(
                             "lib-yr-hm",
                             &year_cells,
+                            counted_in.plural_short(),
                             11.0,
                             3.0,
                             th,
@@ -1232,11 +1221,7 @@ pub(super) fn render_reading_activity_stats(
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(th.muted)
                             .truncate()
-                            .child(format!(
-                                "{} {}",
-                                fmt_int(bchars),
-                                if korean { "syllables" } else { "chars" }
-                            )),
+                            .child(format!("{} {}", fmt_int(bchars), counted_in.plural_short())),
                     );
                 if let Some(bid) = maybe_id {
                     row = row
@@ -1317,7 +1302,7 @@ pub(super) fn render_reading_activity_stats(
                         .w(th.sz(96.0))
                         .flex_shrink_0()
                         .text_right()
-                        .child(if korean { "SYLLABLES" } else { "CHARS" }),
+                        .child(counted_in.plural_short().to_uppercase()),
                 )
                 .child(
                     div()

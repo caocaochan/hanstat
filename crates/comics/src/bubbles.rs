@@ -346,7 +346,8 @@ fn of_language(c: char, lang: Lang) -> bool {
         Lang::Zh => is_han(c),
         Lang::Ja => is_han(c) || is_kana(c),
         Lang::Ko => is_hangul(c) || is_han(c),
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => c.is_alphabetic() && c < '\u{0250}',
+        l if l.is_latin() => c.is_alphabetic() && c < '\u{0250}',
+        _ => false,
     }
 }
 

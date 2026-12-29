@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -265,7 +264,7 @@ private fun LicenceNoticeSection() {
             .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

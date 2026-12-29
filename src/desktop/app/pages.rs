@@ -6,7 +6,12 @@ use crate::reader_state::{PagePlace, page_at_chars, page_of_place, place_of_page
 impl YeduApp {
     /// Recompute paginated slices for the active chapter whenever viewport,
     /// layout, font size, line height, or chapter changes.
-    pub fn ensure_reader_pages(&mut self, viewport: gpui::Size<gpui::Pixels>) {
+    pub fn ensure_reader_pages(
+        &mut self,
+        viewport: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &gpui::App,
+    ) {
         if let Some(open) = &mut self.store.open_book {
             let ch_idx = open
                 .current_chapter
@@ -28,8 +33,8 @@ impl YeduApp {
             .min(open.chapters.len().saturating_sub(1));
         let vw = f32::from(viewport.width).max(760.0);
         let vh = f32::from(viewport.height).max(520.0);
-        // Available interior height of the tall paper sheet (top bar 44 + footer 34 + stage pad 16 + sheet pad 48)
-        let content_h = (vh - 142.0).max(260.0);
+        // Available interior height of the tall paper sheet (top bar 44 + footer 34 + stage pad 16 + sheet pad 52 + border 2)
+        let content_h = (vh - 148.0).max(260.0);
         let mscale = self.reader_prefs.margins.clamp(0.5, 1.8);
         let pad_single = (48.0 * mscale).round();
         let pad_spread = (38.0 * mscale).round();
@@ -40,7 +45,7 @@ impl YeduApp {
             .clamp(480.0, 1120.0);
         let content_w = match self.reader_layout {
             ReaderLayoutMode::SinglePage | ReaderLayoutMode::ContinuousScroll => {
-                ((vw - 140.0).min(custom_w) - pad_single * 2.0).max(260.0)
+                ((vw - 140.0).min(custom_w) - 2.0 - pad_single * 2.0).max(260.0)
             }
             ReaderLayoutMode::TwoPageSpread => {
                 let spread_w = (vw - 128.0).min(1320.0);
@@ -51,8 +56,12 @@ impl YeduApp {
         // Bucket dimensions by 8px so slight resize jitter doesn't thrash
         let wb = (content_w / 8.0).round() as i32;
         let hb = (content_h / 8.0).round() as i32;
-        let fs10 = (self.reader_font_size * 10.0).round() as u32;
-        let lh100 = (self.reader_line_height * 100.0).round() as u32;
+        let setter = crate::views::reader::measure::ParaSetter::of(self, open);
+        let font_size = setter.font_size;
+        let line_height = self.effective_reader_line_height();
+        let fs10 = (font_size * 10.0).round() as u32;
+        let lh100 = (line_height * 100.0).round() as u32;
+        let set_key = setter.key();
         let ms100 = (mscale * 100.0).round() as u32;
         let pg100 = self
             .reader_prefs
@@ -60,7 +69,8 @@ impl YeduApp {
             .map(|v| (v * 100.0).round() as i32)
             .unwrap_or(-1);
         let pw_key = (custom_w / 8.0).round() as i32;
-        if let Some((ref id, c, lay, kw, kh, kfs, klh, kms, kpg, kpw)) = self.reader_pages_cache_key
+        if let Some((ref id, c, lay, kw, kh, kfs, klh, kms, kpg, kpw, kset)) =
+            self.reader_pages_cache_key
             && id == &open.id
             && c == ch_idx
             && lay == self.reader_layout
@@ -71,6 +81,7 @@ impl YeduApp {
             && kms == ms100
             && kpg == pg100
             && kpw == pw_key
+            && kset == set_key
             && !self.reader_pages_cache.is_empty()
         {
             self.resolve_pending_layout_para();
@@ -82,16 +93,24 @@ impl YeduApp {
             return;
         }
         let chapter = &open.chapters[ch_idx];
-        self.reader_pages_cache = Arc::new(paginate_chapter_with_ko_indent(
+        let measured = chapter.paragraphs.iter().map(String::len).sum::<usize>()
+            <= crate::views::reader::measure::MEASURED_CHAPTER_BYTES;
+        let pages = Arc::new(paginate_chapter_with_ko_indent(
             chapter,
             open.lang,
             content_w,
             content_h,
-            self.reader_font_size,
-            self.reader_line_height,
+            font_size,
+            line_height,
             self.reader_prefs.paragraph_spacing,
             self.reader_prefs.ko_indent,
+            &mut |idx, width| {
+                measured
+                    .then(|| setter.measure(chapter, idx, width, window, cx))
+                    .flatten()
+            },
         ));
+        self.reader_pages_cache = pages;
         self.reader_pages_cache_key = Some((
             open.id.clone(),
             ch_idx,
@@ -103,6 +122,7 @@ impl YeduApp {
             ms100,
             pg100,
             pw_key,
+            set_key,
         ));
 
         // Resolve saved character offset (`LeftAt.offset`) into the exact page index

@@ -8,7 +8,7 @@ use crate::lang::Lang;
 pub const FRAME_W: u32 = 70;
 pub const FRAME_H: u32 = 78;
 pub const FRAMES: usize = 12;
-pub const DESIGNS: u8 = 48;
+pub const DESIGNS: u8 = 54;
 
 pub const SCALE_MIN: u8 = 1;
 pub const SCALE_MAX: u8 = 5;
@@ -42,6 +42,8 @@ pub const GOAL_MET_TEXT_ES: &str = "¡Lo lograste! ¡Qué maravilla! ¡Cumpliste
 pub const GOAL_MET_TEXT_DE: &str = "Geschafft! Großartig gemacht! Du hast dein Tagesziel erreicht!";
 pub const GOAL_MET_TEXT_FR: &str =
     "Bravo ! C'est magnifique ! Tu as atteint ton objectif du jour !";
+pub const GOAL_MET_TEXT_ID: &str =
+    "Hebat! Luar biasa! Kamu berhasil mencapai target membaca hari ini!";
 
 pub const ZH_DAY_LINES: [&str; DAY_LINES] = [
     "加油！",
@@ -275,7 +277,39 @@ pub const FR_NIGHT_LINES: [&str; NIGHT_LINES] = [
     "Ne lis pas trop tard, repose-toi bien.",
 ];
 
-/// Design ids are 1-based (`1..=48`).
+pub const ID_DAY_LINES: [&str; DAY_LINES] = [
+    "Selamat pagi! Satu halaman lagi sebelum kopi dingin.",
+    "Pelan-pelan saja, yang penting setiap kalimat terasa.",
+    "Hari yang cerah untuk menambah kosakata baru.",
+    "Yuk lanjutkan bab yang kemarin sempat terhenti!",
+    "Satu paragraf lagi, siapa tahu ada kata favorit baru.",
+    "Membaca sebentar setiap hari jauh lebih ampuh daripada sekaligus.",
+    "Kalau ada kata asing, ketuk saja—tidak perlu menebak sendiri.",
+    "Semangat! Progresmu hari ini sudah mulai terasa.",
+    "Ceritanya makin seru, jangan sampai ketinggalan!",
+    "Tarik napas dulu, lalu nikmati halaman berikutnya.",
+    "Kata demi kata, lama-lama jadi bukit.",
+    "Asyik juga ya, membaca sambil santai begini.",
+    "Wah, sudah sejauh ini membacanya—keren!",
+    "Jangan lupa istirahat ya kalau mata sudah lelah.",
+    "Sedikit demi sedikit, besok pasti masih ingat.",
+    "Tutup hari dengan beberapa halaman yang menyenangkan.",
+    "Kalau sudah lelah, tandai halamannya—nanti kita lanjut lagi.",
+    "Suasana tenang membuat setiap kalimat terasa lebih dekat.",
+    "Satu bab lagi, yuk!",
+    "Hebat, masih sempat menyisihkan waktu membaca hari ini.",
+    "Pelan saja, tidak ada yang mengejar.",
+];
+
+pub const ID_NIGHT_LINES: [&str; NIGHT_LINES] = [
+    "Selamat malam. Waktu yang tenang untuk membaca pelan-pelan.",
+    "Lampu temaram dan satu bab lagi sebelum tidur.",
+    "Malam ini cocok untuk cerita yang ringan dan hangat.",
+    "Sunyi malam begini enak sekali untuk meresapi bacaan.",
+    "Semoga bacaan malam ini membawa mimpi indah.",
+];
+
+/// Design ids are 1-based (`1..=54`).
 pub const fn is_wanglin(design: u8) -> bool {
     design >= 8 && design <= 11
 }
@@ -304,14 +338,18 @@ pub const fn is_french(design: u8) -> bool {
     design >= 43 && design <= 48
 }
 
+pub const fn is_indonesian(design: u8) -> bool {
+    design >= 49 && design <= 54
+}
+
 pub const fn is_female(design: u8) -> bool {
     matches!(
         design,
-        2 | 6 | 7 | 15..=18 | 22..=24 | 28..=30 | 34..=36 | 40..=42 | 46..=48
+        2 | 6 | 7 | 15..=18 | 22..=24 | 28..=30 | 34..=36 | 40..=42 | 46..=48 | 52..=54
     )
 }
 
-/// Canonical short display name for each 1-based mascot design (`1..=48`).
+/// Canonical short display name for each 1-based mascot design (`1..=54`).
 pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     // Chinese (1..=11)
     "Flute",
@@ -368,9 +406,16 @@ pub const DESIGN_NAMES: [&str; DESIGNS as usize] = [
     "Versailles",
     "Parisienne",
     "Provençale",
+    // Indonesian (49..=54)
+    "Silat",
+    "Dalang",
+    "Angklung",
+    "Kebaya",
+    "Batik",
+    "Bali",
 ];
 
-/// Language group for a 1-based mascot design (`1..=48`).
+/// Language group for a 1-based mascot design (`1..=54`).
 pub const fn design_lang(design: u8) -> Lang {
     if is_japanese(design) {
         Lang::Ja
@@ -384,25 +429,29 @@ pub const fn design_lang(design: u8) -> Lang {
         Lang::De
     } else if is_french(design) {
         Lang::Fr
+    } else if is_indonesian(design) {
+        Lang::Id
     } else {
         Lang::Zh
     }
 }
 
-/// 1-based inclusive `(first, last)` design ID range belonging to `lang`.
-pub const fn designs_for_lang(lang: Lang) -> (u8, u8) {
+/// 1-based inclusive `(first, last)` design ID range belonging to `lang`,
+/// or `None` for languages whose mascot designs have not been added yet.
+pub const fn designs_for_lang(lang: Lang) -> Option<(u8, u8)> {
     match lang {
-        Lang::Zh => (1, 11),
-        Lang::Ja => (12, 18),
-        Lang::Ko => (19, 24),
-        Lang::En => (25, 30),
-        Lang::Es => (31, 36),
-        Lang::De => (37, 42),
-        Lang::Fr => (43, 48),
+        Lang::Zh => Some((1, 11)),
+        Lang::Ja => Some((12, 18)),
+        Lang::Ko => Some((19, 24)),
+        Lang::En => Some((25, 30)),
+        Lang::Es => Some((31, 36)),
+        Lang::De => Some((37, 42)),
+        Lang::Fr => Some((43, 48)),
+        Lang::Id => Some((49, 54)),
     }
 }
 
-/// Short display name for a 1-based mascot design (`1..=48`).
+/// Short display name for a 1-based mascot design (`1..=54`).
 pub fn design_name(design: u8) -> &'static str {
     let idx = design.saturating_sub(1) as usize;
     DESIGN_NAMES.get(idx).copied().unwrap_or(DESIGN_NAMES[0])
@@ -457,6 +506,14 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
         } else {
             FR_DAY_LINES[0]
         }
+    } else if is_indonesian(design) {
+        if idx < DAY_LINES {
+            ID_DAY_LINES[idx]
+        } else if idx < DAY_LINES + NIGHT_LINES {
+            ID_NIGHT_LINES[idx - DAY_LINES]
+        } else {
+            ID_DAY_LINES[0]
+        }
     } else if idx < DAY_LINES {
         ZH_DAY_LINES[idx]
     } else if idx < DAY_LINES + NIGHT_LINES {
@@ -471,7 +528,7 @@ pub fn line_text(design: u8, idx: usize) -> &'static str {
 /// Whether `design` plays a musical instrument during the idle `ROW_FLUTE` animation
 /// (floating music notes) vs brandishing a weapon/staff (pixel-art weapon glints).
 pub const fn is_musical_design(design: u8) -> bool {
-    matches!(design, 1 | 2 | 6 | 15 | 23 | 24 | 32 | 36 | 38)
+    matches!(design, 1 | 2 | 6 | 15 | 23 | 24 | 32 | 36 | 38 | 51)
 }
 
 pub fn goal_met_text(design: u8) -> &'static str {
@@ -487,6 +544,8 @@ pub fn goal_met_text(design: u8) -> &'static str {
         GOAL_MET_TEXT_DE
     } else if is_french(design) {
         GOAL_MET_TEXT_FR
+    } else if is_indonesian(design) {
+        GOAL_MET_TEXT_ID
     } else {
         GOAL_MET_TEXT
     }
@@ -681,6 +740,25 @@ const REVIEW_FR: ReviewVoice = ReviewVoice {
     practice: "Bonne séance d'entraînement !",
 };
 
+const REVIEW_ID: ReviewVoice = ReviewVoice {
+    done_today: [
+        "Semua selesai! Sampai jumpa di bukumu.",
+        "Tumpukan kartu hari ini tuntas. Kerja bagus!",
+        "Semua kartu hari ini sudah beres.",
+    ],
+    strong: [
+        "Ingatanmu tajam sekali hari ini!",
+        "Kata-kata itu benar-benar mulai melekat.",
+    ],
+    tough: [
+        "Set yang menantang—lupa juga bagian dari belajar.",
+        "Kartu hari ini cukup berat, tapi kamu menyelesaikannya.",
+    ],
+    new_medal: "Satu medali baru untuk rakmu!",
+    streak: "Lihat rentetan harimu—konsisten setiap hari.",
+    practice: "Sesi latihan yang mantap!",
+};
+
 /// Returns a Review finish speech line matching the mascot's design and language.
 pub fn review_finish_text(design: u8, mood: ReviewMood, seed: u64) -> &'static str {
     let voice = if is_wanglin(design) {
@@ -697,6 +775,8 @@ pub fn review_finish_text(design: u8, mood: ReviewMood, seed: u64) -> &'static s
         &REVIEW_DE
     } else if is_french(design) {
         &REVIEW_FR
+    } else if is_indonesian(design) {
+        &REVIEW_ID
     } else {
         &REVIEW_ZH
     };
@@ -935,10 +1015,32 @@ mod tests {
     }
 
     #[test]
+    fn indonesian_designs_route_gender_lines_and_goal_text() {
+        for d in 49..=54 {
+            assert!(is_indonesian(d));
+            assert!(!is_french(d));
+            assert!(!is_german(d));
+            assert!(!is_spanish(d));
+            assert!(!is_english(d));
+            assert!(!is_japanese(d));
+            assert!(!is_korean(d));
+            assert_eq!(is_female(d), d >= 52);
+            assert_eq!(is_musical_design(d), d == 51);
+            assert_eq!(line_text(d, 0), ID_DAY_LINES[0]);
+            assert_eq!(line_text(d, DAY_LINES), ID_NIGHT_LINES[0]);
+            assert_eq!(goal_met_text(d), GOAL_MET_TEXT_ID);
+        }
+        assert!(!is_indonesian(48));
+        assert!(!is_indonesian(55));
+    }
+
+    #[test]
     fn language_groups_partition_all_designs() {
         let mut seen = [false; DESIGNS as usize];
         for lang in Lang::ALL {
-            let (first, last) = designs_for_lang(lang);
+            let Some((first, last)) = designs_for_lang(lang) else {
+                continue;
+            };
             assert!(first >= 1 && first <= last && last <= DESIGNS);
             for d in first..=last {
                 assert_eq!(design_lang(d), lang, "design {d} lang mismatch");

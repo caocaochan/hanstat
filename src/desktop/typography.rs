@@ -145,6 +145,26 @@ impl TypesetParagraph {
         self.line_height * self.lines.len().max(1) as f32
     }
 
+    /// Some lines of this paragraph, as a paragraph that starts with them.
+    fn only_lines(&self, lines: Range<usize>) -> Self {
+        let end = lines.end.min(self.lines.len());
+        let mut lines = self.lines[lines.start.min(end)..end].to_vec();
+        let first = lines
+            .iter()
+            .find_map(|l| l.atoms.first())
+            .map_or(0, |a| a.byte_range.start);
+        for atom in lines.iter_mut().flat_map(|l| &mut l.atoms) {
+            atom.byte_range = atom.byte_range.start - first..atom.byte_range.end - first;
+        }
+        Self {
+            lines,
+            ..Self {
+                lines: Vec::new(),
+                ..*self
+            }
+        }
+    }
+
     /// Paint glyphs whose byte start precedes `reveal_bytes` (`None` paints all glyphs).
     pub fn paint_prefix(
         &self,
@@ -469,6 +489,8 @@ struct ParaCacheKey {
     opts_bits: u32,
     keep_hash: u64,
     style_runs_hash: u64,
+    /// Only these lines of the paragraph.
+    lines: Option<(u32, u32)>,
 }
 
 const PARA_CACHE_CAP: usize = 1024;
@@ -568,6 +590,41 @@ pub fn typeset_paragraph_cached_styled(
     window: &mut Window,
     cx: &App,
 ) -> Arc<TypesetParagraph> {
+    typeset_lines_cached(
+        text,
+        font_family,
+        font,
+        font_size,
+        line_height,
+        wrap_width,
+        first_line_indent,
+        opts,
+        keep,
+        spans,
+        None,
+        window,
+        cx,
+    )
+}
+
+/// [`typeset_paragraph_cached_styled`], and of the paragraph only `lines`:
+/// the part of it on one page, broken as the whole is.
+#[allow(clippy::too_many_arguments)]
+pub fn typeset_lines_cached(
+    text: &SharedString,
+    font_family: &SharedString,
+    font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: f32,
+    first_line_indent: f32,
+    opts: TypographyOpts,
+    keep: &[Range<usize>],
+    spans: &[StyledTextSpan],
+    lines: Option<Range<usize>>,
+    window: &mut Window,
+    cx: &App,
+) -> Arc<TypesetParagraph> {
     let style_runs_hash = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for sp in spans {
@@ -607,7 +664,35 @@ pub fn typeset_paragraph_cached_styled(
             h.finish()
         },
         style_runs_hash,
+        lines: None,
     };
+    if let Some(lines) = lines {
+        let part = ParaCacheKey {
+            lines: Some((lines.start as u32, lines.end as u32)),
+            ..key
+        };
+        if let Some(hit) = PARA_CACHE.with(|c| c.borrow_mut().get(&part)) {
+            return hit;
+        }
+        let whole = typeset_lines_cached(
+            text,
+            font_family,
+            font,
+            font_size,
+            line_height,
+            wrap_width,
+            first_line_indent,
+            opts,
+            keep,
+            spans,
+            None,
+            window,
+            cx,
+        );
+        let built = Arc::new(whole.only_lines(lines));
+        PARA_CACHE.with(|c| c.borrow_mut().insert(part, Arc::clone(&built)));
+        return built;
+    }
 
     if let Some(hit) = PARA_CACHE.with(|c| c.borrow_mut().get(&key)) {
         return hit;

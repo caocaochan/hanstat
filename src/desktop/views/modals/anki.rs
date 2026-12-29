@@ -1090,6 +1090,7 @@ pub(super) fn anki_language_track(
         ("ac-de", "Deutsch", Lang::De),
         ("ac-fr", "Français", Lang::Fr),
         ("ac-es", "Español", Lang::Es),
+        ("ac-id", "Indonesia", Lang::Id),
     ] {
         track = track.child(
             segmented_item(id, label, lang == l, th).on_click(cx.listener(

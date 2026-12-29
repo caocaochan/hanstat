@@ -85,6 +85,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -613,6 +614,7 @@ private fun DrawScope.drawPage(
     // Paper until the picture is there, so nothing flashes.
     if (picture == null || picture.tiles.size < picture.count) {
         drawRect(p.surface, Offset(left, place.y0), Size(right - left, height))
+        if (BuildConfig.EREADER_BUILD) inkFrame(Offset(left, place.y0), Size(right - left, height), 1.dp.toPx(), p.border)
     }
     if (picture != null) {
         val step = height * picture.rows / picture.height
@@ -632,7 +634,7 @@ private fun DrawScope.drawPage(
         words.bubbles.getOrNull(selected.second)?.let {
             val r = onScreen(place, scale, it.rect).inflate(5.dp.toPx())
             val round = CornerRadius(8.dp.toPx())
-            drawRoundRect(p.accent.copy(alpha = 0.16f), r.topLeft, r.size, round)
+            drawRoundRect(p.accent.tint(0.16f), r.topLeft, r.size, round)
             drawRoundRect(p.accent, r.topLeft, r.size, round, style = Stroke(2.dp.toPx()))
         }
     }
@@ -645,7 +647,8 @@ private fun DrawScope.drawPage(
 internal fun DrawScope.drawLookedUp(rects: List<ComicRect>, p: YeduPalette, place: (ComicRect) -> Rect) {
     for (rect in rects) {
         val r = place(rect).inflate(1.5.dp.toPx())
-        drawRoundRect(p.accent.copy(alpha = if (BuildConfig.EREADER_BUILD) 0.22f else 0.36f), r.topLeft, r.size, CornerRadius(4.dp.toPx()))
+        if (BuildConfig.EREADER_BUILD) drawRoundRect(p.accent, r.topLeft, r.size, CornerRadius(4.dp.toPx()), Stroke(2.5.dp.toPx()))
+        else drawRoundRect(p.accent.copy(alpha = 0.36f), r.topLeft, r.size, CornerRadius(4.dp.toPx()))
     }
 }
 
@@ -665,7 +668,7 @@ internal fun DrawScope.drawMarks(
             val thick = ((if (mark.vertical) r.width else r.height) * 0.14f).coerceIn(2.dp.toPx(), 5.dp.toPx())
             val at = if (mark.vertical) Offset(r.right - thick * 0.25f, r.top) else Offset(r.left, r.bottom - thick * 0.25f)
             val area = if (mark.vertical) Size(thick, r.height) else Size(r.width, thick)
-            drawRoundRect(color.copy(alpha = 0.95f), at, area, CornerRadius(thick / 2f))
+            drawRoundRect(color.soft(0.95f), at, area, CornerRadius(thick / 2f))
         }
     }
 }
@@ -799,7 +802,7 @@ internal fun EngineCard(
             color = if (state is LtpModelState.Failed) p.red else p.muted, style = MaterialTheme.typography.bodyMedium,
         )
         if (state is LtpModelState.Downloading) {
-            LinearProgressIndicator(progress = { state.fraction }, Modifier.fillMaxWidth(), color = p.accent, trackColor = p.border)
+            LinearProgressIndicator(progress = { state.fraction }, Modifier.fillMaxWidth(), color = p.accent, trackColor = if (BuildConfig.EREADER_BUILD) p.base else p.border)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onDownload, enabled = state !is LtpModelState.Downloading) {
@@ -953,7 +956,7 @@ private fun BubbleRow(
 ) {
     val p = LocalYedu.current
     Column(
-        Modifier.fillMaxWidth().background(if (selected) p.accent.copy(alpha = 0.14f) else Color.Transparent)
+        Modifier.fillMaxWidth().background(if (selected) p.accent.tint(0.14f) else Color.Transparent).inkEdge(RectangleShape, selected)
             .clickable(onClickLabel = "Find it in the picture", onClick = onSelect).padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
     ) {
         if (editing) {

@@ -563,9 +563,9 @@ class SyncHardeningTest {
         val p3 = clock.preview()
         assertEquals(listOf("eyes", "posture", "water"), listOf(p1.kindId, p2.kindId, p3.kindId))
 
-        // 5. All 126 reminder voice clips exist in res/raw and contain non-empty Opus audio.
+        // 5. All 144 reminder voice clips exist in res/raw and contain non-empty Opus audio.
         val seenClips = mutableSetOf<String>()
-        for (design in 1..48) {
+        for (design in 1..54) {
             for (kind in ReminderKind.entries) {
                 for (line in 0..2) {
                     val stem = reminderClipName(design.toUByte(), kind.index.toUByte(), line.toUInt())
@@ -578,6 +578,6 @@ class SyncHardeningTest {
                 }
             }
         }
-        assertEquals(126, seenClips.size)
+        assertEquals(144, seenClips.size)
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -31,10 +32,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -228,7 +233,7 @@ internal fun EInkStepButton(more: Boolean, enabled: Boolean, name: String, onCli
     val shape = RoundedCornerShape(8.dp)
     val ink = if (enabled) p.text else p.muted.copy(alpha = 0.35f)
     Box(
-        Modifier.size(48.dp).clip(shape).border(1.5.dp, if (enabled) p.border else p.border.copy(alpha = 0.35f), shape)
+        Modifier.size(48.dp).clip(shape).border(1.5.dp, if (enabled) p.border else p.border.soft(0.35f), shape)
             .clickable(enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = name },
         contentAlignment = Alignment.Center,
     ) { Symbol(if (more) Glyph.Add else Glyph.Remove, ink, 22) }
@@ -434,3 +439,71 @@ internal fun FilterChip(
     },
     border: BorderStroke? = FilterChipDefaults.filterChipBorder(enabled, selected),
 ) = androidx.compose.material3.FilterChip(selected, onClick, label, modifier, enabled, leadingIcon, trailingIcon, shape, colors, border = border)
+
+/** Material's dialog; with an outline on e-readers, which have no shade behind it. */
+@Composable
+internal fun AlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    shape: Shape = AlertDialogDefaults.shape,
+    containerColor: Color = AlertDialogDefaults.containerColor,
+    properties: DialogProperties = DialogProperties(),
+) = androidx.compose.material3.AlertDialog(
+    onDismissRequest, { NoDim(); confirmButton() }, modifier.inkEdge(shape), dismissButton, icon, title, text, shape, containerColor, properties = properties,
+)
+
+/** Material's menu; on e-readers an outline stands for its shadow. */
+@Composable
+internal fun DropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = MenuDefaults.shape,
+    containerColor: Color = MenuDefaults.containerColor,
+    border: BorderStroke? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = LocalYedu.current
+    androidx.compose.material3.DropdownMenu(
+        expanded, onDismissRequest, modifier, shape = shape, containerColor = containerColor,
+        shadowElevation = if (p.isEInk) 0.dp else MenuDefaults.ShadowElevation,
+        border = border ?: if (p.isEInk) BorderStroke(1.5.dp, p.border) else null, content = content,
+    )
+}
+
+/** Material's tonal button; outlined on e-readers. */
+@Composable
+internal fun FilledTonalButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = ButtonDefaults.filledTonalShape,
+    colors: ButtonColors = ButtonDefaults.filledTonalButtonColors(),
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit,
+) = androidx.compose.material3.FilledTonalButton(
+    onClick, modifier, enabled, shape, colors, border = LocalYedu.current.let { if (it.isEInk) BorderStroke(1.5.dp, it.border) else null },
+    contentPadding = contentPadding, content = content,
+)
+
+/** Inside a dialog: on e-readers the screen behind it stays as it is. Android would draw all of it again in grey. */
+@Composable
+internal fun NoDim() {
+    if (!BuildConfig.EREADER_BUILD) return
+    val window = dialogWindow(LocalView.current) ?: return
+    SideEffect { window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND) }
+}
+
+private fun dialogWindow(view: android.view.View): android.view.Window? {
+    var at: Any? = view
+    while (at is android.view.View) {
+        if (at is DialogWindowProvider) return at.window
+        at = at.parent
+    }
+    return null
+}

@@ -110,7 +110,7 @@ pub(super) fn render_settings_appearance(
     let mut mascot_chips = div().flex().flex_wrap().gap(px(10.0));
     for &d in MascotDesign::for_lang(active_mascot_lang) {
         let active = selected_design == d;
-        let preview = mascot::preview_image(d, night_preview);
+
         let bg = if active {
             with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
         } else {
@@ -121,7 +121,7 @@ pub(super) fn render_settings_appearance(
         mascot_chips = mascot_chips.child(
             div()
                 .id(("mascot-design", d.number() as usize))
-                .w(th.sz(104.0))
+                .min_w(th.sz(104.0))
                 .py(px(10.0))
                 .px(px(8.0))
                 .rounded(px(10.0))
@@ -140,14 +140,7 @@ pub(super) fn render_settings_appearance(
                     let _ = this.store.settings.save();
                     cx.notify();
                 }))
-                .when_some(preview, |card_el, rimg| {
-                    card_el.child(
-                        img(rimg)
-                            .w(px(70.0))
-                            .h(px(78.0))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                })
+                .child(mascot::preview(d, night_preview, 78.0))
                 .child(
                     div()
                         .text_size(th.sz(11.5))
@@ -639,6 +632,9 @@ pub(super) fn render_settings_appearance(
                         let cx_pos = s_frac * track_w;
                         let active = step == cur_scale;
                         let reached = step <= cur_scale;
+                        let scale = mascot::snapped_scale(selected_design, step as f32 * window.scale_factor());
+                        let width = hanstat_reading_core::mascot::FRAME_W * scale;
+                        let height = hanstat_reading_core::mascot::FRAME_H * scale;
                         stops = stops.child(
                             div()
                                 .id(("mascot-scale-stop", step as usize))
@@ -651,7 +647,7 @@ pub(super) fn render_settings_appearance(
                                 .items_center()
                                 .justify_center()
                                 .cursor(CursorStyle::PointingHand)
-                                .tooltip(tip(format!("{step}× pixel-crisp ({}×{} px)", 70 * step as u32, 78 * step as u32), th.dark))
+                                .tooltip(tip(format!("{step}× ({width}×{height} px)"), th.dark))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.settings.mascot_scale = step;
                                     let _ = this.store.settings.save();
@@ -679,7 +675,7 @@ pub(super) fn render_settings_appearance(
 
                     setting_row(
                         "Mascot size",
-                        "Integer pixel-art scaling (no smooth blur) from 1× to 5×",
+                        "Rounds up to the next size that fits whole screen pixels",
                         div()
                             .flex()
                             .items_center()
@@ -997,14 +993,7 @@ pub(super) fn render_settings_appearance(
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
-                                .when_some(crate::mascot::preview_image(d, is_night_now), |r, img| {
-                                    r.child(
-                                        gpui::img(img)
-                                            .w(px(50.0))
-                                            .h(px(56.0))
-                                            .object_fit(gpui::ObjectFit::Contain),
-                                    )
-                                })
+                                .child(mascot::preview(d, is_night_now, 56.0))
                                 .child(
                                     div()
                                         .flex()

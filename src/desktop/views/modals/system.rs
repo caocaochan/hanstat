@@ -1443,7 +1443,7 @@ pub(super) fn render_settings_about(
                         .text_size(th.sz(13.0))
                         .line_height(th.sz(20.0))
                         .text_color(th.subtext1)
-                        .child("Reading and vocabulary analysis for Chinese, Korean, Japanese, English, German, French, and Spanish EPUB and TXT books, with Anki integration, popup dictionaries, Read aloud, and Android companion sync."),
+                        .child("Reading and vocabulary analysis for Chinese, Korean, Japanese, English, German, French, Spanish, and Indonesian EPUB and TXT books, with Anki integration, popup dictionaries, Read aloud, and Android companion sync."),
                 )
                 .child(
                     div()
@@ -1663,7 +1663,7 @@ pub(super) fn render_settings_method(th: &YeduTheme) -> Div {
         ),
         (
             "3. Korean, Japanese & European Analysis",
-            "Korean uses Kiwi CoNg (matched against NIKL 1–6), Japanese uses Sudachi (matched against JLPT N5–N1 and kanji grades), and English, German, French, and Spanish use language-aware deinflection matched against CEFR A1–C2.",
+            "Korean uses Kiwi CoNg (matched against NIKL 1–6), Japanese uses Sudachi (matched against JLPT N5–N1 and kanji grades), and English, German, French, Spanish, and Indonesian use language-aware deinflection matched against CEFR A1–C2.",
         ),
         (
             "4. Five Known-Vocabulary Sources",

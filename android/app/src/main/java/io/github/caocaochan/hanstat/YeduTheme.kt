@@ -121,6 +121,10 @@ internal data class YeduPalette(
     }
 }
 
+/** One colour for each of up to eight levels of a list, easiest first. E-ink has none and draws patterns, see [partFill]. */
+internal val YeduPalette.levelColors: List<Color>
+    get() = listOf(green, teal, blue, mauve, peach, red, sapphire, text)
+
 internal fun YeduPalette.frequencyBadgeColors(slot: Int?): Pair<Color, Color> {
     val pair = io.github.caocaochan.hanstat.readerbridge.themeFrequencyBadgeColors(
         accentRgb = (accent.toArgb() and 0x00FFFFFF).toUInt(),

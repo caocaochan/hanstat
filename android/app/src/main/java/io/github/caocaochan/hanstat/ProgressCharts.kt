@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -61,15 +62,9 @@ import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The colour of a named part. On electronic paper a series is told by its grey and its dashes. */
+/** The colour of a named part. On e-ink all are ink: a part is told by its pattern ([toneSlot]), a line by its dashes. */
 internal fun YeduPalette.tone(name: String, other: Color = lavender): Color {
-    if (this == EInkLight || this == EInkDark) {
-        val grey = when (name) {
-            "accent", "red" -> 0f; "green" -> .22f; "teal" -> .34f; "blue" -> .42f
-            "" , "lavender" -> .56f; "peach" -> .62f; "yellow" -> .7f; "muted" -> .4f; else -> .56f
-        }
-        return lerp(text, base, grey)
-    }
+    if (isEInk) return text
     return when (name) {
         "accent" -> accent; "blue" -> sapphire; "lavender" -> lavender; "yellow" -> yellow; "green" -> green
         "red" -> red; "teal" -> teal; "peach" -> peach; "muted" -> muted; "none" -> border; else -> other
@@ -106,11 +101,6 @@ private fun Ticks(ticks: List<JSONObject>, high: Dp, wide: Dp) {
         }
     }
 }
-private fun DrawScope.lines(ticks: List<JSONObject>, high: Float, color: Color) = ticks.forEach {
-    val y = (1 - it.frac("at")) * high
-    drawLine(color, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
-}
-
 @Composable
 internal fun BarsBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false, high: Dp = 100.dp) {
     val p = LocalYedu.current
@@ -131,27 +121,37 @@ internal fun BarsBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false, h
             if (ticks.isNotEmpty()) { Box(Modifier.padding(top = head)) { Ticks(ticks, high, side) }; Spacer(Modifier.width(8.dp)) }
             Row(Modifier.weight(1f).drawBehind {
                 val top = head.toPx()
-                ticks.forEach { val y = top + (1 - it.frac("at")) * high.toPx(); drawLine(p.border.copy(alpha = .55f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx()) }
+                ticks.forEach { gridLine(p, top + (1 - it.frac("at")) * high.toPx()) }
             }) {
                 val selectedBarIndices = remember(bars) {
                     buildList { for (idx in bars.indices) if (bars[idx].yes("on")) add(idx) }
                 }
+                val eink = p.isEInk
                 bars.forEachIndexed { i, b ->
                     val on = b.yes("on")
+                    // On e-ink the chosen bar is the filled one, or the framed one where the bars have patterns.
+                    val toned = b.str("tone").isNotEmpty()
+                    val hollow = eink && !toned && !on && selectedBarIndices.isNotEmpty()
+                    val pattern = if (eink && toned) patternBrush(toneSlot(b.str("tone"))) else null
                     val color = b.str("tone").takeIf(String::isNotEmpty)?.let { p.tone(it) } ?: if (on) p.accent else p.tone("lavender")
                     val value = b.str("value").ifEmpty { b.str("state") }
                     val state = b.str("state").isNotEmpty()
                     Press(b, x, Modifier.weight(1f), b.str("say").ifEmpty { listOf(b.str("label"), value).filter(String::isNotEmpty).joinToString(", ") }, quiet = step > 1) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.fillMaxWidth().height(high + head)
-                                .then(if (on) Modifier.background(mix(p.accent, p.base, .16f), RoundedCornerShape(6.dp)) else Modifier)
+                                .then(if (!on) Modifier else if (!eink) Modifier.background(mix(p.accent, p.base, .16f), RoundedCornerShape(6.dp)) else Modifier.inkEdge(RoundedCornerShape(6.dp), toned))
                                 .drawBehind {
                                     if (state) return@drawBehind
                                     val w = minOf(size.width * .54f, 38.dp.toPx())
                                     if (b.frac("n") == 0f && !few) return@drawBehind
                                     val h = max(2.dp.toPx(), b.frac("n") * high.toPx())
                                     val r = minOf(4.dp.toPx(), w / 2, h / 2)
-                                    drawRoundRect(color, Offset((size.width - w) / 2, size.height - h), Size(w, h), CornerRadius(r))
+                                    val at = Offset((size.width - w) / 2, size.height - h)
+                                    if (pattern != null) drawRect(pattern, at, Size(w, h))
+                                    else if (hollow) drawRect(p.base, at, Size(w, h))
+                                    if (hollow || pattern != null) inkFrame(at, Size(w, h), 1.dp.toPx(), p.text)
+                                    else if (eink) drawRect(p.text, at, Size(w, h))
+                                    else drawRoundRect(color, at, Size(w, h), CornerRadius(r))
                                 }, contentAlignment = Alignment.BottomCenter) {
                                 val words = if (few || bars.size <= 12 && (state || b.frac("n") == 0f)) value else ""
                                 if (words.isNotEmpty()) Say(words, 12.5f, if (state) p.muted else p.text,
@@ -183,7 +183,7 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
     val parsedSeries = remember(series, p, eink) {
         series.mapIndexed { i, s ->
             val dim = s.obj("button")?.let { !it.yes("on") } == true
-            val color = p.tone(s.str("tone")).copy(alpha = if (dim) .35f else 1f)
+            val color = p.tone(s.str("tone")).copy(alpha = if (dim && !eink) .35f else 1f)
             val rawParts = s.values("parts").filterIsInstance<JSONArray>().map { a -> a.values().filterIsInstance<JSONArray>() }
                 .ifEmpty { listOf(s.values("points").filterIsInstance<JSONArray>()) }
             val parts = rawParts.map { part ->
@@ -203,18 +203,16 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
             val dots = if (rawDots.isNotEmpty()) {
                 FloatArray(rawDots.size) { rawDots[it].at(0) } to FloatArray(rawDots.size) { rawDots[it].at(1) }
             } else null
-            val dashKind = when {
-                s.yes("dash") -> 1
-                eink && i % 3 == 1 -> 2
-                eink && i % 3 == 2 -> 3
-                else -> 0
-            }
+            // On e-ink each line has dashes of its own.
+            val dashKind = if (eink) i else if (s.yes("dash")) 1 else 0
             object {
                 val color = color
                 val parts = parts
                 val band = band
                 val dots = dots
                 val dashKind = dashKind
+                // Its place in the legend is empty then; in colour it is drawn faintly.
+                val hidden = dim && eink
                 val step = s.yes("step")
                 val area = s.yes("area")
                 val dotLast = s.str("dot") == "last"
@@ -229,35 +227,33 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
     val activeStopXY = remember(stops, activeStopIdx) {
         if (activeStopIdx >= 0) stops[activeStopIdx].num("y")?.let { y -> stops[activeStopIdx].frac("x") to y.toFloat().coerceIn(0f, 1f) } else null
     }
+    val bandInk = if (eink) patternBrush(toneSlot("lavender")) else null
     val scratchPath = remember { Path() }
     val scratchFill = remember { Path() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (v.str("title").isNotEmpty()) Say(v.str("title"), 13.5f, p.muted)
-        if (v.yes("legend")) LegendBlock(series.map { s -> json("label" to s.str("label"), "tone" to s.str("tone").ifEmpty { "lavender" }, "button" to s.opt("button")).also { if (s.obj("button") != null) it.put("on", s.obj("button")!!.yes("on")) } }, x)
+        if (v.yes("legend")) LegendBlock(series.map { s -> json("label" to s.str("label"), "tone" to s.str("tone").ifEmpty { "lavender" }, "band" to (s.values("band").size > 1), "button" to s.opt("button")).also { if (s.obj("button") != null) it.put("on", s.obj("button")!!.yes("on")) } }, x, lines = true)
         Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
             if (ticks.isNotEmpty()) { Ticks(ticks, high, side); Spacer(Modifier.width(8.dp)) }
             Column(Modifier.weight(1f)) {
                 Box(Modifier.fillMaxWidth().height(high)) {
                     val words = v.str("empty")
                     Canvas(Modifier.fillMaxSize()) {
-                        val gridColor = p.border.copy(alpha = .55f)
                         val gridStroke = 1.dp.toPx()
-                        for (t in parsedTicks) {
-                            val y = (1f - t) * size.height
-                            drawLine(gridColor, Offset(0f, y), Offset(size.width, y), gridStroke)
-                        }
+                        for (t in parsedTicks) gridLine(p, (1f - t) * size.height)
                         if (activeStopReach != null) {
                             val (a, z) = activeStopReach
-                            drawRoundRect(mix(p.accent, p.base, .16f), Offset(a * size.width, 0f), Size((z - a) * size.width, size.height), CornerRadius(6.dp.toPx()))
+                            if (eink) inkFrame(Offset(a * size.width, 0f), Size((z - a) * size.width, size.height), 1.dp.toPx(), p.text)
+                            else drawRoundRect(mix(p.accent, p.base, .16f), Offset(a * size.width, 0f), Size((z - a) * size.width, size.height), CornerRadius(6.dp.toPx()))
                         }
                         val strokeW = 2.4.dp.toPx()
                         val dash1 = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
-                        val dash2 = PathEffect.dashPathEffect(floatArrayOf(9.dp.toPx(), 4.dp.toPx()))
-                        val dash3 = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx()))
                         val dotR = 3.dp.toPx()
                         val lastR = 5.dp.toPx()
                         val lastInnerR = 3.dp.toPx()
+                        // All bands first: on e-ink they are opaque and would hide the lines.
                         for (s in parsedSeries) {
+                            if (s.hidden) continue
                             val color = s.color
                             s.band?.let { (bx, byLo, byHi) ->
                                 scratchPath.reset()
@@ -270,15 +266,14 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
                                     scratchPath.lineTo(bx[k] * size.width, (1f - byLo[k]) * size.height)
                                 }
                                 scratchPath.close()
-                                drawPath(scratchPath, color.copy(alpha = .16f))
+                                if (bandInk != null) drawPath(scratchPath, bandInk) else drawPath(scratchPath, color.copy(alpha = .16f))
                             }
-                            val dash = when (s.dashKind) {
-                                1 -> dash1
-                                2 -> dash2
-                                3 -> dash3
-                                else -> null
-                            }
-                            val lineStyle = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dash)
+                        }
+                        for (s in parsedSeries) {
+                            if (s.hidden) continue
+                            val color = s.color
+                            val dash = if (eink) dashes(s.dashKind) else if (s.dashKind == 1) dash1 else null
+                            val lineStyle = Stroke(strokeW, cap = if (eink) StrokeCap.Butt else StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dash)
                             var lastNonEmptyIdx = -1
                             for (pi in s.parts.indices) {
                                 val (pxs, pys) = s.parts[pi]
@@ -293,7 +288,7 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
                                         scratchPath.lineTo(px, py)
                                     }
                                 }
-                                if (s.area) {
+                                if (s.area && !eink) {
                                     scratchFill.reset()
                                     scratchFill.addPath(scratchPath)
                                     scratchFill.lineTo(pxs[pxs.lastIndex] * size.width, size.height)
@@ -318,7 +313,7 @@ internal fun LinesBlock(v: JSONObject, x: ProgressPanel) {
                         }
                         if (activeStopXY != null) {
                             val at = activeStopXY.first * size.width
-                            drawLine(mix(p.text, p.base, .4f), Offset(at, 0f), Offset(at, size.height), gridStroke)
+                            drawLine(if (eink) p.text else mix(p.text, p.base, .4f), Offset(at, 0f), Offset(at, size.height), gridStroke)
                             val o = Offset(at, (1f - activeStopXY.second) * size.height)
                             drawCircle(p.base, 6.dp.toPx(), o); drawCircle(p.accent, 4.5.dp.toPx(), o)
                         }
@@ -366,24 +361,28 @@ private fun Along(xs: List<JSONObject>) {
 }
 
 @Composable
-internal fun LegendBlock(items: List<JSONObject>, x: ProgressPanel) {
+internal fun LegendBlock(items: List<JSONObject>, x: ProgressPanel, lines: Boolean = false) {
     val p = LocalYedu.current
     @Composable
-    fun one(v: JSONObject, modifier: Modifier) {
+    fun one(i: Int, v: JSONObject, modifier: Modifier) {
         val b = v.obj("button")
         val off = v.opt("on") == false || b != null && v.opt("on") == null && !b.yes("on") && b.has("on")
         Press(b ?: JSONObject(), x, modifier, v.str("label")) {
             Row(Modifier.heightIn(min = if (items.all { it.obj("button") == null }) 22.dp else 34.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Box(Modifier.size(9.dp).background(p.tone(v.str("tone")).copy(alpha = if (off) .35f else 1f), CircleShape))
+                if (!p.isEInk) Box(Modifier.size(9.dp).background(p.tone(v.str("tone")).copy(alpha = if (off) .35f else 1f), CircleShape))
+                else if (off) PartSwatch(NO_LEVEL, p.text)
+                else if (!lines) PartSwatch(toneSlot(v.str("tone")), p.text)
+                else if (v.yes("band")) PartSwatch(toneSlot("lavender"), p.text)
+                else DashSwatch(i)
                 Say(v.str("label"), 13.5f, p.muted)
             }
         }
     }
-    val longest = widest(items.map { it.str("label") }, 13.5f)
+    val longest = widest(items.map { it.str("label") }, 13.5f) + if (!p.isEInk) 0.dp else if (lines) 26.dp else 10.dp
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Even columns while the words fit them.
-        if (items.size in 2..3 && (longest + 21.dp) * items.size <= maxWidth) Row(Modifier.widthIn(max = 420.dp).fillMaxWidth()) { items.forEach { one(it, Modifier.weight(1f)) } }
-        else Flow(gap = 18.dp, line = 2.dp) { items.forEach { one(it, Modifier) } }
+        if (items.size in 2..3 && (longest + 21.dp) * items.size <= maxWidth) Row(Modifier.widthIn(max = 420.dp).fillMaxWidth()) { items.forEachIndexed { i, v -> one(i, v, Modifier.weight(1f)) } }
+        else Flow(gap = 18.dp, line = 2.dp) { items.forEachIndexed { i, v -> one(i, v, Modifier) } }
     }
 }
 
@@ -452,9 +451,13 @@ internal fun CellsBlock(v: JSONObject, x: ProgressPanel) {
                     val n = c.num("n")?.toFloat()
                     val fill = if (n == null) mix(p.surface, p.mantle, .7f) else mix(p.accent, p.surface, .08f + .42f * n * n)
                     Press(c, x, Modifier.weight(1f), c.str("say").ifEmpty { r.str("label") + ", " + heads.getOrElse(i) { "" } + ": " + c.str("text") }) {
-                        Box(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(6.dp)).background(fill)
+                        val shape = RoundedCornerShape(6.dp)
+                        if (p.isEInk) Box(Modifier.fillMaxWidth().height(36.dp).clip(shape).levelBar(n ?: 0f, p.text)
+                            .then(if (n == null && !c.yes("on")) Modifier else Modifier.border(if (c.yes("on")) 2.5.dp else 1.dp, p.text, shape)), Alignment.Center) {
+                            Say(c.str("text"), 13f, p.text, lines = 1)
+                        } else Box(Modifier.fillMaxWidth().height(36.dp).clip(shape).background(fill)
                             .then(if (c.yes("on")) Modifier.border(1.5.dp, p.tone("lavender"), RoundedCornerShape(6.dp)) else Modifier), Alignment.Center) {
-                            Say(c.str("text"), 13f, if (n == null) p.muted else if (n > .8f && p.isEInk) p.base else p.text, lines = 1)
+                            Say(c.str("text"), 13f, if (n == null) p.muted else p.text, lines = 1)
                         }
                     }
                 }
@@ -465,7 +468,8 @@ internal fun CellsBlock(v: JSONObject, x: ProgressPanel) {
 internal val YeduPalette.isEInk get() = this == EInkLight || this == EInkDark
 
 internal fun YeduPalette.heat(n: Int): Color {
-    if (isEInk) return lerp(base, text, listOf(.08f, .25f, .45f, .7f, 1f)[n.coerceIn(0, 4)])
+    // There a level is a size ([heatMark]).
+    if (isEInk) return text
     if (n <= 0) return surface.copy(alpha = if (dark) .52f else .58f)
     return accent.copy(alpha = (if (dark) listOf(.28f, .50f, .74f, 1f) else listOf(.24f, .45f, .70f, 1f))[n.coerceAtMost(4) - 1])
 }
@@ -553,6 +557,7 @@ internal fun HeatBlock(v: JSONObject, x: ProgressPanel) {
                         val selectedStroke = Stroke(width = 2.dp.toPx())
                         val levels = grid.first
                         val selected = grid.second
+                        val eink = p.isEInk
                         val nCols = cols.size
                         for (cIdx in 0 until nCols) {
                             val left = cIdx * strideX
@@ -562,6 +567,10 @@ internal fun HeatBlock(v: JSONObject, x: ProgressPanel) {
                                 val lvl = levels[flat]
                                 if (lvl == -2) continue
                                 val tl = Offset(left, rIdx * strideY)
+                                if (eink) {
+                                    heatMark(lvl, tl, cellSize, p.text, if (selected[flat]) 2.dp.toPx() else if (lvl == -1) 1.dp.toPx() else 0f)
+                                    continue
+                                }
                                 if (lvl == -1) {
                                     drawRoundRect(p.border, tl, cellSize, radius, style = borderStroke)
                                 } else {
@@ -586,12 +595,12 @@ private fun Scale(v: JSONObject) {
     val scale = v.texts("scale")
     if (ends.size == 2) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Say(ends[0], 12.5f, p.muted)
-        repeat(5) { Box(Modifier.size(12.dp).background(p.heat(it), RoundedCornerShape(3.dp))) }
+        repeat(5) { HeatSwatch(it, p.heat(it), 12.dp, 3.dp) }
         Say(ends[1], 12.5f, p.muted)
     }
     if (scale.isNotEmpty()) Flow(gap = 14.dp, line = 4.dp) {
         scale.forEachIndexed { i, s -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(12.dp).background(p.heat(i), RoundedCornerShape(3.dp))); Say(s, 12.5f, p.muted)
+            HeatSwatch(i, p.heat(i), 12.dp, 3.dp); Say(s, 12.5f, p.muted)
         } }
     }
 }
@@ -611,20 +620,23 @@ internal fun MonthBlock(v: JSONObject, x: ProgressPanel) {
                     if (c == null) { Spacer(Modifier.weight(1f)); return@repeat }
                     val n = c.num("n")?.toInt()
                     val shape = RoundedCornerShape(7.dp)
-                    val strong = n != null && n >= 3 && !p.isEInk || p.isEInk && (n ?: 0) >= 3
+                    val strong = n != null && n >= 3 && !p.isEInk
                     val on = c.yes("on")
                     val color = when { on -> p.onAccent; c.obj("patch") == null -> p.muted.copy(alpha = if (p.isEInk) 1f else .7f); strong -> p.onAccent; else -> p.text }
                     Press(c, x, Modifier.weight(1f), c.str("say")) {
                         Box(Modifier.fillMaxWidth().height(43.dp).clip(shape)
-                            .then(if (on) Modifier.background(p.accent) else if (n != null) Modifier.background(p.heat(n)) else if (c.obj("patch") != null) Modifier.border(1.dp, p.border.copy(alpha = .7f), shape) else Modifier), Alignment.Center) {
-                            if (c.yes("ring")) Box(Modifier.size(30.dp).border(1.8.dp, if (on || (n ?: 0) >= 4) p.onAccent else p.tone("lavender"), CircleShape))
+                            .then(if (p.isEInk) Modifier.background(if (on) p.text else p.base).levelBar((n ?: 0) / 4f, if (on) p.base else p.text).then(if (on || n == null) Modifier else Modifier.border(1.dp, p.border, shape))
+                                else if (on) Modifier.background(p.accent) else if (n != null) Modifier.background(p.heat(n)) else if (c.obj("patch") != null) Modifier.border(1.dp, p.border.copy(alpha = .7f), shape) else Modifier), Alignment.Center) {
+                            if (c.yes("ring")) Box(Modifier.size(30.dp).border(1.8.dp, if (on || (n ?: 0) >= 4 && !p.isEInk) p.onAccent else p.tone("lavender"), CircleShape))
                             Say(c.str("label"), 14f, color, lines = 1, weight = if (c.yes("now") || c.yes("on")) FontWeight.SemiBold else null)
                         }
                     }
                 }
             }
         }
-        if (v.str("note").isNotEmpty()) Say(v.str("note"), 13f, p.muted, Modifier.padding(top = 4.dp))
+        // On e-ink the outline is that of a day with a record.
+        val note = v.str("note").let { if (p.isEInk) it.replace("Outline = no record", "Bar = how much  ·  No outline = no record") else it }
+        if (note.isNotEmpty()) Say(note, 13f, p.muted, Modifier.padding(top = 4.dp))
     }
 }
 
@@ -647,9 +659,24 @@ internal fun FunnelBlock(rows: List<JSONObject>, x: ProgressPanel) {
 
 /** A bar on its track. */
 @Composable
-internal fun Track(n: Float, color: Color, modifier: Modifier, high: Dp = 8.dp, round: Dp = high / 2, second: Pair<Float, Color>? = null, bare: Boolean = false) {
+internal fun Track(n: Float, color: Color, modifier: Modifier, high: Dp = 8.dp, round: Dp = high / 2, second: Pair<Float, Color>? = null, bare: Boolean = false, slot: Int = 0, secondSlot: Int = 4) {
     val p = LocalYedu.current
-    val back = if (p.isEInk) p.border.copy(alpha = .18f) else p.surface
+    if (p.isEInk) {
+        val (fill, also) = patternBrush(slot) to patternBrush(secondSlot)
+        return Canvas(modifier.height(max(high.value, 7f).dp)) {
+            val line = 1.dp.toPx().roundToInt().coerceAtLeast(1).toFloat()
+            fun part(to: Float, brush: Brush) {
+                val w = (to.coerceIn(0f, 1f) * size.width).roundToInt().toFloat()
+                if (w <= 0f) return
+                drawRect(brush, size = Size(w, size.height))
+                inkFrame(Offset.Zero, Size(max(w, line), size.height), line, p.text)
+            }
+            if (!bare) inkFrame(Offset.Zero, size, line, p.text)
+            second?.let { part(n + it.first, also) }
+            if (n > 0) part(n, fill)
+        }
+    }
+    val back = p.surface
     Canvas(modifier.height(high)) {
         val r = CornerRadius(round.toPx())
         if (!bare) drawRoundRect(back, cornerRadius = r)
@@ -663,6 +690,11 @@ internal fun Track(n: Float, color: Color, modifier: Modifier, high: Dp = 8.dp, 
 internal fun SplitBlock(parts: List<JSONObject>) {
     val p = LocalYedu.current
     val some = parts.filter { (it.num("n") ?: 0.0) > 0 }
+    if (p.isEInk) return PartBar {
+        some.forEachIndexed { i, v ->
+            PartBarPart((v.num("n") ?: 0.0).toFloat().coerceAtLeast(.004f), if (v.opt("on") == false) NO_LEVEL else toneSlot(v.str("tone")), p.text, i == some.lastIndex, Modifier.says(v.str("say")))
+        }
+    }
     Row(Modifier.fillMaxWidth().height(15.dp), Arrangement.spacedBy(2.dp)) {
         if (some.isEmpty()) Box(Modifier.fillMaxSize().background(p.surface, RoundedCornerShape(4.dp)))
         some.forEach { v ->
@@ -679,7 +711,10 @@ internal fun StripBlock(v: JSONObject, x: ProgressPanel) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth().height(19.dp), Arrangement.spacedBy(2.dp)) {
             items.forEach { c -> Press(c, x, Modifier.weight(1f), c.str("say"), quiet = true) {
-                Box(Modifier.fillMaxSize().background(p.heat(c.num("n")?.toInt() ?: 0), RoundedCornerShape(2.dp)))
+                val n = c.num("n")?.toInt() ?: 0
+                // On e-ink as high as its level, over a line for none.
+                if (p.isEInk) Canvas(Modifier.fillMaxSize()) { val h = max(1.dp.toPx(), size.height * n / 4f).roundToInt().toFloat(); drawRect(p.text, Offset(0f, size.height - h), Size(size.width, h)) }
+                else Box(Modifier.fillMaxSize().background(p.heat(n), RoundedCornerShape(2.dp)))
             } }
         }
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Say(v.str("from"), 12.5f, p.muted); Say(v.str("to"), 12.5f, p.muted) }
@@ -733,7 +768,7 @@ internal fun TwinBlock(rows: List<JSONObject>, x: ProgressPanel) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         r.parts("bars").forEach { b ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Track(b.frac("n"), p.tone(b.str("tone")), Modifier.weight(1f), 7.dp)
+                                Track(b.frac("n"), p.tone(b.str("tone")), Modifier.weight(1f), if (p.isEInk) 11.dp else 7.dp, slot = toneSlot(b.str("tone")))
                                 Say(b.str("value"), 12.5f, p.ink(b.str("tone")), Modifier.widthIn(min = 48.dp), FontWeight.Medium, lines = 1, align = TextAlign.End)
                             }
                         }
@@ -752,7 +787,7 @@ internal fun PictureBlock(v: JSONObject, x: ProgressPanel, wide: Boolean = false
         val shape = RoundedCornerShape(10.dp)
         if (picture != null) androidx.compose.foundation.Image(remember(picture) { androidx.compose.ui.graphics.painter.BitmapPainter(picture.asImage()) },
             v.str("say").ifEmpty { "Preview of the picture" }, Modifier.width(if (wide) 320.dp else 204.dp).aspectRatio(picture.width / picture.height.toFloat()).clip(shape).border(1.dp, p.border, shape))
-        else Box(Modifier.width(if (wide) 320.dp else 204.dp).aspectRatio(.8f).clip(shape).background(p.mantle), Alignment.Center) { Say("Drawing the picture…", 14f, p.muted) }
+        else Box(Modifier.width(if (wide) 320.dp else 204.dp).aspectRatio(.8f).clip(shape).background(p.mantle).inkEdge(shape), Alignment.Center) { Say("Drawing the picture…", 14f, p.muted) }
         if (v.str("caption").isNotEmpty()) Say(v.str("caption"), 13f, p.muted, align = TextAlign.Center)
     }
 }

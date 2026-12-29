@@ -137,10 +137,11 @@ pub enum LanguageChoice {
     German,
     French,
     Spanish,
+    Indonesian,
 }
 
 impl LanguageChoice {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Auto,
         Self::Chinese,
         Self::Korean,
@@ -149,7 +150,21 @@ impl LanguageChoice {
         Self::German,
         Self::French,
         Self::Spanish,
+        Self::Indonesian,
     ];
+
+    pub const fn from_lang(lang: Lang) -> Self {
+        match lang {
+            Lang::Zh => Self::Chinese,
+            Lang::Ko => Self::Korean,
+            Lang::Ja => Self::Japanese,
+            Lang::En => Self::English,
+            Lang::De => Self::German,
+            Lang::Fr => Self::French,
+            Lang::Es => Self::Spanish,
+            Lang::Id => Self::Indonesian,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -161,6 +176,7 @@ impl LanguageChoice {
             Self::German => "German",
             Self::French => "French",
             Self::Spanish => "Spanish",
+            Self::Indonesian => "Indonesian",
         }
     }
 
@@ -175,6 +191,7 @@ impl LanguageChoice {
             Self::German => Lang::De,
             Self::French => Lang::Fr,
             Self::Spanish => Lang::Es,
+            Self::Indonesian => Lang::Id,
         }
     }
 }
@@ -199,10 +216,8 @@ pub fn load_for_language(
         if !is_zip {
             return Err("File has .epub extension but is not a ZIP archive.".into());
         }
-        let mut book = epub::load(bytes)?;
-        book.lang = language.resolve(book.lang);
-        Ok(book)
+        epub::load_for_language(bytes, language)
     } else {
-        Ok(txt::load_for_language(&bytes, enc, language))
+        txt::try_load_for_language(&bytes, enc, language)
     }
 }

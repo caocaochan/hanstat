@@ -785,7 +785,7 @@ internal fun VisualNovelViewport(
                     .padding(bottom = 96.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.base.copy(alpha = 0.88f))
-                    .border(1.dp, palette.border.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                    .border(1.dp, palette.border.soft(0.65f), RoundedCornerShape(999.dp))
                     .clickable { cardHidden = false }
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
@@ -838,7 +838,7 @@ internal fun VisualNovelViewport(
                 if (moon && stageImage != null && gateSize > 75.dp) {
                     Box(Modifier.align(if (split) Alignment.CenterEnd else Alignment.TopCenter)
                         .padding(top = if (split) 0.dp else 40.dp, end = if (split) maxWidth * .04f else 0.dp)
-                        .size(gateSize).border(1.dp, accent.copy(alpha = .55f), CircleShape).padding(7.dp)
+                        .size(gateSize).border(1.dp, accent.soft(.55f), CircleShape).padding(7.dp)
                         .border(1.dp, accent, CircleShape).padding(4.dp)) {
                         val art = remember(chapterArt, fallback, chapterIndex) {
                             if (chapterArt == null) fallback else {
@@ -894,8 +894,8 @@ internal fun VisualNovelViewport(
                         )
                         .padding(horizontal = if (framed) 12.dp else 18.dp, vertical = if (compact) 5.dp else 16.dp)
                         .then(if (framed) Modifier.background(palette.base.copy(alpha = .94f), panelShape)
-                            .border(1.dp, accent.copy(alpha = .78f), panelShape).padding(5.dp)
-                            .border(1.dp, accent.copy(alpha = .23f), panelShape) else Modifier)
+                            .border(1.dp, accent.soft(.78f), panelShape).padding(5.dp)
+                            .border(1.dp, accent.soft(.23f), panelShape) else Modifier)
                         .padding(horizontal = if (framed) 9.dp else 0.dp),
                     horizontalAlignment = if (subtitles) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
@@ -916,7 +916,7 @@ internal fun VisualNovelViewport(
                         Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp),
                             horizontalAlignment = if (subtitles) Alignment.CenterHorizontally else Alignment.Start) {
                             contextSlides.forEachIndexed { idx, ctx ->
-                                Text(ctx.text, color = palette.text.copy(alpha = if (idx == 0 && contextSlides.size == 2) .53f else .77f),
+                                Text(ctx.text, color = palette.text.soft(if (idx == 0 && contextSlides.size == 2) .53f else .77f),
                                     style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -972,7 +972,7 @@ internal fun VisualNovelViewport(
                     if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
                         EndOfBookBanner(isBookRead, palette, onMarkBookRead)
                     }
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(accent.copy(alpha = .22f))) {
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(accent.tint(.22f))) {
                         Box(Modifier.fillMaxWidth((safeIndex + 1f) / slides.size).height(2.dp).background(accent))
                     }
                     VnFooterBar(
@@ -1150,7 +1150,7 @@ internal fun VnSpoilerBlurPill(
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(palette.muted.copy(alpha = 0.10f))
+                .tile(palette.muted.copy(alpha = 0.10f), shape)
                 .clickable(onClick = onToggle)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
@@ -1176,8 +1176,8 @@ internal fun VnSpoilerBlurPill(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(palette.muted.copy(alpha = if (palette.dark) 0.08f else 0.06f))
-            .border(1.dp, palette.border.copy(alpha = 0.35f), shape)
+            .background(palette.muted.tint(if (palette.dark) 0.08f else 0.06f))
+            .border(1.dp, palette.border.soft(0.35f), shape)
             .semantics { contentDescription = "Hidden translation. Tap to reveal." }
             .clickable(onClick = onToggle)
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1385,7 +1385,8 @@ internal fun VnChapterBacklogSheet(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) p.accent.copy(alpha = 0.14f) else p.crust)
+                        .background(if (active) p.accent.tint(0.14f) else p.crust)
+                        .inkEdge(RoundedCornerShape(10.dp), active)
                         .clickable { onJump(actualIdx) }
                         .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,

@@ -44,7 +44,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -166,7 +165,7 @@ internal fun SitePicture(url: String, modifier: Modifier, radius: Int = 8, alone
                 style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(Modifier.matchParentSize().border(if (eink) 1.5.dp else 1.dp, if (eink) p.border else p.text.copy(alpha = 0.10f), shape))
+        Box(Modifier.matchParentSize().border(if (eink) 1.5.dp else 1.dp, if (eink) p.border else p.text.soft(0.10f), shape))
     }
 }
 
@@ -186,7 +185,7 @@ internal fun BiliMessage(
     Column(
         modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 40.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(64.dp).clip(CircleShape).background(p.accent.copy(alpha = 0.14f)), Alignment.Center) {
+        Box(Modifier.size(64.dp).clip(CircleShape).tile(p.accent.copy(alpha = 0.14f), CircleShape), Alignment.Center) {
             Symbol(told.mark.glyph(), p.accentText, 28)
         }
         Text(told.title, color = p.text, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
@@ -732,7 +731,7 @@ private fun BiliAbout(shows: BiliShows.Comic, lookup: ComicLookup) = Column(vert
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 (card.tags + listOf(shows.state, shows.schedule)).filter { it.isNotEmpty() }.forEach {
                     Text(
-                        it, Modifier.background(p.surface, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp), color = p.text,
+                        it, Modifier.tile(p.surface, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp), color = p.text,
                         fontFamily = zh, style = MaterialTheme.typography.labelMedium,
                     )
                 }
@@ -765,7 +764,7 @@ private fun LookupText(text: String, number: Int, lookup: ComicLookup, style: Te
         buildAnnotatedString {
             append(text)
             for (range in marked) addStyle(
-                SpanStyle(background = p.accent.copy(alpha = 0.35f)), range.first.coerceIn(0, text.length), (range.last + 1).coerceIn(0, text.length),
+                SpanStyle(background = p.accent.tint(0.35f), textDecoration = if (BuildConfig.EREADER_BUILD) androidx.compose.ui.text.style.TextDecoration.Underline else null), range.first.coerceIn(0, text.length), (range.last + 1).coerceIn(0, text.length),
             )
         },
         Modifier.onGloballyPositioned { at = it }.pointerInput(text) {

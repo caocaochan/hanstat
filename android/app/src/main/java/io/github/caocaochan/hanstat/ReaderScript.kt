@@ -86,9 +86,9 @@ internal fun ReaderScriptSection(
                 enabled = !busy,
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(0.dp),
-                border = BorderStroke(if (shown) 2.dp else 1.dp, if (shown) p.accent else p.muted.copy(alpha = 0.5f)),
+                border = BorderStroke(if (shown) 2.dp else 1.dp, if (shown) p.accent else p.muted.soft(0.5f)),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = if (shown) p.accent.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent,
+                    containerColor = if (shown) p.accent.tint(0.18f) else androidx.compose.ui.graphics.Color.Transparent,
                     contentColor = if (shown) p.accent else MaterialTheme.colorScheme.onSurface,
                 ),
                 modifier = Modifier.size(width = 52.dp, height = 44.dp),

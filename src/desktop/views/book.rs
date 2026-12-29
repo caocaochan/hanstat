@@ -102,6 +102,7 @@ pub fn render_book(
     }
     let subtitle_str = sub_parts.join(" · ");
 
+    let latin = open.lang.is_latin();
     let export_menu = app.book_export_open.then(|| {
         let mut menu = popover_surface(&th)
             .id("book-export-popover")
@@ -157,12 +158,14 @@ pub fn render_book(
             ));
         if full.is_some() {
             menu = menu
-                .child(item(
-                    "bexp-ccsv",
-                    "Characters CSV…",
-                    Icon::Hanzi,
-                    YeduApp::export_book_chars_csv,
-                ))
+                .when(!latin, |menu| {
+                    menu.child(item(
+                        "bexp-ccsv",
+                        "Characters CSV…",
+                        Icon::Hanzi,
+                        YeduApp::export_book_chars_csv,
+                    ))
+                })
                 .child(item(
                     "bexp-json",
                     "Full JSON…",
@@ -199,12 +202,14 @@ pub fn render_book(
                     Icon::Copy,
                     YeduApp::copy_book_unique_words,
                 ))
-                .child(item(
-                    "bexp-cpy-chars",
-                    "Copy unique characters",
-                    Icon::Copy,
-                    YeduApp::copy_book_unique_chars,
-                ))
+                .when(!latin, |menu| {
+                    menu.child(item(
+                        "bexp-cpy-chars",
+                        "Copy unique characters",
+                        Icon::Copy,
+                        YeduApp::copy_book_unique_chars,
+                    ))
+                })
                 .child(item(
                     "bexp-epub-copy",
                     "Save book copy (.epub/.txt)…",
@@ -768,19 +773,22 @@ pub fn render_book(
                 cx.notify();
             })),
         )
-        .child(
-            sub_tab(
-                "btab-chars",
-                open.lang.spec().count_unit.plural_title(),
-                Some(fmt_int(chars_count as u64)),
-                app.book_tab == BookTab::Characters,
-                &th,
+        // The letters of an alphabet say nothing about a book.
+        .when(!open.lang.is_latin(), |d| {
+            d.child(
+                sub_tab(
+                    "btab-chars",
+                    open.lang.spec().count_unit.plural_title(),
+                    Some(fmt_int(chars_count as u64)),
+                    app.book_tab == BookTab::Characters,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_tab = BookTab::Characters;
+                    cx.notify();
+                })),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.book_tab = BookTab::Characters;
-                cx.notify();
-            })),
-        )
+        })
         .when(open.lang.is_ko() || grammar_count > 0, |d| {
             d.child(
                 sub_tab(
@@ -1018,19 +1026,28 @@ fn render_full_overview(
     let total_w = r.words_total.max(1) as f64;
 
     // Word length distribution bar chart (5 buckets: 1/2/3/4/5+ by running tokens + unique count tooltip)
-    let wl_labels = ["1 ch", "2 ch", "3 ch", "4 ch", "5+ ch"];
-    let wl_bars: Vec<BarItem> = wl_labels
+    let latin = a.book.lang.is_latin();
+    let wl_unit = if latin { "letters" } else { "ch" };
+    let wl_bars: Vec<BarItem> = a
+        .book
+        .lang
+        .word_length_labels()
         .iter()
         .enumerate()
-        .map(|(i, &lbl)| {
+        .map(|(i, lbl)| {
+            let lbl = format!("{lbl} {wl_unit}");
             let count = r.word_length_tokens[i];
             let uniq = a.overview.word_length_unique[i];
             let pct = (count as f64 / total_w) * 100.0;
             BarItem {
+                tooltip_title: Some(if latin {
+                    format!("Words of {lbl}")
+                } else {
+                    format!("{lbl} words")
+                }),
                 label: SharedString::from(lbl),
                 value: count as f32,
                 color: th.blue,
-                tooltip_title: Some(format!("{lbl} words")),
                 tooltip_detail: Some(format!(
                     "{} tokens ({pct:.1}%) · {} unique",
                     fmt_int(count),
@@ -1060,34 +1077,48 @@ fn render_full_overview(
                 },
                 th.mauve_ink,
             ))
-            .child(kpi(
-                match a.book.lang.spec().count_unit {
-                    hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES",
-                    hanstat_reading_core::lang::CountUnit::Words => "LETTERS",
-                    _ => "CHARACTERS",
-                },
-                fmt_int(r.han_total),
-                format!("{} unique", fmt_int(r.han_unique as u64)),
-                th.text,
-            ))
+            .when(!latin, |d| {
+                d.child(kpi(
+                    match a.book.lang.spec().count_unit {
+                        hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES",
+                        _ => "CHARACTERS",
+                    },
+                    fmt_int(r.han_total),
+                    format!("{} unique", fmt_int(r.han_unique as u64)),
+                    th.text,
+                ))
+            })
             .child(kpi(
                 "WORDS",
                 fmt_int(r.words_total),
                 format!(
-                    "{} unique · avg {:.1} chars",
+                    "{} unique · avg {:.1} {}",
                     fmt_int(r.words_unique as u64),
-                    r.avg_word_len
+                    r.avg_word_len,
+                    if latin { "letters" } else { "chars" }
                 ),
                 th.text,
             ))
+            .when(latin, |d| {
+                d.child(kpi(
+                    "SENTENCES",
+                    fmt_int(r.sentences),
+                    format!("avg {:.1} words", r.avg_sentence_han),
+                    th.text,
+                ))
+            })
             .child(kpi(
                 "EST. READING TIME",
                 fmt_duration(est_mins * 60.0),
-                format!(
-                    "{} sentences · avg {:.0} ch",
-                    fmt_int(r.sentences),
-                    r.avg_sentence_han
-                ),
+                if latin {
+                    format!("at {cpm:.0} words a minute")
+                } else {
+                    format!(
+                        "{} sentences · avg {:.0} ch",
+                        fmt_int(r.sentences),
+                        r.avg_sentence_han
+                    )
+                },
                 th.blue_ink,
             )),
     );
@@ -1100,12 +1131,7 @@ fn render_full_overview(
         .or_else(|| app.store.open_book.as_ref().map(|b| b.title.as_str()))
         .or_else(|| a.report.title.as_deref())
         .unwrap_or("");
-    let book_total_units =
-        if a.book.lang.spec().count_unit == hanstat_reading_core::lang::CountUnit::Words {
-            r.words_total
-        } else {
-            r.han_total
-        };
+    let book_total_units = r.han_total;
     if let Some(sessions_card) = super::session_summary::render_book_sessions_card(
         app,
         &a.id,
@@ -1125,7 +1151,16 @@ fn render_full_overview(
         let segs = vec![
             ("Mature".to_owned(), mature, th.green),
             ("Young".to_owned(), young, th.teal),
-            ("Listed / Known".to_owned(), listed, th.mauve),
+            // In Yedu Night the accent is the yellow of "Learning".
+            (
+                "Listed / Known".to_owned(),
+                listed,
+                if th.mauve == th.yellow {
+                    th.pink
+                } else {
+                    th.mauve
+                },
+            ),
             ("Learning".to_owned(), learning, th.yellow),
             ("New".to_owned(), new_c, th.blue),
             ("Unknown".to_owned(), unknown, th.red),
@@ -1254,19 +1289,33 @@ fn render_full_overview(
                                 .text_color(th.text)
                                 .child(format!("{}: {:.1}", r.primary_name, r.primary_score)),
                         )
-                        .child(
-                            div()
-                                .text_size(gpui::rems(13.0 / 16.0))
-                                .text_color(th.subtext1)
-                                .child(format!("{}: {:.1}", r.secondary_name, r.secondary_score)),
+                        .when(
+                            !r.secondary_name.is_empty() && r.secondary_name != "LIX",
+                            |d| {
+                                d.child(
+                                    div()
+                                        .text_size(gpui::rems(13.0 / 16.0))
+                                        .text_color(th.subtext1)
+                                        .child(format!(
+                                            "{}: {:.1}",
+                                            r.secondary_name, r.secondary_score
+                                        )),
+                                )
+                            },
                         )
                         .child(
                             div()
                                 .text_size(gpui::rems(13.0 / 16.0))
                                 .text_color(th.muted)
                                 .child(format!(
-                                    "LIX {:.1} · {:.1} words/sentence · {:.2} syllables/word",
-                                    r.lix, r.avg_sentence_len, r.avg_syllables_per_word
+                                    "{}{:.1} words/sentence · {:.2} syllables/word",
+                                    if r.primary_name == "LIX" {
+                                        String::new()
+                                    } else {
+                                        format!("LIX {:.1} · ", r.lix)
+                                    },
+                                    r.avg_sentence_len,
+                                    r.avg_syllables_per_word
                                 )),
                         ),
                 ),
@@ -1372,7 +1421,7 @@ fn render_full_overview(
                         "COVERAGE MILESTONES (MOST FREQUENT WORDS)",
                         th.subtext1,
                     ))
-                    .when_some(r.anki.as_ref(), |d, cov| {
+                    .when_some(r.anki.as_ref().filter(|_| !latin), |d, cov| {
                         d.child(
                             div()
                                 .text_size(gpui::rems(12.0 / 16.0))
@@ -1697,7 +1746,14 @@ fn render_full_overview(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(kicker("KOREAN GRAMMAR PATTERNS", th.subtext1))
+                        .child(kicker(
+                            if latin {
+                                "GRAMMAR WORDS"
+                            } else {
+                                "GRAMMAR PATTERNS"
+                            },
+                            th.subtext1,
+                        ))
                         .child(
                             button(
                                 "ov-view-grammar",
@@ -2672,7 +2728,7 @@ fn render_full_chars(
 fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let unit_col = match a.book.lang.spec().count_unit {
         hanstat_reading_core::lang::CountUnit::Syllables => "SYLLABLES",
-        hanstat_reading_core::lang::CountUnit::Words => "LETTERS",
+        hanstat_reading_core::lang::CountUnit::Words => "WORDS",
         _ => "CHARACTERS",
     };
     let mut table = card(th).flex().flex_col().child(
@@ -2853,7 +2909,11 @@ fn render_korean_grammar(a: &FullBookAnalysis, th: &YeduTheme) -> Div {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
             .child(div().w(th.sz(52.0)).flex_shrink_0().child("#"))
-            .child(div().flex_1().min_w_0().child("GRAMMAR PATTERN"))
+            .child(div().flex_1().min_w_0().child(if a.book.lang.is_latin() {
+                "GRAMMAR WORD"
+            } else {
+                "GRAMMAR PATTERN"
+            }))
             .child(
                 div()
                     .w(th.sz(100.0))

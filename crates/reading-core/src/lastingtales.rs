@@ -476,6 +476,7 @@ pub fn guess_suggestion_language(
         Lang::De => return "de",
         Lang::Fr => return "fr",
         Lang::Es => return "es",
+        Lang::Id => return "id",
         Lang::Zh => {}
     }
     if let Some(v) = script_variant {

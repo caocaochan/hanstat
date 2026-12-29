@@ -288,6 +288,8 @@ impl ColCtx<'_> {
                 (true, "") => Val::None,
                 (true, v) => Val::Choice(v.to_owned(), 0.0),
             },
+            UniqueChars | KnownChars if b.lang.is_latin() => Val::None,
+            // In characters, syllables or words, names too.
             Chars => num(b.han_total),
             Words => num(b.words_total),
             Unique => num(b.words_unique),
@@ -432,7 +434,10 @@ impl ColCtx<'_> {
             Time | TimeLeft => Cell::plain(fmt_duration(n * 60.0)),
             TimeRead | Listened => Cell::plain(fmt_duration(n)),
             KnownUnique | KnownChars => pct(n),
-            Speed => Cell::plain(format!("{n:.0} cpm")),
+            Speed => Cell::plain(format!(
+                "{n:.0} {}",
+                b.lang.spec().count_unit.speed_short().to_lowercase()
+            )),
             UnknownDensity => Cell::plain(format!("{n:.1}")),
             Sections => Cell {
                 text: format!("{} / {}", x.sections_included, x.sections_total),

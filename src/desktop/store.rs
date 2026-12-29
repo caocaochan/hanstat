@@ -313,8 +313,8 @@ impl OpenBook {
         match self.lang {
             Lang::Ja => ScriptLang::Ja,
             Lang::Ko => ScriptLang::Ko,
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => ScriptLang::Latin,
-            Lang::Zh => {
+            l if l.is_latin() => ScriptLang::Latin,
+            _ => {
                 let dir = match &self.script.conversion {
                     Some(c) => hanconv::Direction::parse(&c.direction).ok(),
                     None => crate::script_view::book_direction_probing_epub(
@@ -2268,6 +2268,7 @@ pub fn build_epub_chapter_view(
         spine_paths: &epub.spine,
         blocks: Vec::new(),
         paras: Vec::new(),
+        para_src: Vec::new(),
         layout: Vec::new(),
         page_breaks: Vec::new(),
         anchors: HashMap::new(),
@@ -2278,6 +2279,7 @@ pub fn build_epub_chapter_view(
     let Flatten {
         blocks: flat_blocks,
         paras: paragraphs,
+        para_src,
         mut layout,
         page_breaks,
         anchors,
@@ -2290,7 +2292,12 @@ pub fn build_epub_chapter_view(
     for (pi, p) in paragraphs.iter().enumerate() {
         para_utf16_starts.push(acc_u16);
         acc_u16 = acc_u16.saturating_add(p.encode_utf16().count() as u32 + 1);
-        if let Some(dpara) = details.paragraphs.get(pi) {
+        // The shared list has the headings too, so by place and not by number.
+        let dpara = offsets.to_utf16(para_src[pi]).and_then(|start| {
+            let at = details.paragraphs.binary_search_by_key(&start, |d| d.start);
+            details.paragraphs.get(at.ok()?)
+        });
+        if let Some(dpara) = dpara {
             if layout.len() <= pi {
                 layout.resize(pi + 1, ParaLayout::default());
             }
@@ -2621,6 +2628,8 @@ struct Flatten<'a> {
     spine_paths: &'a [String],
     blocks: Vec<ChapterBlock>,
     paras: Vec<String>,
+    /// Where each paragraph's text starts in the chapter.
+    para_src: Vec<u32>,
     layout: Vec<ParaLayout>,
     page_breaks: Vec<usize>,
     anchors: HashMap<String, usize>,
@@ -2737,6 +2746,7 @@ impl Flatten<'_> {
         spoiler: bool,
     ) {
         let raw = std::mem::take(&mut pending.text);
+        let src = pending.src.take().unwrap_or(0);
         let ruby = std::mem::take(&mut pending.ruby);
         let emphasis = std::mem::take(&mut pending.emphasis);
         let css_spans = std::mem::take(&mut pending.css_spans);
@@ -2860,6 +2870,7 @@ impl Flatten<'_> {
             self.layout.push(layout);
         }
         self.paras.push(cleaned);
+        self.para_src.push(src);
         self.blocks.push(ChapterBlock::Paragraph {
             para_idx,
             uncounted,
@@ -2871,8 +2882,14 @@ impl Flatten<'_> {
         for inl in inlines {
             match inl {
                 Inline::Text {
-                    text, style, link, ..
+                    text,
+                    src,
+                    style,
+                    link,
                 } => {
+                    if !text.is_empty() {
+                        p.src.get_or_insert(*src);
+                    }
                     let start = p.text.len();
                     p.text.push_str(text);
                     if let Some(link_id) = *link
@@ -3133,6 +3150,8 @@ fn utf16_to_utf8_byte(s: &str, utf16_offset: usize) -> usize {
 #[derive(Default)]
 struct Pending {
     text: String,
+    /// The first text's place in the chapter.
+    src: Option<u32>,
     ruby: Vec<RubySpan>,
     emphasis: Vec<EmphasisSpan>,
     css_spans: Vec<InlineCssSpan>,
@@ -3839,6 +3858,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn multi_spine_epub(dir: &std::path::Path) -> OpenBook {
+        spine_epub(dir, "<p>段落内容0。</p>")
+    }
+
+    /// Its first document holds `opening`.
+    fn spine_epub(dir: &std::path::Path, opening: &str) -> OpenBook {
         let epub_path = dir.join("novel.epub");
 
         // Build a 14-spine EPUB (> 8 so lazy stubs + hydration run too) where Chapter 3
@@ -3897,6 +3921,7 @@ pub(crate) mod tests {
 
         for i in 0..14 {
             let body = match i {
+                0 => opening.to_owned(),
                 // Direct TOC chapter with its own <h1> -> no duplicate synthetic page_header
                 9 => "<h1>第三章 雨停的憧憬</h1><p>第三章正文第一段。</p>".to_owned(),
                 // Continuation spine inside Chapter 3 (spine 12 -> would previously be "Chapter 13")
@@ -3919,6 +3944,24 @@ pub(crate) mod tests {
         load_open_book_blocking(&epub_path, Some("test-multi-spine-epub"), None, false)
             .unwrap()
             .0
+    }
+
+    #[test]
+    fn a_paragraph_after_a_heading_keeps_its_own_style() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut open = spine_epub(
+            dir.path(),
+            r#"<h1 style="margin:0 0 2em">题</h1><p>一。</p><h2 style="margin:0">节</h2>
+<blockquote><p style="line-height:2">引。</p></blockquote><p>末。</p>"#,
+        );
+        open.ensure_chapter_loaded(0);
+        let ch = &open.chapters[0];
+        assert_eq!(ch.paragraphs, ["一。", "引。", "末。"]);
+        assert!(ch.layout_of(0).space_before > 1.0, "the heading's margin");
+        assert!(!ch.layout_of(0).quote && ch.layout_of(0).line_height != 2.0);
+        assert!(ch.layout_of(1).quote);
+        assert_eq!(ch.layout_of(1).line_height, 2.0);
+        assert!(!ch.layout_of(2).quote && ch.layout_of(2).line_height != 2.0);
     }
 
     #[test]

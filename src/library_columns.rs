@@ -766,7 +766,7 @@ pub fn hover(c: HistCol) -> &'static str {
     match c {
         Title => "The book's title, or its file name",
         Language => "Simplified or Traditional Chinese",
-        Chars => "Chinese characters",
+        Chars => "How long the book is: in characters, syllables or words",
         Words => "Total words, counting repeated words each time",
         Unique => "Unique words, counting each word once",
         Known => {
@@ -788,7 +788,7 @@ pub fn hover(c: HistCol) -> &'static str {
         Progress => {
             "How far through the book the reader is (100% once finished there or marked read)"
         }
-        UniqueChars => "Unique Chinese characters",
+        UniqueChars => "Different characters in the book",
         Words98 => "The most frequent words needed to cover 98% of the text",
         KnownUnique => {
             "Share of unique words you knew at the last analysis. Your setting for words that appear only once applies."

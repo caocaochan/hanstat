@@ -424,11 +424,8 @@ fn term_bank(
             &r.reading
         };
         let at = o.terms.len() as u64;
-        // Rules for Korean, Japanese, and European (EN/DE/FR/ES) deinflection.
-        let rules: Cow<str> = if matches!(
-            lang,
-            Some(Lang::Ko | Lang::Ja | Lang::En | Lang::De | Lang::Fr | Lang::Es)
-        ) {
+        // Rules for Korean, Japanese, and Latin-script deinflection.
+        let rules: Cow<str> = if lang.is_some_and(|l| l.is_ko() || l.is_ja() || l.is_latin()) {
             serde_json::from_str(r.rules.get()).unwrap_or_default()
         } else {
             Cow::Borrowed("")

@@ -168,11 +168,9 @@ impl Epub {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            return Ok(Self::from_text_with_input(
-                &bytes, &stem, encoding, language,
-            ));
+            return Self::from_text_with_input(&bytes, &stem, encoding, language);
         }
-        let mut epub = Self::from_zip(Box::new(Cursor::new(bytes)), None)?;
+        let mut epub = Self::from_zip(Box::new(Cursor::new(bytes)), None, language)?;
         epub.lang = language.resolve(epub.lang);
         if epub.title.is_empty()
             && let Some(stem) = path.file_stem()
@@ -204,7 +202,7 @@ impl Epub {
             if size > MAX_EPUB {
                 return Err("The EPUB exceeds the 128 MiB import limit".into());
             }
-            let mut epub = Self::from_zip(Box::new(file), Some(MAX_ENTRY))?;
+            let mut epub = Self::from_zip(Box::new(file), Some(MAX_ENTRY), language)?;
             epub.lang = language.resolve(epub.lang);
             return Ok(epub);
         }
@@ -218,10 +216,14 @@ impl Epub {
         if bytes.is_empty() {
             return Err("The text file is empty".into());
         }
-        Ok(Self::from_text_with_input(&bytes, "", encoding, language))
+        Self::from_text_with_input(&bytes, "", encoding, language)
     }
 
-    fn from_zip(reader: Box<dyn ZipReader>, entry_limit: Option<u64>) -> Result<Self, String> {
+    fn from_zip(
+        reader: Box<dyn ZipReader>,
+        entry_limit: Option<u64>,
+        language: LanguageChoice,
+    ) -> Result<Self, String> {
         let zip = zip::ZipArchive::new(reader).map_err(|e| format!("Not an EPUB: {e}"))?;
         let names = zip
             .file_names()
@@ -247,7 +249,7 @@ impl Epub {
             overlays: HashMap::new(),
             entry_limit,
         };
-        epub.read_package()?;
+        epub.read_package(language)?;
         Ok(epub)
     }
 
@@ -288,6 +290,7 @@ impl Epub {
     #[cfg(test)]
     fn from_text(bytes: &[u8], stem: &str) -> Epub {
         Self::from_text_with_input(bytes, stem, EncodingChoice::Auto, LanguageChoice::Auto)
+            .expect("test text should open")
     }
 
     fn from_text_with_input(
@@ -295,9 +298,10 @@ impl Epub {
         stem: &str,
         encoding: EncodingChoice,
         language: LanguageChoice,
-    ) -> Epub {
+    ) -> Result<Epub, String> {
         const PART_CHARS: usize = 20_000;
-        let (book, decoded_as, markup) = extract::txt::load_reader_parts(bytes, encoding);
+        let (book, decoded_as, markup) =
+            extract::txt::load_reader_parts(bytes, encoding, language)?;
         let lang = language.resolve(book.lang);
         let title = stem.trim().to_owned();
         let mut chapters = Vec::new();
@@ -375,7 +379,7 @@ impl Epub {
             .iter()
             .map(|n| (n.to_lowercase(), n.clone()))
             .collect();
-        Epub {
+        Ok(Epub {
             files: Files::Text(TextBook {
                 title: title.clone(),
                 chapters,
@@ -396,7 +400,7 @@ impl Epub {
             lang,
             overlays: HashMap::new(),
             entry_limit: None,
-        }
+        })
     }
 
     pub fn read_text(&self, name: &str) -> Option<String> {
@@ -408,7 +412,7 @@ impl Epub {
         self.read(name).map(|b| extract::epub::decode_markup(&b).0)
     }
 
-    fn read_package(&mut self) -> Result<(), String> {
+    fn read_package(&mut self, language: LanguageChoice) -> Result<(), String> {
         let container = self
             .read_text("META-INF/container.xml")
             .ok_or("No META-INF/container.xml")?;
@@ -543,8 +547,16 @@ impl Epub {
             .filter_map(|n| n.text())
             .collect();
         self.language = langs.first().map(|lang| lang.trim().to_owned());
-        self.lang =
-            extract::epub::detect_lang(langs, self.spine.iter().filter_map(|p| self.read_text(p)));
+        self.lang = match language {
+            LanguageChoice::Auto => {
+                extract::epub::try_detect_lang_and_locale(
+                    langs,
+                    self.spine.iter().filter_map(|p| self.read_text(p)),
+                )?
+                .0
+            }
+            explicit => explicit.resolve(Lang::Zh),
+        };
         let index: HashMap<&str, usize> = self
             .spine
             .iter()
@@ -925,7 +937,8 @@ mod tests {
             "소설",
             EncodingChoice::Auto,
             LanguageChoice::Chinese,
-        );
+        )
+        .unwrap();
         let book = Epub::from_text(text.as_bytes(), "소설");
         assert!(book.lang.is_ko());
         assert_eq!(book.spine, legacy.spine);

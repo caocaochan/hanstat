@@ -128,6 +128,7 @@ internal fun RowCalendar(row: JSONObject, activate: (JSONObject) -> Unit) {
             val g = gap.toPx()
             val head = top.toPx()
             val round = CornerRadius(c * .22f)
+            val eink = p.isEInk
             var free = 0f
             for ((col, name) in months) {
                 val x = col * (c + g)
@@ -140,6 +141,12 @@ internal fun RowCalendar(row: JSONObject, activate: (JSONObject) -> Unit) {
             days.forEachIndexed { i, d ->
                 val level = levels[i]
                 val from = Offset((i / 7) * (c + g), head + (i % 7) * (c + g))
+                if (eink) {
+                    if (level < -1) return@forEachIndexed
+                    heatMark(level, from, Size(c, c), p.text, if (level < 0) .8.dp.toPx() else 0f, if (d.getInt(1) == 1) p.base else null)
+                    if (i == chosen) inkFrame(from - Offset(g, g), Size(c + 2 * g, c + 2 * g), 1.4.dp.toPx(), p.text)
+                    return@forEachIndexed
+                }
                 if (level < -1) {
                     // Days still to come show how long the year is.
                     if (today in 0..<i) drawRoundRect(p.border.copy(alpha = .2f), from, Size(c, c), round)
@@ -154,7 +161,7 @@ internal fun RowCalendar(row: JSONObject, activate: (JSONObject) -> Unit) {
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         row.strings("scale").forEachIndexed { i, name ->
-            Box(Modifier.size(10.dp).background(shades[i], RoundedCornerShape(2.dp)))
+            HeatSwatch(i, shades[i], 10.dp, 2.dp)
             Text(name, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
     }

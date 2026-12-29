@@ -1,6 +1,36 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.29.02] - 2026-12-29
+
+### Added
+
+- **Indonesian**, on the computer and Android, as the eighth language.
+  - Words are recognised with their prefixes, suffixes and doubled forms. All forms of a verb count as one word: *dibaca* and *bacalah* are *membaca*. *Pembaca* and *bacaan* stay words of their own.
+  - The dictionary popup finds the base word, words of several parts such as *rumah sakit*, and the pronunciation of *e*. Settings offer Indonesian–English, Indonesian and pronunciation dictionaries from Wiktionary.
+  - Vocabulary levels, word highlights, names, search, statistics, reading goals, Anki cards, translation and style ratings work as for the other languages.
+  - Words are hyphenated by the official spelling rules (EYD V).
+  - Books can be read aloud with Azure and system voices.
+  - Six mascots speak Indonesian, in the break reminders, too.
+- **Two more fonts for books in Latin letters, Amaron and Libron**, on the computer and Android. Both are made for e-readers by Nico Verbruggen. Amaron is a wide slab serif, Libron a calm, neutral serif. They have their own italic, bold and bold italic.
+
+### Changed
+
+- **Books in Latin letters are counted in words** in the Library, on Home, in Progress and in exports, on the computer and Android. Before, some of these places showed characters. Libraries are analysed again once after the update.
+
+### Fixed
+
+- **A book in a language 夜读 does not know was analysed as Chinese.** It is now refused with a message that says so.
+- **Computer: page breaks in books with Latin letters** no longer leave one line of a paragraph alone or end a page on a hyphen where that can be avoided, and the book's own space above a paragraph is kept.
+- **Word history: false entries from slow starts on Android are removed.** All known words could be recorded as gone and back again. The clean-up runs once by itself after the update.
+- **Android: a font chosen in the first setup** is now the one your books open in.
+- **Android: italic text used slanted upright letters** even when the chosen font has a real italic. It now uses the font's own italic and bold italic.
+- **Computer: the margins, indents and quote style of an EPUB paragraph could land on the wrong paragraph** in chapters with headings.
+- **Computer: a downloaded font could show as another font** right after you chose it, until the next start. The list of fonts now shows samples in the downloaded fonts themselves, too.
+- **Computer: looking up or selecting text in a paragraph that runs over two pages could highlight the wrong part.**
+- **Dictionary entries**: the dot of "10." no longer drops to a line of its own on desktop, a list inside a list lines up with the text it belongs to, wrapped lines on Android start exactly under the first one, and entries of more than 400 lines are no longer cut off.
+- **E-reader edition: only black and white, no grey any more.** In the fast refresh modes of many e-readers grey turns into dots or leaves traces. In the calendars and heat maps of Home, Journal, Progress and Review a square grows with the day. Lines of a chart have different dashes, its bars and parts different patterns. Tiles, labels, menus and dialogs have an outline, dialogs no longer turn the page behind them grey, and what is selected is filled or has a thicker one. Only buttons that cannot be used at the moment stay grey.
+- **Android: two levels could have the same colour** in the level bar of a book, and a level could change colour from book to book. On e-readers all levels were black; each now has its own black-and-white pattern, and so do the parts of *Running words breakdown*. The picture of a book's report names every level; it stopped after six.
+- **The font samples of Source Sans 3 and Noto Serif KR were too thin**, and several Japanese and Korean fonts had no sample.
 
 ## [2026.12.29.01] - 2026-12-29
 

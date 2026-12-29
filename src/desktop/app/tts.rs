@@ -1050,6 +1050,7 @@ impl YeduApp {
             Lang::De => crate::tts_engine::VoiceLangSlot::German,
             Lang::Fr => crate::tts_engine::VoiceLangSlot::French,
             Lang::Es => crate::tts_engine::VoiceLangSlot::Spanish,
+            Lang::Id => crate::tts_engine::VoiceLangSlot::Indonesian,
             Lang::Zh => match self.tts.config.active_slot {
                 crate::tts_engine::VoiceLangSlot::Simplified
                 | crate::tts_engine::VoiceLangSlot::Traditional => self.tts.config.active_slot,

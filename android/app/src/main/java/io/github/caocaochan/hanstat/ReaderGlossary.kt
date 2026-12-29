@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -36,9 +37,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -91,9 +95,28 @@ internal fun visibleGlossLines(lines: List<GlossLine>, isOpen: (UInt, Boolean) -
 }
 
 internal sealed interface GlossChunk {
-    data class Summary(val line: GlossLine) : GlossChunk
-    data class PillRow(val depth: Int, val line: GlossLine, val topSpace: Boolean) : GlossChunk
-    data class Batch(val depth: Int, val kind: GlossLineKind, val lines: List<GlossLine>) : GlossChunk
+    data class Summary(val place: GlossPlace, val line: GlossLine) : GlossChunk
+    data class PillRow(val place: GlossPlace, val line: GlossLine, val topSpace: Boolean) : GlossChunk
+    data class Batch(val place: GlossPlace, val kind: GlossLineKind, val lines: List<GlossLine>) : GlossChunk
+}
+
+/** Where a line starts, and from there to its text (0 outside of lists), in ems of the plain text. */
+internal data class GlossPlace(val indent: Float, val column: Float)
+
+/** The place of each list depth of an entry; the widths come from Rust, as the desktop's. */
+private fun glossPlaces(lines: List<GlossLine>): List<GlossPlace> {
+    val deepest = lines.maxOfOrNull { it.depth.toInt() } ?: 0
+    if (deepest == 0) return listOf(GlossPlace(0f, 0f))
+    val marks = lines.mapTo(LinkedHashSet()) { it.depth to it.marker }
+    val columns = io.github.caocaochan.hanstat.readerbridge.glossListColumns(marks.map { it.first }, marks.map { it.second })
+    var indent = 0f
+    return buildList {
+        add(GlossPlace(0f, 0f))
+        for (column in columns) {
+            add(GlossPlace(indent, column))
+            indent += column
+        }
+    }
 }
 
 private fun isPurePillLine(line: GlossLine): Boolean =
@@ -107,20 +130,28 @@ private fun isPurePillLine(line: GlossLine): Boolean =
 /**
  * Batches consecutive non-summary glossary lines of the same list depth and line kind (capped by
  * both line count and character count so mega-entries never shape 1,500+ offscreen chars on frame 1).
+ * [all] has the lines of closed folds too, so opening one moves nothing sideways.
  */
-internal fun chunkGlossLines(lines: List<GlossLine>, maxBatch: Int = 6, maxChars: Int = 260): List<GlossChunk> {
+internal fun chunkGlossLines(
+    lines: List<GlossLine>,
+    maxBatch: Int = 6,
+    maxChars: Int = 260,
+    all: List<GlossLine> = lines,
+): List<GlossChunk> {
     if (lines.isEmpty()) return emptyList()
+    val places = glossPlaces(all)
+    fun place(line: GlossLine) = places[line.depth.toInt().coerceAtMost(places.lastIndex)]
     val out = ArrayList<GlossChunk>((lines.size + 3) / 4)
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
         if (line.summary != 0u) {
-            out.add(GlossChunk.Summary(line))
+            out.add(GlossChunk.Summary(place(line), line))
             i++
             continue
         }
         if (isPurePillLine(line)) {
-            out.add(GlossChunk.PillRow(line.depth.toInt(), line, topSpace = i > 0))
+            out.add(GlossChunk.PillRow(place(line), line, topSpace = i > 0))
             i++
             continue
         }
@@ -142,7 +173,7 @@ internal fun chunkGlossLines(lines: List<GlossLine>, maxBatch: Int = 6, maxChars
             chars += nextChars
             i++
         }
-        out.add(GlossChunk.Batch(depth, kind, lines.subList(start, i)))
+        out.add(GlossChunk.Batch(place(line), kind, lines.subList(start, i)))
     }
     return out
 }
@@ -162,10 +193,20 @@ private class IdentityListKey(val list: List<GlossLine>) {
 
 private data class GlossBatchCacheKey(
     val lines: IdentityListKey,
-    val depth: Int,
+    val column: Float,
     val kind: GlossLineKind,
     val palette: YeduPalette,
+    val style: TextStyle,
+    val density: Density,
 )
+
+@Composable
+private fun glossEms(ems: Float, baseFontSizeSp: Float?): Dp =
+    with(LocalDensity.current) { (ems * glossBaseSp(baseFontSizeSp)).sp.toDp() }
+
+@Composable
+private fun glossBaseSp(baseFontSizeSp: Float?): Float =
+    baseFontSizeSp ?: MaterialTheme.typography.bodyMedium.fontSize.value
 
 private val glossBatchCache = android.util.LruCache<GlossBatchCacheKey, BuiltGlossText>(128)
 private val defaultChunksCache = android.util.LruCache<IdentityListKey, List<GlossChunk>>(128)
@@ -174,14 +215,14 @@ internal fun cachedDefaultGlossChunks(lines: List<GlossLine>): List<GlossChunk> 
     val key = IdentityListKey(lines)
     defaultChunksCache.get(key)?.let { return it }
     val shown = visibleGlossLines(lines) { _, open -> open }
-    return chunkGlossLines(shown).also { defaultChunksCache.put(key, it) }
+    return chunkGlossLines(shown, all = lines).also { defaultChunksCache.put(key, it) }
 }
 
 /** Renders a row of standalone tag pills (e.g. Jitendex `[exp] [adjective]`) as compact rounded chips. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GlossPillRow(
-    depth: Int,
+    place: GlossPlace,
     line: GlossLine,
     topSpace: Boolean,
     sourceDictId: String? = null,
@@ -189,7 +230,7 @@ internal fun GlossPillRow(
     onLinkTap: ((NestedLookupRequest) -> Unit)? = null,
 ) {
     val palette = LocalYedu.current
-    val indent = (if (depth > 1) (depth - 1) * 14 else 0).dp
+    val indent = glossEms(place.indent, null)
     val shape = RoundedCornerShape(5.dp)
     val selection = LocalLookupSelection.current
     FlowRow(
@@ -277,7 +318,7 @@ internal fun GlossPillRow(
 /** Renders a batched group of same-depth, same-kind glossary lines in a single PillText composable. */
 @Composable
 internal fun GlossBatchBlock(
-    depth: Int,
+    place: GlossPlace,
     kind: GlossLineKind,
     lines: List<GlossLine>,
     sourceDictId: String? = null,
@@ -289,13 +330,9 @@ internal fun GlossBatchBlock(
 ) {
     val palette = LocalYedu.current
     val isCallout = kind == GlossLineKind.EXAMPLE || kind == GlossLineKind.NOTE
-    val allMarkerless = isCallout && depth > 0 && lines.all { it.marker.isEmpty() }
-    val effectiveDepth = if (allMarkerless) 0 else depth
-    val indent = ((if (depth > 1) (depth - 1) * 14 else 0) + (if (allMarkerless) 18 else 0)).dp
-    val built = remember(lines, effectiveDepth, kind, palette) {
-        val key = GlossBatchCacheKey(IdentityListKey(lines), effectiveDepth, kind, palette)
-        glossBatchCache.get(key) ?: glossBatchText(lines, effectiveDepth, palette).also { glossBatchCache.put(key, it) }
-    }
+    val allMarkerless = isCallout && place.column > 0f && lines.all { it.marker.isEmpty() }
+    val column = if (allMarkerless) 0f else place.column * glossBaseSp(baseFontSizeSp)
+    val indent = glossEms(if (allMarkerless) place.indent + place.column else place.indent, baseFontSizeSp)
     val textStyle = if (baseFontSizeSp != null) {
         val (sz, lh) = when (kind) {
             GlossLineKind.FOOTER -> (baseFontSizeSp * 0.82f) to (baseFontSizeSp * 1.12f)
@@ -318,6 +355,17 @@ internal fun GlossBatchBlock(
                 MaterialTheme.typography.bodyMedium
             } else MaterialTheme.typography.bodyMedium.copy(lineHeight = 19.5.sp)
         }
+    }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val built = remember(lines, column, kind, palette, textStyle, density) {
+        val key = GlossBatchCacheKey(IdentityListKey(lines), column, kind, palette, textStyle, density)
+        glossBatchCache.get(key) ?: glossBatchText(lines, column, palette) { prefix, weight ->
+            with(density) {
+                measurer.measure(prefix + "x", textStyle.copy(fontWeight = weight ?: textStyle.fontWeight), softWrap = false)
+                    .getHorizontalPosition(prefix.length, true).toSp().value
+            }
+        }.also { glossBatchCache.put(key, it) }
     }
     val baseColor = if (kind == GlossLineKind.FOOTER) palette.muted else Color.Unspecified
     var modifier: Modifier = Modifier.fillMaxWidth().padding(
@@ -356,34 +404,36 @@ internal fun GlossBatchBlock(
     )
 }
 
-private fun glossBatchText(lines: List<GlossLine>, depth: Int, p: YeduPalette): BuiltGlossText {
+/** The text of every line starts [column] sp in, on its first line and on the wrapped ones; [width] gives the width in sp of a line's start (marker and space) in the weight it is drawn in. */
+private fun glossBatchText(
+    lines: List<GlossLine>,
+    column: Float,
+    p: YeduPalette,
+    width: (String, FontWeight?) -> Float,
+): BuiltGlossText {
+    val prefixes = if (column == 0f) emptyList() else lines.map { line ->
+        val prefix = if (line.marker.isEmpty()) "    " else line.marker + " "
+        val weight = if (line.marker.isEmpty() || line.marker == "•") null else FontWeight.SemiBold
+        Triple(prefix, weight, width(prefix, weight))
+    }
     val pills = mutableListOf<Pill>()
     val links = mutableListOf<GlossLinkRange>()
     val paraStyle = ParagraphStyle(
         textIndent = TextIndent(
             firstLine = 0.sp,
-            restLine = if (depth > 0) 18.sp else 0.sp,
+            restLine = column.sp,
         ),
     )
     val text = buildAnnotatedString {
         pushStyle(paraStyle)
         lines.forEachIndexed { idx, line ->
             if (idx > 0) append('\n')
-            if (depth > 0) {
-                if (line.marker.isNotEmpty()) {
-                    val isBullet = line.marker == "•"
-                    val markerColor = if (isBullet) p.muted else p.accentText
-                    withStyle(
-                        SpanStyle(
-                            color = markerColor,
-                            fontWeight = if (isBullet) null else FontWeight.SemiBold,
-                        ),
-                    ) {
-                        append(line.marker)
-                        append(' ')
-                    }
-                } else {
-                    append("    ")
+            if (column > 0f) {
+                val (prefix, weight, wide) = prefixes[idx]
+                val color = if (line.marker == "•") p.muted else p.accentText
+                withStyle(SpanStyle(color = color, fontWeight = weight)) {
+                    append(prefix.dropLast(1))
+                    withStyle(SpanStyle(letterSpacing = (column - wide).coerceAtLeast(0f).sp)) { append(' ') }
                 }
             }
             appendGlossLineSpans(line, p = p, pills = pills, links = links)
@@ -396,6 +446,7 @@ private fun glossBatchText(lines: List<GlossLine>, depth: Int, p: YeduPalette): 
 /** One glossary line: indent, list marker, then the styled text. Summary lines fold and unfold. */
 @Composable
 internal fun GlossLineRow(
+    place: GlossPlace,
     line: GlossLine,
     open: Boolean,
     sourceDictId: String? = null,
@@ -408,8 +459,7 @@ internal fun GlossLineRow(
 ) {
     val palette = LocalYedu.current
     val selection = LocalLookupSelection.current
-    val depth = line.depth.toInt()
-    val indent = (if (depth > 1) (depth - 1) * 16 else 0).dp
+    val indent = glossEms(place.indent, baseFontSizeSp)
     var modifier = Modifier.fillMaxWidth().padding(start = indent)
     if (line.summary != 0u) {
         modifier = modifier
@@ -430,10 +480,10 @@ internal fun GlossLineRow(
         MaterialTheme.typography.bodyMedium
     }
     Row(modifier) {
-        if (depth > 0) {
+        if (place.column > 0f) {
             PopupText(
                 line.marker,
-                Modifier.width(22.dp),
+                Modifier.widthIn(min = glossEms(place.column, baseFontSizeSp)),
                 style = rowStyle,
                 color = if (line.marker == "•") palette.muted else palette.accentText,
                 end = CopySpace,

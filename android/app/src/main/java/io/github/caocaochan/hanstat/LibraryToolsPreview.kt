@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -296,7 +295,7 @@ internal fun ShelfToolsPreview(
                         .pageGroup()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
-                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
                         .padding(start = 8.dp, end = 4.dp, bottom = 4.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -481,10 +480,10 @@ internal fun CollectionPreview(
                     if (s == null) {
                         Text("Computing collection statistics…", color = p.muted)
                     } else if (s.books > 0u) {
-                        val chars = if (isKorean) "Syllables" else "Characters"
+                        val chars = lang.countUnitPlural.replaceFirstChar { it.uppercase() }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Metric(formatCompactCount(s.charsTotal.toLong()), chars, Modifier.weight(1f))
-                            Metric(formatCount(s.charsUnique.toInt()), "Unique ${chars.lowercase()}", Modifier.weight(1f))
+                            if (!lang.isLatin) Metric(formatCount(s.charsUnique.toInt()), "Unique ${chars.lowercase()}", Modifier.weight(1f))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Metric(formatCompactCount(s.running.toLong()), "Total words", Modifier.weight(1f))
@@ -624,7 +623,7 @@ internal fun CollectionPreview(
         if (lengths.isNotEmpty()) {
             item(key = "lengths/head") {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    SectionHeading(if (isKorean) "Book lengths (Hangul syllables)" else "Book lengths (characters)")
+                    SectionHeading("Book lengths (${if (isKorean) "Hangul syllables" else lang.countUnitPlural})")
                     Text("Longest first, coloured by how hard each is now", color = p.muted, style = MaterialTheme.typography.bodySmall)
                     Text(
                         "Easy 98%+ · Moderate 95% · Challenging 90% · Hard 80% · Very hard",
@@ -667,7 +666,7 @@ internal fun CollectionPreview(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Metric(formatCount(readBooksInLang.size), "Finished", Modifier.weight(1f), p.tealText)
                         if (totalReadChars > 0L) {
-                            Metric(formatCompactCount(totalReadChars), "Characters", Modifier.weight(1f))
+                            Metric(formatCompactCount(totalReadChars), lang.countUnitPlural.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
                         }
                         if (learnedUnique > 0) {
                             Metric(formatCount(learnedUnique), "Words learned", Modifier.weight(1f))
@@ -760,7 +759,7 @@ private fun LibraryCoverageCurve(
             fun x(words: Double) = (left + words / total * (size.width - left)).toFloat()
             fun y(pct: Double) = (bottom - pct / 100.0 * bottom).toFloat()
             listOf(0.0, 50.0, 100.0).forEach { v ->
-                drawLine(p.muted.copy(alpha = 0.25f), androidx.compose.ui.geometry.Offset(left, y(v)), androidx.compose.ui.geometry.Offset(size.width, y(v)), 1f)
+                gridLine(p, y(v), left, p.muted.copy(alpha = 0.25f), 1f)
                 val m = measurer.measure("${v.toInt()}%", axis)
                 drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, (y(v) - m.size.height / 2f).coerceIn(0f, size.height - m.size.height)))
             }
@@ -1076,7 +1075,7 @@ internal fun ReadingPathPreview(
                 }
 
                 val used = plan.reinforced(lang)
-                androidx.compose.material3.FilterChip(used != null, {
+                FilterChip(used != null, {
                     offlineLibrary.vocabularyHistory = lang to progressStart(null, "tab" to "Reinforce")
                 }, label = { Text(if (used != null) "Repeats words from the last ${used.days} days" else "Repeat recently learned words…") })
 
@@ -1087,7 +1086,7 @@ internal fun ReadingPathPreview(
                             .pageGroup()
                             .clip(RoundedCornerShape(14.dp))
                             .background(p.mantle)
-                            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(14.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1266,7 +1265,7 @@ internal fun ReadingPathPreview(
                                     .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
-                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(14.dp))
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -1290,7 +1289,7 @@ internal fun ReadingPathPreview(
                                     .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
-                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(14.dp))
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -1370,7 +1369,7 @@ internal fun ReadingPathPreview(
                             .pageGroup()
                             .clip(RoundedCornerShape(12.dp))
                             .background(p.mantle)
-                            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .border(1.dp, p.border.soft(0.5f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1562,7 +1561,7 @@ internal fun BookAudioScreen(
         }
         status?.let { OperationStatus(it, failed = statusFailed) }
 
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = p.border.soft(0.6f))
         SectionHeading("Offline book audio")
         if (books.isEmpty()) {
             Text("Import an EPUB/TXT book or a full .hbook package to manage book audio.", color = p.muted)
@@ -1613,8 +1612,8 @@ internal fun BookAudioScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(p.mantle)
                                     .border(
-                                        1.dp,
-                                        if (isActive) p.teal.copy(alpha = 0.7f) else p.border.copy(alpha = 0.6f),
+                                        if (isActive && p.isEInk) 3.dp else 1.dp,
+                                        if (isActive) p.teal.soft(0.7f) else p.border.soft(0.6f),
                                         RoundedCornerShape(12.dp),
                                     )
                                     .clickable {
@@ -1707,7 +1706,7 @@ internal fun BookAudioScreen(
                                         .pageGroup()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(p.mantle)
-                                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                        .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
@@ -1739,7 +1738,7 @@ internal fun BookAudioScreen(
                     }
 
                     if (!BuildConfig.EREADER_BUILD && cur.cachedFiles > 0u) {
-                        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                        HorizontalDivider(color = p.border.soft(0.6f))
                         AnalysisCheckRow(
                             "Include the book file in .hbook export",
                             "Makes the package self-contained for desktop or another phone",
@@ -1769,7 +1768,7 @@ internal fun BookAudioScreen(
                         }
                     }
 
-                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    HorizontalDivider(color = p.border.soft(0.6f))
                     SectionHeading("Audiobook & subtitles export")
                     Text(
                         "Combine offline MP3, local Qwen3-TTS Opus, or native chapter narration into a chaptered audiobook (chapters + cover) or synchronized subtitles.",
@@ -1814,7 +1813,7 @@ internal fun BookAudioScreen(
                                 .pageGroup()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(p.mantle)
-                                .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -1937,7 +1936,7 @@ private fun LengthDifficultyChart(
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         SectionHeading("Length and difficulty")
         Text(
-            "Share of words you know now by book length in ${if (language == BookLanguage.Korean) "Hangul syllables" else "characters"} (log scale)",
+            "Share of words you know now by book length in ${if (language == BookLanguage.Korean) "Hangul syllables" else language.countUnitPlural} (log scale)",
             color = p.muted, style = MaterialTheme.typography.bodySmall,
         )
         androidx.compose.foundation.Canvas(
@@ -1957,13 +1956,15 @@ private fun LengthDifficultyChart(
             bands.forEach { (lo, colour) ->
                 val top = y(hi)
                 val bot = y(maxOf(lo, yLo))
-                if (bot > top) drawRect(colour.copy(alpha = 0.12f), androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(size.width - left, bot - top))
+                if (bot > top) drawRect(colour.tint(0.12f), androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(size.width - left, bot - top))
                 hi = lo
                 if (lo <= yLo) return@forEach
             }
             listOf(98.0, 95.0, 90.0, 80.0).filter { it >= yLo }.forEach { v ->
                 val m = measurer.measure("${v.toInt()}%", axis)
                 drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, y(v) - m.size.height / 2f))
+                // The bands' limits, where their colours are not shown.
+                if (p.isEInk) gridLine(p, y(v), left)
             }
             var d = xLo
             while (d <= xHi) {

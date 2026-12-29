@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -487,7 +486,7 @@ private fun OpenedChapter(
     else setOf(SheetValue.Hidden, SheetValue.Expanded)
     YeduSheetWithState(
         close = { sheet = null }, sheetState = rememberBottomSheetState(SheetValue.Hidden, states), color = p.mantle,
-        scrimColor = if (open == BiliSheet.Settings) Color.Transparent else Color.Black.copy(alpha = 0.32f),
+        scrimColor = if (BuildConfig.EREADER_BUILD || open == BiliSheet.Settings) Color.Transparent else Color.Black.copy(alpha = 0.32f),
     ) {
         if (open == BiliSheet.Chapters) ChapterList(chapter) {
             sheet = null
@@ -606,7 +605,7 @@ private fun ChapterList(chapter: OpenChapter, onOpen: (Int) -> Unit) {
             val on = n == here
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(8.dp))
-                    .background(if (on) p.accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .background(if (on) p.accent.tint(0.14f) else Color.Transparent).inkEdge(RoundedCornerShape(8.dp), on)
                     .clickable(role = Role.Button) { onOpen(n) }.heightIn(min = 48.dp).padding(horizontal = 10.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
             ) {

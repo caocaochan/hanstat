@@ -28,15 +28,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -180,9 +177,10 @@ internal fun HomeScreen(
         }
         val chapter = if (koreanText != null) heading else current?.chapters?.getOrNull(position?.chapter ?: 0)?.title
         val homeContext = androidx.compose.ui.platform.LocalContext.current
-        val mascotBottomClearance = remember(showMascot, homeContext) {
-            if (showMascot) mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp else 22.dp
-        }
+        val mascotBottomClearance = if (showMascot) {
+            val prefs = remember(homeContext) { MascotPrefs.load(homeContext) }
+            mascotSize(prefs.design, prefs.scaleStep).height + 22.dp
+        } else 22.dp
         val homeListState = rememberLazyListState()
         val scenery = rememberHomeScenery(homeListState)
         scenery?.Background()
@@ -373,7 +371,7 @@ internal fun HomeScreen(
                                         Text(
                                             book.title,
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
+                                            fontFamily = if (book.language != BookLanguage.Korean && hasEastAsian(book.title)) LocalChineseUiFont.current else null,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -429,6 +427,9 @@ internal fun HomeScreen(
                         modifier = scenery?.card(3) ?: Modifier,
                         seconds = effSecs,
                         chars = effChars,
+                        counted = library.books.filter { it.imported != null }.let { own ->
+                            if (own.isNotEmpty() && own.all { it.language.isLatin }) "Words" else "Characters"
+                        },
                         booksFinished = finishedCount,
                         readingDays = if (combinedTotals.isEmpty()) allTimeTotals.readingDays else combinedTotals.values.count { heatLevel(it, trackerSettings.goalListening) > 0 },
                         knownWords = knownWordCount,
@@ -458,7 +459,7 @@ internal fun HomeScreen(
 
     confirmResetBook?.let { target ->
         val resetBody = buildString {
-            append("Clears saved reading position, reading time, and characters read for “${target.title}”. The book file stays in your library.")
+            append("Clears saved reading position, reading time and amount read for “${target.title}”. The book file stays in your library.")
             if (syncActive) append(" This will also reset it on synced devices.")
         }
         AlertDialog(
@@ -569,8 +570,8 @@ internal fun DeleteScopeOptionCard(
         else -> p.border
     }
     val bgColor = when {
-        selected && destructive -> p.red.copy(alpha = 0.08f)
-        selected -> p.accent.copy(alpha = 0.08f)
+        selected && destructive -> p.red.tint(0.08f)
+        selected -> p.accent.tint(0.08f)
         else -> p.surface
     }
     Row(
@@ -807,7 +808,7 @@ private fun HomeBookMenu(
             )
         }
         onDelete?.let { fn ->
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            HorizontalDivider(color = p.border.soft(0.6f))
             DropdownMenuItem(
                 text = { Text("Delete from library", color = p.red) },
                 leadingIcon = { Symbol(Glyph.Delete, p.red, 18) },
@@ -822,6 +823,8 @@ private fun AllTimeCard(
     modifier: Modifier,
     seconds: Int,
     chars: Int,
+    /** What [chars] counts. */
+    counted: String,
     booksFinished: Int,
     readingDays: Int,
     knownWords: Int = 0,
@@ -832,7 +835,7 @@ private fun AllTimeCard(
         SectionHeading("All-time reading", "Activity", showChevron = true, onAction = onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))
-            Metric(formatCompactCount(chars.toLong()), "Characters", Modifier.weight(1f))
+            Metric(formatCompactCount(chars.toLong()), counted, Modifier.weight(1f))
             Metric(formatCount(booksFinished), "Finished", Modifier.weight(1f), p.tealText)
             Metric(formatCount(readingDays), "Days", Modifier.weight(1f))
             if (knownWords > 0) {
@@ -891,7 +894,7 @@ private fun ContinueCard(
                 }
                 Text(
                     book.title,
-                    fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
+                    fontFamily = if (book.language != BookLanguage.Korean && hasEastAsian(book.title)) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
                     fontSize = 22.sp,
                     lineHeight = 29.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -908,7 +911,7 @@ private fun ContinueCard(
                         Text("Read · ${book.language.label}", color = p.tealText, style = MaterialTheme.typography.bodySmall)
                     }
                 } else if (chapter != null) {
-                    Text(chapter, color = p.text.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(chapter, color = p.text.soft(0.88f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val metaLine = listOfNotNull(
                     timeLeftLabel,
@@ -1661,7 +1664,7 @@ internal fun LibraryScreen(
                                         )
                                     }
                                 }
-                                HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                                HorizontalDivider(color = p.border.soft(0.45f))
                             }
                         }
                     } else items(displayedBooks, key = { it.id }, contentType = { "lib-book-card" }) { book ->
@@ -1684,7 +1687,7 @@ internal fun LibraryScreen(
                         val rowBorder = when {
                             (selecting && isChecked) || isActivePane -> p.accent
                             surface.eink -> p.border
-                            else -> p.border.copy(alpha = if (p.dark) 0.50f else 0.68f)
+                            else -> p.border.soft(if (p.dark) 0.50f else 0.68f)
                         }
                         Row(
                             Modifier
@@ -1692,7 +1695,7 @@ internal fun LibraryScreen(
                                 .clip(shape)
                                 .background(rowBg)
                                 .border(
-                                    if (surface.eink || isActivePane || (selecting && isChecked)) 1.5.dp else 1.dp,
+                                    if (surface.eink && (isActivePane || (selecting && isChecked))) 3.dp else if (surface.eink || isActivePane || (selecting && isChecked)) 1.5.dp else 1.dp,
                                     rowBorder,
                                     shape,
                                 )
@@ -1727,7 +1730,7 @@ internal fun LibraryScreen(
                                     Text(
                                         book.title,
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current else null,
+                                        fontFamily = if (book.language != BookLanguage.Korean && hasEastAsian(book.title)) LocalChineseUiFont.current else null,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -1790,7 +1793,7 @@ internal fun LibraryScreen(
                                                     )
                                                 }
                                                 onBulkDelete?.let {
-                                                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                                                    HorizontalDivider(color = p.border.soft(0.6f))
                                                     DropdownMenuItem(
                                                         text = { Text("Delete", color = p.red) },
                                                         leadingIcon = { Symbol(Glyph.Delete, p.red, 18) },
@@ -2173,7 +2176,7 @@ internal fun LibraryScreen(
             text = {
                 Text(
                     buildString {
-                        append("Clears saved reading positions, time read, and characters read for the selected books. Book files stay in your library.")
+                        append("Clears saved reading positions, reading time and amount read for the selected books. Book files stay in your library.")
                         if (syncActive) append(" This will also reset them on synced devices.")
                     },
                 )
@@ -2209,7 +2212,7 @@ internal fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { singleResetTarget = null },
             title = { Text("Reset reading data?") },
-            text = { Text("Clears saved reading position, time read, and characters read for “${target.title}”.") },
+            text = { Text("Clears saved reading position, reading time and amount read for “${target.title}”.") },
             confirmButton = {
                 TextButton(onClick = {
                     val b = target
@@ -2267,10 +2270,10 @@ private fun formatShelfColumnValue(
         ShelfColumn.Coverage -> summary?.let { "${it.coveragePercent.roundToInt()}% known" }
         ShelfColumn.Difficulty -> effectiveDifficultyBand(summary?.coveragePercent, styleInfo?.styleOffset ?: 0.0, styleWeight)?.label
         ShelfColumn.WritingStyle -> styleInfo?.let { "%.1f/9".format(it.score) }
-        ShelfColumn.Characters -> summary?.let { "${formatCompactCount(it.totalCharacters.toLong())} chars" }
+        ShelfColumn.Characters -> summary?.let { "${formatCompactCount(it.totalCharacters.toLong())} ${book.language.countUnitShort}" }
         ShelfColumn.Words -> summary?.let { "${formatCompactCount(it.totalWords.toLong())} words" }
         ShelfColumn.UniqueWords -> summary?.let { "${formatCount(it.uniqueWords.toInt())} unique" }
-        ShelfColumn.UniqueChars -> summary?.let { "${formatCount(it.uniqueCharacters.toInt())} uniq chars" }
+        ShelfColumn.UniqueChars -> summary?.takeIf { it.uniqueCharacters > 0u }?.let { "${formatCount(it.uniqueCharacters.toInt())} uniq chars" }
         ShelfColumn.Words98 -> summary?.takeIf { it.wordsFor98 > 0u }?.let { "${formatCount(it.wordsFor98.toInt())} w@98%" }
         ShelfColumn.KnownUnique -> summary?.takeIf { it.uniqueWords > 0u }?.let { "${(it.knownUniqueWords.toFloat() * 100f / it.uniqueWords.toFloat()).roundToInt()}% uniq" }
         ShelfColumn.UnknownWords -> summary?.let { "${formatCount(it.unknownUniqueWords.toInt())} unknown" }
@@ -2281,7 +2284,7 @@ private fun formatShelfColumnValue(
         ShelfColumn.TimeRead -> if (secs > 0) formatReadingDuration(secs) else null
         ShelfColumn.CharsRead -> if (book.progress > 0 && summary != null) "${formatCompactCount((summary.totalCharacters.toLong() * book.progress) / 100L)} read" else null
         ShelfColumn.TimeListened -> null
-        ShelfColumn.Speed -> if (secs >= 60 && summary != null && book.progress > 0) "${((summary.totalCharacters.toDouble() * book.progress / 100.0) / (secs / 60.0)).roundToInt()} cpm" else null
+        ShelfColumn.Speed -> if (secs >= 60 && summary != null && book.progress > 0) "${((summary.totalCharacters.toDouble() * book.progress / 100.0) / (secs / 60.0)).roundToInt()} ${book.language.speedUnitShort}" else null
         ShelfColumn.Sessions -> if (secs > 0) "1+" else null
         ShelfColumn.DaysRead -> if (secs > 0) "1+" else null
         ShelfColumn.FirstRead, ShelfColumn.LastRead -> place?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
@@ -2550,7 +2553,7 @@ internal fun BookScreen(
                         book.title,
                         if (edit == null) Modifier else Modifier.clickable(onClickLabel = "Edit book", role = Role.Button, onClick = edit),
                         style = MaterialTheme.typography.displaySmall,
-                        fontFamily = if (book.language != BookLanguage.Korean) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
+                        fontFamily = if (book.language != BookLanguage.Korean && hasEastAsian(book.title)) LocalChineseUiFont.current ?: FontFamily.Serif else FontFamily.Serif,
                     )
                     if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted)
                     val meta = buildList {
@@ -2627,7 +2630,7 @@ internal fun BookScreen(
             if (summary != null) {
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Metric(formatCompactCount(summary.totalCharacters.toLong()), "Characters", Modifier.weight(1f))
+                    Metric(formatCompactCount(summary.totalCharacters.toLong()), book.language.countUnitPlural.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
                     Metric(formatCount(summary.unknownUniqueWords.toInt()), "Unknown words", Modifier.weight(1f))
                     if (readSeconds > 0) {
                         Metric(formatReadingDuration(readSeconds), "Time read", Modifier.weight(1f))
@@ -2645,7 +2648,11 @@ internal fun BookScreen(
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle)) {
                 val detail = listOfNotNull(
                     chapterCount?.let { if (it == 1) "1 chapter" else "$it chapters" },
-                    summary?.let { "${formatCount(it.uniqueCharacters.toInt())} unique chars · ${formatCount(it.uniqueWords.toInt())} unique words" },
+                    summary?.let {
+                        val words = "${formatCount(it.uniqueWords.toInt())} unique words"
+                        if (book.language.isLatin) words
+                        else "${formatCount(it.uniqueCharacters.toInt())} unique ${book.language.countUnitShort} · $words"
+                    },
                     book.duration.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
                 ActionRow("Book analysis", detail, Glyph.BookAnalysis, onClick = onAnalysis)
@@ -2663,9 +2670,7 @@ internal fun BookScreen(
                 BookReadingSessionsCard(
                     sessions = mergedSessions,
                     language = book.language,
-                    bookTotalChars = summary?.let { s ->
-                        if (book.language.isLatin) s.totalWords.toInt() else s.totalCharacters.toInt()
-                    } ?: 0,
+                    bookTotalChars = summary?.totalCharacters?.toInt() ?: 0,
                     trackerSettings = trackerSettings,
                     onSelectSession = onSelectSession,
                 )
@@ -2683,7 +2688,7 @@ internal fun BookScreen(
                         .background(p.mantle)
                         .border(
                             1.dp,
-                            if (lastingTalesActive) p.mauve.copy(alpha = 0.40f) else p.border.copy(alpha = 0.5f),
+                            if (lastingTalesActive) p.mauve.copy(alpha = 0.40f) else p.border.soft(0.5f),
                             RoundedCornerShape(12.dp),
                         )
                         .clickable(onClick = onLastingTales)
@@ -2799,7 +2804,7 @@ internal fun BookScreen(
             item { ActionRow("Reading options", imported.filename, Glyph.Settings, onClick = onOptions) }
             if (onResetReadingData != null || onDelete != null) {
                 item {
-                    HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                    HorizontalDivider(color = p.border.soft(0.5f))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (onResetReadingData != null) {
                             TextButton(onClick = { confirmingReset = true }) {
@@ -2824,7 +2829,7 @@ internal fun BookScreen(
             text = {
                 Text(
                     buildString {
-                        append("Clears saved reading position, reading time, and characters read for “${book.title}”. The book file stays in your library.")
+                        append("Clears saved reading position, reading time and amount read for “${book.title}”. The book file stays in your library.")
                         if (syncActive) append(" This will also reset it on synced devices.")
                     },
                 )
@@ -2986,7 +2991,7 @@ private fun ReadingDateFields(start: Long?, end: Long?, today: Long, onStart: (L
         DayButton("Finished", end, today, Modifier.weight(1f), onEnd)
     }
     if (validReadingDates(start, end, today)) {
-        Text("Untracked characters are spread across these dates. Leave Started blank to count them on the finish date.",
+        Text("Untracked reading is spread across these dates. Leave Started blank to count it on the finish date.",
             style = MaterialTheme.typography.bodySmall, color = LocalYedu.current.muted)
     } else {
         Text("Choose a finish date on or after the start and no later than the current reading day.",
@@ -3068,7 +3073,9 @@ private fun DayButton(label: String, day: Long?, today: Long, modifier: Modifier
         )
         androidx.compose.material3.DatePickerDialog(
             onDismissRequest = { open = false },
+            modifier = Modifier.inkEdge(androidx.compose.material3.DatePickerDefaults.shape),
             confirmButton = {
+                NoDim()
                 TextButton(onClick = { open = false; onDay(state.selectedDateMillis?.let { it / 86_400_000L }) }) { Text("OK") }
             },
             dismissButton = {

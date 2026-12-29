@@ -219,7 +219,7 @@ impl Plot<'_> {
         );
         if self.lines.len() > 1 {
             rows.push(
-                json!({"legend":true,"first":self.first,"buttons":self.lines.iter().enumerate().map(|(k,l)|
+                json!({"legend":true,"lines":!self.bars,"first":self.first,"buttons":self.lines.iter().enumerate().map(|(k,l)|
                 button(l.name,json!({"hide":hide^(1<<(k+self.first))}),hide&(1<<(k+self.first))==0)).collect::<Vec<_>>()}),
             )
         }

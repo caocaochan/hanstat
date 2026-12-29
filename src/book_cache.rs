@@ -63,7 +63,7 @@ pub fn load_for_language(
         {
             return Err("File has .epub extension but is not a ZIP archive.".into());
         }
-        return Ok(extract::txt::load_for_language(&bytes, encoding, language));
+        return extract::txt::try_load_for_language(&bytes, encoding, language);
     }
 
     let dir = cache.dir().join("epub-text");
@@ -75,14 +75,16 @@ pub fn load_for_language(
         "{VERSION}-{}-{hash}.zst",
         env!("HANSTAT_EXTRACTION_FINGERPRINT")
     ));
-    if let Ok(book) = get(&path) {
+    if language == LanguageChoice::Auto
+        && let Ok(book) = get(&path)
+    {
         if let Ok(file) = File::options().write(true).open(&path) {
             let _ = file.set_modified(std::time::SystemTime::now());
         }
         return Ok(book);
     }
-    let book = extract::epub::load(bytes)?;
-    if save(&dir, &path, &book).is_ok() {
+    let book = extract::epub::load_for_language(bytes, language)?;
+    if language == LanguageChoice::Auto && save(&dir, &path, &book).is_ok() {
         trim(&dir);
     }
     Ok(book)

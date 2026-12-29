@@ -3,7 +3,7 @@
 use super::vocabulary::{Panel, activate, items};
 use super::*;
 use crate::{
-    components::{menu_row, popover_surface, toggle_switch},
+    components::{has_east_asian, literary_font, menu_row, popover_surface, toggle_switch},
     icons::{FONT_LITERARY, Icon, icon},
     theme::{mix, with_alpha},
 };
@@ -880,7 +880,6 @@ impl<'a> Page<'a> {
         // A report's list is plainer than the Overview's shelf.
         let plain = r["plain"] == true;
         let lead: Option<Div> = if let Some(id) = r["cover"].as_str() {
-            literary = !plain;
             let row = self.title_of(id);
             if title.is_empty() {
                 title = row.map_or("Removed book", |b| &b.title).to_owned();
@@ -896,6 +895,7 @@ impl<'a> Page<'a> {
                     String::new()
                 }
             }
+            literary = !plain && has_east_asian(&title);
             let c = self.app.store.covers.get(id);
             Some(crate::components::book_cover(
                 row.map_or(&title, |b| &b.title),
@@ -1166,7 +1166,9 @@ impl<'a> Page<'a> {
                                     .text_size(th.sz(big))
                                     .line_height(th.sz(big * 1.25))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .when(v["hanzi"] == true, |d| d.font_family(FONT_LITERARY))
+                                    .when(v["hanzi"] == true, |d| {
+                                        d.font_family(literary_font(text(v, "value")))
+                                    })
                                     .mr(px(if beside { 24. } else { 0. }))
                                     .map(|d| match v.get("prev") {
                                         Some(_) => self.turns(
@@ -1556,6 +1558,7 @@ impl<'a> Page<'a> {
                             th.surface0
                         }))
                     }
+                    let letters = !has_east_asian(text(r, "mark"));
                     let el = div()
                         .id(self.id("dots"))
                         .h(th.sz(42.))
@@ -1568,11 +1571,11 @@ impl<'a> Page<'a> {
                         .tooltip(tip(text(r, "say").to_owned(), th.dark))
                         .child(
                             div()
-                                .w(th.sz(64.))
+                                .w(th.sz(if letters { 132. } else { 64. }))
                                 .flex_none()
                                 .truncate()
-                                .font_family(FONT_LITERARY)
-                                .text_size(th.sz(20.))
+                                .font_family(literary_font(text(r, "mark")))
+                                .text_size(th.sz(if letters { 15. } else { 20. }))
                                 .child(text(r, "mark").to_owned()),
                         )
                         .child(week)
@@ -3363,7 +3366,9 @@ impl<'a> Page<'a> {
                     .text_size(th.sz(25.))
                     .line_height(th.sz(31.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when(v["hanzi"] == true, |d| d.font_family(FONT_LITERARY))
+                    .when(v["hanzi"] == true, |d| {
+                        d.font_family(literary_font(text(v, "value")))
+                    })
                     .child(text(v, "value").to_owned()),
             )
             .child(

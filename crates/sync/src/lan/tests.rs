@@ -1480,3 +1480,88 @@ fn only_what_was_offered_can_be_picked() {
     assert_eq!(kept[0].audio_files, ["native/0.mp3"]);
     select(&offers, &kept).unwrap();
 }
+
+#[test]
+fn mixed_version_sync_preserves_indonesian_entries_from_older_peer() {
+    // §8.3: A newer device with Indonesian (`"id"`) plans, TTS prefs, and vocabulary
+    // syncing with an older device that only touches `"zh"` / `"es"` must keep its
+    // `"id"` data intact without the older peer deleting it.
+    let [book_zh, book_id] = ["a", "b"].map(|s| s.repeat(64));
+    let lang_of = |id: &str| Some(if id == book_id { "id" } else { "zh" }.to_owned());
+    let mark = |at| ReinforceMark {
+        days: 30,
+        floor: 85,
+        at,
+    };
+
+    let mut newer_plan = ReadingPlanSync::default();
+    newer_plan.set_order("zh", std::slice::from_ref(&book_zh), mark(10), lang_of);
+    newer_plan.set_order("id", std::slice::from_ref(&book_id), mark(20), lang_of);
+
+    // Older peer only knows about `"zh"` and updates `"zh"` later without ever adding `"id"`
+    let mut older_plan = ReadingPlanSync::default();
+    older_plan.set_order("zh", std::slice::from_ref(&book_zh), mark(30), lang_of);
+
+    assert!(newer_plan.merge(&older_plan));
+    assert_eq!(
+        newer_plan.order("id", lang_of),
+        Some((vec![book_id.clone()], mark(20))),
+        "older peer without Indonesian must never wipe newer device's Indonesian plan"
+    );
+
+    // Settings payload with Indonesian TTS prefs & vocabulary bucket round-trips cleanly
+    let mut newer_settings = PortableSettings {
+        tts_prefs: Some(TtsPrefsSync {
+            langs: BTreeMap::from([(
+                "id".to_owned(),
+                TtsLangPrefsSync {
+                    azure_voice: "id-ID-GadisNeural".into(),
+                    azure_rate: 5,
+                    ..Default::default()
+                },
+            )]),
+            updated_at: 200,
+        }),
+        vocabulary: Some(VocabularyConfig {
+            langs: BTreeMap::from([(
+                "id".to_owned(),
+                VocabLangSync {
+                    levels: vec![1, 2],
+                    marked: vec!["membaca".into(), "buku".into()],
+                    names: vec!["Budi".into()],
+                    ..Default::default()
+                },
+            )]),
+            lists: vec![VocabularyListSync {
+                id: "list-id-1".into(),
+                name: "Cerpen".into(),
+                lang: Some(Lang::Id),
+                words: vec!["perpustakaan".into()],
+                updated_at: 200,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(validate_settings(&newer_settings).is_ok());
+    let wire = serde_json::to_string(&newer_settings).unwrap();
+    let decoded: PortableSettings = serde_json::from_str(&wire).unwrap();
+    assert_eq!(decoded, newer_settings);
+    let left_out = clean_settings(&mut newer_settings);
+    assert!(
+        left_out.is_empty(),
+        "valid Indonesian settings must not be dropped: {left_out:?}"
+    );
+
+    // Merging with an older peer's VocabularyConfig (no `"id"` entry) keeps `"id"` intact!
+    let older_vocab = VocabularyConfig {
+        marked_zh: vec!["书".into()],
+        ..Default::default()
+    };
+    let mut merged_vocab = newer_settings.vocabulary.clone().unwrap();
+    assert!(merged_vocab.merge(&older_vocab));
+    assert!(merged_vocab.langs.contains_key("id"));
+    assert_eq!(merged_vocab.langs["id"].marked, vec!["membaca", "buku"]);
+    assert_eq!(merged_vocab.marked_zh, vec!["书"]);
+}

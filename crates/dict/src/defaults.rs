@@ -134,6 +134,30 @@ pub const ALL: &[DefaultDict] = &[
         url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/es/wty-es-ipa.zip?download=true",
         match_tokens: &["wty-es-ipa", "kty-es-ipa"],
     },
+    DefaultDict {
+        id: "wty-id-en",
+        title: "Kaikki ID→EN",
+        lang: Lang::Id,
+        subtitle: "Indonesian–English · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/id/en/wty-id-en.zip?download=true",
+        match_tokens: &["wty-id-en", "kty-id-en"],
+    },
+    DefaultDict {
+        id: "wty-id-id",
+        title: "Kaikki ID→ID",
+        lang: Lang::Id,
+        subtitle: "Indonesian monolingual · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/id/id/wty-id-id.zip?download=true",
+        match_tokens: &["wty-id-id", "kty-id-id"],
+    },
+    DefaultDict {
+        id: "wty-id-ipa",
+        title: "Kaikki ID IPA",
+        lang: Lang::Id,
+        subtitle: "Indonesian IPA pronunciations · Wiktionary/Kaikki (CC BY-SA 4.0)",
+        url: "https://huggingface.co/datasets/daxida/wty-release/resolve/main/latest/dict/all/id/wty-id-ipa.zip?download=true",
+        match_tokens: &["wty-id-ipa", "kty-id-ipa"],
+    },
 ];
 
 pub const DEFAULT_ZH: (&str, &str) = (ALL[0].title, ALL[0].url);
@@ -155,6 +179,11 @@ pub const ES_DEFAULTS: [(&str, &str); 3] = [
     (ALL[13].title, ALL[13].url),
     (ALL[14].title, ALL[14].url),
 ];
+pub const ID_DEFAULTS: [(&str, &str); 3] = [
+    (ALL[15].title, ALL[15].url),
+    (ALL[16].title, ALL[16].url),
+    (ALL[17].title, ALL[17].url),
+];
 
 pub fn for_lang(lang: Lang) -> &'static [(&'static str, &'static str)] {
     match lang {
@@ -165,5 +194,6 @@ pub fn for_lang(lang: Lang) -> &'static [(&'static str, &'static str)] {
         Lang::De => &DE_DEFAULTS,
         Lang::Fr => &FR_DEFAULTS,
         Lang::Es => &ES_DEFAULTS,
+        Lang::Id => &ID_DEFAULTS,
     }
 }

@@ -991,7 +991,7 @@ pub const ZEN_MARU_GOTHIC: FontDownloadSpec = FontDownloadSpec {
     sample: SAMPLE_JA,
 };
 
-const SAMPLE_LATIN: &str = "The quick fox — « Bonjour ! » — Übermaß & œuvre";
+const SAMPLE_LATIN: &str = "Quick foxes, œuvre, Übermaß, señor";
 
 pub const LITERATA: FontDownloadSpec = FontDownloadSpec {
     model: Model {
@@ -1121,6 +1121,99 @@ pub const LORA: FontDownloadSpec = FontDownloadSpec {
     sample: SAMPLE_LATIN,
 };
 
+pub const AMARON: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-amaron-0.26",
+        title: "Amaron",
+        description: "Nico Verbruggen's wider Bitter, a slab serif for e-readers (Regular, Italic, Bold, Bold Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://github.com/nicoverbruggen/amaron",
+        files: &[ModelFile {
+            name: "Amaron.zip",
+            url: "https://github.com/nicoverbruggen/amaron/releases/download/v0.26/Amaron.zip",
+            sha256: "d49348bef0a01f47e6665766e36c5761392849950595c138adc3b896cf9450fc",
+            size: 485_280,
+            unpack: Unpack::Zip(&[
+                Member {
+                    path: "Amaron-Regular.ttf",
+                    name: "Amaron-Regular.ttf",
+                    size: 319_420,
+                },
+                Member {
+                    path: "Amaron-Italic.ttf",
+                    name: "Amaron-Italic.ttf",
+                    size: 314_052,
+                },
+                Member {
+                    path: "Amaron-Bold.ttf",
+                    name: "Amaron-Bold.ttf",
+                    size: 319_660,
+                },
+                Member {
+                    path: "Amaron-BoldItalic.ttf",
+                    name: "Amaron-BoldItalic.ttf",
+                    size: 314_324,
+                },
+                Member {
+                    path: "LICENSE.txt",
+                    name: "LICENSE.txt",
+                    size: 4_679,
+                },
+            ]),
+        }],
+    },
+    family: "Amaron",
+    label: "Amaron",
+    lang: hanstat_reading_core::lang::Lang::En,
+    serif: true,
+    note: "Wide, open slab serif with sturdy strokes",
+    sample: SAMPLE_LATIN,
+};
+
+pub const LIBRON: FontDownloadSpec = FontDownloadSpec {
+    model: Model {
+        id: "font-libron-0.33",
+        title: "Libron",
+        description: "Nico Verbruggen's calm book serif for e-readers, drawn from Newsreader (Regular, Italic, Bold, Bold Italic).",
+        licence: "SIL Open Font License 1.1",
+        homepage: "https://github.com/nicoverbruggen/libron",
+        files: &[ModelFile {
+            name: "Libron.zip",
+            url: "https://github.com/nicoverbruggen/libron/releases/download/v0.33/Libron.zip",
+            sha256: "ba1d39c9446804acf4ddca95fb6b0a1580b92bad65f3a06552429ed53f458ac4",
+            size: 524_039,
+            unpack: Unpack::Zip(&[
+                Member {
+                    path: "Libron-Regular.ttf",
+                    name: "Libron-Regular.ttf",
+                    size: 249_788,
+                },
+                Member {
+                    path: "Libron-Italic.ttf",
+                    name: "Libron-Italic.ttf",
+                    size: 259_456,
+                },
+                Member {
+                    path: "Libron-Bold.ttf",
+                    name: "Libron-Bold.ttf",
+                    size: 249_828,
+                },
+                Member {
+                    path: "Libron-BoldItalic.ttf",
+                    name: "Libron-BoldItalic.ttf",
+                    size: 259_996,
+                },
+            ]),
+        }],
+    },
+    family: "Libron",
+    label: "Libron",
+    lang: hanstat_reading_core::lang::Lang::En,
+    serif: true,
+    note: "Calm, neutral book serif made for e-readers",
+    sample: SAMPLE_LATIN,
+};
+
 pub const SOURCE_SANS_3: FontDownloadSpec = FontDownloadSpec {
     model: Model {
         id: "font-source-sans-3",
@@ -1210,6 +1303,8 @@ pub const FONT_DOWNLOADS: &[FontDownloadSpec] = &[
     EB_GARAMOND,
     SOURCE_SERIF_4,
     LORA,
+    AMARON,
+    LIBRON,
     SOURCE_SANS_3,
     ATKINSON_HYPERLEGIBLE_NEXT,
 ];
@@ -1432,13 +1527,13 @@ mod tests {
 
     #[test]
     fn catalog_invariants_hold() {
-        assert_eq!(FONT_DOWNLOADS.len(), 25);
+        assert_eq!(FONT_DOWNLOADS.len(), 27);
         assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_zh()).count(), 5);
         assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_ja()).count(), 6);
         assert_eq!(FONT_DOWNLOADS.iter().filter(|f| f.lang.is_ko()).count(), 8);
         assert_eq!(
             FONT_DOWNLOADS.iter().filter(|f| f.lang.is_latin()).count(),
-            6
+            8
         );
         for f in FONT_DOWNLOADS {
             assert!(!f.model.files.is_empty(), "{}", f.model.id);

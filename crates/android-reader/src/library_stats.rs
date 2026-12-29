@@ -89,7 +89,8 @@ pub fn library_stats(
         Lang::Ko => is_hangul_syllable,
         Lang::Ja => hanstat_analysis::japanese::is_counted_char,
         Lang::Zh => is_han,
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => char::is_alphabetic,
+        l if l.is_latin() => char::is_alphabetic,
+        _ => is_han,
     };
     let mut c = Collector::new(lang, counted, fold);
     for p in &paths {

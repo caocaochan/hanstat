@@ -1115,6 +1115,7 @@ impl YeduApp {
             total_books: books_in_lang.len(),
             finished_books,
             total_chars,
+            counted_in: lang.spec().count_unit,
             unique_words,
             weighted_known_pct: (w_den > 0.0).then_some(w_known / w_den),
             books: export_books,

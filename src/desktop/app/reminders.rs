@@ -248,6 +248,8 @@ const DE_MALE_CLIPS: [&[u8]; 9] = reminder_voice_clips!("de-male");
 const DE_FEMALE_CLIPS: [&[u8]; 9] = reminder_voice_clips!("de-female");
 const FR_MALE_CLIPS: [&[u8]; 9] = reminder_voice_clips!("fr-male");
 const FR_FEMALE_CLIPS: [&[u8]; 9] = reminder_voice_clips!("fr-female");
+const ID_MALE_CLIPS: [&[u8]; 9] = reminder_voice_clips!("id-male");
+const ID_FEMALE_CLIPS: [&[u8]; 9] = reminder_voice_clips!("id-female");
 
 /// Embedded Opus voice clip for the given mascot design, reminder kind and line.
 pub fn reminder_clip_bytes(design: u8, kind: Kind, line: usize) -> &'static [u8] {
@@ -272,6 +274,8 @@ pub fn reminder_clip_bytes(design: u8, kind: Kind, line: usize) -> &'static [u8]
         (Lang::De, true) => &DE_FEMALE_CLIPS,
         (Lang::Fr, false) => &FR_MALE_CLIPS,
         (Lang::Fr, true) => &FR_FEMALE_CLIPS,
+        (Lang::Id, false) => &ID_MALE_CLIPS,
+        (Lang::Id, true) => &ID_FEMALE_CLIPS,
     };
     let idx = kind.index() * reminders::LINES_PER_KIND + (line % reminders::LINES_PER_KIND);
     voice[idx]
@@ -395,7 +399,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn all_126_embedded_reminder_clips_decode_and_have_valid_duration() {
+    fn all_144_embedded_reminder_clips_decode_and_have_valid_duration() {
         let mut seen = HashSet::new();
         for design in 1..=hanstat_reading_core::mascot::DESIGNS {
             for kind in Kind::ALL {
@@ -411,8 +415,8 @@ mod tests {
                     assert_eq!(rate, hanstat::tts_core::opus::RATE, "rate for {clip}");
                     let secs = samples.len() as f64 / rate as f64;
                     assert!(
-                        (0.4..=5.0).contains(&secs),
-                        "clip {clip} duration {secs:.2}s outside 0.4..=5.0s"
+                        (0.4..=7.5).contains(&secs),
+                        "clip {clip} duration {secs:.2}s outside 0.4..=7.5s"
                     );
                     let rms = (samples.iter().map(|&s| (s as f64).powi(2)).sum::<f64>()
                         / samples.len().max(1) as f64)
@@ -421,7 +425,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 126, "expected 14 voices × 9 lines = 126 clips");
+        assert_eq!(seen.len(), 144, "expected 16 voices × 9 lines = 144 clips");
     }
 
     #[test]

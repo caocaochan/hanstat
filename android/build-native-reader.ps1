@@ -2,8 +2,9 @@ param(
     [Parameter(Mandatory)] [string] $Ndk,
     [Parameter(Mandatory)] [string] $Abis,
     [Parameter(Mandatory)] [string] $JniOutput,
-    [Parameter(Mandatory)] [string] $KotlinOutput,
-    [string] $Profile = 'release'
+    [string] $KotlinOutput = '',
+    [string] $Profile = 'release',
+    [switch] $SkipBindgen
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +35,11 @@ try {
     }
     $targetDir = (& cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # rav1d (AVIF pictures in Comics) asks for 32-bit ARM CPU features with a
+    # function that is not stable yet. Set uniformly for all ABIs (rustc scopes
+    # RUSTC_BOOTSTRAP=<crate> strictly to rav1d) so toggling it between ABIs
+    # does not invalidate Cargo's host proc-macro cache.
+    $env:RUSTC_BOOTSTRAP = 'rav1d'
     $bindingInput = $null
     foreach ($abi in $requestedAbis) {
         if (!$targets.ContainsKey($abi)) { throw "Unknown Android ABI: $abi" }
@@ -45,9 +51,6 @@ try {
         [Environment]::SetEnvironmentVariable("CC_${ccTarget}", $clang)
         [Environment]::SetEnvironmentVariable("AR_${ccTarget}", $llvmAr)
         [Environment]::SetEnvironmentVariable("CFLAGS_${ccTarget}", "--target=${clangTarget}29")
-        # rav1d (AVIF pictures in Comics) asks for 32-bit ARM CPU features with a
-        # function that is not stable yet. This allows it for that crate only.
-        $env:RUSTC_BOOTSTRAP = if ($abi -eq 'armeabi-v7a') { 'rav1d' } else { $null }
         if ($Profile -eq 'release') {
             & cargo build --locked --release --target $rustTarget -p hanstat-android-reader --lib
         } else {
@@ -65,9 +68,12 @@ try {
         }
         if (!$bindingInput) { $bindingInput = $artifact }
     }
-    New-Item -ItemType Directory -Force $KotlinOutput | Out-Null
-    & cargo run --locked -p hanstat-reader-bindgen -- generate --language kotlin --no-format --out-dir $KotlinOutput $bindingInput
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (-not $SkipBindgen) {
+        if (-not $KotlinOutput) { throw '-KotlinOutput is required unless -SkipBindgen is set.' }
+        New-Item -ItemType Directory -Force $KotlinOutput | Out-Null
+        & cargo run --locked -p hanstat-reader-bindgen -- generate --language kotlin --no-format --out-dir $KotlinOutput $bindingInput
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 } finally {
     Pop-Location
 }

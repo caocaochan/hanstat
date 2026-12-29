@@ -253,12 +253,12 @@ internal class LibraryMetadataStore(context: Context) {
     fun loadStudiedLanguages(): List<String> {
         val raw = prefs.getString("studied_languages", null).orEmpty()
         if (raw.isBlank()) return emptyList()
-        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        val allowed = BookLanguage.supportedCodeSet
         return raw.split(',').map { it.trim().lowercase() }.filter { it in allowed }.distinct()
     }
 
     fun saveStudiedLanguages(codes: List<String>) {
-        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        val allowed = BookLanguage.supportedCodeSet
         val clean = codes.map { it.trim().lowercase() }.filter { it in allowed }.distinct()
         prefs.edit { putString("studied_languages", clean.joinToString(",")) }
     }

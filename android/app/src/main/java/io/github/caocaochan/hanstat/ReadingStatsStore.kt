@@ -905,7 +905,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     ): Map<String, Int?> {
         val cutoff = todayEpoch - 29L
         val out = LinkedHashMap<String, Int?>()
-        for (code in listOf("zh", "ko", "ja", "en", "de", "fr", "es")) out[code] = null
+        for (code in BookLanguage.supportedCodes) out[code] = null
         readableDatabase.rawQuery(
             "SELECT lang, COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE day_epoch >= ? AND book_id NOT LIKE 'comic:%' GROUP BY lang",
             arrayOf(cutoff.toString()),

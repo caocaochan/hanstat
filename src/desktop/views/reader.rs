@@ -28,8 +28,9 @@ use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::popup_select::{PopupPiece, PopupTextHit, PopupTextPos, copied_text, selected_bytes};
 use crate::reader_state::{
-    ContentsTab, FuriganaMode, PageItem, PageSlice, WordHighlightMode, WordMark, compute_para_ruby,
-    compute_word_marks, find_search_byte_ranges_for_lang, resolved_paragraph_gap,
+    ContentsTab, FuriganaMode, PageItem, PageLines, PageSlice, WordHighlightMode, WordMark,
+    compute_para_ruby, compute_word_marks, find_search_byte_ranges_for_lang,
+    resolved_paragraph_gap,
 };
 use crate::search_panel::{MatchRects, SearchPanel};
 use crate::store::{
@@ -37,8 +38,8 @@ use crate::store::{
 };
 use crate::theme::{READER_THEMES, ReaderTheme, ReaderThemeGpui, YeduTheme, hex, with_alpha};
 use crate::typography::{
-    StyledTextSpan, TypesetParagraph, TypographyOpts, typeset_paragraph_cached,
-    typeset_paragraph_cached_styled,
+    StyledTextSpan, TypesetParagraph, TypographyOpts, typeset_lines_cached,
+    typeset_paragraph_cached,
 };
 use crate::vn::{VnGrouping, VnPlacement, VnSlideKind, VnStyle};
 use gpui::{
@@ -62,6 +63,7 @@ mod appearance;
 mod bars;
 mod drawers;
 mod lookup;
+pub(crate) mod measure;
 mod menus;
 pub(crate) mod paragraph;
 mod popovers;
@@ -136,7 +138,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     let reduce = app.reduce_motion;
 
     let viewport = window.viewport_size();
-    app.ensure_reader_pages(viewport);
+    app.ensure_reader_pages(viewport, window, cx);
     if app.reader_layout == ReaderLayoutMode::VisualNovel {
         app.ensure_vn_slides();
         app.prepare_vn_art(cx);

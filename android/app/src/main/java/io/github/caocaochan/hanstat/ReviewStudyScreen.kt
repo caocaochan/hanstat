@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -294,7 +293,7 @@ private fun BoxScope.Studying(tab: ReviewTab, round: ReviewRound, keys: ReaderKe
                             .padding(bottom = 8.dp)
                             .clip(pillShape)
                             .background(if (p.isEInk) p.base else p.accent.copy(alpha = if (p.dark) 0.16f else 0.11f))
-                            .border(1.dp, if (p.isEInk) p.text else p.accent.copy(alpha = 0.35f), pillShape)
+                            .border(1.dp, if (p.isEInk) p.text else p.accent.soft(0.35f), pillShape)
                             .padding(horizontal = 10.dp, vertical = 3.dp),
                         Arrangement.spacedBy(5.dp),
                         Alignment.CenterVertically,
@@ -476,7 +475,7 @@ private fun Problem(text: String, again: () -> Unit) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(12.dp)
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(shape).background(p.red.copy(alpha = 0.12f)).border(1.dp, p.red.copy(alpha = 0.5f), shape).padding(start = 12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(shape).background(p.red.tint(0.12f)).border(1.dp, p.red.soft(0.5f), shape).padding(start = 12.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Symbol(Glyph.Warning, p.red, 18)
@@ -573,7 +572,7 @@ private fun CardArea(
         }
         val sure = if (pull > 0) (pull / far).coerceAtMost(1f) else part
         if (sure < 0.15f) return@BoxWithConstraints
-        if (!p.isEInk && pull == 0f) Box(Modifier.fillMaxSize().background(color.copy(alpha = 0.10f * sure)))
+        if (!p.isEInk && pull == 0f) Box(Modifier.fillMaxSize().background(color.tint(0.10f * sure)))
         val shape = RoundedCornerShape(14.dp)
         Text(
             name, color = if (sure < 1f || p.isEInk) p.text else p.base, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
@@ -704,7 +703,7 @@ private fun StudyMenu(
                     val shape = RoundedCornerShape(10.dp)
                     Box(
                         Modifier.size(38.dp, 48.dp).clip(shape)
-                            .background(if (on) flagColor(n).copy(alpha = 0.2f) else Color.Transparent)
+                            .background(if (on) flagColor(n).tint(0.2f) else Color.Transparent)
                             .then(if (on) Modifier.border(1.dp, flagColor(n), shape) else Modifier)
                             .clickable { round.flag(if (on) 0 else n) }.semantics { contentDescription = "${FLAGS[n]} flag"; selected = on },
                         contentAlignment = Alignment.Center,
@@ -713,7 +712,7 @@ private fun StudyMenu(
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.copy(alpha = 0.5f))
+            HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.soft(0.5f))
             v.kind?.let { kind -> SheetRow(Glyph.List, "Check fields…") { close(); tab.bringer.checkHere(kind, v.note) } }
             SheetRow(Glyph.UntilTomorrow, "Pause until tomorrow") { close(); round.pause(true) }
             SheetRow(Glyph.Pause, "Pause") { close(); round.pause(false) }
@@ -754,7 +753,7 @@ private fun BoxScope.SwipeHint(tab: ReviewTab, edges: WindowInsets) {
                 val color = answerLook(n)!!.color
                 val round = RoundedCornerShape(14.dp)
                 Row(
-                    Modifier.weight(1f).heightIn(min = 58.dp).background(color.copy(alpha = 0.16f), round).border(1.dp, color.copy(alpha = 0.5f), round).padding(8.dp),
+                    Modifier.weight(1f).heightIn(min = 58.dp).background(color.tint(0.16f), round).border(1.dp, color.soft(0.5f), round).padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -832,7 +831,7 @@ private fun Curve(a: CardAbout) {
     Canvas(Modifier.fillMaxWidth().height(110.dp).semantics { contentDescription = "Chance you remember it, over time" }) {
         val edge = 4.dp.toPx()
         fun at(x: Float, y: Float) = Offset(size.width * x, edge + (size.height - 2 * edge) * ((1 - y) / (1 - low)).coerceIn(0f, 1f))
-        drawLine(p.green.copy(alpha = 0.8f), at(0f, a.wanted), at(1f, a.wanted), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+        drawLine(p.green.soft(0.8f), at(0f, a.wanted), at(1f, a.wanted), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
         val line = Path()
         a.curve.forEachIndexed { i, (x, y) -> at(x, y).let { if (i == 0) line.moveTo(it.x, it.y) else line.lineTo(it.x, it.y) } }
         drawPath(line, p.accent, style = Stroke(2.dp.toPx()))

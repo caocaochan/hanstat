@@ -4,7 +4,7 @@ use super::art::{Art, State};
 use super::text::{CardText, Hit, OBJECT, Thing};
 use crate::components::{ButtonVariant, button, text_input};
 use crate::dict_popup::PopupConfig;
-use crate::gloss::{GlossLine, GlossLineKind};
+use crate::gloss::{GlossLine, GlossLineKind, ListColumns};
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::store::RubySpan;
 use crate::text_input::TextInput;
@@ -731,6 +731,7 @@ impl CardView {
                 hand.font_family = FONT_UI.into();
             }
         }
+        let columns = ListColumns::of(lines.iter().map(|l| (l.depth, l.marker.as_str())));
         for l in lines {
             if l.spans.is_empty() {
                 out = out.child(div().h(px(hand.size * 0.6)));
@@ -742,15 +743,16 @@ impl CardView {
                 hand.line = alone;
             }
             let text = self.line(l, &hand, window, cx);
-            let indent = l.depth as f32;
-            if indent == 0.0 && l.marker.is_empty() {
+            let depth = l.depth;
+            if depth == 0 && l.marker.is_empty() {
                 out = out.child(text);
                 continue;
             }
             let height = text.line_height;
             let marker = div()
-                .w(px(hand.size * 1.5))
+                .w(px(columns.column(depth.max(1)) * hand.size))
                 .flex_none()
+                .whitespace_nowrap()
                 .text_size(px(hand.size))
                 .line_height(px(height))
                 .text_color(if l.marker.starts_with(|c: char| c.is_ascii_digit()) {
@@ -764,7 +766,7 @@ impl CardView {
                     .w_full()
                     .flex()
                     .items_start()
-                    .pl(px((indent - 1.0).max(0.0) * hand.size * 1.4))
+                    .pl(px(columns.indent(depth) * hand.size))
                     .child(marker)
                     .child(div().flex_1().min_w_0().child(text)),
             );
@@ -1531,6 +1533,7 @@ impl CardView {
             .font_family(dict_part.font.clone())
             .font_weight(dict_part.weight);
         let mut before = None;
+        let columns = ListColumns::of(lines.iter().map(|l| (l.depth, l.marker.as_str())));
         for (i, l) in lines.iter().enumerate() {
             if l.folds.iter().any(|f| starts.get(f) == Some(&false)) {
                 continue;
@@ -1584,7 +1587,7 @@ impl CardView {
                 .flex()
                 .items_start()
                 .gap(px(4.0))
-                .pl(px(l.depth.saturating_sub(1) as f32 * fs))
+                .pl(px(columns.indent(l.depth) * fs))
                 .pt(px(above))
                 .pb(px(under))
                 .text_size(px(row_fs * small))
@@ -1598,8 +1601,9 @@ impl CardView {
                 let dot = l.marker == "•";
                 row = row.child(
                     div()
-                        .w(px(fs * 1.25))
+                        .w(px(columns.column(l.depth) * fs - 4.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_color(if dot { th.muted } else { rth.accent() })
                         .child(l.marker.clone()),
                 );

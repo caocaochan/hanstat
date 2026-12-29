@@ -1,5 +1,6 @@
 //! The page itself: text, images, visual novel and scrolling.
 
+use super::measure::{OnlyLines, ParaSet, ParaSetter};
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -17,69 +18,21 @@ pub(super) fn render_stage(
     rth: &ReaderTheme,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
-    let font_size = app.effective_reader_font_size();
-    let line_h = font_size * app.effective_reader_line_height();
+    let setter = ParaSetter::of(app, open);
+    let ParaSetter {
+        font_size,
+        line_h,
+        font: reader_font,
+        weight: reader_weight,
+        slot_fonts,
+        typo_opts,
+        ..
+    } = &setter;
+    let (font_size, line_h, reader_weight, typo_opts) =
+        (*font_size, *line_h, *reader_weight, *typo_opts);
     let para_gap = resolved_paragraph_gap(font_size, app.reader_prefs.paragraph_spacing);
-    let open_trad = open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant;
-    let reader_font = SharedString::from(active_reader_font_for_script(
-        &app.reader_prefs,
-        &app.reader_fonts,
-        open.lang,
-        open_trad,
-    ));
-    let slot_fonts: [SharedString; 3] = [
-        SharedString::from(resolve_slot_gpui_font_for_script(
-            &app.reader_prefs,
-            &app.reader_fonts,
-            ReaderFontSlot::Serif,
-            open.lang,
-            open_trad,
-        )),
-        SharedString::from(resolve_slot_gpui_font_for_script(
-            &app.reader_prefs,
-            &app.reader_fonts,
-            ReaderFontSlot::Sans,
-            open.lang,
-            open_trad,
-        )),
-        SharedString::from(resolve_slot_gpui_font_for_script(
-            &app.reader_prefs,
-            &app.reader_fonts,
-            ReaderFontSlot::Kai,
-            open.lang,
-            open_trad,
-        )),
-    ];
     let show_ruby = app.reader_prefs.show_ruby;
-    let reader_weight = FontWeight(active_reader_weight_for_script(
-        &app.reader_prefs,
-        &app.reader_fonts,
-        open.lang,
-        open_trad,
-    ) as f32);
-    let subtitles = app.reader_layout == ReaderLayoutMode::VisualNovel
-        && app.reader_prefs.vn.style == VnStyle::Afterglow;
-    let typo_opts = TypographyOpts {
-        korean: open.lang.is_ko(),
-        squeeze_punct: app.reader_prefs.squeeze_punct,
-        latin_gap: app.reader_prefs.latin_gap,
-        justify: !subtitles,
-        centered: subtitles,
-        ko_breaks: app.reader_prefs.ko_breaks,
-        end_aligned: false,
-        japanese: open.lang.is_ja(),
-        traditional: open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant,
-        latin: open
-            .lang
-            .is_latin()
-            .then_some(hanstat_reading_core::typeset::LatinOpts {
-                lang: open.lang,
-                hyphenate: app.reader_prefs.latin_hyphenation,
-                optical_margins: app.reader_prefs.latin_optical_margins,
-                fr_canadian: false,
-                hyphen_w: 0.0,
-            }),
-    };
+    let subtitles = typo_opts.centered;
     let entity = cx.entity().clone();
     let modifier = app.dict_engine.modifier;
     let hover_targets = app.reader_hover_targets.clone();
@@ -114,32 +67,22 @@ pub(super) fn render_stage(
     };
 
     let ko_indent = app.reader_prefs.ko_indent;
-    let make_para = |idx: usize, text: &str, byte_offset: usize, indent: bool| {
+    let make_para = |idx: usize,
+                     text: &str,
+                     byte_offset: usize,
+                     indent: bool,
+                     on_page: Option<&PageLines>| {
         let rendered = SharedString::from(text.to_owned());
-        let ja = open.lang.is_ja();
         let lay = chapter.layout_of(idx);
-        let first_line_indent = if ja {
-            if indent {
-                chapter.ja_indent_em(idx) * font_size
-            } else {
-                0.0
-            }
-        } else if open.lang.is_ko() {
-            if indent {
-                chapter.ko_indent_em(idx, ko_indent) * font_size
-            } else {
-                0.0
-            }
-        } else if indent && open.lang.is_latin() {
-            chapter.latin_indent_em(idx) * font_size
-        } else if indent && open.lang.is_zh() {
-            chapter.zh_indent_em(idx) * font_size
+        let first_line_indent = if indent {
+            setter.indent(chapter, idx)
         } else {
             0.0
         };
+        // Both count from the start of the part of the paragraph they are in.
         let highlights = active_lookup
             .as_ref()
-            .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx)
+            .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx && a.text_start == byte_offset)
             .map(|a| a.highlight_byte_ranges.clone())
             .unwrap_or_default();
         let search_ranges = if search_norm_q.is_empty() {
@@ -184,7 +127,7 @@ pub(super) fn render_stage(
             .or(review_sent_range);
         let selection_range = active_selection
             .as_ref()
-            .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx)
+            .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx && s.text_start == byte_offset)
             .map(ReaderSelection::byte_range)
             .filter(|r| r.start < r.end);
         let word_marks = if let Some(k) = &marked {
@@ -236,7 +179,7 @@ pub(super) fn render_stage(
             rth.page,
             rth.dark,
             rth.accent(),
-            &slot_fonts,
+            slot_fonts,
         );
         let links_in_slice: Vec<ParaLink> = chapter
             .links_of(idx)
@@ -261,11 +204,36 @@ pub(super) fn render_stage(
                 (s < e).then(|| (id, s - byte_offset..e - byte_offset))
             })
             .collect();
-        let para_line_h = if lay.line_height > 0.0 {
-            (font_size * lay.line_height.clamp(1.0, 3.0)).max(16.0)
-        } else {
-            line_h
-        };
+        let para_line_h = setter.para_line_h(chapter, idx);
+        let para_opts = para_typo_opts(typo_opts, Some(lay.align), lay.word_break, lay.hyphens);
+        // A part of the paragraph keeps the lines the whole of it has.
+        let whole = on_page.and_then(|p| {
+            let all = chapter.paragraphs.get(idx)?;
+            Some(ParaSet {
+                text: SharedString::from(all.clone()),
+                font_family: reader_font.clone(),
+                font_weight: reader_weight,
+                font_size: px(font_size),
+                line_height: px(para_line_h),
+                indent: setter.indent(chapter, idx),
+                opts: para_opts,
+                keep: Arc::clone(&p.keep),
+                spans: css_spans_in_slice(
+                    chapter.css_spans_of(idx),
+                    chapter.links_of(idx),
+                    0,
+                    all.len(),
+                    rth.page,
+                    rth.dark,
+                    rth.accent(),
+                    slot_fonts,
+                ),
+                only: Some(OnlyLines {
+                    lines: p.lines.clone(),
+                    width: p.width,
+                }),
+            })
+        });
         let block_bg = lay.block_bg.map(|c| {
             let mut h = book_fill_hsla(c, rth.dark);
             if let Some(op) = lay.block_opacity {
@@ -293,7 +261,8 @@ pub(super) fn render_stage(
             font_size: px(font_size),
             line_height: px(para_line_h),
             first_line_indent,
-            typo_opts: para_typo_opts(typo_opts, Some(lay.align), lay.word_break, lay.hyphens),
+            typo_opts: para_opts,
+            whole,
             margin_start: lay.start_em * font_size,
             margin_end: lay.end_em * font_size,
             pad_top: lay.pad_top * font_size,
@@ -343,23 +312,7 @@ pub(super) fn render_stage(
             tts_bg,
             highlights,
             word_marks,
-            ruby: if show_ruby {
-                let para_src = chapter
-                    .paragraphs
-                    .get(idx)
-                    .map(String::as_str)
-                    .unwrap_or(text);
-                let full_ruby = compute_para_ruby(
-                    para_src,
-                    chapter.ruby_of(idx),
-                    knowledge.as_deref(),
-                    furigana_mode,
-                    open.lang,
-                );
-                ruby_in_slice(&full_ruby, byte_offset, rendered_len)
-            } else {
-                Vec::new()
-            },
+            ruby: ruby_in_slice(&setter.ruby(chapter, idx), byte_offset, rendered_len),
             emphasis: emphasis_in_slice(chapter.emphasis_of(idx), byte_offset, rendered_len),
             emphasis_under: open.lang.is_zh(),
             modifier,
@@ -486,6 +439,8 @@ pub(super) fn render_stage(
                 indent,
                 uncounted,
                 spoiler,
+                space_before,
+                on_page,
             } => {
                 let p_idx = *para_idx;
                 if *spoiler {
@@ -505,14 +460,21 @@ pub(super) fn render_stage(
                     )
                     .into_any_element();
                 }
-                let el = make_para(p_idx, text, *byte_offset, *indent);
+                let el = make_para(p_idx, text, *byte_offset, *indent, on_page.as_ref());
                 if *uncounted {
                     div()
                         .w_full()
+                        .mt(px(*space_before))
                         .opacity(0.68)
                         .pl(px(10.0))
                         .border_l_2()
                         .border_color(rth.border())
+                        .child(el)
+                        .into_any_element()
+                } else if *space_before > 0.0 {
+                    div()
+                        .w_full()
+                        .mt(px(*space_before))
                         .child(el)
                         .into_any_element()
                 } else {
@@ -927,6 +889,7 @@ pub(super) fn render_stage(
                                 let block_radius =
                                     (lay.block_radius_em * font_size).clamp(0.0, 14.0);
                                 let para_el = ReaderParagraph {
+                                    whole: None,
                                     ruby,
                                     emphasis: emphasis_in_slice(
                                         chapter_c.emphasis_of(p_idx),
@@ -1379,7 +1342,7 @@ pub(super) fn render_stage(
                             rth.page,
                             rth.dark,
                             rth.accent(),
-                            &slot_fonts,
+                            slot_fonts,
                         )
                     })
                     .collect(),
@@ -2155,6 +2118,7 @@ pub(super) fn render_stage(
                                         &text[fragment.display.clone()],
                                         fragment.source_start,
                                         false,
+                                        None,
                                     )
                                     .reveal_bytes(frag_reveal),
                                 );

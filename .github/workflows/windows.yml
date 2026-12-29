@@ -21,8 +21,13 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  version:
+    name: Version
+    uses: ./.github/workflows/version.yml
+
   windows:
     name: Windows
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +35,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+
+      - name: Use rust-lld linker
+        shell: pwsh
+        run: |
+          $lld = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          if (-not (Test-Path -LiteralPath $lld)) { throw "rust-lld.exe not found at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
 
       - uses: Swatinem/rust-cache@v2
 
@@ -58,21 +70,23 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --release --all-targets --locked -- -D warnings
+        run: cargo clippy --profile check-release --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --profile check-release --locked --lib --bins --tests
 
       - name: Test shared reading core and comics
-        run: cargo test --release --locked -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr -p hanstat-review
+        run: cargo test --profile check-release --locked --lib --tests -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr -p hanstat-review
 
       - name: Korean morphology with Kiwi
-        run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+        run: cargo test --profile check-release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
 
       - name: Build
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         run: cargo build --release --locked --bins
 
       - name: Package
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           # Fixed names, no version: .../releases/latest/download/<name>.zip is
@@ -92,6 +106,7 @@ jobs:
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
 
       - uses: actions/upload-artifact@v7
+        if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         with:
           name: hanstat-x86_64-pc-windows-msvc
           path: hanstat-x86_64-pc-windows-msvc.zip*
@@ -100,7 +115,7 @@ jobs:
 
   after:
     name: Next
-    needs: windows
+    needs: [version, windows]
     if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       actions: write
@@ -108,4 +123,4 @@ jobs:
       contents: read
     uses: ./.github/workflows/after.yml
     with:
-      result: ${{ needs.windows.result }}
+      result: ${{ needs.windows.result == 'success' && 'success' || 'failure' }}

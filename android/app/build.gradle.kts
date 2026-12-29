@@ -224,7 +224,9 @@ val resolvedNdkPath = providers.environmentVariable("YEDU_ANDROID_NDK").orElse(
 )
 
 fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
-    tasks.register<BuildNativeReader>("buildNativeReader${variantName.replaceFirstChar { it.uppercase() }}") {
+    tasks.register<BuildNativeReader>(
+        "buildNativeReader" + variantName.split('-').joinToString("") { it.replaceFirstChar(Char::uppercase) }
+    ) {
         script.set(rootProject.layout.projectDirectory.file("build-native-reader.ps1"))
         sources.from(
             repoDir.file("Cargo.lock"),
@@ -239,6 +241,14 @@ fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
             repoDir.file("data/HSK30-2025.tsv"), repoDir.file("data/HSK30-2021.tsv"), repoDir.file("data/HSK20-2012.tsv"),
             repoDir.file("data/TOCFL-2024.tsv"), repoDir.file("data/Korean-curriculum-words.tsv"),
             repoDir.file("data/JLPT-Waller.tsv"), repoDir.file("data/Jiten-Novel.tsv.gz"), repoDir.file("data/Kanji-grades.tsv"),
+            repoDir.file("data/CEFR-en.tsv"), repoDir.file("data/CEFR-de.tsv"), repoDir.file("data/CEFR-fr.tsv"),
+            repoDir.file("data/CEFR-es.tsv"), repoDir.file("data/CEFR-id.tsv"),
+            repoDir.file("data/en-forms.tsv.gz"), repoDir.file("data/de-forms.tsv.gz"),
+            repoDir.file("data/fr-forms.tsv.gz"), repoDir.file("data/es-forms.tsv.gz"),
+            repoDir.file("data/id-morph.tsv.gz"),
+            repoDir.file("data/en-pos-v1.hpos.gz"), repoDir.file("data/de-pos-v1.hpos.gz"),
+            repoDir.file("data/fr-pos-v1.hpos.gz"), repoDir.file("data/es-pos-v1.hpos.gz"),
+            repoDir.file("data/id-pos-v1.hpos.gz"),
             repoDir.file("data/separable-words.txt"),
             repoDir.file("data/Characters-zh.txt"), repoDir.file("data/Characters-ja.txt"),
             repoDir.file("data/Duru-catalogue.tsv"), repoDir.file("data/Slow-Chinese-timings.json"),
@@ -341,6 +351,7 @@ val unpackOnnxRuntime = tasks.register<UnpackOnnxRuntime>("unpackOnnxRuntimeAndr
 }
 
 val nativeReaderTasks = mutableMapOf<String, TaskProvider<BuildNativeReader>>()
+val prebuiltNativeReader = providers.gradleProperty("yedu.prebuiltNativeReader").orNull
 
 androidComponents.onVariants { variant ->
     variant.sources.kotlin?.addGeneratedSourceDirectory(reedIcons, GenerateReedIcons::kotlinOutput)
@@ -368,16 +379,28 @@ androidComponents.onVariants { variant ->
     }
     variant.sources.assets?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::assetOutput)
 
-    // Share one Rust build task per buildType across standard and ereader flavors.
-    val buildTypeKey = variant.buildType ?: "release"
-    val nativeProfile = if (buildTypeKey == "debug" && !isCiOrRelease) "android-dev" else "android-release"
-    val nativeTask = nativeReaderTasks.getOrPut(buildTypeKey) {
-        registerNativeReaderTask(buildTypeKey, nativeProfile)
+    // CI builds the Rust library once across ABIs and passes the outputs in via
+    // -Pyedu.prebuiltNativeReader; local/combined builds share one task per Cargo profile.
+    if (prebuiltNativeReader != null) {
+        val prebuiltDir = File(prebuiltNativeReader)
+        val jniDir = File(prebuiltDir, "jni")
+        val kotlinDir = File(prebuiltDir, "kotlin")
+        require(jniDir.isDirectory && kotlinDir.isDirectory) {
+            "yedu.prebuiltNativeReader must contain jni/ and kotlin/: $prebuiltNativeReader"
+        }
+        variant.sources.jniLibs?.addStaticSourceDirectory(jniDir.path)
+        variant.sources.kotlin?.addStaticSourceDirectory(kotlinDir.path)
+    } else {
+        val buildTypeKey = variant.buildType ?: "release"
+        val nativeProfile = if (buildTypeKey == "debug" && !isCiOrRelease) "android-dev" else "android-release"
+        val nativeTask = nativeReaderTasks.getOrPut(nativeProfile) {
+            registerNativeReaderTask(nativeProfile, nativeProfile)
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::jniOutput)
+        variant.sources.kotlin?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::kotlinOutput)
     }
-    variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::jniOutput)
     // Reads the text in comics.
     variant.sources.jniLibs?.addGeneratedSourceDirectory(unpackOnnxRuntime, UnpackOnnxRuntime::jniOutput)
-    variant.sources.kotlin?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::kotlinOutput)
 }
 
 dependencies {

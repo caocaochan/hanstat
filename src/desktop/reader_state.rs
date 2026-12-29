@@ -1850,7 +1850,65 @@ pub enum PageItem {
         indent: bool,
         uncounted: bool,
         spoiler: bool,
+        /// The book's margin above it beyond the gap between paragraphs, px.
+        space_before: f32,
+        /// Which lines of the paragraph these are, if it was measured.
+        on_page: Option<PageLines>,
     },
+}
+
+/// Lines of a paragraph on one page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageLines {
+    pub lines: Range<usize>,
+    /// The width the paragraph was set to, px.
+    pub width: f32,
+    /// What it was not broken inside, as measured.
+    pub keep: std::sync::Arc<[Range<usize>]>,
+}
+
+/// A paragraph as it will be drawn.
+#[derive(Clone, Debug)]
+pub struct MeasuredPara {
+    pub lines: Vec<MeasuredLine>,
+    /// px.
+    pub line_h: f32,
+    pub keep: std::sync::Arc<[Range<usize>]>,
+}
+
+/// One line: its bytes in the paragraph.
+#[derive(Clone, Copy, Debug)]
+pub struct MeasuredLine {
+    pub start: usize,
+    pub end: usize,
+    /// It ends with a hyphen, one of the word's own or one added.
+    pub hyphen: bool,
+}
+
+/// How many of a paragraph's remaining `lines` go on a page with room for
+/// `fit`. Not one line alone on either page, and no hyphen before the page is
+/// turned (`latinreq` §5.5) where one line less avoids it. `0`: none, the
+/// next page takes them.
+fn lines_for_page(lines: &[MeasuredLine], fit: usize, first: bool, page_empty: bool) -> usize {
+    if lines.len() <= fit {
+        return lines.len();
+    }
+    let mut k = fit;
+    if lines.len() - k == 1 {
+        k = k.saturating_sub(1);
+    }
+    let least = if first { 2 } else { 1 };
+    if k > least && lines[k - 1].hyphen && !lines[k - 2].hyphen {
+        k -= 1;
+    }
+    if k < least {
+        k = 0;
+    }
+    if page_empty {
+        k.max(fit.min(1)).max(1)
+    } else {
+        k
+    }
 }
 
 /// One paginated page inside a chapter, with exact character counts for stats.
@@ -1934,7 +1992,7 @@ pub fn count_counted_chars(s: &str, lang: Lang) -> u64 {
     hanstat_stats::stats::count_chars(s, lang)
 }
 
-fn char_width_em(c: char) -> f32 {
+pub fn char_width_em(c: char) -> f32 {
     if c.is_ascii() {
         if c.is_ascii_uppercase() || matches!(c, 'm' | 'w' | 'M' | 'W') {
             0.66
@@ -2102,10 +2160,13 @@ pub fn paginate_chapter(
         line_height_mult,
         paragraph_spacing,
         hanstat_reading_core::typeset::KoIndent::None,
+        &mut |_, _| None,
     )
 }
 
 /// Paginate a chapter using the active Korean paragraph-indent preference.
+/// `measure` sets a paragraph to a width; where it returns `None` the lines
+/// are estimated.
 #[allow(clippy::too_many_arguments)]
 pub fn paginate_chapter_with_ko_indent(
     chapter: &ChapterView,
@@ -2116,6 +2177,7 @@ pub fn paginate_chapter_with_ko_indent(
     line_height_mult: f32,
     paragraph_spacing: Option<f32>,
     ko_indent: hanstat_reading_core::typeset::KoIndent,
+    measure: &mut dyn FnMut(usize, f32) -> Option<MeasuredPara>,
 ) -> Vec<PageSlice> {
     let line_h = (font_size * line_height_mult).max(16.0);
     let para_gap = resolved_paragraph_gap(font_size, paragraph_spacing);
@@ -2269,6 +2331,8 @@ pub fn paginate_chapter_with_ko_indent(
                         indent: false,
                         uncounted: *uncounted,
                         spoiler: true,
+                        space_before: 0.0,
+                        on_page: None,
                     });
                     cur_h += sh + para_gap;
                     continue;
@@ -2285,17 +2349,15 @@ pub fn paginate_chapter_with_ko_indent(
                 } else {
                     line_h
                 };
-                let extra_before = if cur_items.is_empty() {
+                // The book's own margin where it is wider than the gap
+                // between paragraphs, which is there already.
+                let book_space = (para_lay.space_before * font_size)
+                    .max(para_lay.space_before_pct * usable_w)
+                    .min(usable_h * 0.4);
+                let mut space_before = if cur_items.is_empty() {
                     0.0
                 } else {
-                    let from_em = para_lay.space_before * font_size;
-                    let from_pct = para_lay.space_before_pct * usable_h;
-                    let from_gap = if para_lay.reader_gap {
-                        para_gap * 0.75
-                    } else {
-                        0.0
-                    };
-                    from_em.max(from_pct).max(from_gap)
+                    (book_space - para_gap).max(0.0)
                 };
                 let extra_pad = (para_lay.pad_top + para_lay.pad_bottom) * font_size;
                 let (first_em, usable_w) = if lang.is_ja() {
@@ -2323,8 +2385,8 @@ pub fn paginate_chapter_with_ko_indent(
                             .max(font_size * 2.0),
                     )
                 };
-                if extra_before > 0.0 && !cur_items.is_empty() {
-                    if cur_h + extra_before + para_line_h * 2.0 > usable_h {
+                if space_before > 0.0 && !cur_items.is_empty() {
+                    if cur_h + space_before + para_line_h * 2.0 > usable_h {
                         flush_page(
                             &mut pages,
                             &mut cur_items,
@@ -2332,9 +2394,64 @@ pub fn paginate_chapter_with_ko_indent(
                             &mut cur_chars,
                             &mut total_before,
                         );
+                        space_before = 0.0;
                     } else {
-                        cur_h += extra_before;
+                        cur_h += space_before;
                     }
+                }
+                // What is drawn beside such text (a line, its padding) takes room.
+                let set_w = if *uncounted {
+                    usable_w - 12.0
+                } else {
+                    usable_w
+                };
+                if let Some(set) = (!text.is_empty())
+                    .then(|| measure(*para_idx, set_w))
+                    .flatten()
+                    .filter(|m| !m.lines.is_empty())
+                {
+                    let count = |to: usize| count_counted_chars(&text[..to], lang);
+                    let mut from = 0;
+                    while from < set.lines.len() {
+                        let rest = &set.lines[from..];
+                        let room = (usable_h - cur_h - extra_pad).max(0.0);
+                        let fit = ((room + 0.5) / set.line_h).floor() as usize;
+                        let n = lines_for_page(rest, fit, from == 0, cur_items.is_empty());
+                        if n > 0 {
+                            let start = rest[0].start;
+                            let end = rest[n - 1].end;
+                            if !*uncounted {
+                                cur_chars += count(end) - count(start);
+                            }
+                            cur_items.push(PageItem::Paragraph {
+                                text: text[start..end].to_owned(),
+                                para_idx: *para_idx,
+                                byte_offset: start,
+                                indent: from == 0,
+                                uncounted: *uncounted,
+                                spoiler: false,
+                                space_before: std::mem::take(&mut space_before),
+                                on_page: Some(PageLines {
+                                    lines: from..from + n,
+                                    width: set_w,
+                                    keep: std::sync::Arc::clone(&set.keep),
+                                }),
+                            });
+                            cur_h += n as f32 * set.line_h + extra_pad + para_gap;
+                            from += n;
+                        }
+                        if from < set.lines.len() {
+                            space_before = 0.0;
+                            flush_page(
+                                &mut pages,
+                                &mut cur_items,
+                                &mut cur_h,
+                                &mut cur_chars,
+                                &mut total_before,
+                            );
+                        }
+                    }
+                    continue;
                 }
                 let indent_em = |indent: bool| if indent { first_em } else { 0.0 };
                 while !remaining.is_empty() {
@@ -2352,6 +2469,8 @@ pub fn paginate_chapter_with_ko_indent(
                             indent,
                             uncounted: *uncounted,
                             spoiler: false,
+                            space_before: std::mem::take(&mut space_before),
+                            on_page: None,
                         });
                         cur_h += needed_h + para_gap;
                         break;
@@ -2387,6 +2506,8 @@ pub fn paginate_chapter_with_ko_indent(
                                 indent,
                                 uncounted: *uncounted,
                                 spoiler: false,
+                                space_before: std::mem::take(&mut space_before),
+                                on_page: None,
                             });
                             flush_page(
                                 &mut pages,
@@ -2431,6 +2552,8 @@ pub fn paginate_chapter_with_ko_indent(
                             indent,
                             uncounted: *uncounted,
                             spoiler: false,
+                            space_before: std::mem::take(&mut space_before),
+                            on_page: None,
                         });
                         flush_page(
                             &mut pages,
@@ -2547,6 +2670,8 @@ mod tests {
             indent: false,
             uncounted: false,
             spoiler: false,
+            space_before: 0.0,
+            on_page: None,
         };
         let page = |items| PageSlice {
             items,
@@ -3013,6 +3138,34 @@ mod tests {
             prefs.extra.get("view_mode").and_then(Value::as_str),
             Some("VisualNovel")
         );
+    }
+
+    #[test]
+    fn a_page_takes_no_lone_line_and_ends_on_no_hyphen() {
+        let lines = |hyphens: &str| -> Vec<MeasuredLine> {
+            hyphens
+                .chars()
+                .enumerate()
+                .map(|(i, c)| MeasuredLine {
+                    start: i,
+                    end: i + 1,
+                    hyphen: c == '-',
+                })
+                .collect()
+        };
+        // All of it fits.
+        assert_eq!(lines_for_page(&lines("..-."), 4, true, false), 4);
+        // Not one line alone on the next page, nor on this one.
+        assert_eq!(lines_for_page(&lines("....."), 4, true, false), 3);
+        assert_eq!(lines_for_page(&lines("....."), 1, true, false), 0);
+        assert_eq!(lines_for_page(&lines("..."), 2, true, false), 0);
+        // The rest of a paragraph from the page before may be one line.
+        assert_eq!(lines_for_page(&lines("....."), 1, false, true), 1);
+        // The page does not end on a hyphen where a line less avoids it.
+        assert_eq!(lines_for_page(&lines("..-.."), 3, true, false), 2);
+        assert_eq!(lines_for_page(&lines(".-..."), 2, true, false), 2);
+        // An empty page always takes something.
+        assert_eq!(lines_for_page(&lines("..."), 0, true, true), 1);
     }
 
     #[test]

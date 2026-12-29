@@ -57,6 +57,7 @@ internal data class InstalledDictionary(
                 sourceLanguage.equals("de", ignoreCase = true) -> "German"
                 sourceLanguage.equals("fr", ignoreCase = true) -> "French"
                 sourceLanguage.equals("es", ignoreCase = true) -> "Spanish"
+                sourceLanguage.equals("id", ignoreCase = true) -> "Indonesian"
                 sourceLanguage.isNotBlank() -> sourceLanguage
                 else -> "Chinese"
             }

@@ -153,7 +153,8 @@ internal fun renderCollectionImage(
     val totals = if (report != null && report.books > 0u) {
         listOf(
             books.size.toString() to "Books",
-            formatCompactCount(report.charsTotal.toLong()) to "Characters",
+            formatCompactCount(report.charsTotal.toLong()) to
+                (books.firstOrNull()?.language ?: BookLanguage.Simplified).countUnitPlural.replaceFirstChar { it.uppercase() },
             formatCompactCount(report.vocab.toLong()) to "Unique words",
             "${report.knownRunning.roundToInt()}%" to "Coverage",
         )
@@ -224,7 +225,7 @@ internal fun renderCollectionImage(
         val summary = summaries[book.id]
         val detail = buildList {
             add(book.format)
-            summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} ch") }
+            summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} ${book.language.countUnitShort}") }
             summary?.let { add("${it.coveragePercent.roundToInt()}% known") }
             if (summary == null) add("${book.chapters.size} chapters")
         }.joinToString(" · ")
@@ -269,11 +270,14 @@ private fun bookReportColors(theme: BookReportTheme?, fallback: YeduPalette): Ye
         text = androidx.compose.ui.graphics.Color(0xFF1F2937),
         muted = androidx.compose.ui.graphics.Color(0xFF6B7280),
         accent = androidx.compose.ui.graphics.Color(0xFF7C3AED),
+        mauve = androidx.compose.ui.graphics.Color(0xFF7C3AED),
+        blue = androidx.compose.ui.graphics.Color(0xFF2563EB),
         teal = androidx.compose.ui.graphics.Color(0xFF0D9488),
         green = androidx.compose.ui.graphics.Color(0xFF16A34A),
         yellow = androidx.compose.ui.graphics.Color(0xFFD97706),
         peach = androidx.compose.ui.graphics.Color(0xFFEA580C),
         red = androidx.compose.ui.graphics.Color(0xFFDC2626),
+        sapphire = androidx.compose.ui.graphics.Color(0xFF0EA5E9),
         border = androidx.compose.ui.graphics.Color(0xFFD1D5DB),
     )
     BookReportTheme.Dark -> fallback.copy(
@@ -284,11 +288,14 @@ private fun bookReportColors(theme: BookReportTheme?, fallback: YeduPalette): Ye
         text = androidx.compose.ui.graphics.Color(0xFFCDD6F4),
         muted = androidx.compose.ui.graphics.Color(0xFFA6ADC8),
         accent = androidx.compose.ui.graphics.Color(0xFFCBA6F7),
+        mauve = androidx.compose.ui.graphics.Color(0xFFCBA6F7),
+        blue = androidx.compose.ui.graphics.Color(0xFF89B4FA),
         teal = androidx.compose.ui.graphics.Color(0xFF94E2D5),
         green = androidx.compose.ui.graphics.Color(0xFFA6E3A1),
         yellow = androidx.compose.ui.graphics.Color(0xFFF9E2AF),
         peach = androidx.compose.ui.graphics.Color(0xFFFAB387),
         red = androidx.compose.ui.graphics.Color(0xFFF38BA8),
+        sapphire = androidx.compose.ui.graphics.Color(0xFF74C7EC),
         border = androidx.compose.ui.graphics.Color(0xFF45475A),
     )
     BookReportTheme.WarmPaper -> fallback.copy(
@@ -299,11 +306,14 @@ private fun bookReportColors(theme: BookReportTheme?, fallback: YeduPalette): Ye
         text = androidx.compose.ui.graphics.Color(0xFF3B3228),
         muted = androidx.compose.ui.graphics.Color(0xFF7A6A58),
         accent = androidx.compose.ui.graphics.Color(0xFFB45309),
+        mauve = androidx.compose.ui.graphics.Color(0xFF7E57C2),
+        blue = androidx.compose.ui.graphics.Color(0xFF268BD2),
         teal = androidx.compose.ui.graphics.Color(0xFF2A9D8F),
         green = androidx.compose.ui.graphics.Color(0xFF4D7C0F),
         yellow = androidx.compose.ui.graphics.Color(0xFFCA8A04),
         peach = androidx.compose.ui.graphics.Color(0xFFD97706),
         red = androidx.compose.ui.graphics.Color(0xFFB91C1C),
+        sapphire = androidx.compose.ui.graphics.Color(0xFF5B7C99),
         border = androidx.compose.ui.graphics.Color(0xFFD8CBB0),
     )
     BookReportTheme.Ink -> fallback.copy(
@@ -314,11 +324,14 @@ private fun bookReportColors(theme: BookReportTheme?, fallback: YeduPalette): Ye
         text = androidx.compose.ui.graphics.Color(0xFFE6EDF3),
         muted = androidx.compose.ui.graphics.Color(0xFF8B949E),
         accent = androidx.compose.ui.graphics.Color(0xFF58A6FF),
+        mauve = androidx.compose.ui.graphics.Color(0xFFBC8CFF),
+        blue = androidx.compose.ui.graphics.Color(0xFF58A6FF),
         teal = androidx.compose.ui.graphics.Color(0xFF3FB950),
         green = androidx.compose.ui.graphics.Color(0xFF56D364),
         yellow = androidx.compose.ui.graphics.Color(0xFFD29922),
         peach = androidx.compose.ui.graphics.Color(0xFFF0883E),
         red = androidx.compose.ui.graphics.Color(0xFFF85149),
+        sapphire = androidx.compose.ui.graphics.Color(0xFF39C5CF),
         border = androidx.compose.ui.graphics.Color(0xFF30363D),
     )
 }
@@ -433,11 +446,16 @@ internal fun renderBookOverviewImage(
 
     // 3x2 metrics grid
     val estSeconds = ((report.totalCharacters.toDouble() / cpm.coerceAtLeast(30).toDouble()) * 60.0).roundToInt()
+    val reportLanguage = BookLanguage.fromTag(report.lang)
+    val time = formatReadingDuration(estSeconds) to "At $cpm ${reportLanguage.speedUnitShort}"
     val rows = listOf(
-        listOf(
-            formatCount(report.totalCharacters.toInt()) to "Characters",
-            formatCount(report.uniqueCharacters.toInt()) to "Unique chars",
-            formatReadingDuration(estSeconds) to "~at $cpm/m",
+        if (reportLanguage.isLatin) listOf(
+            formatCount(report.totalCharacters.toInt()) to "Words with names",
+            time,
+        ) else listOf(
+            formatCount(report.totalCharacters.toInt()) to reportLanguage.countUnitPlural.replaceFirstChar { it.uppercase() },
+            formatCount(report.uniqueCharacters.toInt()) to "Unique ${reportLanguage.countUnitShort}",
+            time,
         ),
         listOf(
             formatCount(report.totalWords.toInt()) to "Total words",
@@ -541,11 +559,11 @@ internal fun renderBookOverviewImage(
         paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         drawImageLabel(canvas, "Anki status breakdown", paint, margin + 22, y + 16, bodyWidth - 44)
         val segs = listOf(
-            Triple("Mature", anki.matureUnique.toInt(), colors.green.toArgb()),
-            Triple("Young", anki.youngUnique.toInt(), colors.teal.toArgb()),
-            Triple("Learning", anki.learningUnique.toInt(), colors.yellow.toArgb()),
-            Triple("New", anki.newUnique.toInt(), colors.accent.toArgb()),
-            Triple("Other", anki.unseenUnique.toInt(), colors.border.toArgb()),
+            Triple("Mature", anki.matureUnique.toInt(), colors.green),
+            Triple("Young", anki.youngUnique.toInt(), colors.teal),
+            Triple("Learning", anki.learningUnique.toInt(), colors.yellow),
+            Triple("New", anki.newUnique.toInt(), colors.accent),
+            Triple("Other", anki.unseenUnique.toInt(), colors.border),
         )
         val tot = segs.sumOf { it.second }.toFloat().coerceAtLeast(1f)
         var sx = (margin + 22).toFloat()
@@ -553,7 +571,7 @@ internal fun renderBookOverviewImage(
         segs.forEach { (_, cnt, col) ->
             if (cnt > 0) {
                 val w = barW * (cnt / tot)
-                deco.color = col
+                deco.color = col.toArgb()
                 canvas.drawRect(sx, (y + 54).toFloat(), sx + w, (y + 66).toFloat(), deco)
                 sx += w
             }
@@ -566,15 +584,7 @@ internal fun renderBookOverviewImage(
         y += 126
     }
 
-    val segPalette = intArrayOf(
-        colors.green.toArgb(),
-        colors.teal.toArgb(),
-        colors.accent.toArgb(),
-        colors.yellow.toArgb(),
-        colors.peach.toArgb(),
-        colors.red.toArgb(),
-        colors.border.toArgb(),
-    )
+    val segPalette = colors.levelColors.map { it.toArgb() }
     for (bar in levelBars) {
         deco.color = colors.base.toArgb()
         canvas.drawRoundRect(margin.toFloat(), y.toFloat(), (width - margin).toFloat(), (y + 106).toFloat(), 16f, 16f, deco)
@@ -585,17 +595,17 @@ internal fun renderBookOverviewImage(
         val tot = bar.segments.sumOf { it.count.toLong() }.toDouble().coerceAtLeast(1.0)
         var sx = (margin + 22).toFloat()
         val barW = (bodyWidth - 44).toFloat()
-        bar.segments.forEachIndexed { idx, seg ->
+        bar.segments.forEach { seg ->
             val w = (barW * (seg.count.toDouble() / tot)).toFloat()
             deco.color = if (seg.label == "Other" || seg.label == "Unlisted") colors.border.toArgb()
-            else segPalette[idx % segPalette.size]
+            else segPalette[seg.level.toInt() % segPalette.size]
             canvas.drawRect(sx, (y + 52).toFloat(), sx + w, (y + 64).toFloat(), deco)
             sx += w
         }
         paint.color = colors.muted.toArgb()
         paint.textSize = 18f
         paint.typeface = Typeface.SANS_SERIF
-        val legend = bar.segments.take(6).joinToString(" · ") {
+        val legend = bar.segments.joinToString(" · ") {
             "${it.label} ${"%.0f%%".format(it.count.toDouble() * 100.0 / tot)}"
         }
         drawImageLabel(canvas, legend, paint, margin + 22, y + 72, bodyWidth - 44)
@@ -609,7 +619,7 @@ internal fun renderBookOverviewImage(
         paint.textSize = 24f
         paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         drawImageLabel(canvas, "Word length distribution", paint, margin + 22, y + 16, bodyWidth - 44)
-        val labels = listOf("1 ch", "2 ch", "3 ch", "4 ch", "5+ ch")
+        val labels = reportLanguage.wordLengthLabels
         val useTokens = report.wordLengthTokens.size >= 5 && report.wordLengthTokens.any { it > 0u }
         val primary = if (useTokens) report.wordLengthTokens else report.wordLengthCounts
         val tot = (if (useTokens) report.totalWords else report.uniqueWords).toFloat().coerceAtLeast(1f)

@@ -671,8 +671,12 @@ fn part_editor_controls(
             .items_center()
             .justify_between()
             .gap(px(6.0))
-            .on_click(cx.listener(|app, _, _, cx| {
+            .on_click(cx.listener(move |app, _, _, cx| {
                 app.review.typo_ui.font_menu_open = !app.review.typo_ui.font_menu_open;
+                if app.review.typo_ui.font_menu_open {
+                    let langs = [script.lang(), Lang::En];
+                    crate::fonts::load_listed_fonts(&mut app.reader_fonts, &langs, cx);
+                }
                 cx.notify();
             }))
             .child(

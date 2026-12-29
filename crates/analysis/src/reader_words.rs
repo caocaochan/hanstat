@@ -711,6 +711,8 @@ pub fn highlight_european(
                     && form != tok.lemma
                     && !(lang == hanstat_reading_core::lang::Lang::En
                         && hanstat_reading_core::en::us_uk_variants(&tok.lemma).contains(&form))
+                    && !(lang == hanstat_reading_core::lang::Lang::Id
+                        && hanstat_reading_core::id::credit_equivalents(&tok.lemma).contains(&form))
                 {
                     let st = knowledge.word(&form);
                     if show(st) {
@@ -733,6 +735,10 @@ pub fn highlight_european(
                     }
                     for var in hanstat_reading_core::en::us_uk_variants(&tok.lemma) {
                         st = st.max(knowledge.word(&var));
+                    }
+                } else if lang == hanstat_reading_core::lang::Lang::Id {
+                    for eq in hanstat_reading_core::id::credit_equivalents(&tok.lemma) {
+                        st = st.max(knowledge.word(&eq));
                     }
                 }
                 if show(st) {
@@ -1173,5 +1179,24 @@ mod tests {
             wde.contains(&"ruft"),
             "ruft in paragraph 1 must not pair with an in paragraph 2: {wde:?}"
         );
+    }
+
+    #[test]
+    fn indonesian_highlights_and_baca_membaca_credit() {
+        use hanstat_reading_core::lang::Lang;
+        let text = "Buku-bukunya dibaca dan kubaca oleh pembaca, lalu bacaan itu terbaca.";
+        let mut k = Knowledge::new(false);
+        k.add_listed(["baca", "buku", "dan", "oleh", "lalu", "itu"]);
+        let names = Names::default();
+        let marks = highlight_european(Lang::Id, text, &k, &names, true, |s| !s.is_known());
+        let unknown: Vec<&str> = marks.iter().map(|m| &text[m.start..m.end]).collect();
+        // `baca` credits `dibaca` and `kubaca`, and `buku` credits `Buku-bukunya`
+        assert!(!unknown.contains(&"Buku-bukunya"), "{unknown:?}");
+        assert!(!unknown.contains(&"dibaca"), "{unknown:?}");
+        assert!(!unknown.contains(&"kubaca"), "{unknown:?}");
+        // Derivations stay apart (`pembaca`, `bacaan`, `terbaca` stay unknown!)
+        assert!(unknown.contains(&"pembaca"), "{unknown:?}");
+        assert!(unknown.contains(&"bacaan"), "{unknown:?}");
+        assert!(unknown.contains(&"terbaca"), "{unknown:?}");
     }
 }

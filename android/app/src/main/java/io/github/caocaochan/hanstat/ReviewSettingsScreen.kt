@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -260,6 +259,7 @@ private fun defaultWordsDeckLabel(lang: BookLanguage): String {
         "es" -> "Español"
         "de" -> "Deutsch"
         "fr" -> "Français"
+        "id" -> "Bahasa Indonesia"
         else -> lang.groupLabel
     }
     return "$native · Words from books"
@@ -314,7 +314,7 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
                         Modifier
                             .clip(shape)
                             .background(if (!on) Color.Transparent else if (p.isEInk) p.text else p.accent.copy(alpha = 0.18f))
-                            .border(1.dp, if (on && !p.isEInk) p.accent.copy(alpha = 0.55f) else p.border, shape)
+                            .border(1.dp, if (on && !p.isEInk) p.accent.soft(0.55f) else p.border, shape)
                             .clickable(role = Role.Checkbox) {
                                 val next = activeKinds.toMutableList()
                                 if (on) {
@@ -404,7 +404,7 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
                     pickingDeckFor = null
                     review.setPlusDeck(lang.dictCode, null)
                 }
-                if (decks.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.copy(alpha = 0.5f))
+                if (decks.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.soft(0.5f))
                 for (d in decks) {
                     val on = chosenId == d.id
                     SheetRow(if (on) Glyph.Confirm else null, d.name, inset = (d.depth.coerceAtMost(6) * 14).dp) {
@@ -412,7 +412,7 @@ private fun InPopup(review: ReviewTab, rules: JSONObject) {
                         review.setPlusDeck(lang.dictCode, d.id)
                     }
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.copy(alpha = 0.5f))
+                HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.soft(0.5f))
                 SheetRow(Glyph.Add, "New deck…") {
                     pickingDeckFor = null
                     creatingDeckFor = lang

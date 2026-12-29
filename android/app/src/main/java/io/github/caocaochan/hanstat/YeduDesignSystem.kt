@@ -158,7 +158,7 @@ internal fun YeduSnackbarHost(
                 .background(bg)
                 .border(
                     if (surface.eink) 1.5.dp else 1.dp,
-                    if (surface.eink) p.border else p.border.copy(alpha = 0.8f),
+                    if (surface.eink) p.border else p.border.soft(0.8f),
                     shape,
                 )
                 .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
@@ -228,7 +228,7 @@ internal fun YeduCard(
     val p = LocalYedu.current
     val surface = LocalYeduSurface.current
     val shape = RoundedCornerShape(radius)
-    val borderColor = if (surface.eink) p.border else p.border.copy(alpha = if (p.dark) 0.55f else 0.72f)
+    val borderColor = if (surface.eink) p.border else p.border.soft(if (p.dark) 0.55f else 0.72f)
     val topLight = if (!surface.eink) {
         if (p.dark) p.text.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.65f)
     } else {
@@ -292,7 +292,7 @@ internal fun <T> YeduSegmentedControl(
             .background(if (surface.eink) p.base else p.crust)
             .border(
                 if (surface.eink) 1.5.dp else 1.dp,
-                if (surface.eink) p.border else p.border.copy(alpha = 0.45f),
+                if (surface.eink) p.border else p.border.soft(0.45f),
                 trackShape,
             )
             .padding(3.dp),
@@ -318,7 +318,7 @@ internal fun <T> YeduSegmentedControl(
                     .background(bg)
                     .let { m ->
                         if (isSelected && !surface.eink) {
-                            m.border(1.dp, p.border.copy(alpha = if (p.dark) 0.5f else 0.7f), pillShape)
+                            m.border(1.dp, p.border.soft(if (p.dark) 0.5f else 0.7f), pillShape)
                         } else {
                             m
                         }
@@ -370,7 +370,7 @@ internal fun PreferenceGroupCard(
             .background(p.mantle)
             .border(
                 surface.cardBorderWidth,
-                if (surface.eink) p.border else p.border.copy(alpha = if (p.dark) 0.52f else 0.72f),
+                if (surface.eink) p.border else p.border.soft(if (p.dark) 0.52f else 0.72f),
                 shape,
             ),
         content = content,
@@ -384,7 +384,7 @@ internal fun PreferenceDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(start = if (surface.eink) 12.dp else 58.dp),
         // Greys vanish in the fast refresh modes.
-        color = if (surface.eink) p.border else p.border.copy(alpha = 0.42f),
+        color = if (surface.eink) p.border else p.border.soft(0.42f),
     )
 }
 
@@ -414,6 +414,7 @@ internal fun PreferenceRow(
             .heightIn(min = if (surface.eink) 48.dp else 56.dp)
             .pageRow()
             .background(rowBg)
+            .inkEdge(RoundedCornerShape(10.dp), selected)
             .let { m -> if (onClick != null) m.clickable(role = Role.Button, onClick = onClick) else m }
             .semantics(mergeDescendants = true) {}
             .padding(
@@ -480,7 +481,7 @@ internal fun StatusBadge(
             .background(if (surface.eink) p.base else accent.copy(alpha = if (p.dark) 0.18f else 0.13f))
             .let { m ->
                 if (surface.eink) m.border(1.dp, p.border, shape)
-                else m.border(1.dp, accent.copy(alpha = if (p.dark) 0.30f else 0.25f), shape)
+                else m.border(1.dp, accent.soft(if (p.dark) 0.30f else 0.25f), shape)
             }
             .padding(horizontal = 8.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center,
@@ -541,7 +542,7 @@ internal fun DailyGoalRing(
         },
         label = "dailyGoalRing",
     )
-    val trackColor = if (surface.eink) p.surface else p.surface
+    val trackColor = if (surface.eink) p.border else p.surface
     val arcColor = when {
         surface.eink -> p.text
         goalMet -> p.green
@@ -562,7 +563,8 @@ internal fun DailyGoalRing(
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                // On e-ink a thin circle, for the arc to stand out.
+                style = Stroke(width = if (surface.eink) 1.dp.toPx() else strokePx, cap = StrokeCap.Round),
             )
             if (animatedProgress > 0.005f) {
                 drawArc(

@@ -95,7 +95,57 @@ pub struct GlossLine {
     pub kind: GlossLineKind,
 }
 
-const MAX_LINES: usize = 400;
+/// Where the lines of an entry's lists start, in ems of its plain text: every
+/// line of one list level shares a column, as wide as its widest marker
+/// ("10."), and a nested list starts where the text around it does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListColumns(Vec<f32>);
+
+const LIST_COLUMN: f32 = 1.2;
+
+impl ListColumns {
+    /// From the depth and marker of each line of the entry.
+    pub fn of<'a>(lines: impl IntoIterator<Item = (u32, &'a str)>) -> Self {
+        let mut columns: Vec<f32> = Vec::new();
+        for (depth, marker) in lines {
+            if depth == 0 || marker.is_empty() {
+                continue;
+            }
+            let at = depth.min(32) as usize;
+            if columns.len() < at {
+                columns.resize(at, LIST_COLUMN);
+            }
+            // Digits of a semibold sans, and a space after the marker.
+            let wide: f32 = marker
+                .chars()
+                .map(|c| match c {
+                    '.' | ',' | '(' | ')' | '•' => 0.33,
+                    c if c < '\u{2000}' => 0.65,
+                    _ => 1.0,
+                })
+                .sum();
+            columns[at - 1] = columns[at - 1].max((wide + 0.45).min(6.0));
+        }
+        Self(columns)
+    }
+
+    /// From the start of a line at `depth` to its text; 0 outside of lists.
+    pub fn column(&self, depth: u32) -> f32 {
+        match depth {
+            0 => 0.0,
+            d => self.0.get(d as usize - 1).copied().unwrap_or(LIST_COLUMN),
+        }
+    }
+
+    /// Where a line at `depth` starts, its marker included.
+    pub fn indent(&self, depth: u32) -> f32 {
+        (1..depth.min(32)).map(|d| self.column(d)).sum()
+    }
+}
+
+/// Long entries of big bilingual dictionaries pass 400 lines, most of them in
+/// closed folds.
+const MAX_LINES: usize = 1000;
 const MAX_TEXT: usize = 32 * 1024;
 const MAX_SHEET: usize = 256 * 1024;
 
@@ -1223,7 +1273,8 @@ impl Walker<'_> {
                 "li" => {
                     self.flush();
                     let marker = if let Some(custom) = st.list_marker {
-                        custom
+                        // `"1. "`: the column has the space.
+                        custom.trim().to_owned()
                     } else {
                         match self.lists.last_mut() {
                             _ if st.list_none == Some(true) => String::new(),
@@ -1860,7 +1911,7 @@ pub fn gloss_lines_with_plain(
     let lines = gloss_lines_from_value(&v, sheet);
     // As the desktop has it: whole lines, with what is folded away left out.
     let mut plain: Vec<String> = Vec::new();
-    for line in lines.iter().filter(|l| l.folds.is_empty()) {
+    for line in lines.iter().filter(|l| is_definition_line(l)) {
         let text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
         let text = text.trim();
         if !text.is_empty() && !plain.iter().any(|p| p == text) {
@@ -1871,6 +1922,267 @@ pub fn gloss_lines_with_plain(
         plain = plain_from_value(&v);
     }
     (lines, plain)
+}
+
+/// Whether a line is part of the definition as plain text: not folded away,
+/// and not only the title of what is ("Etymology", "1 example").
+pub fn is_definition_line(line: &GlossLine) -> bool {
+    line.folds.is_empty() && line.summary == 0
+}
+
+/// What Wiktionary says a word is, before "of" and the word it belongs to.
+const FORM_WORDS: &[&str] = &[
+    "abbreviation",
+    "ablative",
+    "absolute",
+    "accusative",
+    "active",
+    "adverbial",
+    "alternative",
+    "and",
+    "aphetic",
+    "apheretic",
+    "apocopic",
+    "archaic",
+    "attributive",
+    "augmentative",
+    "causative",
+    "clipping",
+    "comparative",
+    "conditional",
+    "contraction",
+    "dated",
+    "dative",
+    "definite",
+    "degree",
+    "dialectal",
+    "diminutive",
+    "elative",
+    "elongated",
+    "ellipsis",
+    "emphatic",
+    "female",
+    "feminine",
+    "first-person",
+    "form",
+    "formal",
+    "future",
+    "gender-neutral",
+    "genitive",
+    "gerund",
+    "imperative",
+    "imperfect",
+    "impersonal",
+    "indefinite",
+    "indicative",
+    "infinitive",
+    "inflected",
+    "inflection",
+    "informal",
+    "initialism",
+    "involuntary",
+    "literary",
+    "locative",
+    "masculine",
+    "misspelling",
+    "negative",
+    "neuter",
+    "nominalization",
+    "nominative",
+    "noun",
+    "nonstandard",
+    "obsolete",
+    "participle",
+    "passive",
+    "past",
+    "perfect",
+    "personal",
+    "pluperfect",
+    "plural",
+    "possessive",
+    "predicative",
+    "present",
+    "preterite",
+    "pronominal",
+    "pronunciation",
+    "rare",
+    "reduplication",
+    "reflexive",
+    "relative",
+    "second-person",
+    "short",
+    "simple",
+    "singular",
+    "spelling",
+    "standard",
+    "strong",
+    "subjunctive",
+    "subordinate",
+    "superlative",
+    "superseded",
+    "supine",
+    "synonym",
+    "tense",
+    "the",
+    "third-person",
+    "uncommon",
+    "variant",
+    "verbal",
+    "weak",
+];
+
+/// The word that a glossary's only definition says this one is a form of:
+/// `baca` for "active of baca". `None` if it says anything else.
+pub fn form_of(raw_json: &str) -> Option<String> {
+    if !raw_json.contains(" of ") {
+        return None;
+    }
+    let lines = gloss_lines(raw_json.as_bytes(), None);
+    let mut said = lines
+        .iter()
+        .filter(|l| is_definition_line(l))
+        .filter_map(|l| {
+            let text: String = l
+                .spans
+                .iter()
+                .filter(|s| s.pill == GlossPill::None)
+                .map(|s| s.text.as_str())
+                .collect();
+            let text = text.trim().to_owned();
+            // The dictionary's links to its sources are no definition.
+            (!text.is_empty() && !is_source_line(&text)).then_some(text)
+        });
+    let only = said.next()?;
+    if said.next().is_some() {
+        return None;
+    }
+    form_of_text(&only).map(str::to_owned)
+}
+
+/// [`form_of`] for one line of text.
+fn form_of_text(text: &str) -> Option<&str> {
+    let (what, word) = text.rsplit_once(" of ")?;
+    let word = word.trim_end_matches(['.', ':', ';']).trim();
+    let known = what
+        .split([' ', ',', '/'])
+        .filter(|w| !w.is_empty())
+        .all(|w| FORM_WORDS.contains(&w.to_lowercase().as_str()));
+    (known && !word.is_empty() && word.chars().count() <= 40 && !word.contains(['(', ',', ';']))
+        .then_some(word)
+}
+
+/// `Wiktionary | Kaikki`: where an entry comes from.
+fn is_source_line(text: &str) -> bool {
+    text.split('|')
+        .all(|s| matches!(s.trim(), "Wiktionary" | "Kaikki"))
+}
+
+/// A glossary of `word`, shown under another word's: `word` first, as a link.
+pub fn with_base_word(raw_json: &str, word: &str) -> String {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw_json) else {
+        return raw_json.to_owned();
+    };
+    let query: String = url_query(word);
+    let mut content = vec![serde_json::json!({
+        "tag": "div",
+        "style": {"fontWeight": "bold"},
+        "content": {"tag": "a", "href": format!("?query={query}&wildcards=off"), "content": word},
+    })];
+    for item in items.into_iter().filter(|i| !i.is_array()) {
+        content.push(match item {
+            Value::Object(mut o)
+                if o.get("type").and_then(Value::as_str) == Some("structured-content") =>
+            {
+                o.remove("content").unwrap_or_default()
+            }
+            Value::Object(mut o) if o.get("type").and_then(Value::as_str) == Some("text") => {
+                serde_json::json!({"tag": "div", "content": o.remove("text").unwrap_or_default()})
+            }
+            other => serde_json::json!({"tag": "div", "content": other}),
+        });
+    }
+    serde_json::json!([{"type": "structured-content", "content": content}]).to_string()
+}
+
+fn url_query(word: &str) -> String {
+    let mut out = String::new();
+    for b in word.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// One short meaning out of a word's plain definitions, for a list of words.
+/// The interface is in English, so a short English sense comes first, and
+/// what only names another word ("active of baca") last.
+pub fn first_sense<S: AsRef<str>>(definitions: &[S]) -> String {
+    const MOST: usize = 48;
+    const POOR: [&str; 6] = [
+        "surname ",
+        "variant of",
+        "old variant",
+        "see ",
+        "used in ",
+        "abbr.",
+    ];
+    let mut best = String::new();
+    // "active of baca", then the entry of baca, which opens with that word.
+    let mut base: Option<String> = None;
+    for d in definitions {
+        let d = d.as_ref();
+        if is_source_line(d) || base.as_deref() == Some(d.trim()) {
+            continue;
+        }
+        let Some(first) = d
+            .split(['\n', ';', '；', '/', '|'])
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        // "active of baca (“read”)" says what it means itself.
+        if let Some((form, said)) = first.split_once(" (“")
+            && form_of_text(form).is_some()
+            && let Some((said, _)) = said.split_once('”')
+            && !said.is_empty()
+        {
+            return said.to_owned();
+        }
+        let of = form_of_text(first);
+        if let Some(of) = of {
+            base = Some(of.to_owned());
+        }
+        let poor = of.is_some() || POOR.iter().any(|p| first.starts_with(p));
+        let mut first = first;
+        let mut long = first.chars().count() > MOST;
+        // "to read (to look at and interpret letters…)": the bracket only explains.
+        if long
+            && let Some((said, _)) = first.split_once(" (")
+            && !said.is_empty()
+        {
+            first = said;
+            long = first.chars().count() > MOST;
+        }
+        if first.is_ascii() && !poor {
+            if !long {
+                return first.to_owned();
+            }
+            // The next dictionary's may be in the word's own language.
+            let end = first[..MOST].rfind(' ').unwrap_or(MOST);
+            return format!("{}…", first[..end].trim_end_matches([',', ' ']));
+        }
+        if best.is_empty() {
+            best = first.chars().take(MOST).collect();
+            if long {
+                best.push('…');
+            }
+        }
+    }
+    best
 }
 
 fn plain_from_value(v: &Value) -> Vec<String> {
@@ -2142,6 +2454,77 @@ pub fn plain_lines(lines: &[String]) -> Vec<GlossLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_levels_share_a_column() {
+        let c = ListColumns::of([(1, "1."), (1, ""), (2, "9."), (2, "10."), (0, "")]);
+        assert_eq!((c.column(0), c.indent(0), c.indent(1)), (0.0, 0.0, 0.0));
+        assert!(c.column(2) > c.column(1));
+        assert_eq!(c.indent(2), c.column(1));
+        assert_eq!(c.indent(3), c.column(1) + c.column(2));
+        // Bullets and unmarked lines have a narrow one.
+        assert_eq!(ListColumns::of([(1, "•")]).column(1), LIST_COLUMN);
+        assert_eq!(ListColumns::default().column(1), LIST_COLUMN);
+    }
+
+    #[test]
+    fn a_marker_drops_its_space() {
+        let raw = serde_json::json!([{"type": "structured-content", "content": {"tag": "ol", "content": [
+            {"tag": "li", "style": {"listStyleType": "\"10. \""}, "content": "ten"}
+        ]}}]);
+        assert_eq!(
+            gloss_lines(raw.to_string().as_bytes(), None)[0].marker,
+            "10."
+        );
+    }
+
+    #[test]
+    fn long_entries_keep_their_last_line() {
+        let items: Vec<Value> = (0..700)
+            .map(|i| serde_json::json!({"tag": "div", "content": format!("compound {i}")}))
+            .collect();
+        let raw = serde_json::json!([{"type": "structured-content", "content": items}]);
+        let lines = gloss_lines(raw.to_string().as_bytes(), None);
+        assert_eq!(lines.len(), 700);
+        assert_eq!(lines[699].spans[0].text, "compound 699");
+    }
+
+    #[test]
+    fn one_line_meanings_skip_headings_and_forms() {
+        let entry = serde_json::json!([{"type": "structured-content", "content": [
+            {"tag": "details", "content": [{"tag": "summary", "content": "Etymology"}, "From Malay."]},
+            {"tag": "ol", "content": [{"tag": "li", "content": ["that",
+                {"tag": "details", "content": [{"tag": "summary", "content": "1 example"}, "Rumah yang"]}]}]}
+        ]}]);
+        let (_, plain) = gloss_lines_with_plain(entry.to_string().as_bytes(), None);
+        assert_eq!(plain, ["that"]);
+        assert_eq!(first_sense(&plain), "that");
+        assert_eq!(form_of_text("active of baca"), Some("baca"));
+        assert_eq!(
+            form_of_text("alternative spelling of colour."),
+            Some("colour")
+        );
+        assert_eq!(
+            form_of_text("Second-person singular imperative of ir"),
+            Some("ir")
+        );
+        assert_eq!(form_of_text("glass of water"), None);
+        assert_eq!(form_of_text("a kind of bird"), None);
+        assert_eq!(first_sense(&["plural of anak"]), "plural of anak");
+        assert_eq!(
+            first_sense(&[
+                "active of baca",
+                "baca",
+                "to read (to look at and interpret letters or other information)",
+                "mengucapkan",
+            ]),
+            "to read"
+        );
+        assert_eq!(
+            first_sense(&["active of tanggung (“to bear”)", "something else"]),
+            "to bear"
+        );
+    }
 
     fn text(l: &GlossLine) -> String {
         l.spans.iter().map(|s| s.text.as_str()).collect()

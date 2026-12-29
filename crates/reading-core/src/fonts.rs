@@ -530,14 +530,12 @@ pub fn fits_language_family_full(
                 .as_deref()
                 .is_none_or(|s| !matches!(s, "JP" | "KR" | "J" | "K"))
         }
-        crate::lang::Lang::En
-        | crate::lang::Lang::De
-        | crate::lang::Lang::Fr
-        | crate::lang::Lang::Es => {
+        lang if lang.is_latin() => {
             // Prefer dedicated Latin / multilingual faces; skip CJK-only cuts whose
             // proportional Latin metrics are cramped or lack true italics.
             latin && !chinese && !hangul && !japanese && region_suffix.is_none()
         }
+        _ => false,
     }
 }
 

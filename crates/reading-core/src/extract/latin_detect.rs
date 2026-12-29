@@ -1,9 +1,21 @@
 //! Fast, zero-dependency language identification for Latin-script books
-//! (English, German, French, Spanish), with a guard against unsupported Latin
-//! languages (Italian, Portuguese, Dutch) so they are not misclassified.
+//! (English, German, French, Spanish, Indonesian), with guards against
+//! unsupported Latin languages (Malay, Italian, Portuguese, Dutch) so they are
+//! not misclassified.
 
 use crate::lang::Lang;
 use unicode_segmentation::UnicodeSegmentation;
+
+/// Outcome of Latin-script language identification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LatinDetect {
+    Supported(Lang),
+    /// Clearly Latin-script text that does not match any supported language
+    /// (with an optional human-readable hint such as `"Malay"`).
+    Unsupported(Option<&'static str>),
+    /// Too few alphabetic tokens to make a judgement.
+    TooShort,
+}
 
 /// High-frequency closed-class function words distinctive of English.
 const EN_WORDS: &[&str] = &[
@@ -142,8 +154,236 @@ const ES_WORDS: &[&str] = &[
     "después", "antes", "ahora", "luego", "tiempo", "lugar", "nombre", "vida", "día", "días",
 ];
 
+/// High-frequency closed-class function words distinctive of Indonesian
+/// (and shared Malay/Indonesian core grammar words; Malay is separated below).
+const ID_WORDS: &[&str] = &[
+    "yang",
+    "dan",
+    "di",
+    "ke",
+    "dari",
+    "untuk",
+    "dengan",
+    "pada",
+    "dalam",
+    "tidak",
+    "ini",
+    "itu",
+    "adalah",
+    "akan",
+    "juga",
+    "atau",
+    "sudah",
+    "saya",
+    "aku",
+    "kamu",
+    "dia",
+    "ia",
+    "mereka",
+    "kami",
+    "kita",
+    "ada",
+    "bisa",
+    "dapat",
+    "oleh",
+    "sebagai",
+    "karena",
+    "tetapi",
+    "tapi",
+    "namun",
+    "bahwa",
+    "jika",
+    "kalau",
+    "bila",
+    "ketika",
+    "saat",
+    "seperti",
+    "lagi",
+    "hanya",
+    "saja",
+    "masih",
+    "belum",
+    "pernah",
+    "sedang",
+    "telah",
+    "harus",
+    "mau",
+    "ingin",
+    "sangat",
+    "lebih",
+    "paling",
+    "semua",
+    "setiap",
+    "beberapa",
+    "banyak",
+    "sedikit",
+    "orang",
+    "sebuah",
+    "para",
+    "sang",
+    "pun",
+    "apa",
+    "siapa",
+    "mana",
+    "bagaimana",
+    "mengapa",
+    "kenapa",
+    "berapa",
+    "kapan",
+    "sini",
+    "situ",
+    "sana",
+    "begitu",
+    "begini",
+    "demikian",
+    "lalu",
+    "kemudian",
+    "sebelum",
+    "sesudah",
+    "setelah",
+    "hingga",
+    "sampai",
+    "tanpa",
+    "tentang",
+    "terhadap",
+    "antara",
+    "sambil",
+    "selama",
+    "agar",
+    "supaya",
+    "meskipun",
+    "walaupun",
+    "sehingga",
+    "kecuali",
+    "melainkan",
+    "bukan",
+    "jangan",
+    "sendiri",
+    "lain",
+    "sekali",
+    "tersebut",
+    "memang",
+    "padahal",
+    "sedangkan",
+    "sekarang",
+    "nanti",
+];
+
+/// Vocabulary strongly distinctive of Indonesian vs Malay (§5.6).
+const ID_TELLING: &[&str] = &[
+    "bahwa",
+    "karena",
+    "bisa",
+    "kalian",
+    "uang",
+    "kantor",
+    "mobil",
+    "cuma",
+    "banget",
+    "nggak",
+    "enggak",
+    "gak",
+    "gue",
+    "gua",
+    "bikin",
+    "kayak",
+    "soalnya",
+    "udah",
+    "gimana",
+    "kenapa",
+    "sih",
+    "dong",
+    "deh",
+    "mbak",
+    "mas",
+    "gratis",
+    "polisi",
+    "sepeda",
+    "listrik",
+    "koran",
+    "kulkas",
+    "apotek",
+    "bioskop",
+    "pabrik",
+    "kamar",
+    "kasur",
+    "toko",
+    "butuh",
+    "bilang",
+    "rupiah",
+    "warung",
+    "ojek",
+    "sopir",
+    "stasiun",
+    "kemarin",
+    "besok",
+    "pemerintah",
+    "perusahaan",
+    "indonesia",
+    "jakarta",
+    "bandung",
+    "surabaya",
+    "bapak",
+    "ibu",
+    "teman",
+    "sedangkan",
+    "melainkan",
+    "padahal",
+    "warga",
+];
+
+/// Vocabulary strongly distinctive of Malay vs Indonesian (§5.6).
+const MS_TELLING_STRONG: &[&str] = &[
+    "bahawa",
+    "kerana",
+    "awak",
+    "wang",
+    "pejabat",
+    "sahaja",
+    "mahu",
+    "encik",
+    "puan",
+    "cikgu",
+    "bilik",
+    "kedai",
+    "basikal",
+    "percuma",
+    "polis",
+    "elektrik",
+    "akhbar",
+    "kilang",
+    "tilam",
+    "ringgit",
+    "kerajaan",
+    "syarikat",
+    "malaysia",
+    "kuala",
+    "selangor",
+    "johor",
+    "kelmarin",
+    "bagaimanapun",
+    "justeru",
+    "menerusi",
+    "berikutan",
+    "seronok",
+    "selesa",
+    "cakap",
+    "tengok",
+    "sungguhpun",
+    "jikalau",
+    "sekiranya",
+    "tak",
+    "nak",
+];
+
+/// Secondary Malay-leaning vocabulary (also occasionally used in Indonesian, so weighted lower).
+const MS_TELLING_MILD: &[&str] = &[
+    "boleh", "kereta", "bandar", "hendak", "ialah", "semasa", "sewaktu", "rakan", "kanak", "penat",
+    "risau", "esok", "bising", "comel", "sila",
+];
+
 /// Guard words for common unsupported Western European languages (IT/PT/NL)
-/// so books in those languages return `None` instead of guessing EN/DE/FR/ES.
+/// so books in those languages return `None` instead of guessing EN/DE/FR/ES/ID.
 const OTHER_LATIN_WORDS: &[&str] = &[
     // Italian
     "gli", "della", "delle", "degli", "nella", "nelle", "dalla", "dalle", "sono", "anche", "perché",
@@ -163,14 +403,26 @@ const OTHER_LATIN_WORDS: &[&str] = &[
     "uit", "met", "op", "aan",
 ];
 
-/// Identify English, German, French, or Spanish from Latin-script text.
-/// Returns `None` if there is not enough Latin text or another Latin language
-/// clearly outscores EN, DE, FR, and ES.
+/// Identify English, German, French, Spanish, or Indonesian from Latin-script
+/// text. Returns `None` if there is not enough Latin text or an unsupported
+/// Latin language (including Malay, Italian, Portuguese, Dutch) clearly wins.
 pub fn detect_latin_lang(text: &str) -> Option<Lang> {
+    match detect_latin_lang_detailed(text) {
+        LatinDetect::Supported(lang) => Some(lang),
+        LatinDetect::Unsupported(_) | LatinDetect::TooShort => None,
+    }
+}
+
+/// Detailed Latin-script identification distinguishing supported languages,
+/// clearly unsupported Latin languages (such as Malay), and short snippets.
+pub fn detect_latin_lang_detailed(text: &str) -> LatinDetect {
     let mut en = 0u32;
     let mut de = 0u32;
     let mut fr = 0u32;
     let mut es = 0u32;
+    let mut id = 0u32;
+    let mut id_tell = 0u32;
+    let mut ms_tell = 0u32;
     let mut other = 0u32;
     let mut words = 0u32;
 
@@ -239,9 +491,29 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
                 {
                     en += 3;
                 }
-                score_word(second, &mut en, &mut de, &mut fr, &mut es, &mut other);
+                score_word(
+                    second,
+                    &mut en,
+                    &mut de,
+                    &mut fr,
+                    &mut es,
+                    &mut id,
+                    &mut id_tell,
+                    &mut ms_tell,
+                    &mut other,
+                );
             }
-            score_word(first, &mut en, &mut de, &mut fr, &mut es, &mut other);
+            score_word(
+                first,
+                &mut en,
+                &mut de,
+                &mut fr,
+                &mut es,
+                &mut id,
+                &mut id_tell,
+                &mut ms_tell,
+                &mut other,
+            );
         }
         if words >= 1200 {
             break;
@@ -249,7 +521,7 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
     }
 
     if words < 4 {
-        return None;
+        return LatinDetect::TooShort;
     }
 
     let cap = (words / 5).max(2);
@@ -258,26 +530,44 @@ pub fn detect_latin_lang(text: &str) -> Option<Lang> {
     es += (es_chars / 2).min(cap);
     other += other_chars.min(cap * 2);
 
-    let best_target = en.max(de).max(fr).max(es);
+    let best_target = en.max(de).max(fr).max(es).max(id);
     if best_target == 0 {
-        return None;
+        return LatinDetect::Unsupported(None);
     }
     if other > best_target {
-        return None;
+        return LatinDetect::Unsupported(None);
     }
 
+    if id >= en && id >= de && id >= fr && id >= es {
+        // Guard against Malay when Malay-distinctive vocabulary clearly outweighs Indonesian.
+        if ms_tell >= 4 && ms_tell > id_tell {
+            return LatinDetect::Unsupported(Some("Malay"));
+        }
+        return LatinDetect::Supported(Lang::Id);
+    }
     if es >= en && es >= de && es >= fr {
-        Some(Lang::Es)
+        LatinDetect::Supported(Lang::Es)
     } else if de >= en && de >= fr {
-        Some(Lang::De)
+        LatinDetect::Supported(Lang::De)
     } else if fr >= en && fr >= de {
-        Some(Lang::Fr)
+        LatinDetect::Supported(Lang::Fr)
     } else {
-        Some(Lang::En)
+        LatinDetect::Supported(Lang::En)
     }
 }
 
-fn score_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &mut u32, other: &mut u32) {
+#[allow(clippy::too_many_arguments)]
+fn score_word(
+    w: &str,
+    en: &mut u32,
+    de: &mut u32,
+    fr: &mut u32,
+    es: &mut u32,
+    id: &mut u32,
+    id_tell: &mut u32,
+    ms_tell: &mut u32,
+    other: &mut u32,
+) {
     if EN_WORDS.contains(&w) {
         *en += 2;
     }
@@ -289,6 +579,20 @@ fn score_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &mut u32, o
     }
     if ES_WORDS.contains(&w) {
         *es += 2;
+    }
+    if ID_WORDS.contains(&w) {
+        *id += 2;
+    }
+    if ID_TELLING.contains(&w) {
+        *id += 2;
+        *id_tell += 4;
+    }
+    if MS_TELLING_STRONG.contains(&w) {
+        *id += 1;
+        *ms_tell += 4;
+    } else if MS_TELLING_MILD.contains(&w) {
+        *id += 1;
+        *ms_tell += 2;
     }
     if OTHER_LATIN_WORDS.contains(&w) {
         *other += 2;
@@ -351,5 +655,38 @@ mod tests {
             ["<html><head><style>.p { color: red; }</style></head><body><p>Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie éteinte, mes yeux se fermaient.</p></body></html>".to_owned()],
         );
         assert_eq!(fr_lang, Lang::Fr);
+    }
+
+    #[test]
+    fn detects_indonesian_and_rejects_malay() {
+        let id_text = "Pagi itu saya pergi ke kantor naik mobil karena hujan deras. Teman-teman di sana sudah menunggu dengan uang yang akan dipakai untuk membeli buku di toko.";
+        assert_eq!(detect_latin_lang(id_text), Some(Lang::Id));
+        assert_eq!(
+            detect_latin_lang_detailed(id_text),
+            LatinDetect::Supported(Lang::Id)
+        );
+
+        let ms_text = "Pagi itu awak pergi ke pejabat menaiki kereta kerana hujan lebat. Encik Ahmad berkata bahawa wang itu hanya boleh digunakan di kedai sahaja sekiranya mahu membeli basikal.";
+        assert_eq!(detect_latin_lang(ms_text), None);
+        assert_eq!(
+            detect_latin_lang_detailed(ms_text),
+            LatinDetect::Unsupported(Some("Malay"))
+        );
+
+        // EPUB with explicit `id` tag wins even on short text; `ms` tag is rejected as unsupported.
+        let id_epub = crate::extract::epub::try_detect_lang_and_locale(
+            ["id"],
+            ["<html><body><p>Pagi yang cerah di tepi pantai.</p></body></html>".to_owned()],
+        );
+        assert_eq!(id_epub.unwrap().0, Lang::Id);
+
+        let ms_epub = crate::extract::epub::try_detect_lang_and_locale(
+            ["ms"],
+            [
+                "<html><body><p>Pagi itu saya pergi ke kantor karena hujan.</p></body></html>"
+                    .to_owned(),
+            ],
+        );
+        assert!(ms_epub.is_err());
     }
 }

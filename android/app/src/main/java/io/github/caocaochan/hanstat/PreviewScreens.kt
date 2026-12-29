@@ -261,7 +261,7 @@ internal fun SettingsPreview(
         PreferenceRow(
             title = "Studied languages",
             detail = if (studiedLanguages.isEmpty()) {
-                "All 7 languages shown · synced across devices"
+                "All languages shown · synced across devices"
             } else {
                 studiedLanguages.joinToString(", ") { BookLanguage.fromTag(it).groupLabel }
             },
@@ -632,7 +632,8 @@ internal fun SettingsPreview(
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .clip(itemShape)
-                                .background(if (isSelected) p.accent.copy(alpha = 0.14f) else p.mantle)
+                                .background(if (isSelected) p.accent.tint(0.14f) else p.mantle)
+                                .inkEdge(itemShape, isSelected)
                                 .clickable(role = Role.RadioButton) {
                                     ReaderTypefaces.chooseChineseUi(
                                         context,

@@ -27,7 +27,9 @@ const ABBREVIATIONS: &[&str] = &[
     "sra", "srta", "dra", "ud", "uds", "vd", "vds", "dña", "gral", "lic", "ing", "arq", "avda",
     "pág", "págs", "cap", "núm", "ej", "p.ej", "aprox", "d.c", "a.c", "s.a", "s.l", "ee.uu",
     "atte", "coord", "depto", "dpto", "gob", "hnos", "máx", "mín", "obs", "pár", "pról", "sig",
-    "sigs", "sta", "sto", "v.gr",
+    "sigs", "sta", "sto", "v.gr", // Indonesian
+    "dll", "dsb", "dst", "dkk", "yth", "hlm", "jl", "tn", "ny", "sdr", "bpk", "k.h", "s.h", "r.ng",
+    "drs", "dra", "ir", "hj", "kab", "kec", "kel", "tgl", "d.a", "u.p", "a.n", "s.d", "ybs",
 ];
 
 pub fn ends_sentence(c: char) -> bool {
@@ -372,6 +374,20 @@ mod tests {
                 "El Sr. García visitó a la Dra. López en la pág. 12.",
                 "¡Qué sorpresa!",
                 "¿Cómo está Ud. hoy?",
+            ]
+        );
+
+        let id = "K.H. Ahmad membeli buku, pena, dll. seharga Rp50.000,00 di Jl. Merdeka hlm. 12. Apakah kamu setuju? Tentu saja!";
+        let id_s: Vec<String> = split_spoken_sentences(id, Lang::Id)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(
+            id_s,
+            vec![
+                "K.H. Ahmad membeli buku, pena, dll. seharga Rp50.000,00 di Jl. Merdeka hlm. 12.",
+                "Apakah kamu setuju?",
+                "Tentu saja!",
             ]
         );
 

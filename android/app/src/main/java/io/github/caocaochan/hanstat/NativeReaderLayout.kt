@@ -485,7 +485,7 @@ internal object NativeReaderLayoutEngine {
         val base = ReaderTypefaces.typefaceForCssFamily(cssFamily, font, bold, language)
         if (!italic) return base
         return synchronized(italicCache) {
-            italicCache.getOrPut(base) { Typeface.create(base, if (bold) Typeface.BOLD_ITALIC else Typeface.ITALIC) }
+            italicCache.getOrPut(base) { Typeface.create(base, base.weight.coerceIn(1, 1000), true) }
         }
     }
 

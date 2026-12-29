@@ -39,9 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -130,12 +128,12 @@ internal fun ComicCover(comic: ComicEntry, made: Int, modifier: Modifier = Modif
     }
     val picture = if (shown != null) shown.image else read?.takeIf { it.first == comic.cover }?.second
     val shape = RoundedCornerShape(radius)
-    Box(modifier.aspectRatio(2f / 3f).clip(shape).background(p.surface)) {
+    Box(modifier.aspectRatio(2f / 3f).clip(shape).tile(p.surface, shape)) {
         if (picture != null) {
             val filter = if (LocalEInkSettings.current.grayscaleImages) EInkComposeGrayscaleFilter else null
             CoverPart(shown ?: ShownCover(picture), picture, filter)
         } else if (shown != null || isLooked) CoverCard(comic.shownName(), comic.language == "zh")
-        Box(Modifier.matchParentSize().border(if (eink) 1.5.dp else 1.dp, if (eink) p.border else p.text.copy(alpha = 0.10f), shape))
+        Box(Modifier.matchParentSize().border(if (eink) 1.5.dp else 1.dp, if (eink) p.border else p.text.soft(0.10f), shape))
     }
 }
 

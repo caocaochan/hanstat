@@ -190,6 +190,7 @@ pub struct AnkiCardSettings {
     pub german: AnkiCardProfile,
     pub french: AnkiCardProfile,
     pub spanish: AnkiCardProfile,
+    pub indonesian: AnkiCardProfile,
     /// Legacy pre-2026.12.09.01 Korean deck field before Korean had its own profile.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub korean_deck: String,
@@ -208,6 +209,7 @@ impl Default for AnkiCardSettings {
             german: AnkiCardProfile::default(),
             french: AnkiCardProfile::default(),
             spanish: AnkiCardProfile::default(),
+            indonesian: AnkiCardProfile::default(),
             korean_deck: String::new(),
         }
     }
@@ -243,6 +245,7 @@ impl AnkiCardSettings {
             Lang::De => &self.german,
             Lang::Fr => &self.french,
             Lang::Es => &self.spanish,
+            Lang::Id => &self.indonesian,
         }
     }
 
@@ -256,6 +259,7 @@ impl AnkiCardSettings {
             Lang::De => &mut self.german,
             Lang::Fr => &mut self.french,
             Lang::Es => &mut self.spanish,
+            Lang::Id => &mut self.indonesian,
         }
     }
 }
@@ -728,6 +732,9 @@ pub struct ActiveLookup {
     pub para_idx: usize,
     /// UTF-8 byte offset in the full paragraph, including text on earlier pages.
     pub byte_start: usize,
+    /// Where in the paragraph the text the lookup was made in starts: a
+    /// paragraph can go on over a page.
+    pub text_start: usize,
     /// Highlighted UTF-8 byte ranges within the rendered paragraph string (usually 1 range, or 2 for separable verbs).
     pub highlight_byte_ranges: Vec<Range<usize>>,
     /// Exact window-space bounding box of the highlighted word (plus ruby clearance),
@@ -3003,7 +3010,7 @@ fn parse_full_glossaries(
 
         if plain_defs.len() < 6 {
             for line in &gl {
-                if !line.folds.is_empty() {
+                if !crate::gloss::is_definition_line(line) {
                     continue;
                 }
                 let txt: String = line.spans.iter().map(|s| s.text.as_str()).collect();

@@ -1367,6 +1367,14 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .child(activity_heatmap_interactive(
                     "home-hm",
                     &heatmap,
+                    // Several languages' books can share a day.
+                    if !app.store.books.is_empty()
+                        && app.store.books.iter().all(|b| b.lang.is_latin())
+                    {
+                        "words"
+                    } else {
+                        "chars"
+                    },
                     12.0,
                     3.5,
                     th,
@@ -1527,7 +1535,7 @@ fn render_empty_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>
                 .text_size(gpui::rems(13.5 / 16.0))
                 .line_height(th.sz(21.0))
                 .text_color(th.subtext1)
-                .child("Open a Chinese, Korean, Japanese, English, German, French, or Spanish EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with dictionary lookups."),
+                .child("Open a Chinese, Korean, Japanese, English, German, French, Spanish, or Indonesian EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with dictionary lookups."),
         )
         .child(
             div()

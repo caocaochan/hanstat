@@ -60,6 +60,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
@@ -832,7 +833,7 @@ internal fun PageBarRow(
             for (next in listOf(false, true)) {
                 val can = if (next) canForward else canBack
                 val name = (if (next) forward else back) ?: if (next) "Next" else "Previous"
-                val ink = if (can) p.text else p.muted.copy(alpha = 0.35f)
+                val ink = if (can) p.text else Color.Transparent // Nothing there: grey would show as dots on every first page.
                 if (next) Box(
                     Modifier.fillMaxHeight().then(if (onNumber != null) Modifier.clickable(role = Role.Button, onClickLabel = "List the pages", onClick = onNumber) else Modifier)
                         .padding(horizontal = 10.dp),

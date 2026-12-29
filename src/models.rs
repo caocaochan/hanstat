@@ -50,6 +50,8 @@ pub const LITERATA: Model = Model(core_models::LITERATA.model);
 pub const EB_GARAMOND: Model = Model(core_models::EB_GARAMOND.model);
 pub const SOURCE_SERIF_4: Model = Model(core_models::SOURCE_SERIF_4.model);
 pub const LORA: Model = Model(core_models::LORA.model);
+pub const AMARON: Model = Model(core_models::AMARON.model);
+pub const LIBRON: Model = Model(core_models::LIBRON.model);
 pub const SOURCE_SANS_3: Model = Model(core_models::SOURCE_SANS_3.model);
 pub const ATKINSON_HYPERLEGIBLE_NEXT: Model = Model(core_models::ATKINSON_HYPERLEGIBLE_NEXT.model);
 
@@ -693,6 +695,8 @@ pub fn all() -> Vec<&'static Model> {
         &EB_GARAMOND,
         &SOURCE_SERIF_4,
         &LORA,
+        &AMARON,
+        &LIBRON,
         &SOURCE_SANS_3,
         &ATKINSON_HYPERLEGIBLE_NEXT,
         &QWEN_TTS,
@@ -722,7 +726,8 @@ pub fn analysis_model_for(lang: hanstat_reading_core::lang::Lang) -> Option<&'st
         Lang::Zh => Some(&LTP),
         Lang::Ko => KIWI.as_ref(),
         Lang::Ja => Some(&SUDACHI),
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => None,
+        l if l.is_latin() => None,
+        _ => None,
     }
 }
 

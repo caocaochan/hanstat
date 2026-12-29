@@ -65,6 +65,9 @@
    picture with `ObjectFit::Cover` is cut to its place before its corners are
    rounded. Upstream rounds the corners of the whole picture, which lie outside
    the place, so the visible corners stayed square.
+14. `src/text_system.rs` (`TextSystem::add_fonts`): forgets which fonts were not
+   found. Upstream keeps a miss for good, so a font that was drawn once before
+   it was added stayed the fallback font until a restart.
 
 ## Updating
 

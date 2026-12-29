@@ -110,6 +110,16 @@ impl AiFeature {
         }
     }
 
+    /// Whether it does anything for these languages: Qwen's voices speak no Indonesian.
+    pub fn serves(self, langs: &[Lang]) -> bool {
+        match self {
+            Self::Translation | Self::WritingStyle => true,
+            Self::LocalTts | Self::VoiceDesign => {
+                langs.is_empty() || langs.iter().any(|lang| !lang.is_id())
+            }
+        }
+    }
+
     pub fn is_installed(self) -> bool {
         match self {
             Self::Translation => {
@@ -366,7 +376,10 @@ impl WizardState {
                     WizardStep::Dictionaries,
                     WizardStep::Fonts,
                 ];
-                if AiFeature::ALL.iter().any(|f| f.available()) {
+                if AiFeature::ALL
+                    .iter()
+                    .any(|f| f.available() && f.serves(&self.selected_langs))
+                {
                     steps.push(WizardStep::AiAndTts);
                 }
                 steps.extend([
@@ -503,9 +516,11 @@ impl WizardState {
             let want_style = self.selected_ai_features.contains(&AiFeature::WritingStyle)
                 && AiFeature::WritingStyle.available();
             let want_tts = self.selected_ai_features.contains(&AiFeature::LocalTts)
-                && AiFeature::LocalTts.available();
+                && AiFeature::LocalTts.available()
+                && AiFeature::LocalTts.serves(&self.selected_langs);
             let want_design = self.selected_ai_features.contains(&AiFeature::VoiceDesign)
-                && AiFeature::VoiceDesign.available();
+                && AiFeature::VoiceDesign.available()
+                && AiFeature::VoiceDesign.serves(&self.selected_langs);
 
             if (want_trans || want_style) && !hanstat::models::LLAMA_CPP.is_cached() {
                 let m = &hanstat::models::LLAMA_CPP;
@@ -624,6 +639,7 @@ fn primary_starter_dict(lang: Lang) -> Option<&'static hanstat_dict::defaults::D
         Lang::De => "wty-de-en",
         Lang::Fr => "wty-fr-en",
         Lang::Es => "wty-es-en",
+        Lang::Id => "wty-id-en",
     };
     hanstat_dict::defaults::ALL.iter().find(|d| d.id == want_id)
 }
@@ -633,7 +649,8 @@ fn signature_font_for(lang: Lang) -> &'static FontDownloadSpec {
         Lang::Zh => &LXGW_WENKAI_SCREEN,
         Lang::Ja => &SHIPPORI_MINCHO,
         Lang::Ko => &NANUM_MYEONGJO,
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => &LITERATA,
+        l if l.is_latin() => &LITERATA,
+        _ => &LITERATA,
     }
 }
 
@@ -651,10 +668,8 @@ fn lang_tagline(lang: Lang) -> &'static str {
         Lang::Zh => "HSK · TOCFL · LTP / Jieba",
         Lang::Ko => "NIKL · Kiwi morphology",
         Lang::Ja => "JLPT · Sudachi & furigana",
-        Lang::En => "CEFR · Built-in analyser",
-        Lang::De => "CEFR · Built-in analyser",
-        Lang::Fr => "CEFR · Built-in analyser",
-        Lang::Es => "CEFR · Built-in analyser",
+        l if l.is_latin() => "CEFR · Built-in analyser",
+        _ => "CEFR · Built-in analyser",
     }
 }
 
@@ -663,7 +678,7 @@ fn script_group_for_font(spec: &FontDownloadSpec) -> &'static str {
         Lang::Zh => "Chinese",
         Lang::Ja => "Japanese",
         Lang::Ko => "Korean",
-        _ => "Latin (EN / DE / FR / ES)",
+        _ => "Latin (EN / DE / FR / ES / ID)",
     }
 }
 
@@ -982,34 +997,29 @@ fn step_header(
 }
 
 fn render_step_welcome(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    let preview = mascot::preview_image(app.store.settings.mascot_design, th.dark);
-
     let mut hero = card(th)
         .w_full()
         .min_w_0()
         .p(px(22.0))
         .flex()
         .items_center()
-        .gap(px(20.0));
-    if let Some(rimg) = preview {
-        hero = hero.child(
+        .gap(px(20.0))
+        .child(
             div()
-                .w(px(86.0))
-                .h(px(94.0))
+                .min_w(px(86.0))
+                .min_h(px(94.0))
                 .rounded(px(12.0))
                 .bg(with_alpha(th.mauve, if th.dark { 0.12 } else { 0.08 }))
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_none()
-                .child(
-                    img(rimg)
-                        .w(px(70.0))
-                        .h(px(78.0))
-                        .object_fit(ObjectFit::Contain),
-                ),
+                .child(mascot::preview(
+                    app.store.settings.mascot_design,
+                    th.dark,
+                    78.0,
+                )),
         );
-    }
     hero = hero.child(
         div()
             .flex_1()
@@ -1203,7 +1213,12 @@ fn render_step_languages(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(th.sz(17.0))
+                                // "Bahasa Indonesia" has to fit as well.
+                                .text_size(th.sz(if spec.native.chars().count() > 12 {
+                                    14.5
+                                } else {
+                                    17.0
+                                }))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if selected { th.mauve_ink } else { th.text })
                                 .child(spec.native),
@@ -1380,7 +1395,7 @@ fn render_step_models(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) 
             th.green,
             th.green_ink,
             format!("Built-in analysers ready for {}", european_langs.join(", ")),
-            "English, German, French, and Spanish morphological analysers are bundled directly inside 夜读 — no downloads required.",
+            "English, German, French, Spanish, and Indonesian morphological analysers are bundled directly inside 夜读 — no downloads required.",
             None,
             th,
         ));
@@ -2216,13 +2231,14 @@ fn render_font_choice_row(
 fn render_step_ai_and_tts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
     let available: Vec<AiFeature> = AiFeature::ALL
         .into_iter()
-        .filter(|f| f.available())
+        .filter(|f| f.available() && f.serves(&app.wizard.selected_langs))
         .collect();
     let missing: Vec<AiFeature> = available
         .iter()
         .copied()
         .filter(|f| !f.is_installed())
         .collect();
+    let speaks = available.contains(&AiFeature::LocalTts);
 
     let mut col = div()
         .w_full()
@@ -2232,8 +2248,12 @@ fn render_step_ai_and_tts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
         .gap(px(14.0))
         .child(step_header(
             "LOCAL AI & READ-ALOUD",
-            "Download local translation, writing-style, or TTS models?",
-            "Completely optional desktop AI models that run locally on your GPU or CPU (SHA-256 verified). These files are larger (1.4–4.4 GB), so nothing downloads unless you pick them here.",
+            if speaks {
+                "Download local translation, writing-style, or TTS models?"
+            } else {
+                "Download local translation or writing-style models?"
+            },
+            "Completely optional desktop AI models that run locally on your GPU or CPU (SHA-256 verified). These files are large, so nothing downloads unless you pick them here.",
             th,
         ));
 
@@ -2243,7 +2263,11 @@ fn render_step_ai_and_tts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
             th.green,
             th.green_ink,
             "All local AI & read-aloud models are already downloaded",
-            "Offline translation, writing-style ratings, and local Qwen3-TTS voices are ready to use.",
+            if speaks {
+                "Offline translation, writing-style ratings, and local Qwen3-TTS voices are ready to use."
+            } else {
+                "Offline translation and writing-style ratings are ready to use."
+            },
             None,
             th,
         ));
@@ -2252,15 +2276,24 @@ fn render_step_ai_and_tts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
     col = col.child(consent_cards(
         "wiz-ai-consent",
         app.wizard.ai_consent,
-        "Yes, choose local AI & TTS models",
+        if speaks {
+            "Yes, choose local AI & TTS models"
+        } else {
+            "Yes, choose local AI models"
+        },
         format!(
-            "{} optional {} available (1.4–4.4 GB each)",
+            "{} optional {} available ({})",
             missing.len(),
             if missing.len() == 1 {
                 "model"
             } else {
                 "models"
-            }
+            },
+            missing
+                .iter()
+                .map(|f| format_size_mb(f.download_mb()))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         "No, skip large models for now",
         "Keep disk usage light — download anytime in Settings → Storage",
@@ -2977,10 +3010,10 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         let mut designs = div().w_full().min_w_0().flex().flex_wrap().gap(px(8.0));
         for &d in MascotDesign::for_lang(mascot_lang) {
             let active = selected_design == d;
-            let preview = mascot::preview_image(d, th.dark);
+
             designs = designs.child(
                 choice_card(("wiz-mascot", d.number() as usize), active, th)
-                    .w(th.sz(94.0))
+                    .min_w(th.sz(94.0))
                     .p(px(8.0))
                     .flex()
                     .flex_col()
@@ -2991,14 +3024,7 @@ fn render_step_personalize(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         let _ = this.store.settings.save();
                         cx.notify();
                     }))
-                    .when_some(preview, |el, rimg| {
-                        el.child(
-                            img(rimg)
-                                .w(px(56.0))
-                                .h(px(62.0))
-                                .object_fit(ObjectFit::Contain),
-                        )
-                    })
+                    .child(mascot::preview(d, th.dark, 62.0))
                     .child(
                         div()
                             .w_full()

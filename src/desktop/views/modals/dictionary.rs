@@ -249,7 +249,9 @@ pub(super) fn render_settings_dictionary(
             dicts.iter().filter(|d| d.lang.is_fr()).cloned().collect();
         let es_dicts: Vec<crate::dict_popup::DictMetaRow> =
             dicts.iter().filter(|d| d.lang.is_es()).cloned().collect();
-        let groups: [(Lang, &str, &str, Vec<crate::dict_popup::DictMetaRow>); 7] = [
+        let id_dicts: Vec<crate::dict_popup::DictMetaRow> =
+            dicts.iter().filter(|d| d.lang.is_id()).cloned().collect();
+        let groups: [(Lang, &str, &str, Vec<crate::dict_popup::DictMetaRow>); Lang::COUNT] = [
             (
                 Lang::Zh,
                 "CHINESE DICTIONARIES (中文)",
@@ -291,6 +293,12 @@ pub(super) fn render_settings_dictionary(
                 "SPANISH DICTIONARIES (Español)",
                 "Used when looking up Spanish text (including enclitic pronouns, stem changes, and reflexives)",
                 es_dicts,
+            ),
+            (
+                Lang::Id,
+                "INDONESIAN DICTIONARIES (Bahasa Indonesia)",
+                "Used when looking up Indonesian text (including affixes, reduplication, clitics, and compounds)",
+                id_dicts,
             ),
         ];
 

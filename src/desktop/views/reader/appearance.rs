@@ -2114,6 +2114,11 @@ pub(super) fn render_aa_popover(
                                                 if this.reader_font_dropdown == Some(slot) {
                                                     None
                                                 } else {
+                                                    crate::fonts::load_listed_fonts(
+                                                        &mut this.reader_fonts,
+                                                        &[want],
+                                                        cx,
+                                                    );
                                                     Some(slot)
                                                 };
                                             cx.notify();

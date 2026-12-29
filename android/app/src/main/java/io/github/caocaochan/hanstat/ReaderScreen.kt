@@ -22,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -1907,7 +1909,8 @@ internal fun ReaderScreen(
     val appPalette = p
     ReaderChrome(pagePalette) {
     @Suppress("NAME_SHADOWING") val p = LocalYedu.current
-    Box(Modifier.fillMaxSize()) {
+    // The page's colour goes on behind the system bars, whose icons suit it, not the app's.
+    Box(Modifier.fillMaxSize().drawBehind { drawRect(p.base, Offset(-size.width, -size.height), size * 3f) }) {
         Layout(
             modifier = Modifier.fillMaxSize().background(p.base),
             content = {
@@ -1959,7 +1962,7 @@ internal fun ReaderScreen(
                         GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
                         TrackingToggle(tracking = !timerPaused, onClick = toggleTracking)
                     }
-                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    HorizontalDivider(color = p.border.soft(0.6f))
                     if (then != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("Highlighting words you didn’t know on $then", Modifier.weight(1f),
@@ -2510,7 +2513,7 @@ internal fun ReaderScreen(
                 }
                 }
                 SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
-                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    HorizontalDivider(color = p.border.soft(0.6f))
                     if (liveAudioActive) {
                         LivePlaybackControls(
                             state = liveAudio,
@@ -2543,7 +2546,7 @@ internal fun ReaderScreen(
                         onOpenSession = if (BuildConfig.EREADER_BUILD) toggleControls else ({ panel = ReaderPanel.Session }),
                     )
                     if (bottomBarSettings.goalBar && (trackerSettings.dailyGoalMinutes > 0 || trackerSettings.dailyGoalChars > 0)) {
-                        Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+                        Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
                             Box(Modifier.fillMaxWidth(goalProgress).height(2.dp).background(p.teal))
                         }
                     }
@@ -3735,7 +3738,7 @@ private fun PrepareNextChapterPill(
         modifier
             .clip(pillShape)
             .background(if (palette.isEInk) palette.base else palette.surface.copy(alpha = 0.96f))
-            .border(1.dp, if (palette.isEInk) palette.text else palette.accent.copy(alpha = 0.5f), pillShape)
+            .border(1.dp, if (palette.isEInk) palette.text else palette.accent.soft(0.5f), pillShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4448,7 +4451,7 @@ private fun ReaderFullscreenStatusBar(
         (position == StatusBarPosition.Bottom && eink.fullscreenProgressBar == StatusBarProgressPosition.Bottom)
     val hasTextRow = !slots.isEmpty || inlineTracking != null
     val verticalInset = if (position == StatusBarPosition.Top) WindowInsetsSides.Top else WindowInsetsSides.Bottom
-    val dividerColor = p.border.copy(alpha = if (BuildConfig.EREADER_BUILD) 0.45f else 0.30f)
+    val dividerColor = p.border.soft(0.30f)
     val dividerThickness = if (BuildConfig.EREADER_BUILD) 0.75.dp else 0.5.dp
 
     Column(
@@ -4460,7 +4463,7 @@ private fun ReaderFullscreenStatusBar(
             .semantics { contentDescription = "Reading status bar. Tap to show controls." },
     ) {
         if (position == StatusBarPosition.Top && showProgress) {
-            Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
                 Box(Modifier.fillMaxWidth(bookProgress).height(2.dp).background(p.accent))
             }
         }
@@ -4496,7 +4499,7 @@ private fun ReaderFullscreenStatusBar(
             HorizontalDivider(thickness = dividerThickness, color = dividerColor)
         }
         if (position == StatusBarPosition.Bottom && showProgress) {
-            Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
                 Box(Modifier.fillMaxWidth(bookProgress).height(2.dp).background(p.accent))
             }
         }

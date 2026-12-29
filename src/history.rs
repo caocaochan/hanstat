@@ -81,9 +81,10 @@ impl History {
                             Lang::Ja => {
                                 e.stats.segmenter == crate::segment::SegmenterKind::Sudachi.label()
                             }
-                            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+                            l if l.is_latin() => {
                                 e.stats.segmenter == crate::segment::SegmenterKind::European.label()
                             }
+                            _ => true,
                         };
                         if !current {
                             e.stats = Stats::uncounted(lang, &e.stats.format);

@@ -11,15 +11,16 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     English("English", "en"),
     German("German", "de"),
     French("French", "fr"),
-    Spanish("Spanish", "es");
+    Spanish("Spanish", "es"),
+    Indonesian("Indonesian", "id");
 
     /** True for Chinese books (Simplified or Traditional). */
     val isChinese: Boolean
         get() = this == Simplified || this == Traditional
 
-    /** True for Latin-script European books (English, German, French, Spanish). */
+    /** True for Latin-script books (English, German, French, Spanish, Indonesian). */
     val isLatin: Boolean
-        get() = this == English || this == German || this == French || this == Spanish
+        get() = this == English || this == German || this == French || this == Spanish || this == Indonesian
 
     /** Speed unit label (`WPM` for word-counted European languages, `CPM` for CJK). */
     val speedUnit: String
@@ -49,6 +50,11 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             else -> "ch/m"
         }
 
+    /** The five groups of word lengths the analysis counts (`Lang::word_length_group`). */
+    val wordLengthLabels: List<String>
+        get() = if (isLatin) listOf("1–2", "3–4", "5–6", "7–8", "9+").map { "$it letters" }
+        else listOf("1 ch", "2 ch", "3 ch", "4 ch", "5+ ch")
+
     /** Group label shown in Stats / Reading Path / Vocabulary selectors. */
     val groupLabel: String
         get() = when (this) {
@@ -59,6 +65,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             German -> "German"
             French -> "French"
             Spanish -> "Spanish"
+            Indonesian -> "Indonesian"
         }
 
     /** The dictionary engine's language code for books in this language. */
@@ -70,14 +77,23 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             German -> "de"
             French -> "fr"
             Spanish -> "es"
+            Indonesian -> "id"
             Simplified, Traditional -> "zh"
         }
 
     companion object {
-        /** Canonical 7-language shelf/tool groups (Simplified + Traditional share Chinese). */
+        /** Canonical 8-language shelf/tool groups (Simplified + Traditional share Chinese). */
         val languageGroups: List<BookLanguage> = listOf(
-            Simplified, Korean, Japanese, English, German, French, Spanish,
+            Simplified, Korean, Japanese, English, German, French, Spanish, Indonesian,
         )
+
+        /** Single source of truth for supported language tags (`zh`, `ko`, `ja`, `en`, `de`, `fr`, `es`, `id`). */
+        val supportedCodes: List<String> = languageGroups.map { it.dictCode }
+        val supportedCodeSet: Set<String> = supportedCodes.toSet()
+        val latinCodeSet: Set<String> = languageGroups.filter { it.isLatin }.map { it.dictCode }.toSet()
+
+        fun isLatinCode(code: String?): Boolean =
+            code?.lowercase()?.substringBefore('-')?.substringBefore('_') in latinCodeSet
 
         fun languageGroupFor(lang: BookLanguage): BookLanguage =
             if (lang == Traditional) Simplified else lang
@@ -89,6 +105,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             "de", "deu", "ger" -> German
             "fr", "fra", "fre" -> French
             "es", "spa" -> Spanish
+            "id", "ind", "in" -> Indonesian
             "zh" -> if (tag.contains("hant", ignoreCase = true) || tag.contains("tw", ignoreCase = true) || tag.contains("hk", ignoreCase = true)) {
                 Traditional
             } else {
@@ -104,6 +121,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
             "German" -> German
             "French" -> French
             "Spanish" -> Spanish
+            "Indonesian" -> Indonesian
             else -> Simplified
         }
     }

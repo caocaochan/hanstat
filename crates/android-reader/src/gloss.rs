@@ -59,3 +59,17 @@ pub struct GlossLine {
     pub open: bool,
     pub kind: GlossLineKind,
 }
+
+/// The columns of an entry's list levels in ems, outermost first
+/// ([`ListColumns`]), from the depth and marker of its marked lines.
+#[uniffi::export]
+pub fn gloss_list_columns(depths: Vec<u32>, markers: Vec<String>) -> Vec<f32> {
+    let columns = ListColumns::of(
+        depths
+            .iter()
+            .copied()
+            .zip(markers.iter().map(String::as_str)),
+    );
+    let deepest = depths.iter().copied().max().unwrap_or(0).min(32);
+    (1..=deepest).map(|d| columns.column(d)).collect()
+}

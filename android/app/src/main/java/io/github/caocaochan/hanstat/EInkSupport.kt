@@ -80,15 +80,16 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Pure high-contrast E-Ink daylight palette: #FFFFFF paper, #000000 ink, crisp solid borders. */
+/** Only black and white: e-ink shows grey as dots and leaves traces of it. Shades become outlines ([tile]) and patterns ([partFill]). */
 internal val EInkLight = YeduPalette(
     dark = false,
     base = Color(0xFFFFFFFF),
     mantle = Color(0xFFFFFFFF),
-    crust = Color(0xFFF5F5F5),
-    surface = Color(0xFFEBEBEB),
+    crust = Color(0xFFFFFFFF),
+    surface = Color(0xFFFFFFFF),
     border = Color(0xFF000000),
     text = Color(0xFF000000),
-    muted = Color(0xFF2B2B2B),
+    muted = Color(0xFF000000),
     accent = Color(0xFF000000),
     onAccent = Color(0xFFFFFFFF),
     teal = Color(0xFF000000),
@@ -111,11 +112,11 @@ internal val EInkDark = YeduPalette(
     dark = true,
     base = Color(0xFF000000),
     mantle = Color(0xFF000000),
-    crust = Color(0xFF0A0A0A),
-    surface = Color(0xFF1A1A1A),
+    crust = Color(0xFF000000),
+    surface = Color(0xFF000000),
     border = Color(0xFFFFFFFF),
     text = Color(0xFFFFFFFF),
-    muted = Color(0xFFD4D4D4),
+    muted = Color(0xFFFFFFFF),
     accent = Color(0xFFFFFFFF),
     onAccent = Color(0xFF000000),
     teal = Color(0xFFFFFFFF),
@@ -215,7 +216,7 @@ private fun EInkCompactButton(
     val p = LocalYedu.current
     val shape = RoundedCornerShape(6.dp)
     val ink = if (enabled) p.text else p.muted.copy(alpha = 0.45f)
-    val stroke = if (enabled) p.border else p.border.copy(alpha = 0.35f)
+    val stroke = if (enabled) p.border else p.border.soft(0.35f)
     Box(
         modifier = modifier
             .clip(shape)
@@ -1490,7 +1491,7 @@ private fun FullscreenStatusBarMiniPreview(
         Column(Modifier.fillMaxWidth().then(topClick)) {
             if (topActive) {
                 if (settings.fullscreenProgressBar == StatusBarProgressPosition.Top) {
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
                         Box(Modifier.fillMaxWidth(0.38f).height(2.dp).background(p.accent))
                     }
                 }
@@ -1516,7 +1517,7 @@ private fun FullscreenStatusBarMiniPreview(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .background(p.surface.copy(alpha = 0.55f))
+                        .background(p.surface.tint(0.55f))
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1527,7 +1528,7 @@ private fun FullscreenStatusBarMiniPreview(
                     )
                 }
             }
-            HorizontalDivider(thickness = 0.75.dp, color = p.border.copy(alpha = 0.45f))
+            HorizontalDivider(thickness = 0.75.dp, color = p.border.soft(0.45f))
         }
 
         // Mini book page body
@@ -1555,7 +1556,7 @@ private fun FullscreenStatusBarMiniPreview(
         val bottomActive = settings.fullscreenBottomBar
         val bottomClick = onToggleBar?.let { cb -> Modifier.clickable(role = Role.Switch) { cb(StatusBarPosition.Bottom) } } ?: Modifier
         Column(Modifier.fillMaxWidth().then(bottomClick)) {
-            HorizontalDivider(thickness = 0.75.dp, color = p.border.copy(alpha = 0.45f))
+            HorizontalDivider(thickness = 0.75.dp, color = p.border.soft(0.45f))
             if (bottomActive) {
                 val bl = sampleItems(StatusBarPosition.Bottom, StatusBarAlign.Left)
                 val bc = sampleItems(StatusBarPosition.Bottom, StatusBarAlign.Center)
@@ -1576,7 +1577,7 @@ private fun FullscreenStatusBarMiniPreview(
                     )
                 }
                 if (settings.fullscreenProgressBar == StatusBarProgressPosition.Bottom) {
-                    Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.tint(0.25f))) {
                         Box(Modifier.fillMaxWidth(0.38f).height(2.dp).background(p.accent))
                     }
                 }
@@ -1584,7 +1585,7 @@ private fun FullscreenStatusBarMiniPreview(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .background(p.surface.copy(alpha = 0.55f))
+                        .background(p.surface.tint(0.55f))
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1614,7 +1615,7 @@ private fun StatusBarSlotPill(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .border(if (selected) 1.5.dp else 1.dp, if (selected) p.text else p.border.copy(alpha = 0.65f), shape)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) p.text else p.border.soft(0.65f), shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 36.dp)
             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1647,6 +1648,7 @@ private fun StatusBarDesignerDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        NoDim()
         CompositionLocalProvider(LocalDensity provides scaledDensity) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
@@ -1787,7 +1789,7 @@ private fun StatusBarDesignerDialog(
                                 .border(1.dp, p.border, RoundedCornerShape(10.dp)),
                         ) {
                             FullscreenStatusItemKind.entries.forEachIndexed { index, kind ->
-                                if (index > 0) HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                                if (index > 0) HorizontalDivider(color = p.border.soft(0.45f))
                                 val assigned = settings.fullscreenItemSlots[kind]
                                 val isExpanded = expandedItem == kind.name
                                 val activeOnDisabledBar = assigned != null && (
@@ -1829,7 +1831,7 @@ private fun StatusBarDesignerDialog(
                                                 .background(badgeBg)
                                                 .border(
                                                     1.dp,
-                                                    if (assigned != null) p.border else p.border.copy(alpha = 0.45f),
+                                                    if (assigned != null) p.border else p.border.soft(0.45f),
                                                     badgeShape,
                                                 )
                                                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1846,7 +1848,7 @@ private fun StatusBarDesignerDialog(
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .background(p.surface.copy(alpha = 0.45f))
+                                                .background(p.surface.tint(0.45f))
                                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {

@@ -199,16 +199,16 @@ pub struct MascotLangGroup {
 pub fn mascot_lang_groups() -> Vec<MascotLangGroup> {
     hanstat_reading_core::lang::Lang::ALL
         .into_iter()
-        .map(|lang| {
+        .filter_map(|lang| {
+            let (first_design, last_design) = mascot::designs_for_lang(lang)?;
             let spec = lang.spec();
-            let (first_design, last_design) = mascot::designs_for_lang(lang);
-            MascotLangGroup {
+            Some(MascotLangGroup {
                 tag: spec.tag.to_owned(),
                 name: spec.name.to_owned(),
                 native_name: spec.native.to_owned(),
                 first_design,
                 last_design,
-            }
+            })
         })
         .collect()
 }
@@ -280,6 +280,11 @@ pub fn mascot_is_german(design: u8) -> bool {
 #[uniffi::export]
 pub fn mascot_is_french(design: u8) -> bool {
     mascot::is_french(design)
+}
+
+#[uniffi::export]
+pub fn mascot_is_indonesian(design: u8) -> bool {
+    mascot::is_indonesian(design)
 }
 
 #[uniffi::export]

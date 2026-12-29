@@ -1213,38 +1213,13 @@ fn meaning(words: &WordLookup, word: &str, lang: Lang) -> (String, String) {
         .iter()
         .map(|t| t.0.as_str())
         .collect::<String>();
-    let mut best = String::new();
-    for e in g.entries.iter().filter(|e| !e.kanji) {
-        for d in e.plain_definitions(&g.headword) {
-            let first = d
-                .split(['\n', ';', '；', '/', '|'])
-                .map(str::trim)
-                .find(|s| !s.is_empty())
-                .unwrap_or_default();
-            let poor = [
-                "surname ",
-                "variant of",
-                "old variant",
-                "see ",
-                "used in ",
-                "abbr.",
-            ]
-            .iter()
-            .any(|p| first.starts_with(p));
-            // The interface is in English, so a short English sense comes first.
-            let short = first.is_ascii() && first.chars().count() <= 48 && !poor;
-            if best.is_empty() || short {
-                best = first.chars().take(48).collect();
-                if first.chars().count() > 48 {
-                    best.push('…')
-                }
-            }
-            if short {
-                return (reading, best);
-            }
-        }
-    }
-    (reading, best)
+    let said: Vec<String> = g
+        .entries
+        .iter()
+        .filter(|e| !e.kanji)
+        .flat_map(|e| e.plain_definitions(&g.headword))
+        .collect();
+    (reading, crate::gloss::first_sense(&said))
 }
 /// Words of a board get their meaning from this device's dictionaries.
 fn glosses(words: &WordLookup, lang: Lang, board: &mut Value) {

@@ -88,6 +88,7 @@ internal fun voicePreviewSentenceFor(language: BookLanguage): String = when (lan
     BookLanguage.German -> "Der Abendregen fiel leise auf die Dächer, als sie das Buch im ersten Kapitel aufschlug."
     BookLanguage.French -> "La pluie du soir tombait doucement sur les toits tandis qu’elle ouvrait le livre au premier chapitre."
     BookLanguage.Spanish -> "La lluvia de la tarde caía suavemente sobre los tejados mientras ella abría el libro por el primer capítulo."
+    BookLanguage.Indonesian -> "Hujan sore turun perlahan di atas atap ketika ia membuka buku pada bab pertama."
 }
 
 internal data class ReadAloudConfig(
@@ -101,6 +102,7 @@ internal data class ReadAloudConfig(
     val voiceDe: String = "de-DE-KatjaNeural",
     val voiceFr: String = "fr-FR-DeniseNeural",
     val voiceEs: String = "es-ES-ElviraNeural",
+    val voiceId: String = "id-ID-GadisNeural",
     /** Optional Android TTS engine package name for offline Device TTS (`""` = System default). */
     val systemTtsEngine: String = "",
     /** Optional BCP 47 regional accent for Android Device TTS in Spanish (`""` = Auto, `"es-ES"`, `"es-MX"`, `"es-AR"`, `"es-CO"`, `"es-US"`). */
@@ -126,6 +128,7 @@ internal data class ReadAloudConfig(
         BookLanguage.German -> voiceDe.ifBlank { "de-DE-KatjaNeural" }
         BookLanguage.French -> voiceFr.ifBlank { "fr-FR-DeniseNeural" }
         BookLanguage.Spanish -> voiceEs.ifBlank { "es-ES-ElviraNeural" }
+        BookLanguage.Indonesian -> voiceId.ifBlank { "id-ID-GadisNeural" }
     }
 
     fun rateFor(language: BookLanguage): Int =
@@ -318,6 +321,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             voiceDe = prefs.getString("voice_de", "de-DE-KatjaNeural").orEmpty().ifBlank { "de-DE-KatjaNeural" },
             voiceFr = prefs.getString("voice_fr", "fr-FR-DeniseNeural").orEmpty().ifBlank { "fr-FR-DeniseNeural" },
             voiceEs = prefs.getString("voice_es", "es-ES-ElviraNeural").orEmpty().ifBlank { "es-ES-ElviraNeural" },
+            voiceId = prefs.getString("voice_id", "id-ID-GadisNeural").orEmpty().ifBlank { "id-ID-GadisNeural" },
             systemTtsEngine = prefs.getString("system_tts_engine", "").orEmpty().trim(),
             systemTtsLocaleEs = prefs.getString("system_tts_locale_es", "").orEmpty().trim(),
             azureRate = rateMap[BookLanguage.Simplified] ?: baseRate,
@@ -351,6 +355,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_de", config.voiceDe.trim())
             putString("voice_fr", config.voiceFr.trim())
             putString("voice_es", config.voiceEs.trim())
+            putString("voice_id", config.voiceId.trim())
             putString("system_tts_engine", config.systemTtsEngine.trim())
             putString("system_tts_locale_es", config.systemTtsLocaleEs.trim())
             putInt("azure_rate", config.rateFor(BookLanguage.Simplified))

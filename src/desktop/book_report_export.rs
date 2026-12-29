@@ -875,15 +875,20 @@ impl Page {
         let p = self.ink;
         let unit = match r.lang.spec().count_unit {
             hanstat_reading_core::lang::CountUnit::Syllables => "syllables",
-            hanstat_reading_core::lang::CountUnit::Words => "letters",
+            hanstat_reading_core::lang::CountUnit::Words => "words",
             _ => "chars",
         };
         let char_heading = char_heading_label(r.lang);
+        let latin = r.lang.is_latin();
         let stats = [
             (
                 char_heading,
-                r.han_total,
-                format!("{} unique", fmt_int(r.han_unique as u64)),
+                if latin { r.letters } else { r.han_total },
+                if latin {
+                    format!("{:.1} per word", r.avg_word_len)
+                } else {
+                    format!("{} unique", fmt_int(r.han_unique as u64))
+                },
                 p.mint,
             ),
             (
@@ -928,12 +933,7 @@ impl Page {
     fn reader(&mut self, d: &BookReportData, personal: &Personal) {
         let p = self.ink;
         let r = &d.report;
-        let unit_total = if r.lang.is_latin() {
-            r.words_total
-        } else {
-            r.han_total
-        };
-        let time = fmt_duration(unit_total as f64 * 60. / personal.cpm);
+        let time = fmt_duration(r.han_total as f64 * 60. / personal.cpm);
         let unit = r.lang.spec().count_unit.plural();
         let pace = format!("{:.0} {unit}/min", personal.cpm);
         let Some(k) = d.coverage() else {
@@ -1229,7 +1229,7 @@ impl Page {
         for (i, n) in r.word_length_tokens.into_iter().enumerate() {
             let base = y + 139. + i as f32 * 41.;
             let color = lerp_rgb(p.blue, p.mint, i as f32 / 4.);
-            self.text(60., base, 23., Bold, p.text, ["1", "2", "3", "4", "5+"][i]);
+            self.text(60., base, 23., Bold, p.text, r.lang.word_length_labels()[i]);
             self.rect(104., base - 12., 182., 10., 5., p.rule);
             self.rect(
                 104.,
@@ -1305,16 +1305,20 @@ impl Page {
         let p = self.ink;
         let unit = match r.lang.spec().count_unit {
             hanstat_reading_core::lang::CountUnit::Syllables => "syllables",
-            hanstat_reading_core::lang::CountUnit::Words => "letters",
             _ => "chars",
         };
-        let once = format!(
-            "{} words ({:.1}%)    ·    {} {unit} ({:.1}%)",
+        let mut once = format!(
+            "{} words ({:.1}%)",
             fmt_int(r.words_hapax as u64),
             percent(r.words_hapax as u64, r.words_unique as u64),
-            fmt_int(r.han_hapax as u64),
-            percent(r.han_hapax as u64, r.han_unique as u64)
         );
+        if !r.lang.is_latin() {
+            once += &format!(
+                "    ·    {} {unit} ({:.1}%)",
+                fmt_int(r.han_hapax as u64),
+                percent(r.han_hapax as u64, r.han_unique as u64)
+            );
+        }
         self.text(60., y + 42., 22., Bold, p.text, "Used once");
         self.text(203., y + 42., 22., Regular, p.sub, &once);
         let diversity = percent(r.words_unique as u64, r.words_total);
@@ -1407,7 +1411,12 @@ fn char_heading_label(lang: hanstat_reading_core::lang::Lang) -> &'static str {
 }
 
 fn script_summary_label(r: &Report) -> String {
-    let share = percent(r.han_total, r.nonspace_total);
+    let counted = if r.lang.is_latin() {
+        r.letters
+    } else {
+        r.han_total
+    };
+    let share = percent(counted, r.nonspace_total);
     match r.lang {
         hanstat_reading_core::lang::Lang::Ko => format!(
             "{share:.1}% Hangul    ·    {} Hanja    ·    {} eojeol",
@@ -1540,6 +1549,8 @@ pub struct CollectionExportData {
     pub total_books: usize,
     pub finished_books: usize,
     pub total_chars: u64,
+    /// What `total_chars` and a book's `chars` count.
+    pub counted_in: hanstat_reading_core::lang::CountUnit,
     pub unique_words: u64,
     pub weighted_known_pct: Option<f64>,
     pub books: Vec<CollectionExportBook>,
@@ -1609,7 +1620,7 @@ pub fn render_collection_png(data: &CollectionExportData, theme_id: &str) -> Rgb
     );
     let kpis: [(String, &str); 4] = [
         (fmt_int(data.total_books as u64), "Books"),
-        (fmt_int(data.total_chars), "Characters"),
+        (fmt_int(data.total_chars), data.counted_in.plural_title()),
         (
             if data.unique_words > 0 {
                 fmt_int(data.unique_words)
@@ -1749,7 +1760,11 @@ pub fn render_collection_png(data: &CollectionExportData, theme_id: &str) -> Rgb
             parts.push(book.format.clone());
         }
         if book.chars > 0 {
-            parts.push(format!("{} ch", fmt_int(book.chars)));
+            parts.push(format!(
+                "{} {}",
+                fmt_int(book.chars),
+                data.counted_in.plural_short()
+            ));
         }
         if let Some(p) = book.known_pct {
             parts.push(format!("{p:.1}% known"));
@@ -2060,6 +2075,7 @@ mod tests {
             total_books: 2,
             finished_books: 1,
             total_chars: 185_000,
+            counted_in: hanstat_reading_core::lang::CountUnit::Han,
             unique_words: 9_420,
             weighted_known_pct: Some(94.6),
             books: vec![

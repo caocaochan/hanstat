@@ -15,9 +15,9 @@ use crate::analyze::{SectionStats, class_index};
 use flate2::read::GzDecoder;
 use hanstat_reading_core::chars::{self, Class};
 use hanstat_reading_core::extract::Book;
-use hanstat_reading_core::lang::Lang;
+use hanstat_reading_core::lang::{Lang, PerLang};
 use hanstat_reading_core::typeset_latin::count_syllables;
-use hanstat_reading_core::{de, de_compound, de_split, en, es, eu_morph, fr};
+use hanstat_reading_core::{de, de_compound, de_split, en, es, eu_morph, fr, id};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::Read;
@@ -346,48 +346,61 @@ fn feat_hash(kind: u8, a: &str, b: &str) -> u64 {
     h
 }
 
-/// Bundled compact inflection form-table supplement (`CC BY-SA 4.0`: Kaikki/Wiktionary + Lexique 3.83),
-/// decompressed lazily only on first EN/DE/FR analysis.
-static BUNDLED_EU_FORMS_GZ: &[u8] = include_bytes!("../../../data/eu-forms.tsv.gz");
+/// Bundled compact inflection form-table supplements (`CC BY-SA 4.0`: Kaikki/Wiktionary + Lexique 3.83),
+/// decompressed lazily per language so opening one language never unpacks the others.
+static BUNDLED_EN_FORMS_GZ: &[u8] = include_bytes!("../../../data/en-forms.tsv.gz");
+static BUNDLED_DE_FORMS_GZ: &[u8] = include_bytes!("../../../data/de-forms.tsv.gz");
+static BUNDLED_FR_FORMS_GZ: &[u8] = include_bytes!("../../../data/fr-forms.tsv.gz");
+static BUNDLED_ES_FORMS_GZ: &[u8] = include_bytes!("../../../data/es-forms.tsv.gz");
 
-struct BundledEuForms {
-    en: FxHashMap<String, String>,
-    de: FxHashMap<String, String>,
-    fr: FxHashMap<String, String>,
-    es: FxHashMap<String, String>,
+type BundledFormsSlot = OnceLock<Option<FxHashMap<String, String>>>;
+static BUNDLED_FORMS: OnceLock<PerLang<BundledFormsSlot>> = OnceLock::new();
+
+fn bundled_forms_for(lang: Lang) -> Option<&'static FxHashMap<String, String>> {
+    let table = BUNDLED_FORMS.get_or_init(|| PerLang::from_fn(|_| OnceLock::new()));
+    table[lang]
+        .get_or_init(|| {
+            let gz = match lang {
+                Lang::En => BUNDLED_EN_FORMS_GZ,
+                Lang::De => BUNDLED_DE_FORMS_GZ,
+                Lang::Fr => BUNDLED_FR_FORMS_GZ,
+                Lang::Es => BUNDLED_ES_FORMS_GZ,
+                _ => return None,
+            };
+            let mut map = FxHashMap::default();
+            let mut dec = GzDecoder::new(gz);
+            let mut text = String::new();
+            if dec.read_to_string(&mut text).is_ok() {
+                for line in text.lines() {
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let mut parts = line.split('\t');
+                    let (Some(surf), Some(lem)) = (parts.next(), parts.next()) else {
+                        continue;
+                    };
+                    map.insert(surf.to_owned(), lem.to_owned());
+                }
+            }
+            Some(map)
+        })
+        .as_ref()
 }
-
-impl BundledEuForms {
-    fn of(&self, lang: Lang) -> Option<&FxHashMap<String, String>> {
-        match lang {
-            Lang::En => Some(&self.en),
-            Lang::De => Some(&self.de),
-            Lang::Fr => Some(&self.fr),
-            Lang::Es => Some(&self.es),
-            _ => None,
-        }
-    }
-}
-
-static BUNDLED_EU_FORMS: OnceLock<BundledEuForms> = OnceLock::new();
 
 /// Whether `word` is a dictionary form: one the form table leads to, or a
 /// word of the CEFR lists. The deinflection rules propose every form the
 /// spelling allows, so what they give is a guess until it is found here.
 fn is_attested_lemma(lang: Lang, word: &str) -> bool {
     use hanstat_reading_core::vocab::{Curriculum, curriculum_words, word_level};
-    static LEMMAS: [OnceLock<FxHashSet<&'static str>>; 4] = [const { OnceLock::new() }; 4];
-    let slot = match lang {
-        Lang::En => 0,
-        Lang::De => 1,
-        Lang::Fr => 2,
-        Lang::Es => 3,
-        _ => return false,
-    };
+    if !lang.is_latin() {
+        return false;
+    }
+    static LEMMAS: OnceLock<PerLang<OnceLock<FxHashSet<&'static str>>>> = OnceLock::new();
+    let table = LEMMAS.get_or_init(|| PerLang::from_fn(|_| OnceLock::new()));
     let list = Curriculum::for_european(lang);
-    LEMMAS[slot]
+    table[lang]
         .get_or_init(|| {
-            let forms = bundled_eu_forms().of(lang).into_iter().flat_map(|t| t.values());
+            let forms = bundled_forms_for(lang).into_iter().flat_map(|t| t.values());
             forms
                 .map(String::as_str)
                 .chain(
@@ -403,99 +416,48 @@ fn is_attested_lemma(lang: Lang, word: &str) -> bool {
 }
 
 fn bundled_form_lemma(lang: Lang, lower: &str) -> Option<&'static str> {
-    bundled_eu_forms().of(lang)?.get(lower).map(String::as_str)
-}
-
-fn bundled_eu_forms() -> &'static BundledEuForms {
-    BUNDLED_EU_FORMS.get_or_init(|| {
-        let mut en = FxHashMap::default();
-        let mut de = FxHashMap::default();
-        let mut fr = FxHashMap::default();
-        let mut es = FxHashMap::default();
-        let mut dec = GzDecoder::new(BUNDLED_EU_FORMS_GZ);
-        let mut text = String::new();
-        if dec.read_to_string(&mut text).is_ok() {
-            for line in text.lines() {
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let mut parts = line.split('\t');
-                let (Some(code), Some(surf), Some(lem)) =
-                    (parts.next(), parts.next(), parts.next())
-                else {
-                    continue;
-                };
-                match code {
-                    "en" => {
-                        en.insert(surf.to_owned(), lem.to_owned());
-                    }
-                    "de" => {
-                        de.insert(surf.to_owned(), lem.to_owned());
-                    }
-                    "fr" => {
-                        fr.insert(surf.to_owned(), lem.to_owned());
-                    }
-                    "es" => {
-                        es.insert(surf.to_owned(), lem.to_owned());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        BundledEuForms { en, de, fr, es }
-    })
+    bundled_forms_for(lang)?.get(lower).map(String::as_str)
 }
 
 /// Bundled UD-trained int8 POS models (CC BY-SA 4.0), decompressed lazily per
-/// language on first EN/DE/FR/ES analysis so non-European users pay zero cost.
+/// language on first Latin analysis so non-Latin users pay zero cost.
 static BUNDLED_EN_POS_GZ: &[u8] = include_bytes!("../../../data/en-pos-v1.hpos.gz");
 static BUNDLED_DE_POS_GZ: &[u8] = include_bytes!("../../../data/de-pos-v1.hpos.gz");
 static BUNDLED_FR_POS_GZ: &[u8] = include_bytes!("../../../data/fr-pos-v1.hpos.gz");
 static BUNDLED_ES_POS_GZ: &[u8] = include_bytes!("../../../data/es-pos-v1.hpos.gz");
+static BUNDLED_ID_POS_GZ: &[u8] = include_bytes!("../../../data/id-pos-v1.hpos.gz");
 
-static BUNDLED_EN_POS: OnceLock<Option<PosModel>> = OnceLock::new();
-static BUNDLED_DE_POS: OnceLock<Option<PosModel>> = OnceLock::new();
-static BUNDLED_FR_POS: OnceLock<Option<PosModel>> = OnceLock::new();
-static BUNDLED_ES_POS: OnceLock<Option<PosModel>> = OnceLock::new();
+static BUNDLED_POS: OnceLock<PerLang<OnceLock<Option<PosModel>>>> = OnceLock::new();
 
-fn bundled_pos_model(lang: Lang) -> Option<&'static PosModel> {
-    match lang {
-        Lang::En => BUNDLED_EN_POS
-            .get_or_init(|| PosModel::from_gzip_or_raw(BUNDLED_EN_POS_GZ).ok())
-            .as_ref(),
-        Lang::De => BUNDLED_DE_POS
-            .get_or_init(|| PosModel::from_gzip_or_raw(BUNDLED_DE_POS_GZ).ok())
-            .as_ref(),
-        Lang::Fr => BUNDLED_FR_POS
-            .get_or_init(|| PosModel::from_gzip_or_raw(BUNDLED_FR_POS_GZ).ok())
-            .as_ref(),
-        Lang::Es => BUNDLED_ES_POS
-            .get_or_init(|| PosModel::from_gzip_or_raw(BUNDLED_ES_POS_GZ).ok())
-            .as_ref(),
-        _ => None,
-    }
+pub fn bundled_pos_model(lang: Lang) -> Option<&'static PosModel> {
+    let table = BUNDLED_POS.get_or_init(|| PerLang::from_fn(|_| OnceLock::new()));
+    table[lang]
+        .get_or_init(|| {
+            let gz = match lang {
+                Lang::En => BUNDLED_EN_POS_GZ,
+                Lang::De => BUNDLED_DE_POS_GZ,
+                Lang::Fr => BUNDLED_FR_POS_GZ,
+                Lang::Es => BUNDLED_ES_POS_GZ,
+                Lang::Id => BUNDLED_ID_POS_GZ,
+                _ => return None,
+            };
+            PosModel::from_gzip_or_raw(gz).ok()
+        })
+        .as_ref()
 }
 
-/// Global optional overridden POS models per European language.
-static POS_MODELS: OnceLock<RwLock<[Option<PosModel>; 4]>> = OnceLock::new();
-
-fn pos_slot(lang: Lang) -> Option<usize> {
-    match lang {
-        Lang::En => Some(0),
-        Lang::De => Some(1),
-        Lang::Fr => Some(2),
-        Lang::Es => Some(3),
-        _ => None,
-    }
-}
+/// Global optional overridden POS models per language.
+static POS_MODELS: OnceLock<RwLock<PerLang<Option<PosModel>>>> = OnceLock::new();
 
 /// Load a custom UD-trained `.hpos.gz` model override for `lang` (desktop & Android).
 pub fn load_pos_model(lang: Lang, path: &Path) -> Result<(), String> {
-    let slot = pos_slot(lang).ok_or("POS model only supported for En/De/Fr/Es")?;
+    if !lang.is_latin() {
+        return Err("POS model only supported for Latin-script languages".into());
+    }
     let model = PosModel::load(path)?;
-    let lock = POS_MODELS.get_or_init(|| RwLock::new([None, None, None, None]));
+    let lock = POS_MODELS.get_or_init(|| RwLock::new(PerLang::from_fn(|_| None)));
     let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
-    guard[slot] = Some(model);
+    guard[lang] = Some(model);
     Ok(())
 }
 
@@ -511,16 +473,14 @@ pub fn pos_hint_at_byte(lang: Lang, paragraph: &str, hover_byte: usize) -> Optio
         .iter()
         .position(|(r, _)| r.start <= hover_byte && hover_byte < r.end)
         .or_else(|| tok_spans.iter().position(|(r, _)| r.start >= hover_byte))?;
-    let override_tags = pos_slot(lang).and_then(|slot| {
-        POS_MODELS
-            .get()
-            .and_then(|lock| lock.read().ok())
-            .and_then(|g| {
-                g[slot]
-                    .as_ref()
-                    .map(|m| tag_with_punct(m, paragraph, &tok_spans))
-            })
-    });
+    let override_tags = POS_MODELS
+        .get()
+        .and_then(|lock| lock.read().ok())
+        .and_then(|g| {
+            g[lang]
+                .as_ref()
+                .map(|m| tag_with_punct(m, paragraph, &tok_spans))
+        });
     let tags = override_tags
         .or_else(|| bundled_pos_model(lang).map(|m| tag_with_punct(m, paragraph, &tok_spans)))?;
     let mask = tags.get(tok_idx)?.to_morph_mask();
@@ -1430,12 +1390,125 @@ pub fn tokenize_european(lang: Lang, text: &str) -> Vec<(Range<usize>, bool)> {
     out
 }
 
+const ID_CLOSED: &[&str] = &[
+    "yang",
+    "dan",
+    "di",
+    "ke",
+    "dari",
+    "untuk",
+    "dengan",
+    "pada",
+    "dalam",
+    "tidak",
+    "ini",
+    "itu",
+    "adalah",
+    "akan",
+    "juga",
+    "atau",
+    "sudah",
+    "saya",
+    "aku",
+    "kamu",
+    "engkau",
+    "anda",
+    "dia",
+    "ia",
+    "beliau",
+    "mereka",
+    "kami",
+    "kita",
+    "kalian",
+    "ada",
+    "bisa",
+    "dapat",
+    "oleh",
+    "sebagai",
+    "karena",
+    "tetapi",
+    "tapi",
+    "namun",
+    "bahwa",
+    "jika",
+    "kalau",
+    "bila",
+    "ketika",
+    "saat",
+    "seperti",
+    "lagi",
+    "hanya",
+    "saja",
+    "masih",
+    "belum",
+    "pernah",
+    "sedang",
+    "telah",
+    "harus",
+    "mau",
+    "ingin",
+    "sangat",
+    "lebih",
+    "paling",
+    "semua",
+    "setiap",
+    "beberapa",
+    "para",
+    "sang",
+    "si",
+    "pun",
+    "apa",
+    "siapa",
+    "mana",
+    "bagaimana",
+    "mengapa",
+    "kenapa",
+    "berapa",
+    "kapan",
+    "lalu",
+    "kemudian",
+    "sebelum",
+    "sesudah",
+    "setelah",
+    "hingga",
+    "sampai",
+    "tanpa",
+    "tentang",
+    "terhadap",
+    "antara",
+    "sambil",
+    "selama",
+    "agar",
+    "supaya",
+    "meskipun",
+    "walaupun",
+    "sehingga",
+    "kecuali",
+    "melainkan",
+    "bukan",
+    "jangan",
+    "sendiri",
+    "sini",
+    "situ",
+    "sana",
+    "begitu",
+    "begini",
+    "demikian",
+    "padahal",
+    "sedangkan",
+    "memang",
+    "sebuah",
+    "suatu",
+    "tiap",
+];
+
 fn is_closed_word(lang: Lang, lower: &str) -> bool {
     match lang {
         Lang::En => EN_CLOSED.contains(&lower),
         Lang::De => DE_CLOSED.contains(&lower),
         Lang::Fr => FR_CLOSED.contains(&lower),
         Lang::Es => ES_CLOSED.contains(&lower),
+        Lang::Id => ID_CLOSED.contains(&lower),
         _ => false,
     }
 }
@@ -1472,7 +1545,7 @@ fn heuristic_tag(lang: Lang, tokens: &[(&str, bool)], idx: usize) -> Upos {
 
     let starts_upper = tok.chars().next().is_some_and(char::is_uppercase);
     match lang {
-        Lang::En | Lang::Fr | Lang::Es => {
+        l if l.is_latin() && !l.is_de() => {
             if starts_upper && !is_sent_start && tok.chars().count() >= 2 {
                 return Upos::Propn;
             }
@@ -1557,6 +1630,17 @@ fn heuristic_tag(lang: Lang, tokens: &[(&str, bool)], idx: usize) -> Upos {
                 Upos::Noun
             }
         }
+        Lang::Id => {
+            if lower.starts_with("me")
+                || lower.starts_with("di")
+                || lower.starts_with("ber")
+                || lower.starts_with("ter")
+            {
+                Upos::Verb
+            } else {
+                Upos::Noun
+            }
+        }
         _ => Upos::X,
     }
 }
@@ -1632,6 +1716,9 @@ fn lemmatize_token(
         Lang::De => de::deinflect(&norm),
         Lang::Fr => fr::deinflect(&norm),
         Lang::Es => es::deinflect(&norm),
+        Lang::Id => {
+            return id::canonical_lemma(&norm, upos.to_morph_mask());
+        }
         _ => Vec::new(),
     };
 
@@ -1798,6 +1885,40 @@ fn lemmatize_token(
     lower
 }
 
+/// Whether the letter at `span` is an initial or part of an abbreviation
+/// written with points (`J. K. Rowling`, `K.H.`, `U.S.`), and no word.
+fn is_initial(text: &str, span: &Range<usize>) -> bool {
+    let one_capital = |s: &str| {
+        let mut chars = s.chars();
+        chars.next().is_some_and(char::is_uppercase) && chars.next().is_none()
+    };
+    let token = &text[span.clone()];
+    if !one_capital(token) {
+        return false;
+    }
+    let (before, after) = (&text[..span.start], &text[span.end..]);
+    let pointed_before = before
+        .trim_end_matches(' ')
+        .strip_suffix('.')
+        .is_some_and(|s| {
+            let word = s
+                .rsplit(|c: char| !c.is_alphanumeric())
+                .next()
+                .unwrap_or_default();
+            one_capital(word)
+        });
+    let Some(rest) = after.strip_prefix('.') else {
+        // The last letter of `K.H` without its point.
+        return pointed_before && before.ends_with('.');
+    };
+    let next = rest.trim_start_matches(' ');
+    let pointed_after =
+        next.chars().next().is_some_and(char::is_uppercase) && next.chars().nth(1) == Some('.');
+    // "So am I." ends with a word.
+    let is_word = matches!(token, "A" | "E" | "I" | "O" | "U" | "Y" | "À" | "Ó" | "Ô");
+    pointed_before || pointed_after || !is_word
+}
+
 /// Analyze a single paragraph into lemmatized [`EuropeanToken`]s (with German
 /// separable verbs merged into single 2-span tokens!).
 pub fn analyze_paragraph(
@@ -1813,16 +1934,14 @@ pub fn analyze_paragraph(
 
     // Tag via custom override or bundled UD `.hpos.gz` model if available, else heuristic tagger.
     let tags: Vec<Upos> = {
-        let override_tags = pos_slot(lang).and_then(|slot| {
-            POS_MODELS
-                .get()
-                .and_then(|lock| lock.read().ok())
-                .and_then(|g| {
-                    g[slot]
-                        .as_ref()
-                        .map(|m| tag_with_punct(m, text, &tok_spans))
-                })
-        });
+        let override_tags = POS_MODELS
+            .get()
+            .and_then(|lock| lock.read().ok())
+            .and_then(|g| {
+                g[lang]
+                    .as_ref()
+                    .map(|m| tag_with_punct(m, text, &tok_spans))
+            });
         match override_tags
             .or_else(|| bundled_pos_model(lang).map(|m| tag_with_punct(m, text, &tok_spans)))
         {
@@ -1890,6 +2009,9 @@ pub fn analyze_paragraph(
             continue;
         }
 
+        if is_initial(text, &span) {
+            continue;
+        }
         let surf = &text[span.clone()];
         let upos = tags[i];
         let is_forced_name =
@@ -1926,6 +2048,7 @@ pub fn discover_european_names(book: &Book, known_common: &FxHashSet<String>) ->
     let mut lower_seen: FxHashSet<String> = FxHashSet::default();
     let mut multi_cap_counts: FxHashMap<String, u32> = FxHashMap::default();
     let mut de_cued_counts: FxHashMap<String, u32> = FxHashMap::default();
+    let mut id_cued_counts: FxHashMap<String, u32> = FxHashMap::default();
 
     for sec in &book.sections {
         for para in &sec.paragraphs {
@@ -1964,6 +2087,14 @@ pub fn discover_european_names(book: &Book, known_common: &FxHashSet<String>) ->
                             *de_cued_counts.entry(w.to_owned()).or_default() += 1;
                         }
                     }
+                    // Indonesian title/honorific cue (`Pak Budi`, `Bu Sari`, `si Kancil`, `sang Raja`)
+                    if book.lang == Lang::Id && i > 0 {
+                        let prev = eu_morph::normalize_apostrophes(&para[toks[i - 1].0.clone()])
+                            .to_lowercase();
+                        if id::NAME_CUES.contains(&prev.as_str()) {
+                            *id_cued_counts.entry(w.to_owned()).or_default() += 1;
+                        }
+                    }
                 }
                 i += 1;
             }
@@ -1987,14 +2118,22 @@ pub fn discover_european_names(book: &Book, known_common: &FxHashSet<String>) ->
             }
         }
     } else {
-        for (name, count) in mid_cap_counts {
+        for (name, count) in &mid_cap_counts {
             let lower = name.to_lowercase();
-            if count >= 3
+            if *count >= 3
                 && !lower_seen.contains(&lower)
                 && !known_common.contains(&lower)
                 && !is_closed_word(book.lang, &lower)
             {
-                names.push((name, count));
+                names.push((name.clone(), *count));
+            }
+        }
+        if book.lang == Lang::Id {
+            for (name, count) in id_cued_counts {
+                let total = mid_cap_counts.get(&name).copied().unwrap_or(count);
+                if (count >= 2 || total >= 3) && !names.iter().any(|(n, _)| n == &name) {
+                    names.push((name, total));
+                }
             }
         }
     }
@@ -2058,12 +2197,18 @@ pub fn analyze_european(
                 let norm = chars::normalize(para, &mut st.norm);
                 st.paragraphs += 1;
                 for c in norm.chars() {
-                    let cls = chars::classify(c);
+                    // The first class is for what the language counts: words here.
+                    let cls = match chars::classify(c) {
+                        Class::Han => Class::Letter,
+                        cls => cls,
+                    };
                     st.class_counts[class_index(cls)] += 1;
                     if matches!(cls, Class::Digit) {
                         st.numbers += 1;
                     }
                 }
+                st.class_counts[0] +=
+                    hanstat_reading_core::tree::count_units(book.lang, &norm) as u64;
                 let chars_vec: Vec<char> = norm.chars().collect();
                 let sents = hanstat_reading_core::tts_split::split_sentences_chars_for_lang(
                     &chars_vec, book.lang,
@@ -2131,6 +2276,7 @@ pub struct ReadabilityMetrics {
 /// Compute E5 readability scores across a European book (or text slice).
 pub fn compute_readability(lang: Lang, paragraphs: &[&str]) -> ReadabilityMetrics {
     let mut words = 0u64;
+    let mut units = 0u64; // words as the report counts them, numbers too
     let mut sentences = 0u64;
     let mut syllables = 0u64;
     let mut long_words_gt6 = 0u64; // > 6 letters (for LIX & WSTF IW)
@@ -2145,6 +2291,7 @@ pub fn compute_readability(lang: Lang, paragraphs: &[&str]) -> ReadabilityMetric
         let sents =
             hanstat_reading_core::tts_split::split_sentences_chars_for_lang(&chars_vec, lang);
         sentences += sents.len().max(1) as u64;
+        units += hanstat_reading_core::tree::count_units(lang, para) as u64;
         for (span, _) in tokenize_european(lang, para) {
             let w = &para[span];
             let letters = w.chars().filter(|c| c.is_alphabetic()).count();
@@ -2174,7 +2321,7 @@ pub fn compute_readability(lang: Lang, paragraphs: &[&str]) -> ReadabilityMetric
 
     let s = sentences.max(1) as f64;
     let w = words as f64;
-    let asl = w / s;
+    let asl = units.max(words) as f64 / s;
     let asw = syllables as f64 / w;
     let lix = asl + (long_words_gt6 as f64 * 100.0) / w;
 
@@ -2207,6 +2354,7 @@ pub fn compute_readability(lang: Lang, paragraphs: &[&str]) -> ReadabilityMetric
             let sp = 206.835 - 62.3 * asw - asl;
             ("Fernández-Huerta", fh, "Szigriszt-Pazos (INFLESZ)", sp)
         }
+        Lang::Id => ("LIX", lix, "", 0.0),
         _ => ("LIX", lix, "", 0.0),
     };
 
@@ -2269,6 +2417,12 @@ pub fn anki_field_keys(lang: Lang, text: &str) -> (Vec<String>, bool) {
                 if folded != key {
                     out.push(folded);
                 }
+            } else if lang == Lang::Id {
+                for eq in id::credit_equivalents(&key) {
+                    if !out.contains(&eq) {
+                        out.push(eq);
+                    }
+                }
             }
         }
         (out, false)
@@ -2286,6 +2440,12 @@ pub fn anki_field_keys(lang: Lang, text: &str) -> (Vec<String>, bool) {
                     if folded != tok.lemma {
                         out.push(folded);
                     }
+                } else if lang == Lang::Id {
+                    for eq in id::credit_equivalents(&tok.lemma) {
+                        if !out.contains(&eq) {
+                            out.push(eq);
+                        }
+                    }
                 }
             }
         }
@@ -2298,6 +2458,54 @@ pub fn anki_field_keys(lang: Lang, text: &str) -> (Vec<String>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initials_and_pointed_abbreviations_are_no_words() {
+        let words = |lang, text: &str| -> Vec<String> {
+            analyze_paragraph(lang, text, &Default::default(), None)
+                .into_iter()
+                .map(|t| t.surface)
+                .collect()
+        };
+        assert_eq!(
+            words(
+                Lang::Id,
+                "Pesantren K.H. Hasyim dan Dr. Sutomo, S.H. datang."
+            ),
+            ["Pesantren", "Hasyim", "dan", "Dr", "Sutomo", "datang"]
+        );
+        assert_eq!(
+            words(Lang::En, "J. K. Rowling left the U.S. So did I."),
+            ["Rowling", "left", "the", "So", "did", "I"]
+        );
+        assert_eq!(
+            words(Lang::Es, "Uno u otro. Y tú."),
+            ["Uno", "u", "otro", "Y", "tú"]
+        );
+    }
+
+    #[test]
+    fn latin_books_are_counted_in_words() {
+        let book = Book {
+            title: None,
+            format: "txt",
+            lang: Lang::Id,
+            locale: None,
+            cover: None,
+            sections: vec![Section {
+                label: String::new(),
+                href: None,
+                kind: SectionKind::Body,
+                paragraphs: vec!["Anak itu membaca buku 漢.".into()],
+            }],
+            notes: Vec::new(),
+        };
+        let (sections, _) = analyze_european(&book, &[], &[], &|_, _| {}, &|| false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sections[0].class_counts[0], 5);
+        assert!(sections[0].han.is_empty());
+    }
     use hanstat_reading_core::extract::{Section, SectionKind};
 
     #[test]
@@ -2867,20 +3075,243 @@ mod tests {
         );
     }
 
+    #[test]
+    fn indonesian_analysis_pos_names_and_credit() {
+        let model = bundled_pos_model(Lang::Id).expect("bundled ID POS model");
+        let tags = model.tag(&["Saya", "membaca", "buku", "baru", "di", "rumah", "."]);
+        assert_eq!(tags[0], Upos::Pron);
+        assert_eq!(tags[1], Upos::Verb);
+        assert_eq!(tags[2], Upos::Noun);
+
+        let toks = analyze_paragraph(
+            Lang::Id,
+            "Buku-bukunya dibaca oleh pembaca di rumah, lalu kubaca suratnya.",
+            &FxHashSet::default(),
+            None,
+        );
+        let lemmas: Vec<&str> = toks.iter().map(|t| t.lemma.as_str()).collect();
+        assert!(lemmas.contains(&"buku"), "{lemmas:?}");
+        assert!(lemmas.contains(&"membaca"), "{lemmas:?}");
+        assert!(lemmas.contains(&"pembaca"), "{lemmas:?}");
+        assert!(lemmas.contains(&"surat"), "{lemmas:?}");
+
+        let (keys, is_sent) = anki_field_keys(Lang::Id, "baca (v)");
+        assert!(!is_sent);
+        assert!(keys.contains(&"baca".to_owned()), "{keys:?}");
+        assert!(keys.contains(&"membaca".to_owned()), "{keys:?}");
+
+        let book = Book {
+            title: Some("ID Test".into()),
+            format: "txt",
+            lang: Lang::Id,
+            locale: Some("id-ID".into()),
+            notes: Vec::new(),
+            cover: None,
+            sections: vec![Section {
+                label: "Bab 1".into(),
+                href: None,
+                kind: SectionKind::Body,
+                paragraphs: vec![
+                    "Pagi itu Pak Budi bertemu Bu Sari dan si Kancil di pasar.".into(),
+                    "Kemudian Pak Budi menyapa Bu Sari lagi, sementara si Kancil tertawa.".into(),
+                    "Akhirnya Pak Budi dan Bu Sari pulang ke rumah.".into(),
+                ],
+            }],
+        };
+        let names = discover_european_names(&book, &FxHashSet::default());
+        assert!(names.iter().any(|n| n.contains("Budi")), "names={names:?}");
+        assert!(names.iter().any(|n| n.contains("Sari")), "names={names:?}");
+        assert!(
+            names.iter().any(|n| n.contains("Kancil")),
+            "names={names:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "evaluates bundled Indonesian POS model against UD test treebanks in HANSTAT_ID_ORACLE"]
+    fn evaluate_indonesian_ud_pos() {
+        let dir = std::env::var("HANSTAT_ID_ORACLE").expect("set HANSTAT_ID_ORACLE");
+        let base = std::path::Path::new(&dir);
+        let model = bundled_pos_model(Lang::Id).expect("bundled ID POS model");
+
+        let mut comb_ok = 0usize;
+        let mut comb_tot = 0usize;
+        for (name, rel, in_combined) in [
+            ("UD_Indonesian-GSD test", "ud/id_gsd-ud-test.conllu", true),
+            ("UD_Indonesian-CSUI test", "ud/id_csui-ud-test.conllu", true),
+            ("UD_Indonesian-PUD test", "ud/id_pud-ud-test.conllu", false),
+        ] {
+            let text = std::fs::read_to_string(base.join(rel)).expect("read conllu");
+            let mut ok = 0usize;
+            let mut tot = 0usize;
+            let mut sent_forms: Vec<String> = Vec::new();
+            let mut sent_gold: Vec<String> = Vec::new();
+            let mut mwt_start = 0usize;
+            let mut mwt_end = 0usize;
+            let mut mwt_form = String::new();
+            let mut mwt_subs: Vec<(usize, String, i32)> = Vec::new();
+
+            let flush_mwt = |forms: &mut Vec<String>,
+                             gold: &mut Vec<String>,
+                             ms: &mut usize,
+                             me: &mut usize,
+                             mf: &mut String,
+                             subs: &mut Vec<(usize, String, i32)>| {
+                if *me == 0 {
+                    return;
+                }
+                let s_id = *ms as i32;
+                let e_id = *me as i32;
+                let ext: Vec<&(usize, String, i32)> = subs
+                    .iter()
+                    .filter(|(_, _, h)| *h == 0 || *h < s_id || *h > e_id)
+                    .collect();
+                let pool: Vec<&(usize, String, i32)> = if ext.is_empty() {
+                    subs.iter().collect()
+                } else {
+                    ext
+                };
+                let prio = |u: &str| match u {
+                    "VERB" => 10,
+                    "NOUN" => 9,
+                    "PROPN" => 8,
+                    "ADJ" => 7,
+                    "ADV" => 6,
+                    "NUM" => 5,
+                    "AUX" => 4,
+                    "PRON" => 3,
+                    "ADP" => 2,
+                    "DET" | "CCONJ" | "SCONJ" => 1,
+                    _ => 0,
+                };
+                if let Some(best) = pool.into_iter().max_by_key(|(_, u, _)| prio(u)) {
+                    forms.push(mf.clone());
+                    gold.push(best.1.clone());
+                }
+                *ms = 0;
+                *me = 0;
+                mf.clear();
+                subs.clear();
+            };
+
+            let flush = |forms: &mut Vec<String>,
+                         gold: &mut Vec<String>,
+                         ok: &mut usize,
+                         tot: &mut usize| {
+                if forms.is_empty() {
+                    return;
+                }
+                let refs: Vec<&str> = forms.iter().map(String::as_str).collect();
+                let pred = model.tag(&refs);
+                for (p, g) in pred.iter().zip(gold.iter()) {
+                    *tot += 1;
+                    if p.as_str() == g.as_str() {
+                        *ok += 1;
+                    }
+                }
+                forms.clear();
+                gold.clear();
+            };
+
+            for line in text.lines() {
+                if line.is_empty() {
+                    flush_mwt(
+                        &mut sent_forms,
+                        &mut sent_gold,
+                        &mut mwt_start,
+                        &mut mwt_end,
+                        &mut mwt_form,
+                        &mut mwt_subs,
+                    );
+                    flush(&mut sent_forms, &mut sent_gold, &mut ok, &mut tot);
+                    continue;
+                }
+                if line.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() < 4 || cols[0].contains('.') {
+                    continue;
+                }
+                if let Some((a, b)) = cols[0].split_once('-') {
+                    flush_mwt(
+                        &mut sent_forms,
+                        &mut sent_gold,
+                        &mut mwt_start,
+                        &mut mwt_end,
+                        &mut mwt_form,
+                        &mut mwt_subs,
+                    );
+                    mwt_start = a.parse().unwrap_or(0);
+                    mwt_end = b.parse().unwrap_or(0);
+                    mwt_form = cols[1].to_owned();
+                    continue;
+                }
+                let tid: usize = cols[0].parse().unwrap_or(0);
+                if mwt_end > 0 && tid >= mwt_start && tid <= mwt_end {
+                    let head: i32 = cols.get(6).and_then(|s| s.parse().ok()).unwrap_or(-1);
+                    mwt_subs.push((tid, cols[3].to_owned(), head));
+                    if tid == mwt_end {
+                        flush_mwt(
+                            &mut sent_forms,
+                            &mut sent_gold,
+                            &mut mwt_start,
+                            &mut mwt_end,
+                            &mut mwt_form,
+                            &mut mwt_subs,
+                        );
+                    }
+                } else {
+                    flush_mwt(
+                        &mut sent_forms,
+                        &mut sent_gold,
+                        &mut mwt_start,
+                        &mut mwt_end,
+                        &mut mwt_form,
+                        &mut mwt_subs,
+                    );
+                    sent_forms.push(cols[1].to_owned());
+                    sent_gold.push(cols[3].to_owned());
+                }
+            }
+            flush_mwt(
+                &mut sent_forms,
+                &mut sent_gold,
+                &mut mwt_start,
+                &mut mwt_end,
+                &mut mwt_form,
+                &mut mwt_subs,
+            );
+            flush(&mut sent_forms, &mut sent_gold, &mut ok, &mut tot);
+            let pct = 100.0 * ok as f64 / tot.max(1) as f64;
+            println!("{name} (Rust POS): {ok}/{tot} ({pct:.2}%)");
+            if in_combined {
+                comb_ok += ok;
+                comb_tot += tot;
+            }
+        }
+        let comb_pct = 100.0 * comb_ok as f64 / comb_tot.max(1) as f64;
+        println!("Combined GSD+CSUI test (Rust POS): {comb_ok}/{comb_tot} ({comb_pct:.2}%)");
+        assert!(comb_pct >= 94.0, "Combined UPOS below 94%: {comb_pct:.2}%");
+    }
+
     /// The rules guess a dictionary form for what the form table lacks; a
     /// guess must be a word (no `regardait` → `regardare`).
     #[test]
     fn lemmas_are_words() {
-        for lang in [Lang::En, Lang::De, Lang::Fr, Lang::Es] {
+        for (lang, gz) in [
+            (Lang::En, BUNDLED_EN_FORMS_GZ),
+            (Lang::De, BUNDLED_DE_FORMS_GZ),
+            (Lang::Fr, BUNDLED_FR_FORMS_GZ),
+            (Lang::Es, BUNDLED_ES_FORMS_GZ),
+        ] {
             let mut text = String::new();
-            GzDecoder::new(BUNDLED_EU_FORMS_GZ)
-                .read_to_string(&mut text)
-                .unwrap();
+            GzDecoder::new(gz).read_to_string(&mut text).unwrap();
             let rows: Vec<(&str, &str)> = text
                 .lines()
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
                 .filter_map(|l| {
                     let mut p = l.split('\t');
-                    (p.next()? == lang.tag()).then_some(())?;
                     Some((p.next()?, p.next()?))
                 })
                 .collect();

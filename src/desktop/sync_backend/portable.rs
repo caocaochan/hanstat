@@ -1883,6 +1883,7 @@ pub(super) fn parse_language_wire(s: &str) -> hanstat::extract::LanguageChoice {
         "de" | "german" => hanstat::extract::LanguageChoice::German,
         "fr" | "french" => hanstat::extract::LanguageChoice::French,
         "es" | "spanish" => hanstat::extract::LanguageChoice::Spanish,
+        "id" | "ind" | "in" | "indonesian" => hanstat::extract::LanguageChoice::Indonesian,
         _ => serde_json::from_value(serde_json::Value::String(t))
             .unwrap_or(hanstat::extract::LanguageChoice::Auto),
     }
@@ -2068,6 +2069,7 @@ pub(super) fn export_desktop_tts_prefs(updated_at: u64) -> lan::TtsPrefsSync {
             crate::tts_engine::VoiceLangSlot::German => "de",
             crate::tts_engine::VoiceLangSlot::French => "fr",
             crate::tts_engine::VoiceLangSlot::Spanish => "es",
+            crate::tts_engine::VoiceLangSlot::Indonesian => "id",
         };
         let voice = match slot {
             crate::tts_engine::VoiceLangSlot::Simplified => cfg.voice_zh,
@@ -2078,6 +2080,7 @@ pub(super) fn export_desktop_tts_prefs(updated_at: u64) -> lan::TtsPrefsSync {
             crate::tts_engine::VoiceLangSlot::German => cfg.voice_de,
             crate::tts_engine::VoiceLangSlot::French => cfg.voice_fr,
             crate::tts_engine::VoiceLangSlot::Spanish => cfg.voice_es,
+            crate::tts_engine::VoiceLangSlot::Indonesian => cfg.voice_id,
         };
         langs.insert(
             tag.to_owned(),
@@ -2106,6 +2109,7 @@ pub(super) fn apply_desktop_tts_prefs(incoming: &lan::TtsPrefsSync) -> bool {
             "de" => crate::tts_engine::VoiceLangSlot::German,
             "fr" => crate::tts_engine::VoiceLangSlot::French,
             "es" => crate::tts_engine::VoiceLangSlot::Spanish,
+            "id" => crate::tts_engine::VoiceLangSlot::Indonesian,
             _ => continue,
         };
         let mut cfg = crate::tts_engine::TtsConfig::load_for_slot(slot);
@@ -2120,6 +2124,7 @@ pub(super) fn apply_desktop_tts_prefs(incoming: &lan::TtsPrefsSync) -> bool {
                 crate::tts_engine::VoiceLangSlot::German => &mut cfg.voice_de,
                 crate::tts_engine::VoiceLangSlot::French => &mut cfg.voice_fr,
                 crate::tts_engine::VoiceLangSlot::Spanish => &mut cfg.voice_es,
+                crate::tts_engine::VoiceLangSlot::Indonesian => &mut cfg.voice_id,
             };
             if *dst != pref.azure_voice {
                 *dst = pref.azure_voice.clone();

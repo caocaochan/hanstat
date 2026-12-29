@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -352,9 +353,17 @@ private fun StatsActivityCard(tab: ReviewTab, s: ReviewStatistics) {
                 ) {
                     val (side, round) = square.toPx() to CornerRadius(3.5.dp.toPx())
                     val line = 1.dp.toPx()
+                    val eink = p.isEInk
                     weeks.forEachIndexed { x, week ->
                         week.forEachIndexed { y, d ->
                             val at = Offset(x * step, y * step)
+                            if (eink) {
+                                // Days to come have a frame, today one around its cell.
+                                val ahead = d.day > s.day
+                                heatMark(if (ahead && d.level == 0) -1 else d.level, at, Size(side, side), p.text, if (ahead) line else 0f)
+                                if (d.day == s.day) (step - side).let { inkFrame(Offset(max(0f, at.x - it), max(0f, at.y - it)), Size(side + 2 * it, side + 2 * it), line, p.text) }
+                                return@forEachIndexed
+                            }
                             drawRoundRect(fill(d), at, Size(side, side), round)
                             val edge = if (d.day == s.day) p.text else if (d.day > s.day) p.blue.copy(alpha = if (d.level == 0) .22f else .55f) else null
                             if (edge != null) drawRoundRect(edge, at + Offset(line / 2, line / 2), Size(side - line, side - line), round, Stroke(line))
@@ -366,11 +375,11 @@ private fun StatsActivityCard(tab: ReviewTab, s: ReviewStatistics) {
                 val small = MaterialTheme.typography.bodySmall
                 val shape = RoundedCornerShape(3.dp)
                 Text("Less", color = p.muted, style = small)
-                for (l in 0..4) Box(Modifier.size(11.dp).background(p.heat(l), shape))
+                for (l in 0..4) HeatSwatch(l, p.heat(l), 11.dp, 3.dp)
                 Text("More", color = p.muted, style = small)
                 Spacer(Modifier.size(8.dp))
                 Text("Coming up", color = p.muted, style = small)
-                for (l in listOf(1, 3, 4)) Box(Modifier.size(11.dp).background(fill(CalendarDay(Int.MAX_VALUE, 1, l)), shape).border(1.dp, p.blue.copy(alpha = .55f), shape))
+                for (l in listOf(1, 3, 4)) HeatSwatch(l, fill(CalendarDay(Int.MAX_VALUE, 1, l)), 11.dp, 3.dp, ring = true, edge = p.blue.copy(alpha = .55f))
             }
         }
     }
@@ -398,7 +407,7 @@ private fun ComingUpCard(s: ReviewStatistics) {
                 s.coming.forEachIndexed { i, v ->
                     val frac = if (v == 0) 0.02f else (v.toFloat() / max).coerceAtLeast(0.06f)
                     val h = size.height * frac
-                    val color = if (v == 0) p.border.copy(alpha = 0.5f) else if (p.isEInk) p.text else if (i == 0) p.accent else p.accent.copy(alpha = 0.72f)
+                    val color = if (v == 0) p.border.soft(0.5f) else if (p.isEInk) p.text else if (i == 0) p.accent else p.accent.copy(alpha = 0.72f)
                     drawRoundRect(color, Offset(i * (bw + gap), size.height - h), Size(bw, h), r)
                 }
             }
@@ -447,12 +456,16 @@ private fun CharactersCard(ch: CharactersStat) {
     var shownCount by remember(ch) { mutableIntStateOf(120) }
 
     fun tileColors(how: Int): Pair<Color, Color> = when {
-        p.isEInk -> (if (how > 0) p.text else p.base) to (if (how > 0) p.base else p.text)
+        p.isEInk -> if (how == 3) p.text to p.base else p.base to p.text
         how == 3 -> p.green.copy(alpha = if (p.dark) 0.34f else 0.25f) to p.green
         how == 2 -> p.teal.copy(alpha = if (p.dark) 0.30f else 0.22f) to p.teal
         how == 1 -> p.yellow.copy(alpha = if (p.dark) 0.30f else 0.22f) to p.yellow
         else -> p.surface to p.muted
     }
+
+    // On e-ink a bar along the edge tells how far a character has come; a mature one is filled.
+    fun Modifier.state(how: Int, shape: RoundedCornerShape) =
+        if (p.isEInk) (if (how in 1..2) levelBar(how / 3f, p.text) else this).border(1.dp, p.border, shape) else this
 
     YeduCard {
         ChartHeader("Characters", "${formatCount(ch.begun)} of the ${formatCount(total)} most frequent", asTable) { asTable = !asTable }
@@ -469,7 +482,8 @@ private fun CharactersCard(ch: CharactersStat) {
                     val (bg, fg) = tileColors(h)
                     Text(
                         name, color = fg, style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
+                        modifier = Modifier.background(bg, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)).state(h, RoundedCornerShape(6.dp))
+                            .padding(start = 7.dp, end = 7.dp, top = 2.dp, bottom = if (p.isEInk) 6.dp else 2.dp),
                     )
                 }
             }
@@ -480,7 +494,7 @@ private fun CharactersCard(ch: CharactersStat) {
                     val (bg, fg) = tileColors(ch.how[i])
                     Box(
                         Modifier.size(26.dp).background(bg, RoundedCornerShape(5.dp))
-                            .then(if (p.isEInk) Modifier.border(1.dp, p.border, RoundedCornerShape(5.dp)) else Modifier),
+                            .clip(RoundedCornerShape(5.dp)).state(ch.how[i], RoundedCornerShape(5.dp)),
                         contentAlignment = Alignment.Center,
                     ) { Text(c, color = fg, fontSize = 13.sp) }
                 }
@@ -525,7 +539,7 @@ private fun HoursCard(s: ReviewStatistics) {
                 s.hours.forEachIndexed { i, k ->
                     val frac = if (k.all == 0) 0.02f else (k.all.toFloat() / max).coerceAtLeast(0.06f)
                     val h = size.height * frac
-                    val color = if (k.all == 0) p.border.copy(alpha = 0.5f) else if (p.isEInk) p.text else p.teal.copy(alpha = 0.78f)
+                    val color = if (k.all == 0) p.border.soft(0.5f) else if (p.isEInk) p.text else p.teal.copy(alpha = 0.78f)
                     drawRoundRect(color, Offset(i * (bw + gap), size.height - h), Size(bw, h), r)
                 }
             }
@@ -564,10 +578,10 @@ private fun PredictionCard(loading: Boolean, pred: ReviewPrediction?) {
                         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                             Text("${b.from}–${b.to}%", Modifier.width(56.dp), color = p.muted, style = MaterialTheme.typography.labelSmall)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(p.surface)) {
-                                    Box(Modifier.fillMaxHeight().fillMaxWidth(said).clip(CircleShape).background(if (p.isEInk) p.muted else p.blue.copy(alpha = 0.75f)))
+                                Box(Modifier.fillMaxWidth().height(if (p.isEInk) 9.dp else 6.dp).clip(CircleShape).tile(p.surface, CircleShape)) {
+                                    Box(Modifier.fillMaxHeight().fillMaxWidth(said).clip(CircleShape).partFill(1, p.blue.copy(alpha = 0.75f)).inkEdge(CircleShape))
                                 }
-                                Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(p.surface)) {
+                                Box(Modifier.fillMaxWidth().height(if (p.isEInk) 9.dp else 6.dp).clip(CircleShape).tile(p.surface, CircleShape)) {
                                     Box(Modifier.fillMaxHeight().fillMaxWidth(actual).clip(CircleShape).background(if (p.isEInk) p.text else p.green))
                                 }
                             }
@@ -575,8 +589,8 @@ private fun PredictionCard(loading: Boolean, pred: ReviewPrediction?) {
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LegendDot(if (p.isEInk) p.muted else p.blue.copy(alpha = 0.75f), "Predicted")
-                        LegendDot(if (p.isEInk) p.text else p.green, "Remembered")
+                        LegendDot(p.blue.copy(alpha = 0.75f), "Predicted", 1)
+                        LegendDot(p.green, "Remembered", 0)
                     }
                 }
             }
@@ -585,8 +599,8 @@ private fun PredictionCard(loading: Boolean, pred: ReviewPrediction?) {
 }
 
 @Composable
-private fun LegendDot(color: Color, label: String) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+private fun LegendDot(color: Color, label: String, slot: Int) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    PartSwatch(slot, color)
     Text(label, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -598,7 +612,7 @@ private fun SimpleTableHeader(cols: List<String>) {
             Text(c, Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.labelSmall, textAlign = if (i == 0) TextAlign.Start else TextAlign.End)
         }
     }
-    HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+    HorizontalDivider(color = p.border.soft(0.5f))
 }
 
 @Composable
@@ -608,14 +622,14 @@ private fun SimpleTableRow(cols: List<String>, modifier: Modifier = Modifier, bo
         cols.forEachIndexed { i, c ->
             Text(
                 c, Modifier.weight(1f),
-                color = if (i == 0 || bold) p.text else p.text.copy(alpha = 0.85f),
+                color = if (i == 0 || bold) p.text else p.text.soft(0.85f),
                 fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = if (i == 0) TextAlign.Start else TextAlign.End,
             )
         }
     }
-    HorizontalDivider(color = p.border.copy(alpha = 0.25f))
+    HorizontalDivider(color = p.border.soft(0.25f))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

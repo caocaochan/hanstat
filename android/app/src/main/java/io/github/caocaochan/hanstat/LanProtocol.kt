@@ -2296,7 +2296,7 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
     val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else keep(leftOut, "The setting skip hapax") { getBoolean("skip_hapax") }
     val lastingtales = part("lastingtales", leftOut) { it.readLastingTalesSync() }?.takeIf { it.any }
     val studiedLanguages = optJSONArray("studied_languages")?.let { arr ->
-        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        val allowed = BookLanguage.supportedCodeSet
         List(arr.length().coerceAtMost(16)) { i -> arr.optString(i).trim().lowercase() }
             .filter { it in allowed }
             .distinct()
@@ -2602,6 +2602,7 @@ internal fun JSONObject.readOptions(): ImportOptions {
         "german" -> ImportLanguage.German
         "french" -> ImportLanguage.French
         "spanish" -> ImportLanguage.Spanish
+        "indonesian" -> ImportLanguage.Indonesian
         "chinese" -> if (optBoolean("traditional")) ImportLanguage.Traditional else ImportLanguage.Simplified
         else -> throw IOException("The desktop offered an unsupported language.")
     }

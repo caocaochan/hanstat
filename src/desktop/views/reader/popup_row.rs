@@ -219,6 +219,23 @@ pub(crate) fn gloss_pills_only(line: &hanstat_dict::gloss::GlossLine) -> bool {
             .all(|s| (s.pill != GlossPill::None && s.link.is_none()) || s.text.trim().is_empty())
 }
 
+/// The popup's borders, padding and scroll bar at the sides, px.
+const POPUP_SIDES: f32 = 30.0;
+
+/// About how wide the longest part of `word` is that has no place to break.
+fn unbreakable_width(word: &str, font_size: f32) -> f32 {
+    word.split_inclusive([' ', '-'])
+        .map(|part| {
+            part.trim_end()
+                .chars()
+                .map(crate::reader_state::char_width_em)
+                .sum::<f32>()
+        })
+        .fold(0.0, f32::max)
+        * font_size
+        * 1.04
+}
+
 /// One icon beside the word, as on the phone: plain, and filled when it is on.
 fn action(
     id: (&'static str, usize),
@@ -279,6 +296,7 @@ pub(super) fn render_popup_row(
             let configured = pop_cfg.anki.profile(lang_for_word).configured();
 
             let mut reading_row = div()
+                .max_w_full()
                 .flex()
                 .flex_wrap()
                 .items_baseline()
@@ -376,14 +394,23 @@ pub(super) fn render_popup_row(
                 pop_cfg.shows("reading") && (!morae.is_empty() || !g.reading_tones.is_empty());
             let mut pron = (pop_cfg.shows("ipa") && !g.pron.is_empty()).then(|| {
                 div()
+                    .min_w_0()
+                    .max_w_full()
                     .text_size(px(pctx.read_fs))
                     .text_color(rth.subtle())
-                    .child(pctx.text(
-                        ix,
-                        if read { 4000 } else { 600 },
-                        if read { " " } else { "\n" },
-                        g.pron.join(" · "),
-                    ))
+                    // Each its own box: a line breaks between two of them.
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(4.0))
+                    .children(g.pron.iter().enumerate().map(|(i, p)| {
+                        let last = i + 1 == g.pron.len();
+                        div().max_w_full().child(pctx.text(
+                            ix,
+                            (if read { 4000 } else { 600 }) + i,
+                            if read || i > 0 { " " } else { "\n" },
+                            if last { p.clone() } else { format!("{p} ·") },
+                        ))
+                    }))
             });
             if !read && let Some(pron) = pron.take() {
                 reading_row = reading_row.child(pron);
@@ -415,16 +442,26 @@ pub(super) fn render_popup_row(
                     tones.push((at..at + ch.len_utf8(), HighlightStyle::color(col)));
                 }
             }
+            // Several pronunciations are a line of text, not a reading of the word below.
+            let pron_line = !read && g.pron.len() > 1;
             let headword_el = div()
                 .flex()
                 .flex_col()
-                .items_center()
+                .map(|d| {
+                    if pron_line {
+                        d.items_start()
+                    } else {
+                        d.items_center()
+                    }
+                })
                 .min_w_0()
+                .max_w_full()
                 .when(read || (pop_cfg.shows("ipa") && !g.pron.is_empty()), |d| {
                     d.child(reading_row)
                 })
                 .child(
                     div()
+                        .max_w_full()
                         .text_size(px(pctx.head_fs))
                         .line_height(px((pctx.head_fs * 1.3).round()))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -435,12 +472,25 @@ pub(super) fn render_popup_row(
                         ),
                 );
 
+            // A word too long to stand beside the icons whole gets a line of its own.
+            let icons = ["known", "name", "save", "history", "card"]
+                .iter()
+                .filter(|k| pop_cfg.shows(k))
+                .count();
+            let own_line = pctx.width > 0.0
+                && unbreakable_width(&g.headword, pctx.head_fs)
+                    > pctx.width - POPUP_SIDES - 8.0 - icons as f32 * 30.0;
             let mut header = div()
                 .w_full()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+                .map(|d| {
+                    if own_line {
+                        d.flex_col()
+                    } else {
+                        d.items_center().justify_between()
+                    }
+                })
+                .gap(px(if own_line { 0.0 } else { 8.0 }))
                 .child(
                     div()
                         .id(("pop-word", id_base + gi))
@@ -504,6 +554,7 @@ pub(super) fn render_popup_row(
                     div()
                         .flex()
                         .flex_none()
+                        .when(own_line, |d| d.justify_end())
                         .items_center()
                         .when(pop_cfg.shows("known"), |slot| slot.child(match known_state {
                             WordKnownState::Unknown => action(("pop-known", id_base + gi), Icon::KnownWord, false, rth.text(), true, rth)
@@ -1460,11 +1511,10 @@ pub(super) fn render_popup_row(
             let is_summary = *is_summary;
             let open_now = *open_now;
 
-            let indent = if line.depth > 1 {
-                (line.depth - 1) as f32 * 14.0
-            } else {
-                0.0
-            };
+            let columns = hanstat_dict::gloss::ListColumns::of(
+                entry.lines.iter().map(|l| (l.depth, l.marker.as_str())),
+            );
+            let indent = columns.indent(line.depth) * pctx.pop_fs;
 
             // Lines composed solely of tag pills (e.g. Jitendex `[exp] [adjective]` or
             // `[1-dan] [transitive]`) render as compact rounded mini-chips.
@@ -1474,7 +1524,7 @@ pub(super) fn render_popup_row(
                 let chip_fs = (pctx.pop_fs * 0.78).round().max(10.0);
                 let chip_lh = (chip_fs * 1.25).round();
                 let mut chips = div()
-                    .id(("pop-gl", id_base + gi * 4096 + ei * 256 + li))
+                    .id(("pop-gl", (level << 40) | (gi << 26) | (ei << 14) | li))
                     .w_full()
                     .min_w_0()
                     .pl(px(indent))
@@ -1571,7 +1621,7 @@ pub(super) fn render_popup_row(
             }
 
             let mut row_div = div()
-                .id(("pop-gl", id_base + gi * 4096 + ei * 256 + li))
+                .id(("pop-gl", (level << 40) | (gi << 26) | (ei << 14) | li))
                 .w_full()
                 .min_w_0()
                 .pl(px(indent))
@@ -1598,8 +1648,9 @@ pub(super) fn render_popup_row(
                 };
                 row_div = row_div.child(
                     div()
-                        .w(px(18.0))
+                        .w(px(columns.column(line.depth) * pctx.pop_fs - 4.0))
                         .flex_none()
+                        .whitespace_nowrap()
                         .font_weight(if line.marker == "•" {
                             FontWeight::NORMAL
                         } else {

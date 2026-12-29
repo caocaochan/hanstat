@@ -167,7 +167,7 @@ internal fun EmblemPicker(modifier: Modifier = Modifier) {
         EmblemStyle.entries.forEach { style ->
             val on = style == now
             val shape = RoundedCornerShape(12.dp)
-            Column(Modifier.fillMaxWidth().clip(shape).background(if (on) mix(p.accent, p.base, .1f) else p.mantle).border(if (on) 2.dp else 1.dp, if (on) p.accent else p.border, shape)
+            Column(Modifier.fillMaxWidth().clip(shape).background(if (on && !p.isEInk) mix(p.accent, p.base, .1f) else p.mantle).border(if (on) 2.dp else 1.dp, if (on) p.accent else p.border, shape)
                 .selectable(on, role = Role.RadioButton) { Emblems.choose(ctx, style) }.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Say(style.label, 15f, if (on) p.accentText else p.text, weight = FontWeight.Medium)
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { listOf("first-1", "books-3", "hours-4", "flow-3").forEach { Emblem(it, 68.dp, style = style) } }

@@ -114,13 +114,9 @@ pub fn cjk_fallbacks_for(script: hanstat_reading_core::typeset::ScriptLang) -> g
 pub fn cjk_fallbacks(lang: hanstat_reading_core::lang::Lang) -> gpui::FontFallbacks {
     use hanstat_reading_core::typeset::ScriptLang;
     cjk_fallbacks_for(match lang {
-        hanstat_reading_core::lang::Lang::Zh
-        | hanstat_reading_core::lang::Lang::En
-        | hanstat_reading_core::lang::Lang::De
-        | hanstat_reading_core::lang::Lang::Fr
-        | hanstat_reading_core::lang::Lang::Es => ScriptLang::ZhHans,
         hanstat_reading_core::lang::Lang::Ja => ScriptLang::Ja,
         hanstat_reading_core::lang::Lang::Ko => ScriptLang::Ko,
+        _ => ScriptLang::ZhHans,
     })
 }
 
@@ -134,8 +130,8 @@ pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
         match lang {
             Lang::Ko => "Malgun Gothic",
             Lang::Ja => "Yu Gothic",
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => FONT_UI,
-            Lang::Zh => "Microsoft YaHei",
+            l if l.is_latin() => FONT_UI,
+            _ => "Microsoft YaHei",
         }
     }
     #[cfg(target_os = "macos")]
@@ -144,8 +140,8 @@ pub fn popup_body_font(lang: hanstat_reading_core::lang::Lang) -> &'static str {
         match lang {
             Lang::Ko => "Apple SD Gothic Neo",
             Lang::Ja => "Hiragino Sans",
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => FONT_UI,
-            Lang::Zh => "PingFang SC",
+            l if l.is_latin() => FONT_UI,
+            _ => "PingFang SC",
         }
     }
     #[cfg(not(any(windows, target_os = "macos")))]

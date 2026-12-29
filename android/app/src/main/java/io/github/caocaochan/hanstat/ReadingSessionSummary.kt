@@ -113,18 +113,16 @@ internal data class SessionSummaryUiModel(
             (dayGoalChars <= 0 || dayTotalChars >= dayGoalChars)
 }
 
-private fun sessionUnitLabels(lang: BookLanguage): Triple<String, String, String> = when (lang) {
-    BookLanguage.Korean -> Triple("Syllables read", "spm", "syl")
-    BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish ->
-        Triple("Words read", "wpm", "words")
-    BookLanguage.Simplified, BookLanguage.Traditional, BookLanguage.Japanese ->
-        Triple("Characters read", "cpm", "ch")
+private fun sessionUnitLabels(lang: BookLanguage): Triple<String, String, String> = when {
+    lang == BookLanguage.Korean -> Triple("Syllables read", "spm", "syl")
+    lang.isLatin -> Triple("Words read", "wpm", "words")
+    else -> Triple("Characters read", "cpm", "ch")
 }
 
-private fun sessionUnitHeader(lang: BookLanguage): String = when (lang) {
-    BookLanguage.Korean -> "SYLLABLES"
-    BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "WORDS"
-    BookLanguage.Simplified, BookLanguage.Traditional, BookLanguage.Japanese -> "CHARACTERS"
+private fun sessionUnitHeader(lang: BookLanguage): String = when {
+    lang == BookLanguage.Korean -> "SYLLABLES"
+    lang.isLatin -> "WORDS"
+    else -> "CHARACTERS"
 }
 
 private fun formatSessionDateRange(startSecs: Long, endSecs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
@@ -202,7 +200,8 @@ private fun GoalRing(
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
+                // On e-ink a thin circle, for the arc to stand out.
+                style = Stroke(width = if (BuildConfig.EREADER_BUILD) 1.dp.toPx() else stroke, cap = StrokeCap.Round),
             )
             if (clamped > 0.005f) {
                 drawArc(
@@ -287,6 +286,7 @@ internal fun ReadingSessionSummaryDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        NoDim()
         Column(
             Modifier
                 .padding(horizontal = 16.dp, vertical = 20.dp)
@@ -346,7 +346,7 @@ internal fun ReadingSessionSummaryDialog(
                 }
                 GlyphButton(Glyph.Close, "Close", onClick = onDismiss)
             }
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            HorizontalDivider(color = p.border.soft(0.6f))
 
             // 2. Scrollable stats body
             PagedColumn(
@@ -391,7 +391,7 @@ internal fun ReadingSessionSummaryDialog(
                             .pageGroup()
                             .clip(RoundedCornerShape(12.dp))
                             .background(p.mantle)
-                            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -438,7 +438,7 @@ internal fun ReadingSessionSummaryDialog(
                         .pageGroup()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
-                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -447,7 +447,7 @@ internal fun ReadingSessionSummaryDialog(
                         GoalRing(
                             progress = model.goalProgress,
                             arcColor = if (model.goalMet) p.green else p.accent,
-                            trackColor = p.border.copy(alpha = 0.45f),
+                            trackColor = p.border.soft(0.45f),
                             textColor = if (model.goalMet) p.green else p.text,
                         )
                     }
@@ -490,7 +490,7 @@ internal fun ReadingSessionSummaryDialog(
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (eink) Color.Transparent else p.peach.copy(alpha = 0.14f))
-                                .border(1.dp, if (eink) p.text else p.peach.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .border(1.dp, if (eink) p.text else p.peach.soft(0.35f), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.End,
                         ) {
@@ -519,7 +519,7 @@ internal fun ReadingSessionSummaryDialog(
                 style = MaterialTheme.typography.bodyMedium, color = p.accentText)
 
             // 3. Footer actions
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            HorizontalDivider(color = p.border.soft(0.6f))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -570,7 +570,7 @@ private fun SummaryMetricTile(
         modifier
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
             .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -635,7 +635,7 @@ internal fun BookReadingSessionsCard(
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -664,7 +664,7 @@ internal fun BookReadingSessionsCard(
 
         sessions.take(5).forEachIndexed { idx, sess ->
             if (idx > 0) {
-                HorizontalDivider(color = p.border.copy(alpha = 0.35f))
+                HorizontalDivider(color = p.border.soft(0.35f))
             }
             BookSessionListRow(
                 session = sess,
@@ -703,13 +703,13 @@ internal fun BookReadingSessionsCard(
                     }
                     GlyphButton(Glyph.Close, "Close") { allOpen = false }
                 }
-                HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                HorizontalDivider(color = p.border.soft(0.5f))
                 PagedLazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     itemsIndexed(sessions) { idx, sess ->
-                        if (idx > 0) HorizontalDivider(color = p.border.copy(alpha = 0.3f))
+                        if (idx > 0) HorizontalDivider(color = p.border.soft(0.3f))
                         BookSessionListRow(
                             session = sess,
                             language = language,

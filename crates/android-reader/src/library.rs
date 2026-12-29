@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 // 4: profiles store `lang` (all 6 languages) instead of binary `korean`.
-const PROFILE_VERSION: u32 = 4;
+// 5: `total_characters` of a Latin-script book counts its words.
+const PROFILE_VERSION: u32 = 5;
 /// Word-lookup budget for mobile beam search (~0.2–0.5 s on a phone CPU).
 const ANDROID_SEARCH_BUDGET: f64 = 2e8;
 const ANDROID_MAX_BEAM_WIDTH: usize = 16;

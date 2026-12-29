@@ -71,7 +71,8 @@ internal fun VocabularyHistoryRow(row: JSONObject, host: RowHost) {
                 else if (row.optBoolean("strong")) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
         row.optJSONArray("bar")?.let { parts ->
             val picks = row.optJSONArray("picks")
-            Canvas(Modifier.fillMaxWidth().height(if (picks == null) 10.dp else 16.dp).background(p.border)
+            val patterns = if (p.isEInk) List(6) { patternBrush(it) } else emptyList()
+            Canvas(Modifier.fillMaxWidth().height(if (picks == null) 10.dp else 16.dp).tile(p.border)
                 .then(if (picks == null) Modifier else Modifier.pointerInput(row) {
                     // The buttons below open the same parts.
                     detectTapGestures { at ->
@@ -84,7 +85,8 @@ internal fun VocabularyHistoryRow(row: JSONObject, host: RowHost) {
                 var x = 0f
                 repeat(parts.length()) { i ->
                     val width = size.width * parts.getInt(i) / row.getInt("max")
-                    drawRect(colors[i % 6], Offset(x, 0f), Size(width, size.height))
+                    if (patterns.isEmpty()) drawRect(colors[i % 6], Offset(x, 0f), Size(width, size.height))
+                    else if (width > 0) { drawRect(patterns[i % 6], Offset(x, 0f), Size(width, size.height)); inkFrame(Offset(x, 0f), Size(width, size.height), 1.dp.toPx(), p.text) }
                     x += width
                 }
             }
@@ -104,7 +106,8 @@ internal fun VocabularyHistoryRow(row: JSONObject, host: RowHost) {
                 val h = size.height / 7
                 repeat(days.length()) { i ->
                     val n = days.getInt(i)
-                    drawRect(if (n == 0) p.border else p.green.copy(alpha = (0.35f + n / 30f).coerceAtMost(1f)),
+                    if (p.isEInk) heatMark(if (n == 0) 0 else (1 + n / 8).coerceAtMost(4), Offset(i / 7 * w, i % 7 * h), Size(w * .85f, h * .85f), p.text)
+                    else drawRect(if (n == 0) p.border else p.green.copy(alpha = (0.35f + n / 30f).coerceAtMost(1f)),
                         Offset(i / 7 * w, i % 7 * h), Size(w * .85f, h * .85f))
                 }
             }
@@ -145,7 +148,10 @@ internal fun VocabularyHistoryRow(row: JSONObject, host: RowHost) {
                 val label = b.getString("label")
                 if (b.has("on")) FilterChip(b.getBoolean("on"), { activate(b) }, label = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (row.optBoolean("legend")) Box(Modifier.size(10.dp).background(colors[(index + row.optInt("first")) % 6]))
+                        val slot = (index + row.optInt("first")) % 6
+                        // On paper of its own, as a chosen chip is black.
+                        if (row.optBoolean("legend") && p.isEInk) Box(Modifier.background(p.base).padding(1.5.dp)) { if (row.optBoolean("lines")) DashSwatch(slot) else PartSwatch(slot, p.text) }
+                        else if (row.optBoolean("legend")) Box(Modifier.size(10.dp).background(colors[(index + row.optInt("first")) % 6]))
                         Text(label)
                     }
                 })

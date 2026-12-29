@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.VerticalDivider
@@ -324,11 +323,11 @@ private enum class Destination(val title: String, val glyph: Glyph) {
 @Composable
 private fun DestinationIcon(destination: Destination, on: Boolean, waiting: Int) {
     val p = LocalYedu.current
-    val icon = @Composable { Symbol(destination.glyph, if (on) p.accentText else p.muted, filled = on) }
+    val icon = @Composable { Symbol(destination.glyph, if (on && p.isEInk) p.base else if (on) p.accentText else p.muted, filled = on) }
     if (destination != Destination.Review || waiting == 0) return icon()
     BadgedBox({
         // Beside the icon rather than over it.
-        Badge(Modifier.offset(x = 5.dp, y = (-2).dp), containerColor = if (BuildConfig.EREADER_BUILD) p.text else p.accent, contentColor = if (BuildConfig.EREADER_BUILD) p.base else p.onAccent) {
+        Badge(Modifier.offset(x = 5.dp, y = (-2).dp).inkEdge(CircleShape), containerColor = if (BuildConfig.EREADER_BUILD) p.base else p.accent, contentColor = if (BuildConfig.EREADER_BUILD) p.text else p.onAccent) {
             Text(if (waiting > 999) "999+" else "$waiting")
         }
     }) { icon() }
@@ -568,9 +567,7 @@ private fun YeduApp(
             }
             val (daySecs, dayChars) = offlineLibrary.loadDayEffectiveTotals(dayEpoch, targetBook.language)
             val (goalMins, goalChars) = ts.goalForDay(dayEpoch)
-            val totalChars = offlineLibrary.shelfSummaries[targetBook.id]?.let { s ->
-                if (targetBook.language.isLatin) s.totalWords.toInt() else s.totalCharacters.toInt()
-            } ?: 0
+            val totalChars = offlineLibrary.shelfSummaries[targetBook.id]?.totalCharacters?.toInt() ?: 0
             val curProg = if (targetBook.imported?.read == true) 1f else (targetBook.progress / 100f).coerceIn(0f, 1f)
             activeSessionSummary = SessionSummaryUiModel(
                 bookId = targetBook.id,
@@ -1210,9 +1207,7 @@ private fun YeduApp(
                         val today = offlineLibrary.todayStats
                         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
                         val (goalMins, goalChars) = ts.goalForDay(todayEpoch)
-                        val totalChars = offlineLibrary.shelfSummaries[selectedBook.id]?.let { s ->
-                            if (selectedBook.language.isLatin) s.totalWords.toInt() else s.totalCharacters.toInt()
-                        } ?: 0
+                        val totalChars = offlineLibrary.shelfSummaries[selectedBook.id]?.totalCharacters?.toInt() ?: 0
                         activeSessionSummary = SessionSummaryUiModel(
                             bookId = selectedBook.id,
                             bookTitle = selectedBook.title,
@@ -1727,7 +1722,7 @@ private fun YeduApp(
                                 icon = { DestinationIcon(destination, tab == destination, review.waiting) },
                                 label = { FitText(destination.title, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 2.dp)) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
+                                    indicatorColor = if (BuildConfig.EREADER_BUILD) p.text else p.accent.copy(alpha = 0.16f),
                                     selectedTextColor = p.text,
                                     unselectedTextColor = p.muted,
                                 ),
@@ -1802,7 +1797,7 @@ private fun YeduApp(
                                         .background(if (surface.eink) p.base else p.mantle)
                                         .border(
                                             if (surface.eink) 1.5.dp else 1.dp,
-                                            if (surface.eink) p.border else p.border.copy(alpha = 0.7f),
+                                            if (surface.eink) p.border else p.border.soft(0.7f),
                                             pillShape,
                                         )
                                         .clickable {
@@ -1860,7 +1855,7 @@ private fun YeduApp(
                         if (scrolled > 0.02f) {
                             HorizontalDivider(
                                 thickness = if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp,
-                                color = if (BuildConfig.EREADER_BUILD) p.border else p.border.copy(alpha = 0.55f * scrolled),
+                                color = if (BuildConfig.EREADER_BUILD) p.border else p.border.soft(0.55f * scrolled),
                             )
                         }
                         }
@@ -1885,7 +1880,7 @@ private fun YeduApp(
                                     icon = { DestinationIcon(destination, tab == destination, review.waiting) },
                                     label = { FitText(destination.title, MaterialTheme.typography.labelSmall, Modifier.padding(horizontal = 2.dp)) },
                                     colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = if (BuildConfig.EREADER_BUILD) p.surface else p.accent.copy(alpha = 0.16f),
+                                        indicatorColor = if (BuildConfig.EREADER_BUILD) p.text else p.accent.copy(alpha = 0.16f),
                                         selectedTextColor = p.text,
                                         unselectedTextColor = p.muted,
                                     ),

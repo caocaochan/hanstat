@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -488,7 +487,7 @@ internal fun CataloguesScreen(
                                 .pageGroup()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(p.mantle)
-                                .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(12.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -604,7 +603,7 @@ internal fun CataloguesScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(p.mantle)
-                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                    .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(10.dp))
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1029,7 +1028,7 @@ private fun DuChineseCourseRow(
             .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .border(1.dp, p.border.soft(0.5f), RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1041,7 +1040,7 @@ private fun DuChineseCourseRow(
                         .height(74.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(p.surface)
-                        .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                        .border(1.dp, p.border.soft(0.5f), RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     val bmp = coverBitmap
@@ -1149,7 +1148,7 @@ private fun SlowChineseEpisodeRow(
             .pageGroup()
             .clip(RoundedCornerShape(12.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .border(1.dp, p.border.soft(0.5f), RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1163,8 +1162,8 @@ private fun SlowChineseEpisodeRow(
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(p.teal.copy(alpha = 0.16f))
-                        .border(1.dp, p.teal.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .background(p.teal.tint(0.16f))
+                        .border(1.dp, p.teal.soft(0.45f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text("Sentence sync", color = p.tealText, style = MaterialTheme.typography.labelSmall)
@@ -1223,8 +1222,8 @@ private fun DuruEditionRow(
             .fillMaxWidth()
             .pageGroup()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) p.accent.copy(alpha = 0.08f) else p.mantle)
-            .border(1.dp, if (selected) p.accent.copy(alpha = 0.55f) else p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .background(if (selected) p.accent.tint(0.08f) else p.mantle)
+            .border(1.dp, if (selected) p.accent.soft(0.55f) else p.border.soft(0.5f), RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

@@ -19,7 +19,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -1041,7 +1040,7 @@ internal fun ReadingAppearancePanel(
     }
     if (showFineLayout) {
         Column(
-            Modifier.fillMaxWidth().background(p.crust, RoundedCornerShape(12.dp)).padding(14.dp),
+            Modifier.fillMaxWidth().tile(p.crust, RoundedCornerShape(12.dp)).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             var lineDraft by remember(layout.effectiveLineSpacing) { mutableFloatStateOf(layout.effectiveLineSpacing) }
@@ -1289,7 +1288,7 @@ internal fun ReaderThemePanel(
     val palette = selected.palette(app, draft.page, draft.ink, draft)
     // Rich multi-role preview showing page, desk, body text, accent link, lookup/read-aloud highlights & 5 word marks.
     Column(
-        Modifier.fillMaxWidth().background(palette.crust, RoundedCornerShape(14.dp)).padding(8.dp),
+        Modifier.fillMaxWidth().tile(palette.crust, RoundedCornerShape(14.dp)).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Column(
@@ -1302,15 +1301,15 @@ internal fun ReaderThemePanel(
                 Text("Link", color = palette.accent, style = MaterialTheme.typography.labelSmall)
                 Text(
                     "Lookup", color = palette.text, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.background(palette.yellow.copy(alpha = 0.35f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                    modifier = Modifier.tile(palette.yellow.copy(alpha = 0.35f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
                 )
                 Text(
                     "Search", color = palette.text, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.background(palette.peach.copy(alpha = 0.34f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                    modifier = Modifier.tile(palette.peach.copy(alpha = 0.34f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
                 )
                 Text(
                     "Read aloud", color = palette.text, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.background(palette.teal.copy(alpha = 0.28f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                    modifier = Modifier.tile(palette.teal.copy(alpha = 0.28f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
                 )
             }
             val wordLabels = listOf("Unknown", "New", "Learning", "Young", "Mature")
@@ -1575,7 +1574,7 @@ internal fun NumericSliderHeader(
             Modifier
                 .clip(pillShape)
                 .background(p.mantle)
-                .border(1.dp, p.border.copy(alpha = 0.8f), pillShape)
+                .border(1.dp, p.border.soft(0.8f), pillShape)
                 .clickable(role = Role.Button) {
                     draft = initialInput
                     invalid = false

@@ -165,7 +165,7 @@ impl ScriptKey {
             Some(Lang::Zh) => Self::ZhHans,
             Some(Lang::Ja) => Self::Ja,
             Some(Lang::Ko) => Self::Ko,
-            Some(Lang::En | Lang::De | Lang::Fr | Lang::Es) | None => Self::Latin,
+            _ => Self::Latin,
         }
     }
 
@@ -185,7 +185,7 @@ impl ScriptKey {
             "zh_hant" | "zh-hant" | "traditional" => Some(Self::ZhHant),
             "ja" | "japanese" => Some(Self::Ja),
             "ko" | "korean" => Some(Self::Ko),
-            "latin" | "en" | "de" | "fr" | "es" => Some(Self::Latin),
+            "latin" | "en" | "de" | "fr" | "es" | "id" => Some(Self::Latin),
             _ => None,
         }
     }

@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -190,7 +191,7 @@ internal fun ReaderLookupSheet(
     }
     val hasLatinDicts = remember(dictionaries) {
         dictionaries.any {
-            it.enabled && it.termCount > 0 && it.effectiveLanguage in setOf("English", "German", "French", "Spanish")
+            it.enabled && it.termCount > 0 && it.effectiveLanguage in setOf("English", "German", "French", "Spanish", "Indonesian")
         }
     }
     val frequencyTitles = remember(dictionaries) {
@@ -637,7 +638,7 @@ internal fun ReaderLookupSheet(
                                         }
                                         val chunks = remember(frame, lines, frame.foldVersion) {
                                             if (openFolds.isEmpty()) cachedDefaultGlossChunks(lines)
-                                            else chunkGlossLines(visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open })
+                                            else chunkGlossLines(visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open }, all = lines)
                                         }
                                         ReadingColumn(label, newReading) {
                                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -652,7 +653,7 @@ internal fun ReaderLookupSheet(
                                                 chunks.forEach { chunk ->
                                                     when (chunk) {
                                                         is GlossChunk.PillRow -> GlossPillRow(
-                                                            chunk.depth,
+                                                            chunk.place,
                                                             chunk.line,
                                                             chunk.topSpace,
                                                             sourceDictId = sense.dictionaryId,
@@ -660,7 +661,7 @@ internal fun ReaderLookupSheet(
                                                             onLinkTap = openNested,
                                                         )
                                                         is GlossChunk.Batch -> GlossBatchBlock(
-                                                            chunk.depth,
+                                                            chunk.place,
                                                             chunk.kind,
                                                             chunk.lines,
                                                             sourceDictId = sense.dictionaryId,
@@ -671,6 +672,7 @@ internal fun ReaderLookupSheet(
                                                             val id = "$foldKey/${chunk.line.summary}"
                                                             val open = openFolds[id] ?: chunk.line.open
                                                             GlossLineRow(
+                                                                chunk.place,
                                                                 chunk.line,
                                                                 open,
                                                                 sourceDictId = sense.dictionaryId,
@@ -718,13 +720,13 @@ internal fun ReaderLookupSheet(
                                     val chunks = if (!foldExpanded) {
                                         cachedDefaultGlossChunks(all)
                                     } else {
-                                        chunkGlossLines(visibleGlossLines(all) { fold, open -> openFolds["$foldKey/$fold"] ?: open })
+                                        chunkGlossLines(visibleGlossLines(all) { fold, open -> openFolds["$foldKey/$fold"] ?: open }, all = all)
                                     }
                                     items(chunks.size, key = { cIdx -> "gloss-$foldKey-$cIdx" }, contentType = { "gloss" }) { cIdx ->
                                         ReadingColumn(label, newReading && cIdx == 0) {
                                             when (val chunk = chunks[cIdx]) {
                                                 is GlossChunk.PillRow -> GlossPillRow(
-                                                    chunk.depth,
+                                                    chunk.place,
                                                     chunk.line,
                                                     chunk.topSpace,
                                                     sourceDictId = sense.dictionaryId,
@@ -732,7 +734,7 @@ internal fun ReaderLookupSheet(
                                                     onLinkTap = openNested,
                                                 )
                                                 is GlossChunk.Batch -> GlossBatchBlock(
-                                                    chunk.depth,
+                                                    chunk.place,
                                                     chunk.kind,
                                                     chunk.lines,
                                                     sourceDictId = sense.dictionaryId,
@@ -743,6 +745,7 @@ internal fun ReaderLookupSheet(
                                                     val id = "$foldKey/${chunk.line.summary}"
                                                     val open = openFolds[id] ?: chunk.line.open
                                                     GlossLineRow(
+                                                        chunk.place,
                                                         chunk.line,
                                                         open,
                                                         sourceDictId = sense.dictionaryId,
@@ -1116,7 +1119,14 @@ private fun LookupTerm(
         val spoken = readings.map {
             if (isChinese) tonedReading(it, group.term, palette, popupSettings) else AnnotatedString(it, SpanStyle(color = palette.accentText))
         } + ipa.map { AnnotatedString(it, SpanStyle(color = palette.accentText)) }
-        spoken.firstOrNull() to spoken.drop(1).takeIf { it.isNotEmpty() }?.let { rest ->
+        // Several pronunciations are one line of text, which may wrap.
+        if (readings.isEmpty() && spoken.size > 1) buildAnnotatedString {
+            spoken.forEachIndexed { i, sound ->
+                if (i > 0) append(AnnotatedString(" · ", SpanStyle(color = palette.muted)))
+                append(sound)
+            }
+        } to null
+        else spoken.firstOrNull() to spoken.drop(1).takeIf { it.isNotEmpty() }?.let { rest ->
             buildAnnotatedString {
                 rest.forEachIndexed { i, sound ->
                     append(AnnotatedString(if (i > 0) " · " else "· ", SpanStyle(color = palette.muted)))
@@ -1170,12 +1180,12 @@ private fun LookupTerm(
                 LookupInfoLine("", frequencyBadges, if (onToggleKoreanGrammar == null) trace else emptyList(), info)
             }
         } else {
-            Row(Modifier.fillMaxWidth()) {
-                Box(Modifier.weight(1f).heightIn(min = 40.dp).padding(end = 6.dp), contentAlignment = Alignment.CenterStart) {
+            HeadingWithActions(word.text, actions) {
                     LookupHeadword(
                         word, modifier,
                         spoken = (readings + ipaReadings).joinToString(", "),
                         over = sounds.first,
+                        overStart = readings.isEmpty() && ipaReadings.size > 1,
                         more = sounds.second,
                         reading = pitch,
                         form = forms,
@@ -1185,13 +1195,44 @@ private fun LookupTerm(
                         allowLatinLookup = allowLatinLookup,
                         onLookup = onLookup,
                     )
-                }
-                actions()
             }
             LookupInfoLine(badgeLine, frequencyBadges, if (onToggleKoreanGrammar == null) trace else emptyList(), info)
         }
         if (onToggleKoreanGrammar != null && trace.isNotEmpty()) {
             KoreanTraceRow(trace, koreanGrammarOpen, onToggleKoreanGrammar)
+        }
+    }
+}
+
+/**
+ * A popup entry's word with its icons beside it, or below it if the word would
+ * have to be broken to stand there.
+ */
+@Composable
+private fun HeadingWithActions(word: String, actions: @Composable () -> Unit, heading: @Composable () -> Unit) {
+    val measurer = rememberTextMeasurer()
+    val style = lookupHeadwordStyle()
+    val density = LocalDensity.current
+    val whole = remember(word, style, density) {
+        word.split(' ', '-').maxOf { measurer.measure(it, style, softWrap = false).size.width }
+    }
+    Layout(contents = listOf(heading, { Row { actions() } }), Modifier.fillMaxWidth()) { (headings, icons), limits ->
+        val gap = 6.dp.roundToPx()
+        val icon = icons.first().measure(Constraints(maxWidth = limits.maxWidth))
+        val beside = limits.maxWidth - icon.width - gap
+        val below = whole > beside
+        val text = headings.first().measure(Constraints(maxWidth = if (below) limits.maxWidth else beside.coerceAtLeast(1)))
+        if (below) {
+            layout(limits.maxWidth, text.height + icon.height) {
+                text.place(0, 0)
+                icon.place(limits.maxWidth - icon.width, text.height)
+            }
+        } else {
+            val height = maxOf(text.height, icon.height, 40.dp.roundToPx())
+            layout(limits.maxWidth, height) {
+                text.place(0, (height - text.height) / 2)
+                icon.place(limits.maxWidth - icon.width, 0)
+            }
         }
     }
 }
@@ -1216,7 +1257,7 @@ private fun KoreanTraceRow(
                     .clip(chipShape)
                     .let { m ->
                         if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, chipShape)
-                        else m.background(palette.accentText.copy(alpha = if (palette.dark) 0.16f else 0.12f))
+                        else m.background(palette.accentText.tint(if (palette.dark) 0.16f else 0.12f))
                     }
                     .clickable(role = Role.Button, onClickLabel = if (open) "Hide grammar explanation" else "Explain conjugation and grammar") {
                         onToggle()
@@ -1268,8 +1309,8 @@ private fun KoreanGrammarCard(
             .let { m ->
                 if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
                 else m
-                    .background(palette.accentText.copy(alpha = if (palette.dark) 0.10f else 0.06f))
-                    .border(1.dp, palette.accentText.copy(alpha = if (palette.dark) 0.28f else 0.20f), shape)
+                    .background(palette.accentText.tint(if (palette.dark) 0.10f else 0.06f))
+                    .border(1.dp, palette.accentText.soft(if (palette.dark) 0.28f else 0.20f), shape)
             }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -1318,7 +1359,7 @@ private fun KoreanGrammarCard(
                     .clip(stepBoxShape)
                     .let { m ->
                         if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, stepBoxShape)
-                        else m.background(palette.muted.copy(alpha = if (palette.dark) 0.14f else 0.09f))
+                        else m.background(palette.muted.tint(if (palette.dark) 0.14f else 0.09f))
                     }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1362,7 +1403,7 @@ private fun KoreanGrammarCard(
         }
         explanation.notes.forEachIndexed { ni, note ->
             if (ni > 0) {
-                HorizontalDivider(color = palette.border.copy(alpha = 0.65f))
+                HorizontalDivider(color = palette.border.soft(0.65f))
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 FlowRow(
@@ -1377,7 +1418,7 @@ private fun KoreanGrammarCard(
                             .clip(pillShape)
                             .let { m ->
                                 if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, pillShape)
-                                else m.background(palette.accentText.copy(alpha = if (palette.dark) 0.18f else 0.13f))
+                                else m.background(palette.accentText.tint(if (palette.dark) 0.18f else 0.13f))
                             }
                             .let { m ->
                                 if (primaryQuery != null && onOpenEnding != null) {
@@ -1411,7 +1452,7 @@ private fun KoreanGrammarCard(
                                 .clip(lvlShape)
                                 .let { m ->
                                     if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, lvlShape)
-                                    else m.background(palette.tealText.copy(alpha = if (palette.dark) 0.18f else 0.13f))
+                                    else m.background(palette.tealText.tint(if (palette.dark) 0.18f else 0.13f))
                                 }
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {
@@ -1677,7 +1718,7 @@ private fun KanjiInfoCard(entry: DictionaryKanjiEntry, palette: YeduPalette) {
             .clip(shape)
             .let { m ->
                 if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, shape)
-                else m.background(palette.surface.copy(alpha = 0.45f))
+                else m.background(palette.surface.tint(0.45f))
             }
             .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),

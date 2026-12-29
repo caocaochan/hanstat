@@ -87,7 +87,7 @@ pub(super) fn render_reading_dates(
                 .text_size(th.sz(12.0))
                 .line_height(th.sz(18.0))
                 .text_color(th.muted)
-                .child("Use YYYY-MM-DD. Untracked characters are spread across these dates. Leave Started blank to count them on the finish date."),
+                .child("Use YYYY-MM-DD. Untracked reading is spread across these dates. Leave Started blank to count it on the finish date."),
         )
         .when(start_only, |d| {
             d.child(
@@ -221,7 +221,11 @@ pub(super) fn render_reset_book_confirm_modal(
             bits.push(crate::store::fmt_duration(info.read_secs));
         }
         if info.read_chars > 0 {
-            bits.push(format!("{} chars", fmt_int(info.read_chars)));
+            bits.push(format!(
+                "{} {}",
+                fmt_int(info.read_chars),
+                info.lang.spec().count_unit.plural_short()
+            ));
         }
         if info.listen_secs >= 1.0 {
             bits.push(format!(
@@ -265,7 +269,7 @@ pub(super) fn render_reset_book_confirm_modal(
     };
     let body = if app.store.known.read_book(&info.id).is_some() {
         format!(
-            "{body} The read mark stays. Unmark the book separately to remove its backfilled characters."
+            "{body} The read mark stays. Unmark the book separately to remove its backfilled reading."
         )
     } else {
         body

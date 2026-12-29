@@ -1,6 +1,7 @@
 //! The Stats tab: the collection and its vocabulary.
 
 use super::*;
+use hanstat_reading_core::lang::CountUnit;
 
 pub(super) fn render_stats_tab(
     app: &YeduApp,
@@ -139,7 +140,7 @@ pub(super) fn render_collection_stats(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let korean = app.library_lang.is_ko();
+    let counted_in = app.library_lang.spec().count_unit;
     let vocab = app
         .lib_vocab_stats
         .as_ref()
@@ -243,7 +244,7 @@ pub(super) fn render_collection_stats(
                     (c, format!("{p:.1}% known · {lbl}"))
                 })
                 .unwrap_or_else(|| (th.blue, "Not yet analysed".to_owned()));
-            let unit = if korean { "syllables" } else { "chars" };
+            let unit = counted_in.plural_short();
             BarItem {
                 label: SharedString::from(format!("#{}", i + 1)),
                 value: b.han_total as f32,
@@ -273,7 +274,7 @@ pub(super) fn render_collection_stats(
             };
             let adj = (p - off).clamp(0.0, 100.0);
             let (_, _, c, lbl) = th.difficulty_style(Difficulty::from_percent(adj));
-            let unit = if korean { "syllables" } else { "chars" };
+            let unit = counted_in.plural_short();
             Some(ScatterDot {
                 x: (b.han_total as f32 / max_len).sqrt(),
                 y_pct: adj as f32,
@@ -318,10 +319,10 @@ pub(super) fn render_collection_stats(
                     th,
                 ))
                 .child(kpi_tile(
-                    if korean {
-                        "HANGUL SYLLABLES"
-                    } else {
-                        "CHARACTERS"
+                    match counted_in {
+                        CountUnit::Syllables => "HANGUL SYLLABLES",
+                        CountUnit::Words => "WORDS WITH NAMES",
+                        _ => "CHARACTERS",
                     },
                     fmt_int(total_chars),
                     format!(
@@ -357,7 +358,7 @@ pub(super) fn render_collection_stats(
                     ))
                 })
                 .when_some(longest, |row, b| {
-                    let unit_l = if korean { "syllables" } else { "chars" };
+                    let unit_l = counted_in.plural_short();
                     row.child(kpi_tile(
                         "LONGEST BOOK",
                         b.title.clone(),
@@ -397,7 +398,7 @@ pub(super) fn render_collection_stats(
                                     read_frac * 100.0,
                                     fmt_int(read_chars),
                                     fmt_int(total_chars),
-                                    if korean { "syllables" } else { "chars" }
+                                    counted_in.plural_short()
                                 )),
                         ),
                 )
@@ -602,7 +603,7 @@ pub(super) fn render_vocabulary_stats(
     th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let korean = app.library_lang.is_ko();
+    let counted_in = app.library_lang.spec().count_unit;
     let Some(stats) = app
         .lib_vocab_stats
         .as_ref()
@@ -692,21 +693,23 @@ pub(super) fn render_vocabulary_stats(
                     th.text,
                     th,
                 ))
-                .child(kpi_tile(
-                    if korean {
-                        "UNIQUE SYLLABLES"
-                    } else {
-                        "UNIQUE CHARACTERS"
-                    },
-                    fmt_int(stats.unique_chars as u64),
-                    format!(
-                        "{} for 98% · {} occurrences in all",
-                        fmt_int(stats.chars_cover_at[3] as u64),
-                        fmt_int(stats.total_chars)
-                    ),
-                    th.text,
-                    th,
-                ))
+                .when(counted_in != CountUnit::Words, |row| {
+                    row.child(kpi_tile(
+                        if counted_in == CountUnit::Syllables {
+                            "UNIQUE SYLLABLES"
+                        } else {
+                            "UNIQUE CHARACTERS"
+                        },
+                        fmt_int(stats.unique_chars as u64),
+                        format!(
+                            "{} for 98% · {} occurrences in all",
+                            fmt_int(stats.chars_cover_at[3] as u64),
+                            fmt_int(stats.total_chars)
+                        ),
+                        th.text,
+                        th,
+                    ))
+                })
                 .child(kpi_tile(
                     "WORDS FOR 98%",
                     fmt_int(stats.cover_at[3] as u64),
@@ -736,21 +739,23 @@ pub(super) fn render_vocabulary_stats(
                     th.mauve_ink,
                     th,
                 ))
-                .child(kpi_tile(
-                    if korean {
-                        "SYLLABLES KNOWN"
-                    } else {
-                        "CHARACTERS KNOWN"
-                    },
-                    format!("{char_known_pct:.1}%"),
-                    format!(
-                        "{} of {}",
-                        fmt_int(stats.known_chars as u64),
-                        fmt_int(stats.unique_chars as u64)
-                    ),
-                    th.green_ink,
-                    th,
-                )),
+                .when(counted_in != CountUnit::Words, |row| {
+                    row.child(kpi_tile(
+                        if counted_in == CountUnit::Syllables {
+                            "SYLLABLES KNOWN"
+                        } else {
+                            "CHARACTERS KNOWN"
+                        },
+                        format!("{char_known_pct:.1}%"),
+                        format!(
+                            "{} of {}",
+                            fmt_int(stats.known_chars as u64),
+                            fmt_int(stats.unique_chars as u64)
+                        ),
+                        th.green_ink,
+                        th,
+                    ))
+                }),
         )
         .child(
             div()

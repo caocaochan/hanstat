@@ -233,7 +233,7 @@ internal fun EInkAppearanceTabs(
     }
     val latin = @Composable {
         EInkChoices("Latin hyphenation", LatinHyphenationMode.entries.map { it to it.title }, layout.latinHyphenation) { onLayout(layout.copy(latinHyphenation = it)) }
-        EInkToggleRow("Hanging punctuation", "Marks stand in the margin of English, French, German and Spanish books", layout.latinOpticalMargins) { onLayout(layout.copy(latinOpticalMargins = it)) }
+        EInkToggleRow("Hanging punctuation", "Marks stand in the margin of English, French, German, Spanish and Indonesian books", layout.latinOpticalMargins) { onLayout(layout.copy(latinOpticalMargins = it)) }
     }
     val korean = @Composable {
         EInkChoices("Korean line breaks", KoreanLineBreaks.entries.map { it to it.shortTitle }, layout.koBreaks) { onLayout(layout.copy(koBreaks = it)) }

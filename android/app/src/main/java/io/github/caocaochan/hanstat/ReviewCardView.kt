@@ -290,7 +290,7 @@ private fun PartZone(h: Hand, part: CardPart, content: @Composable () -> Unit) {
     val accent = if (h.p.isEInk) h.p.text else if (h.highlightDeckScope) h.p.teal else h.p.accent
     val bg = when {
         !active -> Color.Transparent
-        h.p.isEInk -> h.p.surface
+        h.p.isEInk -> h.p.base
         else -> accent.copy(alpha = if (h.p.dark) 0.14f else 0.10f)
     }
     val shape = RoundedCornerShape(10.dp)
@@ -657,7 +657,7 @@ private fun Speakers(h: Hand, sounds: List<Int>, big: Boolean) {
     if (sounds.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (n in sounds) Box(
             Modifier.size(if (big) 76.dp else 40.dp).clip(RoundedCornerShape(if (big) 18.dp else 10.dp))
-                .background(h.p.accent.copy(alpha = 0.18f)).clickable { h.act.play(n) }
+                .tile(h.p.accent.copy(alpha = 0.18f), RoundedCornerShape(if (big) 18.dp else 10.dp)).clickable { h.act.play(n) }
                 .semantics { role = Role.Button; contentDescription = "Play" },
             contentAlignment = Alignment.Center,
         ) { Symbol(Glyph.Sound, h.p.accentText, if (big) 36 else 20) }
@@ -807,7 +807,7 @@ private fun NoPicture(h: Hand, x: ShownPicture) {
     val web = x.name.startsWith("http:") || x.name.startsWith("https:")
     val why = if (web) "Picture on the web, not loaded" else if (x.file == null) "Picture missing" else "Picture can't be read"
     Row(
-        Modifier.clip(RoundedCornerShape(h.sz(10f))).background(h.box).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.clip(RoundedCornerShape(h.sz(10f))).tile(h.box, RoundedCornerShape(h.sz(10f))).padding(horizontal = 14.dp, vertical = 10.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Symbol(Glyph.Picture, h.p.muted, 18)
@@ -842,8 +842,8 @@ private fun Masks(h: Hand, masks: List<CardMask>) {
                 m.state == CardCover.Open -> drawPath(path, p.accent, style = Stroke(2.5.dp.toPx()))
                 m.state == CardCover.Covered && uncovered -> {}
                 m.state == CardCover.Covered -> {
-                    drawPath(path, androidx.compose.ui.graphics.lerp(p.muted, p.surface, 0.5f))
-                    drawPath(path, p.crust.copy(alpha = 0.6f), style = Stroke(1.dp.toPx()))
+                    drawPath(path, if (p.isEInk) p.base else androidx.compose.ui.graphics.lerp(p.muted, p.surface, 0.5f))
+                    drawPath(path, if (p.isEInk) p.text else p.crust.copy(alpha = 0.6f), style = Stroke(if (p.isEInk) 1.5.dp.toPx() else 1.dp.toPx()))
                 }
                 else -> {
                     drawPath(path, p.accent)
@@ -900,7 +900,7 @@ private fun Folds(h: Hand, folds: List<CardFold>, room: Float, key: String) {
             }
         }
         folds.forEachIndexed { i, f ->
-            if (open(i, f)) Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(h.sz(10f))).background(h.box).padding(h.sz(10f), h.sz(8f))) {
+            if (open(i, f)) Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(h.sz(10f))).tile(h.box, RoundedCornerShape(h.sz(10f))).padding(h.sz(10f), h.sz(8f))) {
                 Blocks(h, f.blocks, room - 20f, "$key.$i")
             }
         }
@@ -913,15 +913,15 @@ private fun Gloss(h: Hand, b: CardBlock.Gloss, key: String) {
     val folds = h.state.folds
     val dp = h.part(CardPart.Dictionary)
     val baseSp = (dp.sizeSp * h.typo.scale).coerceIn(10f, 48f)
-    val chunks = chunkGlossLines(visibleGlossLines(lines) { fold, open -> folds["$key/$fold"] ?: open })
+    val chunks = chunkGlossLines(visibleGlossLines(lines) { fold, open -> folds["$key/$fold"] ?: open }, all = lines)
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(3.dp)) {
         if (b.title.isNotEmpty()) Text(b.title, color = h.p.muted, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
         for (c in chunks) when (c) {
-            is GlossChunk.PillRow -> GlossPillRow(c.depth, c.line, c.topSpace)
-            is GlossChunk.Batch -> GlossBatchBlock(c.depth, c.kind, c.lines, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight)
+            is GlossChunk.PillRow -> GlossPillRow(c.place, c.line, c.topSpace)
+            is GlossChunk.Batch -> GlossBatchBlock(c.place, c.kind, c.lines, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight)
             is GlossChunk.Summary -> {
                 val open = folds["$key/${c.line.summary}"] ?: c.line.open
-                GlossLineRow(c.line, open, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight) { folds["$key/${c.line.summary}"] = !open }
+                GlossLineRow(c.place, c.line, open, baseFontSizeSp = baseSp, fontFamily = dp.family, fontWeight = dp.weight) { folds["$key/${c.line.summary}"] = !open }
             }
         }
     }

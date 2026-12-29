@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,16 +50,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import java.time.LocalTime
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** Sprite sheet geometry (desktop `src/mascot.rs`): a row per expression, 12 frames of 70×78. */
+/** Logical frame size. Indonesian sheets have two source pixels per axis per unit. */
 private const val W = 70
 private const val H = 78
 internal const val MASCOT_SCALE_MIN = 1
@@ -74,9 +76,24 @@ internal fun mascotDpPerPixel(scaleStep: Int): Float = when (scaleStep.coerceIn(
     else -> 3.0f
 }
 
-internal fun mascotWidthDp(scaleStep: Int = MASCOT_SCALE_DEFAULT): Dp = (W * mascotDpPerPixel(scaleStep)).dp
-internal fun mascotHeightDp(scaleStep: Int = MASCOT_SCALE_DEFAULT): Dp = (H * mascotDpPerPixel(scaleStep)).dp
-internal val HomeMascotHeight = mascotHeightDp(MASCOT_SCALE_DEFAULT)
+private fun sourceDensity(design: Int) = if (isIndonesian(design)) 2 else 1
+
+internal fun mascotPixelScale(requested: Float, source: Int): Int =
+    ceil(requested / source).toInt().coerceAtLeast(1) * source
+
+@Composable
+internal fun mascotSize(design: Int, scaleStep: Int): DpSize = with(LocalDensity.current) {
+    val source = remember(design) { sourceDensity(design) }
+    val scale = mascotPixelScale(mascotDpPerPixel(scaleStep) * density, source)
+    DpSize((W * scale).toDp(), (H * scale).toDp())
+}
+
+@Composable
+internal fun mascotThumbnailSize(design: Int, height: Dp): DpSize = with(LocalDensity.current) {
+    val source = remember(design) { sourceDensity(design) }
+    val scale = mascotPixelScale(height.toPx() / THUMB_H, source)
+    DpSize((THUMB_W * scale).toDp(), (THUMB_H * scale).toDp())
+}
 internal const val FRAMES = 12
 private const val ROW_IDLE = 0
 private const val ROW_BLINK = 1
@@ -90,8 +107,8 @@ private const val DAY_LINES = 21
 private const val BASE_LINES = 26
 private const val TOTAL_ZH_LINES = 31
 
-/** The desktop's designs 1–48 (`MascotDesign`): sheets `mascot_dN_day/night`. */
-internal const val MASCOT_DESIGNS = 48
+/** The desktop's designs 1–54 (`MascotDesign`): sheets `mascot_dN_day/night`. */
+internal const val MASCOT_DESIGNS = 54
 private fun isWanglin(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsWanglin(design.toUByte())
 private fun isJapanese(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsJapanese(design.toUByte())
 private fun isKorean(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsKorean(design.toUByte())
@@ -99,6 +116,7 @@ private fun isEnglish(design: Int) = io.github.caocaochan.hanstat.readerbridge.m
 private fun isSpanish(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsSpanish(design.toUByte())
 private fun isGerman(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsGerman(design.toUByte())
 private fun isFrench(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFrench(design.toUByte())
+private fun isIndonesian(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsIndonesian(design.toUByte())
 private fun isFemale(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsFemale(design.toUByte())
 private fun isMusical(design: Int) = io.github.caocaochan.hanstat.readerbridge.mascotIsMusical(design.toUByte())
 
@@ -436,6 +454,8 @@ private fun lineResource(context: Context, design: Int, i: Int): Int {
         isGerman(design) -> "mascot_de_male_%02d".format(i + 1)
         isFrench(design) && isFemale(design) -> "mascot_fr_female_%02d".format(i + 1)
         isFrench(design) -> "mascot_fr_male_%02d".format(i + 1)
+        isIndonesian(design) && isFemale(design) -> "mascot_id_female_%02d".format(i + 1)
+        isIndonesian(design) -> "mascot_id_male_%02d".format(i + 1)
         i >= BASE_LINES -> "mascot_wanglin_%02d".format(i - BASE_LINES + 1)
         isFemale(design) -> "mascot_female_%02d".format(i + 1)
         else -> "mascot_line_%02d".format(i + 1)
@@ -456,10 +476,43 @@ private fun loadMascotSheetCached(context: Context, design: Int, night: Boolean)
     return bmp
 }
 
-private fun loadMascotSheet(context: Context, design: Int, night: Boolean): android.graphics.Bitmap? {
+internal fun loadMascotSheet(context: Context, design: Int, night: Boolean): android.graphics.Bitmap? {
     val resource = sheetResource(context, design, night)
     if (resource == 0) return null
-    return BitmapFactory.decodeResource(context.resources, resource)
+    val options = BitmapFactory.Options().apply { inScaled = false }
+    val source = sourceDensity(design)
+    return BitmapFactory.decodeResource(context.resources, resource, options)?.takeIf {
+        it.width == W * FRAMES * source && it.height == H * 9 * source
+    }
+}
+
+@Composable
+private fun rememberMascotSheet(design: Int, night: Boolean): ImageBitmap? {
+    val context = LocalContext.current
+    // Reset the previous bitmap immediately on a shuffle or a day/night change.
+    return androidx.compose.runtime.key(design, night) {
+        androidx.compose.runtime.produceState(mascotSheetCache.get(design to night)) {
+            if (value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                loadMascotSheetCached(context, design, night)
+            }
+        }.value
+    }
+}
+
+private fun DrawScope.drawMascotFrame(sheet: ImageBitmap, frame: Int, row: Int, hop: Int = 0, crop: Boolean = false) {
+    val source = sheet.width / (W * FRAMES)
+    val x = if (crop) THUMB_X else 0
+    val y = if (crop) THUMB_Y else 0
+    val width = if (crop) THUMB_W else W
+    val height = if (crop) THUMB_H else H
+    drawImage(
+        sheet,
+        srcOffset = IntOffset((frame * W + x) * source, (row * H + y) * source),
+        srcSize = IntSize(width * source, height * source),
+        dstOffset = IntOffset(0, -hop * (size.width / width).roundToInt()),
+        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+        filterQuality = FilterQuality.None,
+    )
 }
 
 private val mascotThumbCache = android.util.LruCache<Int, ImageBitmap>(16)
@@ -479,7 +532,8 @@ internal fun mascotThumbnailsFor(context: Context, designs: IntRange): Map<Int, 
     designs.mapNotNull { d ->
         val bmp = mascotThumbCache.get(d) ?: run {
             val sheet = loadMascotSheet(context, d, false) ?: return@mapNotNull null
-            val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X, THUMB_Y, THUMB_W, THUMB_H)
+            val s = sourceDensity(d)
+            val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X * s, THUMB_Y * s, THUMB_W * s, THUMB_H * s)
             if (thumb !== sheet) sheet.recycle()
             thumb.asImageBitmap().also { mascotThumbCache.put(d, it) }
         }
@@ -513,15 +567,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     var prefs by remember { mutableStateOf(MascotPrefs.load(context)) }
     var design by remember { mutableIntStateOf(shuffleDue(context, prefs) ?: prefs.design) }
     var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
-    val cachedSheet = remember(design, night) { mascotSheetCache.get(design to night) }
-    val loadedSheet by androidx.compose.runtime.produceState(cachedSheet, design, night) {
-        if (value == null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                loadMascotSheetCached(context, design, night)
-            }
-        }
-    }
-    val sheet = loadedSheet ?: return
+    val sheet = rememberMascotSheet(design, night)
     val hat = rememberHat(design)
     val bags = remember { LineBags() }
     var now by remember { mutableLongStateOf(System.nanoTime()) }
@@ -657,10 +703,8 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         if (bubbleLineIdx != null && !bubbleBelow) {
             MascotSpeechBubble(lineText(design, bubbleLineIdx), tailOnTop = false)
         }
-        val mascotW = mascotWidthDp(prefs.scaleStep)
-        val mascotH = mascotHeightDp(prefs.scaleStep)
         Canvas(
-            Modifier.size(mascotW, mascotH)
+            Modifier.requiredSize(mascotSize(design, prefs.scaleStep))
                 .semantics { contentDescription = "Mascot" }
                 .clickable(
                     interactionSource = null, indication = null, role = Role.Button,
@@ -671,14 +715,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
             if (night) {
                 drawNightFireflies(now / 1e9, fireflyMode)
             }
-            drawImage(
-                sheet,
-                srcOffset = IntOffset(frame * W, row * H),
-                srcSize = IntSize(W, H),
-                dstOffset = IntOffset(0, (-up * scale).roundToInt()),
-                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                filterQuality = FilterQuality.None,
-            )
+            drawMascotFrame(sheet ?: return@Canvas, frame, row, up)
             hat?.draw(this, frame, up, scale)
             if (row == ROW_FLUTE) {
                 if (isMusical(design)) drawFluteNotes(now / 1e9, night)
@@ -718,14 +755,7 @@ internal fun MascotPopupOverlay(
     val prefs = remember(visible) { MascotPrefs.load(context) }
     val hat = rememberHat(prefs.design)
     val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }
-    val cachedSheet = remember(prefs.design, night) { mascotSheetCache.get(prefs.design to night) }
-    val sheet by androidx.compose.runtime.produceState(cachedSheet, prefs.design, night) {
-        if (value == null) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                loadMascotSheetCached(context, prefs.design, night)
-            }
-        }
-    }
+    val sheet = rememberMascotSheet(prefs.design, night)
     AnimatedVisibility(
         visible = visible && sheet != null,
         enter = if (moves) slideInHorizontally(initialOffsetX = { it }) + fadeIn() else androidx.compose.animation.EnterTransition.None,
@@ -742,19 +772,11 @@ internal fun MascotPopupOverlay(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             MascotSpeechBubble(text = text, leading = leadingBubbleContent)
-            val mascotW = mascotWidthDp(prefs.scaleStep.coerceAtMost(3))
-            val mascotH = mascotHeightDp(prefs.scaleStep.coerceAtMost(3))
-            Canvas(Modifier.size(mascotW, mascotH).semantics { this.contentDescription = contentDescription }) {
+            val spriteSize = mascotSize(prefs.design, prefs.scaleStep.coerceAtMost(3))
+            Canvas(Modifier.requiredSize(spriteSize).semantics { this.contentDescription = contentDescription }) {
                 val scale = size.width / W
                 if (night) drawNightFireflies(t, if (showSparks) FireflyMode.Scatter else FireflyMode.Idle)
-                drawImage(
-                    bmp,
-                    srcOffset = IntOffset(frame * W, (rowBase + mouth.coerceIn(0, 2)) * H),
-                    srcSize = IntSize(W, H),
-                    dstOffset = IntOffset(0, (-hop * scale).roundToInt()),
-                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                    filterQuality = FilterQuality.None,
-                )
+                drawMascotFrame(bmp, frame, rowBase + mouth.coerceIn(0, 2), hop)
                 hat?.draw(this, frame, hop, scale)
                 if (showSparks && moves) drawCheerSparks(t)
             }
@@ -889,21 +911,9 @@ internal fun MascotSpeechBubble(
 /** Static pixel-crisp preview sprite for Settings → Mascot so the user can judge size and design immediately. */
 @Composable
 internal fun MascotLivePreview(design: Int, night: Boolean, scaleStep: Int, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val sheet = remember(design, night) {
-        loadMascotSheet(context, design, night)?.asImageBitmap()
-    } ?: return
-    val mascotW = mascotWidthDp(scaleStep)
-    val mascotH = mascotHeightDp(scaleStep)
-    Canvas(modifier.size(mascotW, mascotH)) {
-        drawImage(
-            sheet,
-            srcOffset = IntOffset(0, ROW_IDLE * H),
-            srcSize = IntSize(W, H),
-            dstOffset = IntOffset.Zero,
-            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-            filterQuality = FilterQuality.None,
-        )
+    val sheet = rememberMascotSheet(design, night)
+    Canvas(modifier.requiredSize(mascotSize(design, scaleStep))) {
+        drawMascotFrame(sheet ?: return@Canvas, 0, ROW_IDLE)
         if (night) drawNightFireflies(1.5)
     }
 }
@@ -914,15 +924,8 @@ internal fun MascotPicture(height: Dp, cheer: Boolean = false, modifier: Modifie
     val context = LocalContext.current
     if (!forceShow && !remember { mascotEnabled(context) }) return
     val look = remember { MascotPrefs.load(context).let { it.design to isNight(it.nightStart, it.nightEnd) } }
-    val sheet by androidx.compose.runtime.produceState(mascotSheetCache.get(look)) {
-        if (value == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loadMascotSheetCached(context, look.first, look.second) }
-    }
-    Canvas(modifier.size(height * THUMB_W / THUMB_H, height)) {
-        sheet?.let {
-            drawImage(
-                it, srcOffset = IntOffset(THUMB_X, (if (cheer) ROW_CHEER else ROW_IDLE) * H + THUMB_Y), srcSize = IntSize(THUMB_W, THUMB_H),
-                dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.None,
-            )
-        }
+    val sheet = rememberMascotSheet(look.first, look.second)
+    Canvas(modifier.requiredSize(mascotThumbnailSize(look.first, height))) {
+        drawMascotFrame(sheet ?: return@Canvas, 0, if (cheer) ROW_CHEER else ROW_IDLE, crop = true)
     }
 }

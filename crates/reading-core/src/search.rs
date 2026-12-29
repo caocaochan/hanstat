@@ -120,6 +120,18 @@ pub fn find_european_lemma_ranges(
                 }
             }
         }
+        crate::lang::Lang::Id => {
+            for c in crate::id::deinflect(&q_lower) {
+                if !targets.contains(&c.text) {
+                    targets.push(c.text);
+                }
+            }
+            for eq in crate::id::credit_equivalents(&q_lower) {
+                if !targets.contains(&eq) {
+                    targets.push(eq);
+                }
+            }
+        }
         _ => return Vec::new(),
     }
 
@@ -137,6 +149,9 @@ pub fn find_european_lemma_ranges(
                 .iter()
                 .any(|c| targets.contains(&c.text)),
             crate::lang::Lang::Es => crate::es::deinflect(tok)
+                .iter()
+                .any(|c| targets.contains(&c.text)),
+            crate::lang::Lang::Id => crate::id::deinflect(tok)
                 .iter()
                 .any(|c| targets.contains(&c.text)),
             _ => false,
@@ -338,6 +353,18 @@ mod tests {
             .map(|r| &de_p[r])
             .collect();
         assert_eq!(de_hits, vec!["angerufen", "ruft", "an"]);
+
+        let id_p = "Buku-bukunya dibaca oleh anak-anak, lalu kubaca dan membacanya lagi.";
+        let id_baca: Vec<&str> = find_european_lemma_ranges(Lang::Id, id_p, "baca")
+            .into_iter()
+            .map(|r| &id_p[r])
+            .collect();
+        assert_eq!(id_baca, vec!["dibaca", "kubaca", "membacanya"]);
+        let id_buku: Vec<&str> = find_european_lemma_ranges(Lang::Id, id_p, "buku")
+            .into_iter()
+            .map(|r| &id_p[r])
+            .collect();
+        assert_eq!(id_buku, vec!["Buku-bukunya"]);
 
         let fr_p = "Je vais à Paris et ils iront demain.";
         let fr_hits: Vec<&str> = find_european_lemma_ranges(Lang::Fr, fr_p, "aller")

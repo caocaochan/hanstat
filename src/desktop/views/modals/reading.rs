@@ -203,7 +203,7 @@ pub(super) fn render_settings_reading(
                 .child(setting_row(
                     "Daily reading goal",
                     if goal_listening {
-                        "Includes Read aloud listening · edit minutes, characters & listening"
+                        "Includes Read aloud listening · edit minutes, amount & listening"
                     } else {
                         "Set a daily minutes target, character target, or both"
                     },
@@ -960,19 +960,25 @@ pub(super) fn render_settings_reader(
         ("bb-ct", "Chapter time left", bb.chapter_time_left, |b| {
             b.chapter_time_left = !b.chapter_time_left
         }),
-        ("bb-sc", "Session characters", bb.session_chars, |b| {
-            b.session_chars = !b.session_chars
-        }),
+        (
+            "bb-sc",
+            "Session characters or words",
+            bb.session_chars,
+            |b| b.session_chars = !b.session_chars,
+        ),
         ("bb-bt", "Book time left", bb.book_time_left, |b| {
             b.book_time_left = !b.book_time_left
         }),
-        ("bb-sp", "Reading speed (cpm)", bb.session_speed, |b| {
+        ("bb-sp", "Reading speed", bb.session_speed, |b| {
             b.session_speed = !b.session_speed
         }),
-        ("bb-cc", "Chapter characters", bb.chapter_chars, |b| {
-            b.chapter_chars = !b.chapter_chars
-        }),
-        ("bb-bc", "Book characters", bb.book_chars, |b| {
+        (
+            "bb-cc",
+            "Chapter characters or words",
+            bb.chapter_chars,
+            |b| b.chapter_chars = !b.chapter_chars,
+        ),
+        ("bb-bc", "Book characters or words", bb.book_chars, |b| {
             b.book_chars = !b.book_chars
         }),
         ("bb-cp", "Chapter read %", bb.chapter_percent, |b| {
@@ -1211,7 +1217,7 @@ pub(super) fn render_settings_reader(
                 )
                 .child(setting_row(
                     "Latin hyphenation",
-                    "Language-aware hyphenation for English, German, French, and Spanish books",
+                    "Language-aware hyphenation for English, German, French, Spanish, and Indonesian books",
                     hanstat_reading_core::typeset::HyphenationMode::ALL
                         .into_iter()
                         .fold(segmented_track(th), |track, mode| {

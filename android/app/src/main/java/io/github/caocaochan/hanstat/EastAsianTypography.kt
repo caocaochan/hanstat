@@ -126,12 +126,13 @@ internal object EastAsianTypography {
     fun isClosePunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_CLOSE) != 0
     fun isCenteredPunct(cp: Int): Boolean = cp in 0..0xFFFF && (bmpFlags[cp].toInt() and FLAG_CENTERED) != 0
 
-    fun scriptLangCode(language: BookLanguage): Int = when (language) {
-        BookLanguage.Simplified -> 0
-        BookLanguage.Traditional -> 1
-        BookLanguage.Japanese -> 2
-        BookLanguage.Korean -> 3
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> 4
+    fun scriptLangCode(language: BookLanguage): Int = when {
+        language == BookLanguage.Simplified -> 0
+        language == BookLanguage.Traditional -> 1
+        language == BookLanguage.Japanese -> 2
+        language == BookLanguage.Korean -> 3
+        language.isLatin -> 4
+        else -> 0
     }
 
     fun latinLangCode(language: BookLanguage): Int = when (language) {
@@ -139,6 +140,7 @@ internal object EastAsianTypography {
         BookLanguage.German -> 1
         BookLanguage.French -> 2
         BookLanguage.Spanish -> 3
+        BookLanguage.Indonesian -> 4
         else -> -1
     }
 

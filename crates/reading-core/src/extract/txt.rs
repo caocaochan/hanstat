@@ -24,7 +24,7 @@ static KOREAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static EUROPEAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:(?:chapter|part|book|kapitel|teil|buch|abschnitt|chapitre|partie|livre|capítulo|capitulo|parte|libro|tratado|jornada|acto|escena)\s+(?:\d+|[ivxlcdm]+|[a-zäöüßéèêàçáíóúüñ]+)(?:\s*[:.\-–—]\s*\S.*|\s+\S.*)?|(?:prologue|epilogue|preface|introduction|afterword|appendix|vorwort|nachwort|prolog|epilog|einleitung|anhang|préface|épilogue|avant-propos|conclusion|prólogo|prologo|epílogo|epilogo|prefacio|introducción|introduccion|apéndice|apendice)|(?:(?:erstes|zweites|drittes|viertes|fünftes|sechstes|siebtes|achtes|neuntes|zehntes)\s+kapitel|(?:premier|deuxième|troisième|quatrième|cinquième)\s+chapitre|(?:primer|primero|segundo|tercer|tercero|cuarto|quinto|sexto|séptimo|octavo|noveno|décimo)\s+(?:capítulo|capitulo|tratado))(?:\s*[:.\-–—]\s*\S.*)?)$",
+        r"(?i)^(?:(?:chapter|part|book|kapitel|teil|buch|abschnitt|chapitre|partie|livre|capítulo|capitulo|parte|libro|tratado|jornada|acto|escena|bab|bagian)\s+(?:\d+|[ivxlcdm]+|[a-zäöüßéèêàçáíóúüñ]+)(?:\s*[:.\-–—]\s*\S.*|\s+\S.*)?|(?:prologue|epilogue|preface|introduction|afterword|appendix|vorwort|nachwort|prolog|epilog|einleitung|anhang|préface|épilogue|avant-propos|conclusion|prólogo|prologo|epílogo|epilogo|prefacio|introducción|introduccion|apéndice|apendice|kata\s+pengantar|pendahuluan|penutup|daftar\s+isi)|(?:(?:erstes|zweites|drittes|viertes|fünftes|sechstes|siebtes|achtes|neuntes|zehntes)\s+kapitel|(?:premier|deuxième|troisième|quatrième|cinquième)\s+chapitre|(?:primer|primero|segundo|tercer|tercero|cuarto|quinto|sexto|séptimo|octavo|noveno|décimo)\s+(?:capítulo|capitulo|tratado))(?:\s*[:.\-–—]\s*\S.*)?)$",
     )
     .unwrap()
 });
@@ -275,7 +275,20 @@ pub fn load(bytes: &[u8], choice: EncodingChoice) -> Book {
 }
 
 pub fn load_for_language(bytes: &[u8], choice: EncodingChoice, language: LanguageChoice) -> Book {
-    load_with_encoding(bytes, choice, Some(language)).0
+    try_load_with_encoding(bytes, choice, Some(language), false)
+        .expect("non-strict load never fails")
+        .0
+}
+
+/// Like [`load_for_language`], but returns an error instead of falling back to
+/// Chinese when `language` is `Auto` and the text is an unsupported Latin-script
+/// language (e.g. Malay, Italian, Portuguese, Dutch).
+pub fn try_load_for_language(
+    bytes: &[u8],
+    choice: EncodingChoice,
+    language: LanguageChoice,
+) -> Result<Book, String> {
+    try_load_with_encoding(bytes, choice, Some(language), true).map(|(b, _, _)| b)
 }
 
 /// Preserve the synthetic spine used for saved reader positions. The flag
@@ -283,20 +296,25 @@ pub fn load_for_language(bytes: &[u8], choice: EncodingChoice, language: Languag
 pub(crate) fn load_reader_parts(
     bytes: &[u8],
     choice: EncodingChoice,
-) -> (Book, &'static Encoding, bool) {
-    load_with_encoding(bytes, choice, None)
+    language: LanguageChoice,
+) -> Result<(Book, &'static Encoding, bool), String> {
+    try_load_with_encoding(bytes, choice, None, language == LanguageChoice::Auto)
 }
 
-fn load_with_encoding(
+fn try_load_with_encoding(
     bytes: &[u8],
     choice: EncodingChoice,
     analysis_language: Option<LanguageChoice>,
-) -> (Book, &'static Encoding, bool) {
+    strict_lang: bool,
+) -> Result<(Book, &'static Encoding, bool), String> {
     let (text, enc, how, _) = decode(bytes, choice);
+    let explicit_lang = analysis_language.is_some_and(|l| l != LanguageChoice::Auto);
     let detected = if enc == encoding_rs::EUC_KR {
         Lang::Ko
     } else if enc == encoding_rs::SHIFT_JIS || enc == encoding_rs::EUC_JP {
         Lang::Ja
+    } else if strict_lang && !explicit_lang {
+        super::epub::try_script_lang(std::iter::once(text.chars().take(16_384).collect()))?
     } else {
         super::epub::script_lang(std::iter::once(text.chars().take(16_384).collect()))
     };
@@ -314,7 +332,7 @@ fn load_with_encoding(
         let doc = super::aozora::parse(&text);
         notes.push("Aozora Bunko notation: ruby, emphasis, headings and indents read from the text's notes.".into());
         let book = aozora_book(doc, lang, notes, markup);
-        return (book, enc, markup);
+        return Ok((book, enc, markup));
     }
 
     let lines: Vec<&str> = text.lines().collect();
@@ -446,7 +464,7 @@ fn load_with_encoding(
         notes,
         cover: None,
     };
-    (book, enc, false)
+    Ok((book, enc, false))
 }
 
 /// An Aozora text as sections: a heading starts a chapter. `markup` gives
@@ -769,6 +787,50 @@ während in der Küche bereits die Kaffeekanne leise vor sich hin summte.
                 "Gregor",
                 "Guten Morgen!",
             ]
+        );
+    }
+
+    #[test]
+    fn indonesian_txt_headings_and_unsupported_latin_rejection() {
+        let id = "Kata Pengantar\n\nPendahuluan\nPagi itu saya pergi ke kantor naik mobil karena hujan deras.\n\nBab 1: Perjalanan\nTeman-teman di sana sudah menunggu dengan uang untuk membeli buku.\n\nBab Pertama\nKami berjalan bersama melewati pasar yang ramai.\n\nPenutup\nDemikian cerita singkat ini.\n";
+        let book = try_load_for_language(id.as_bytes(), EncodingChoice::Auto, LanguageChoice::Auto)
+            .expect("indonesian detected");
+        assert_eq!(book.lang, Lang::Id);
+        let labels: Vec<_> = book.sections.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Kata Pengantar",
+                "Pendahuluan",
+                "Bab 1: Perjalanan",
+                "Bab Pertama",
+                "Penutup",
+            ]
+        );
+
+        let malay = "Pagi itu awak pergi ke pejabat menaiki kereta kerana hujan lebat. Encik Ahmad berkata bahawa wang itu hanya boleh digunakan di kedai sahaja sekiranya mahu membeli basikal.";
+        let err =
+            try_load_for_language(malay.as_bytes(), EncodingChoice::Auto, LanguageChoice::Auto)
+                .expect_err("malay rejected in Auto");
+        assert!(err.contains("Malay"), "{err}");
+
+        // Manual override still opens a Malay TXT as Indonesian.
+        let forced = try_load_for_language(
+            malay.as_bytes(),
+            EncodingChoice::Auto,
+            LanguageChoice::Indonesian,
+        )
+        .expect("manual choice opens malay");
+        assert_eq!(forced.lang, Lang::Id);
+
+        let italian = "Nel mezzo del cammin di nostra vita mi ritrovai per una selva oscura, che la diritta via era smarrita. Tutto questo non era ancora stato detto.";
+        assert!(
+            try_load_for_language(
+                italian.as_bytes(),
+                EncodingChoice::Auto,
+                LanguageChoice::Auto
+            )
+            .is_err()
         );
     }
 }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -457,7 +456,7 @@ internal fun PopupDictionarySettingsSection(
                 .pageGroup()
                 .clip(RoundedCornerShape(14.dp))
                 .background(previewPalette.base)
-                .border(1.dp, appPalette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                .border(1.dp, appPalette.border.soft(0.6f), RoundedCornerShape(14.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -505,7 +504,7 @@ internal fun PopupDictionarySettingsSection(
                             .weight(1f)
                             .clip(shape)
                             .background(previewPalette.mantle)
-                            .border(1.dp, previewPalette.border.copy(alpha = 0.6f), shape)
+                            .border(1.dp, previewPalette.border.soft(0.6f), shape)
                             .clickable(role = Role.Button) { editingTone = tone }
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -516,7 +515,7 @@ internal fun PopupDictionarySettingsSection(
                                 .size(16.dp)
                                 .clip(CircleShape)
                                 .background(color)
-                                .border(1.dp, previewPalette.text.copy(alpha = 0.25f), CircleShape),
+                                .border(1.dp, previewPalette.text.soft(0.25f), CircleShape),
                         )
                         Spacer(Modifier.size(6.dp))
                         Text("$tone", style = MaterialTheme.typography.labelLarge, color = previewPalette.text)

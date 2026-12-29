@@ -15,6 +15,7 @@ static CEFR_EN_TSV: &str = include_str!("../../../data/CEFR-en.tsv");
 static CEFR_DE_TSV: &str = include_str!("../../../data/CEFR-de.tsv");
 static CEFR_FR_TSV: &str = include_str!("../../../data/CEFR-fr.tsv");
 static CEFR_ES_TSV: &str = include_str!("../../../data/CEFR-es.tsv");
+static CEFR_ID_TSV: &str = include_str!("../../../data/CEFR-id.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Curriculum {
@@ -33,6 +34,8 @@ pub enum Curriculum {
     CefrFr,
     /// Spanish frequency-calibrated CEFR bands; level 1 = A1 … 6 = C2.
     CefrEs,
+    /// Indonesian frequency-calibrated CEFR bands; level 1 = A1 … 6 = C2.
+    CefrId,
 }
 
 impl Curriculum {
@@ -42,6 +45,7 @@ impl Curriculum {
             crate::lang::Lang::De => Some(Self::CefrDe),
             crate::lang::Lang::Fr => Some(Self::CefrFr),
             crate::lang::Lang::Es => Some(Self::CefrEs),
+            crate::lang::Lang::Id => Some(Self::CefrId),
             _ => None,
         }
     }
@@ -79,6 +83,7 @@ static CEFR_EN: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(C
 static CEFR_DE: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_DE_TSV));
 static CEFR_FR: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_FR_TSV));
 static CEFR_ES: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_ES_TSV));
+static CEFR_ID: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_tsv(CEFR_ID_TSV));
 
 fn build_folded_map(entries: &[(u8, &'static str)], fold: bool) -> HashMap<String, u8> {
     let mut map = HashMap::with_capacity(entries.len());
@@ -111,6 +116,8 @@ static CEFR_FR_MAP: LazyLock<HashMap<String, u8>> =
     LazyLock::new(|| build_folded_map(&CEFR_FR, false));
 static CEFR_ES_MAP: LazyLock<HashMap<String, u8>> =
     LazyLock::new(|| build_folded_map(&CEFR_ES, false));
+static CEFR_ID_MAP: LazyLock<HashMap<String, u8>> =
+    LazyLock::new(|| build_folded_map(&CEFR_ID, false));
 
 /// `"A1"` .. `"C2"` for CEFR level 1..=6.
 pub const fn cefr_name(level: u8) -> &'static str {
@@ -163,7 +170,11 @@ pub fn level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Tocfl => format!("TOCFL {}", tocfl_level_name(level)),
         Curriculum::Korean => format!("TOPIK / Level {level}"),
         Curriculum::Jlpt => format!("JLPT {}", jlpt_name(level)),
-        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr | Curriculum::CefrEs => {
+        Curriculum::CefrEn
+        | Curriculum::CefrDe
+        | Curriculum::CefrFr
+        | Curriculum::CefrEs
+        | Curriculum::CefrId => {
             format!("CEFR {}", cefr_name(level))
         }
     }
@@ -182,9 +193,11 @@ pub fn short_level_label(curriculum: Curriculum, level: u8) -> String {
         Curriculum::Tocfl => tocfl_level_name(level).to_owned(),
         Curriculum::Korean => format!("Level {level}"),
         Curriculum::Jlpt => jlpt_name(level),
-        Curriculum::CefrEn | Curriculum::CefrDe | Curriculum::CefrFr | Curriculum::CefrEs => {
-            cefr_name(level).to_owned()
-        }
+        Curriculum::CefrEn
+        | Curriculum::CefrDe
+        | Curriculum::CefrFr
+        | Curriculum::CefrEs
+        | Curriculum::CefrId => cefr_name(level).to_owned(),
     }
 }
 
@@ -206,6 +219,7 @@ fn raw_entries(curriculum: Curriculum) -> &'static [(u8, &'static str)] {
         Curriculum::CefrDe => &CEFR_DE,
         Curriculum::CefrFr => &CEFR_FR,
         Curriculum::CefrEs => &CEFR_ES,
+        Curriculum::CefrId => &CEFR_ID,
     }
 }
 
@@ -241,7 +255,8 @@ pub fn curriculum_levels(curriculum: Curriculum) -> Vec<CurriculumLevel> {
         | Curriculum::CefrEn
         | Curriculum::CefrDe
         | Curriculum::CefrFr
-        | Curriculum::CefrEs => &[1, 2, 3, 4, 5, 6],
+        | Curriculum::CefrEs
+        | Curriculum::CefrId => &[1, 2, 3, 4, 5, 6],
         Curriculum::Jlpt => &[1, 2, 3, 4, 5],
     };
     levels
@@ -309,6 +324,18 @@ pub fn word_level(curriculum: Curriculum, word: &str) -> Option<u8> {
             .or_else(|| CEFR_DE_MAP.get(&trimmed.to_lowercase()).copied()),
         Curriculum::CefrFr => CEFR_FR_MAP.get(&trimmed.to_lowercase()).copied(),
         Curriculum::CefrEs => CEFR_ES_MAP.get(&trimmed.to_lowercase()).copied(),
+        Curriculum::CefrId => {
+            let low = trimmed.to_lowercase();
+            let direct = CEFR_ID_MAP.get(&low).copied();
+            let alt = crate::id::credit_equivalents(&low)
+                .into_iter()
+                .filter_map(|v| CEFR_ID_MAP.get(&v).copied())
+                .min();
+            match (direct, alt) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        }
     }
 }
 
@@ -492,6 +519,37 @@ pub fn normalize_european_list_entry(lang: crate::lang::Lang, raw: &str) -> Stri
                 s = s[3..].trim().to_owned();
             }
             s.to_lowercase()
+        }
+        Lang::Id => {
+            // Strip optional trailing POS / dictionary notes like `(n)`, `(v)`, `(adj)`, `(adv)`,
+            // `(kb)`, `(kk)`, `(ks)` or affix hints like `(me-)` / `(ber-)`.
+            let mut cur = s.trim().to_owned();
+            loop {
+                let low = cur.to_lowercase();
+                let mut stripped = false;
+                for suf in [
+                    " (n)", " (v)", " (adj)", " (adv)", " (n.)", " (v.)", " (kb)", " (kk)",
+                    " (ks)", " (kt)", " (me-)", " (ber-)", " (ter-)", " (pe-)", " (di-)",
+                ] {
+                    if low.ends_with(suf) && cur.len() > suf.len() {
+                        cur.truncate(cur.len() - suf.len());
+                        cur = cur.trim().to_owned();
+                        stripped = true;
+                        break;
+                    }
+                }
+                if !stripped {
+                    break;
+                }
+            }
+            // Strip leading parenthetical affix notes like `(me-) baca` or `me- / baca`.
+            for pre in ["(me-) ", "(ber-) ", "(di-) ", "(ter-) ", "(pe-) "] {
+                if cur.to_lowercase().starts_with(pre) && cur.len() > pre.len() {
+                    cur = cur[pre.len()..].trim().to_owned();
+                    break;
+                }
+            }
+            cur.to_lowercase()
         }
         _ => s,
     }

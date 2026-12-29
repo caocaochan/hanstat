@@ -230,7 +230,8 @@ internal fun ReviewControlsSheet(tab: ReviewTab, keys: ReaderKeyInput) {
                     Modifier
                         .fillMaxWidth()
                         .clip(rowShape)
-                        .background(if (isListening || isPressed) p.accent.copy(alpha = if (p.dark) 0.14f else 0.09f) else Color.Transparent)
+                        .background(if (isListening || isPressed) p.accent.tint(if (p.dark) 0.14f else 0.09f) else Color.Transparent)
+                .inkEdge(rowShape, isListening || isPressed)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -240,7 +241,7 @@ internal fun ReviewControlsSheet(tab: ReviewTab, keys: ReaderKeyInput) {
                     Box(
                         Modifier
                             .clip(pillShape)
-                            .background(if (isListening) p.accent.copy(alpha = 0.22f) else p.surface)
+                            .background(if (isListening) p.accent.tint(0.22f) else p.surface)
                             .border(1.dp, if (isListening || isPressed) p.accent else p.border, pillShape)
                             .clickable(role = Role.Button) { listeningAction = if (isListening) null else row.action }
                             .semantics {
@@ -293,7 +294,7 @@ internal fun ReviewControlsSheet(tab: ReviewTab, keys: ReaderKeyInput) {
 @Composable
 private fun GamepadDiagram(active: String?) {
     val p = LocalYedu.current
-    val outline = p.muted.copy(alpha = 0.75f)
+    val outline = p.muted.soft(0.75f)
     val padFill = p.surface
     val accent = p.accent
     val cA = p.green
@@ -306,6 +307,12 @@ private fun GamepadDiagram(active: String?) {
             val w = size.width
             val h = size.height
             fun pt(x: Float, y: Float) = Offset(w * x, h * y)
+            // On e-ink a part that is not pressed is an outline.
+            val hollow = Stroke(1.5.dp.toPx())
+            fun disc(on: Boolean, r: Float, at: Offset, lit: Color = accent) =
+                if (p.isEInk && !on) drawCircle(p.text, r, at, style = hollow) else drawCircle(if (on) lit else padFill, r, at)
+            fun block(on: Boolean, at: Offset, area: Size, round: Float) =
+                if (p.isEInk && !on) drawRoundRect(p.text, at, area, CornerRadius(round), hollow) else drawRoundRect(if (on) accent else padFill, at, area, CornerRadius(round))
 
             val contour = listOf(
                 0.24f to 0.16f, 0.76f to 0.16f, 0.88f to 0.25f, 0.95f to 0.54f,
@@ -323,25 +330,24 @@ private fun GamepadDiagram(active: String?) {
             drawPath(path, outline, style = Stroke(width = 1.8.dp.toPx()))
 
             // Shoulders LB / RB
-            drawRoundRect(if (active == "lb") accent else padFill, pt(0.16f, 0.07f), Size(w * 0.18f, h * 0.06f), CornerRadius(4.dp.toPx()))
-            drawRoundRect(if (active == "rb") accent else padFill, pt(0.66f, 0.07f), Size(w * 0.18f, h * 0.06f), CornerRadius(4.dp.toPx()))
+            block(active == "lb", pt(0.16f, 0.07f), Size(w * 0.18f, h * 0.06f), 4.dp.toPx())
+            block(active == "rb", pt(0.66f, 0.07f), Size(w * 0.18f, h * 0.06f), 4.dp.toPx())
 
             // Sticks
-            drawCircle(if (active == "left_stick") accent.copy(alpha = 0.45f) else padFill, 14.dp.toPx(), pt(0.24f, 0.38f))
-            drawCircle(if (active == "right_stick") accent.copy(alpha = 0.45f) else padFill, 14.dp.toPx(), pt(0.62f, 0.56f))
+            disc(active == "left_stick", 14.dp.toPx(), pt(0.24f, 0.38f), accent.soft(0.45f))
+            disc(active == "right_stick", 14.dp.toPx(), pt(0.62f, 0.56f), accent.soft(0.45f))
 
             // D-pad
             val dLit = active?.startsWith("dpad_") == true
-            val dCol = if (dLit) accent else padFill
             val dc = pt(0.36f, 0.56f)
             val arm = 13.dp.toPx()
             val thick = 5.dp.toPx()
-            drawRoundRect(dCol, Offset(dc.x - arm, dc.y - thick), Size(arm * 2f, thick * 2f), CornerRadius(3.dp.toPx()))
-            drawRoundRect(dCol, Offset(dc.x - thick, dc.y - arm), Size(thick * 2f, arm * 2f), CornerRadius(3.dp.toPx()))
+            block(dLit, Offset(dc.x - arm, dc.y - thick), Size(arm * 2f, thick * 2f), 3.dp.toPx())
+            block(dLit, Offset(dc.x - thick, dc.y - arm), Size(thick * 2f, arm * 2f), 3.dp.toPx())
 
             // View & Menu
-            drawCircle(if (active == "view") accent else padFill, 5.dp.toPx(), pt(0.45f, 0.38f))
-            drawCircle(if (active == "menu") accent else padFill, 5.dp.toPx(), pt(0.55f, 0.38f))
+            disc(active == "view", 5.dp.toPx(), pt(0.45f, 0.38f))
+            disc(active == "menu", 5.dp.toPx(), pt(0.55f, 0.38f))
 
             // Colored face buttons
             for ((name, x, y, col) in listOf(

@@ -90,6 +90,7 @@ fn latin_no_start(ch: char, lang: Lang) -> bool {
         ch,
         '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '…' | '%' | '‰' | '°' | '’' | '”'
     ) || is_closing_quote(ch, lang)
+        || (lang.is_id() && ch == '—')
 }
 
 /// True when `ch` must never end a Latin line (UAX #14 + language quotes).
@@ -227,6 +228,8 @@ pub fn compose_latin(
             } else if is_dialogue_dash {
                 fixed_space[i] = true;
             }
+        } else if latin.lang.is_id() && ch == ' ' && id_space_is_nonbreaking(cells, i) {
+            fixed_space[i] = true;
         }
     }
 
@@ -322,16 +325,10 @@ pub fn compose_latin(
                 }
             } else if justify_ok && delta > 0.01 && !flex_spaces.is_empty() {
                 // Inter-word justification ONLY — never letter-space inside Latin words!
-                let max_extra = space_sum * 2.2;
-                if delta <= max_extra {
-                    let each = delta / flex_spaces.len() as f32;
-                    for &i in &flex_spaces {
-                        lf[i].gap += each;
-                    }
-                } else {
-                    // Extreme river guard (e.g. single huge URL on a line): cap stretch at 2.2×
-                    // rather than creating unreadable gaps.
-                    let each = max_extra / flex_spaces.len() as f32;
+                // A line is either flush or, when that would tear holes in it (a huge URL
+                // comes next), ragged at its natural spacing: never wide and short.
+                let each = delta / flex_spaces.len() as f32;
+                if each <= em * MAX_SPACE_STRETCH_EM {
                     for &i in &flex_spaces {
                         lf[i].gap += each;
                     }
@@ -393,38 +390,56 @@ fn collect_latin_breaks(
         return breaks;
     }
 
-    // Track hyphenation opportunities from `hypher` inside alphabetic word runs.
+    // Track hyphenation opportunities from `hypher` (or EYD V `id_hyphen` for Indonesian)
+    // inside alphabetic word runs.
     let mut hyph_points: Vec<usize> = Vec::new();
-    if latin.hyphenate == HyphenationMode::Auto
-        && let Some(hl) = hypher_lang(latin.lang)
-    {
-        let mut i = seg_start;
-        while i < seg_end {
-            if !cells[i].ch.is_alphabetic() {
-                i += 1;
-                continue;
-            }
-            let ws = i;
-            while i < seg_end && cells[i].ch.is_alphabetic() {
-                i += 1;
-            }
-            let we = i;
-            if may_auto_hyphenate(cells, ws, we, latin.lang) {
-                let word: String = cells[ws..we].iter().map(|c| c.ch).collect();
-                let min_left = 3usize;
-                let min_right = if latin.lang.is_de() && (we - ws) >= 10 {
-                    2
-                } else {
-                    3
-                };
-                let mut acc_chars = 0usize;
-                for piece in hypher::hyphenate(&word, hl) {
-                    acc_chars += piece.chars().count();
-                    if acc_chars >= min_left && (we - ws).saturating_sub(acc_chars) >= min_right {
-                        let bp = ws + acc_chars;
-                        if bp < we && !in_keep(bp) && !uax50::is_cluster_continuation(cells[bp].ch)
-                        {
-                            hyph_points.push(bp);
+    if latin.hyphenate == HyphenationMode::Auto {
+        let hl = hypher_lang(latin.lang);
+        if hl.is_some() || latin.lang.is_id() {
+            let mut i = seg_start;
+            while i < seg_end {
+                if !cells[i].ch.is_alphabetic() {
+                    i += 1;
+                    continue;
+                }
+                let ws = i;
+                while i < seg_end && cells[i].ch.is_alphabetic() {
+                    i += 1;
+                }
+                let we = i;
+                if may_auto_hyphenate(cells, ws, we, latin.lang) {
+                    let word: String = cells[ws..we].iter().map(|c| c.ch).collect();
+                    if latin.lang.is_id() {
+                        for acc_chars in crate::id_hyphen::line_break_points(&word) {
+                            let bp = ws + acc_chars;
+                            if bp < we
+                                && !in_keep(bp)
+                                && !uax50::is_cluster_continuation(cells[bp].ch)
+                            {
+                                hyph_points.push(bp);
+                            }
+                        }
+                    } else if let Some(hl) = hl {
+                        let min_left = 3usize;
+                        let min_right = if latin.lang.is_de() && (we - ws) >= 10 {
+                            2
+                        } else {
+                            3
+                        };
+                        let mut acc_chars = 0usize;
+                        for piece in hypher::hyphenate(&word, hl) {
+                            acc_chars += piece.chars().count();
+                            if acc_chars >= min_left
+                                && (we - ws).saturating_sub(acc_chars) >= min_right
+                            {
+                                let bp = ws + acc_chars;
+                                if bp < we
+                                    && !in_keep(bp)
+                                    && !uax50::is_cluster_continuation(cells[bp].ch)
+                                {
+                                    hyph_points.push(bp);
+                                }
+                            }
                         }
                     }
                 }
@@ -474,7 +489,10 @@ fn collect_latin_breaks(
         }
 
         // Automatic hyphenation break from `hypher`.
-        if hyph_cursor < hyph_points.len() && hyph_points[hyph_cursor] == at {
+        if hyph_cursor < hyph_points.len()
+            && hyph_points[hyph_cursor] == at
+            && compound_hyphen_cost(cells, seg_start..seg_end, at, latin.lang).is_some()
+        {
             breaks.push(BreakPoint {
                 idx: at,
                 kind: BreakKind::Hyphen,
@@ -488,9 +506,12 @@ fn collect_latin_breaks(
         }
 
         // Break after explicit hyphen, en-dash, em-dash, or slash (`latinreq` / UAX #14).
+        let after_dash_ok = b.is_alphabetic()
+            || is_opening_quote(b, latin.lang)
+            || (latin.lang.is_id() && a == '—' && b.is_alphanumeric());
         if matches!(a, '-' | '\u{2010}' | '–' | '—' | '/')
             && !matches!(b, '-' | '\u{2010}' | '–' | '—' | '/')
-            && (b.is_alphabetic() || is_opening_quote(b, latin.lang))
+            && after_dash_ok
         {
             // Keep leading hyphen of negative number or standalone dash attached.
             let leading_hyphen = a == '-' && (at == seg_start + 1 || cells[at - 2].ch == ' ');
@@ -501,7 +522,12 @@ fn collect_latin_breaks(
                 && (at == seg_start + 1
                     || cells[at - 2].ch.is_whitespace()
                     || is_opening_quote(cells[at - 2].ch, latin.lang));
-            if !leading_hyphen && !es_opening_raya {
+            // In Indonesian, never break at `-` in short hyphenated affixes, clitics, or
+            // number-hyphen forms (`ke-2`, `KTP-mu`, `ciptaan-Nya`, `se-Indonesia`, `di-SK-kan`).
+            let id_short_hyphen = latin.lang.is_id()
+                && matches!(a, '-' | '\u{2010}')
+                && id_hyphen_break_blocked(cells, seg_start, seg_end, at);
+            if !leading_hyphen && !es_opening_raya && !id_short_hyphen {
                 breaks.push(BreakPoint {
                     idx: at,
                     kind: BreakKind::Normal,
@@ -515,6 +541,45 @@ fn collect_latin_breaks(
         kind: BreakKind::Edge,
     });
     breaks
+}
+
+/// How far a word space may grow, in ems, to set a line flush. A line that
+/// needs more is left ragged.
+const MAX_SPACE_STRETCH_EM: f32 = 2.5;
+/// A third line in a row ending with a hyphen: only when nothing else is
+/// possible (`latinreq` §4.1.1).
+const LADDER_COST: f64 = 1e5;
+/// A last line that is only the end of a hyphenated word (`latinreq` §5).
+const STRANDED_FRAGMENT_COST: f64 = 5e3;
+/// What a line left ragged costs, before its width.
+const RAGGED_COST: f64 = 1.5e3;
+
+const fn is_hyphen(c: char) -> bool {
+    matches!(c, '-' | '\u{2010}')
+}
+
+/// The extra cost of hyphenating at `at`, inside a word that has a hyphen of
+/// its own (`well-known`, `mengangguk-angguk`), which is where it should break.
+/// `None`: not at all. That is so for Indonesian doubled words (EYD V), whose
+/// halves are short enough to stay whole.
+fn compound_hyphen_cost(cells: &[Cell], seg: Range<usize>, at: usize, lang: Lang) -> Option<f64> {
+    let mut ws = at;
+    while ws > seg.start && cells[ws - 1].ch.is_alphabetic() {
+        ws -= 1;
+    }
+    let mut we = at;
+    while we < seg.end && cells[we].ch.is_alphabetic() {
+        we += 1;
+    }
+    let joined =
+        (ws > seg.start + 1 && is_hyphen(cells[ws - 1].ch) && cells[ws - 2].ch.is_alphanumeric())
+            || (we + 1 < seg.end && is_hyphen(cells[we].ch) && cells[we + 1].ch.is_alphanumeric());
+    match (joined, lang.is_id()) {
+        (false, _) => Some(0.0),
+        (true, false) => Some(30.0),
+        (true, true) if we - ws < 12 => None,
+        (true, true) => Some(200.0),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -612,6 +677,26 @@ fn plan_latin_segment(
         }];
     }
 
+    let compound: Vec<f64> = breaks
+        .iter()
+        .map(|b| match b.kind {
+            BreakKind::Hyphen => {
+                compound_hyphen_cost(cells, seg_start..seg_end, b.idx, latin.lang).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        })
+        .collect();
+    // The break before the last word: only a piece of it follows a later one.
+    let last_word = breaks
+        .iter()
+        .rposition(|b| b.kind == BreakKind::Normal)
+        .unwrap_or(0);
+    // A line ending in a hyphen, its word's own (`anak-`) or an added one.
+    let hyphen_end = |b: usize| {
+        breaks[b].kind == BreakKind::Hyphen
+            || (breaks[b].kind == BreakKind::Normal && is_hyphen(cells[breaks[b].idx - 1].ch))
+    };
+
     // 3-state backward DP tracking consecutive trailing hyphenated lines
     // (`prev_hyphs`: 0 = none, 1 = 1 in a row, 2 = 2+ in a row).
     // Enforces `latinreq` §4.1 & CSS Text 4 §6.3.5 (no hyphen ladders, no penultimate hyphen).
@@ -662,10 +747,13 @@ fn plan_latin_segment(
                         0.0
                     }
                 } else if justify {
+                    let short = room / f64::from(em);
+                    // Bounded, so that one line that cannot be good never
+                    // makes the lines around it bad.
+                    let ragged = RAGGED_COST + short * 2.0;
                     if sp_w <= 0.001 {
                         // No spaces to stretch on a non-final justified line: heavy penalty.
-                        let r = room / f64::from(em).max(1.0);
-                        40.0 + r * r * 12.0
+                        (40.0 + short * short * 12.0).min(ragged)
                     } else {
                         // Preferred stretch: up to +80% of natural word space (1.8× total).
                         let stretch_cap = sp_w * 0.80;
@@ -673,7 +761,7 @@ fn plan_latin_segment(
                         if r <= 1.0 {
                             r * r * r
                         } else {
-                            1.0 + (r - 1.0).powi(3) * 10.0 + (r - 1.0) * 6.0
+                            (1.0 + (r - 1.0).powi(3) * 10.0 + (r - 1.0) * 6.0).min(ragged)
                         }
                     }
                 } else {
@@ -684,19 +772,33 @@ fn plan_latin_segment(
 
                 // Hyphenation penalties (`latinreq` §4.1, CSS Text 4 §6.3.5).
                 if hyph {
-                    line_cost += if justify { 2.5 } else { 8.0 };
-                    if prev_h == 1 {
-                        line_cost += 28.0; // Discourage 2 consecutive hyphens.
-                    } else if prev_h >= 2 {
-                        line_cost += 400.0; // Effectively forbid 3+ hyphen ladders.
+                    line_cost += if justify { 2.5 } else { 8.0 } + compound[b];
+                    // Penalize hyphenating the penultimate line onto the final line
+                    // (`hyphenate-limit-last`), all the more if nothing else follows there.
+                    if b >= last_word {
+                        line_cost += STRANDED_FRAGMENT_COST;
+                    } else {
+                        let (rest_avail, rest, _, _) = line_metrics(j, seg_end, false, false);
+                        if rest <= rest_avail {
+                            line_cost += 12.0;
+                        }
                     }
-                    // Penalize hyphenating the penultimate line onto the final line (`hyphenate-limit-last`).
-                    if b + 1 == m - 1 {
-                        line_cost += 35.0;
-                    }
+                } else if latin.lang.is_id() && hyphen_end(b) {
+                    // Mild cost for breaking an Indonesian doubled word (`anak-anak`) at its own hyphen:
+                    // prefers keeping it intact when easy, breaks cleanly without a second hyphen when helpful.
+                    line_cost += 0.8;
                 }
 
-                let next_h = if hyph { (prev_h + 1).min(2) } else { 0 };
+                let next_h = if hyphen_end(b) {
+                    match prev_h {
+                        0 => {}
+                        1 => line_cost += 28.0,
+                        _ => line_cost += LADDER_COST,
+                    }
+                    (prev_h + 1).min(2)
+                } else {
+                    0
+                };
                 let total = line_cost + dp[b][next_h];
                 if total < best {
                     best = total;
@@ -731,7 +833,11 @@ fn plan_latin_segment(
             },
             hyphenated: hyph,
         });
-        prev_h = if hyph { (prev_h + 1).min(2) } else { 0 };
+        prev_h = if hyphen_end(next_k) {
+            (prev_h + 1).min(2)
+        } else {
+            0
+        };
         k = next_k;
     }
     out
@@ -762,6 +868,9 @@ pub fn count_syllables(lang: Lang, word: &str) -> usize {
         .map(|hl| hypher::hyphenate(&lower, hl).count())
         .unwrap_or(1);
 
+    if lang == Lang::Id {
+        return crate::id_hyphen::count_indonesian_syllables(&lower);
+    }
     if lang == Lang::Es {
         return count_spanish_syllables(&lower).max(hyph_parts).max(1);
     }
@@ -877,6 +986,115 @@ fn count_spanish_syllables(lower: &str) -> usize {
         prev = v;
     }
     syllables.max(1)
+}
+
+/// True when an ASCII space at `i` in an Indonesian paragraph must stay
+/// non-breaking (`Rp 50.000`, `50 kg`, `10 km`, `R. Ng.`, `K. H.`).
+fn id_space_is_nonbreaking(cells: &[Cell], i: usize) -> bool {
+    let n = cells.len();
+    if i == 0 || i + 1 >= n {
+        return false;
+    }
+    let next_ch = cells[i + 1].ch;
+    // 1. `Rp 50.000`
+    if i >= 2
+        && cells[i - 2].ch == 'R'
+        && cells[i - 1].ch == 'p'
+        && (i == 2 || !cells[i - 3].ch.is_alphanumeric())
+        && next_ch.is_ascii_digit()
+    {
+        return true;
+    }
+    // 2. Number + unit (`50 kg`, `10 km`, `100 %`, `12 jam`, `3 juta`)
+    if cells[i - 1].ch.is_ascii_digit() {
+        let mut end = i + 1;
+        while end < n && (cells[end].ch.is_alphabetic() || matches!(cells[end].ch, '%' | '°')) {
+            end += 1;
+        }
+        let unit: String = cells[i + 1..end].iter().map(|c| c.ch).collect();
+        if matches!(
+            unit.as_str(),
+            "kg" | "g"
+                | "mg"
+                | "km"
+                | "m"
+                | "cm"
+                | "mm"
+                | "l"
+                | "L"
+                | "ml"
+                | "mL"
+                | "ha"
+                | "jam"
+                | "menit"
+                | "detik"
+                | "%"
+                | "°C"
+                | "°F"
+                | "W"
+                | "kW"
+                | "V"
+                | "Hz"
+                | "MB"
+                | "GB"
+                | "TB"
+                | "ribu"
+                | "juta"
+                | "miliar"
+                | "triliun"
+        ) {
+            return true;
+        }
+    }
+    // 3. Initialled Indonesian titles/degrees (`R. Ng.`, `K. H.`, `S. H.`, `M. Pd.`)
+    if i >= 2
+        && cells[i - 1].ch == '.'
+        && cells[i - 2].ch.is_ascii_uppercase()
+        && (i == 2 || cells[i - 3].ch.is_whitespace() || cells[i - 3].ch == '.')
+        && next_ch.is_ascii_uppercase()
+    {
+        let mut end = i + 1;
+        while end < n && end - (i + 1) <= 3 && cells[end].ch.is_ascii_alphabetic() {
+            end += 1;
+        }
+        if end < n && cells[end].ch == '.' && end > i + 1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when breaking right after `-` at `at` in Indonesian is disallowed
+/// (`ke-2`, `KTP-mu`, `ciptaan-Nya`, `se-Indonesia`, `di-SK-kan`, `2000-an`, `S-1`).
+fn id_hyphen_break_blocked(cells: &[Cell], seg_start: usize, seg_end: usize, at: usize) -> bool {
+    // Measure left segment back to start/space/hyphen
+    let mut ls = at - 1;
+    while ls > seg_start && cells[ls - 1].ch.is_alphanumeric() {
+        ls -= 1;
+    }
+    let left_len = (at - 1) - ls;
+    let left_has_digit = cells[ls..at - 1].iter().any(|c| c.ch.is_ascii_digit());
+
+    // Measure right segment forward to end/space/hyphen/punct
+    let mut re = at;
+    while re < seg_end && cells[re].ch.is_alphanumeric() {
+        re += 1;
+    }
+    let right_len = re - at;
+    let right_has_digit = cells[at..re].iter().any(|c| c.ch.is_ascii_digit());
+
+    if left_len < 3 || right_len < 3 || left_has_digit || right_has_digit {
+        return true;
+    }
+    // Keep hyphenated clitics/particles attached (`ciptaan-Nya`, `KTP-nya`, `rumah-lah`)
+    let right_lower: String = cells[at..re]
+        .iter()
+        .map(|c| c.ch.to_ascii_lowercase())
+        .collect();
+    matches!(
+        right_lower.as_str(),
+        "nya" | "ku" | "mu" | "lah" | "kah" | "tah" | "pun" | "an"
+    )
 }
 
 #[cfg(test)]
@@ -1097,5 +1315,288 @@ mod tests {
         assert_eq!(count_syllables(Lang::Es, "queso"), 2);
         assert_eq!(count_syllables(Lang::Es, "pingüino"), 3);
         assert_eq!(count_syllables(Lang::Es, "murciélago"), 4);
+    }
+
+    #[test]
+    fn indonesian_line_breaking_rules() {
+        let em = 16.0;
+        // 1. Doubled word breaks at its own hyphen with NO second hyphen (`anak-anak`, `berlari-lari`)
+        let doubled = "Pagi itu anak-anak berlari-lari di halaman sekolah dengan gembira.";
+        let c = compose(
+            &cells_of(doubled, em),
+            120.0,
+            0.0,
+            em,
+            Opts {
+                justify: true,
+                latin: Some(LatinOpts::new(Lang::Id)),
+                ..Default::default()
+            },
+            &[],
+        );
+        let lines = line_strings(doubled, &c);
+        for l in &lines {
+            assert!(
+                !l.ends_with("--"),
+                "doubled word must not gain a second hyphen: {lines:?}"
+            );
+        }
+
+        // 2. Short hyphenated affixes/clitics/numbers NEVER break after `-`,
+        //    nor `Rp50.000`, `50 kg`, `R.Ng.`, nor before `—`, nor inside `....`
+        let tricky = "Harga buku ke-2 itu Rp50.000 dengan berat 50 kg untuk KTP-mu dan ciptaan-Nya se-Indonesia pada 2019—2022 di Jakarta—Bandung menurut R.Ng. Ronggowarsito ....";
+        let cells = cells_of(tricky, em);
+        for width in [140.0, 175.0, 210.0, 260.0] {
+            let c = compose(
+                &cells,
+                width,
+                0.0,
+                em,
+                Opts {
+                    justify: true,
+                    latin: Some(LatinOpts::new(Lang::Id)),
+                    ..Default::default()
+                },
+                &[],
+            );
+            let lines = line_strings(tricky, &c);
+            for line in &lines {
+                assert!(
+                    !line.starts_with('—'),
+                    "Indonesian em dash must never start a line at width {width}: {lines:?}"
+                );
+                assert!(
+                    !line.ends_with("ke-")
+                        && !line.ends_with("se-")
+                        && !line.ends_with("KTP-")
+                        && !line.ends_with("ciptaan-"),
+                    "short Indonesian hyphenated affix/clitic must not break at width {width}: {lines:?}"
+                );
+                assert!(
+                    !line.ends_with("Rp") && !line.ends_with("50") && !line.ends_with("R."),
+                    "currency/number-unit/R.Ng. must not split at width {width}: {lines:?}"
+                );
+                assert!(
+                    !line.starts_with('.'),
+                    "ellipsis/dot must never start a line at width {width}: {lines:?}"
+                );
+            }
+        }
+
+        // 3. EYD V II.C.4–5: mid-sentence personal names and acronyms never hyphenated
+        let names_text = "Pencetus nama bahasa Indonesia adalah Mohammad Tabrani yang bekerja di BKKBN bersama Sutan Takdir Alisjahbana.";
+        for width in [150.0, 180.0, 210.0] {
+            let c = compose(
+                &cells_of(names_text, em),
+                width,
+                0.0,
+                em,
+                Opts {
+                    justify: true,
+                    latin: Some(LatinOpts::new(Lang::Id)),
+                    ..Default::default()
+                },
+                &[],
+            );
+            let lines = line_strings(names_text, &c);
+            for line in &lines {
+                assert!(
+                    !line.ends_with("BKK-")
+                        && !line.ends_with("Alisjah-")
+                        && !line.ends_with("Tabra-"),
+                    "names/acronyms must not hyphenate at width {width}: {lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn indonesian_layout_audit_and_spanish_spread_comparison() {
+        let em = 16.0;
+        let id_paras = [
+            "Pagi itu angin berembus lembut dari arah laut ketika para nelayan mulai menyiapkan jaring dan perahu mereka di tepi pantai. Beberapa anak kecil berlari-lari di atas pasir basah sambil tertawa riang menyambut matahari terbit yang memancarkan cahaya keemasan di ufuk timur.",
+            "Kemerdekaan bangsa itu—saya yakin akan tercapai—diperjuangkan oleh seluruh rakyat dengan keberanian, ketekunan, dan kerja sama yang tidak pernah surut meskipun berbagai rintangan berat terus menghadang di depan mata mereka.",
+            "Di tengah kota tua yang ramai, perpustakaan daerah menyimpan ribuan naskah kesusastraan lama, catatan perjalanan, serta surat kabar dari masa lampau yang menjadi sumber pengetahuan berharga bagi para peneliti dan pelajar dari seluruh kepulauan Nusantara.",
+        ];
+        let es_paras = [
+            "Aquella mañana la brisa soplaba suavemente desde el mar mientras los pescadores preparaban sus redes y barcas junto a la orilla. Varios niños corrían sobre la arena húmeda riendo alegres al recibir la salida del sol que iluminaba el horizonte oriental con luz dorada.",
+            "La independencia de aquella nación—estoy convencido de alcanzarla—fue conquistada por todo el pueblo con valentía, constancia y colaboración inquebrantable a pesar de los numerosos obstáculos que se presentaban en su camino.",
+            "En el corazón de la ciudad antigua, la biblioteca regional conserva miles de manuscritos literarios, diarios de viaje y periódicos de épocas pasadas que constituyen una fuente valiosa de conocimiento para investigadores y estudiantes de todo el archipiélago.",
+        ];
+
+        for width in [240.0f32, 520.0f32] {
+            let measure = |lang: Lang, paras: &[&str]| -> (f32, f32, usize) {
+                let mut max_ratio = 0.0f32;
+                let mut ratios = Vec::new();
+                let mut ladders = 0usize;
+                for &p in paras {
+                    let cells = cells_of(p, em);
+                    let c = compose(
+                        &cells,
+                        width,
+                        em * 1.5,
+                        em,
+                        Opts {
+                            justify: true,
+                            latin: Some(LatinOpts::new(lang)),
+                            ..Default::default()
+                        },
+                        &[],
+                    );
+                    let mut run = 0usize;
+                    for (li, line) in c.lines.iter().enumerate() {
+                        if line.hyphenated {
+                            run += 1;
+                            if run >= 3 {
+                                ladders += 1;
+                            }
+                        } else {
+                            run = 0;
+                        }
+                        if li + 1 == c.lines.len() {
+                            continue;
+                        }
+                        let mut sp_ratios = Vec::new();
+                        for idx in line.start..line.end {
+                            if cells[idx].ch == ' ' && cells[idx].w > 0.0 {
+                                let eff = cells[idx].w - c.fits[idx].sq_r + c.fits[idx].gap;
+                                sp_ratios.push(eff / cells[idx].w);
+                            }
+                        }
+                        if !sp_ratios.is_empty() {
+                            let line_max = sp_ratios.iter().copied().fold(0.0f32, f32::max);
+                            max_ratio = max_ratio.max(line_max);
+                            ratios.push(line_max);
+                        }
+                    }
+                }
+                let mean = ratios.iter().sum::<f32>() / ratios.len().max(1) as f32;
+                (max_ratio, mean, ladders)
+            };
+            let (id_max, id_mean, id_ladders) = measure(Lang::Id, &id_paras);
+            let (es_max, es_mean, es_ladders) = measure(Lang::Es, &es_paras);
+            println!(
+                "width={width:.0}px: ID max_space={id_max:.2}x mean={id_mean:.2}x ladders={id_ladders} | ES max_space={es_max:.2}x mean={es_mean:.2}x ladders={es_ladders}"
+            );
+            assert_eq!(id_ladders, 0, "Indonesian 3-hyphen ladder at width {width}");
+            assert!(
+                id_mean <= es_mean + 0.35,
+                "Indonesian mean space spread ({id_mean:.2}x) noticeably worse than Spanish ({es_mean:.2}x) at width {width}"
+            );
+        }
+    }
+
+    /// Every justified line is flush or set at its natural spacing, no page
+    /// width gives a hyphen ladder or a last line that is a piece of a word,
+    /// and a doubled word breaks at its own hyphen.
+    #[test]
+    fn lines_are_flush_without_ladders_or_stranded_fragments() {
+        let em = 16.0;
+        let texts: [(Lang, &[&str]); 5] = [
+            (
+                Lang::Id,
+                &[
+                    "Para penumpang mengangguk-angguk mendengarkan penjelasan nakhoda, sementara kapal bersebelahan dengan dermaga dan penumpang-penumpangnya berjalan perlahan-lahan menuju ruang tunggu yang berwarna kehijau-hijauan.",
+                    "Pemerintah mempertanggungjawabkan penyelenggaraan kepariwisataan berkelanjutan di kepulauan terluar, memperhitungkan ketidakseimbangan perekonomian masyarakat pesisir serta keterbatasan pengangkutan antarpulau.",
+                    "Rumah itu berdiri di tepi sungai, dikelilingi pepohonan besar yang daunnya selalu menghijau.",
+                ],
+            ),
+            (
+                Lang::En,
+                &[
+                    "The well-known self-explanatory instructions demonstrated extraordinary responsibilities, notwithstanding the considerable administrative complications surrounding the internationally recognised environmental organisation.",
+                    "He walked slowly along the river bank, thinking about everything that had happened since the previous summer, and wondered whether anybody would remember him.",
+                ],
+            ),
+            (
+                Lang::De,
+                &[
+                    "Die Bundesausbildungsförderungsgesetzgebung und die Geschwindigkeitsbegrenzungen auf den Autobahnen beschäftigten die Verwaltungsangestellten während der gesamten Donaudampfschifffahrtsversammlung.",
+                    "Er ging langsam am Ufer entlang und dachte über alles nach, was seit dem vergangenen Sommer geschehen war.",
+                ],
+            ),
+            (
+                Lang::Fr,
+                &[
+                    "Les représentants gouvernementaux reconnaissaient l’extraordinaire complexité administrative des établissements d’enseignement supérieur, c’est-à-dire l’incompréhensible enchevêtrement réglementaire.",
+                    "Il marchait lentement le long de la rivière en songeant à tout ce qui s’était passé depuis l’été précédent.",
+                ],
+            ),
+            (
+                Lang::Es,
+                &[
+                    "Los representantes gubernamentales reconocieron extraordinariamente la responsabilidad administrativa de las organizaciones internacionales comprometidas con el desarrollo socioeconómico latinoamericano.",
+                    "Caminaba despacio por la orilla del río pensando en todo lo que había sucedido desde el verano anterior.",
+                ],
+            ),
+        ];
+        for (lang, paras) in texts {
+            let (mut lines_total, mut ragged, mut wide, mut hyphens) = (0, 0, 0, 0);
+            for width_em in [16.0f32, 18.0, 20.0, 22.0, 25.0, 30.0, 36.0, 42.0] {
+                for text in paras {
+                    let cells = cells_of(text, em);
+                    let width = width_em * em;
+                    let c = compose(
+                        &cells,
+                        width,
+                        em * 1.5,
+                        em,
+                        Opts {
+                            justify: true,
+                            latin: Some(LatinOpts::new(lang)),
+                            ..Default::default()
+                        },
+                        &[],
+                    );
+                    let shown = line_strings(text, &c);
+                    let mut run = 0;
+                    for (i, l) in c.lines.iter().enumerate() {
+                        let own = is_hyphen(cells[l.end - 1].ch);
+                        run = if l.hyphenated || own { run + 1 } else { 0 };
+                        assert!(run < 3, "{lang:?} {width_em} em, ladder: {shown:#?}");
+                        hyphens += usize::from(l.hyphenated);
+                        if i + 1 == c.lines.len() {
+                            break;
+                        }
+                        lines_total += 1;
+                        let gap = c.fits[l.start..l.end]
+                            .iter()
+                            .map(|f| f.gap)
+                            .fold(0.0f32, f32::max);
+                        let indent = if i == 0 { em * 1.5 } else { 0.0 };
+                        let short = width - indent + l.hang_left + l.hang_right - l.width;
+                        assert!(
+                            short < 0.5 || gap == 0.0,
+                            "{lang:?} {width_em} em, wide and short: {shown:#?}"
+                        );
+                        ragged += usize::from(short >= 0.5 && width_em >= 22.0);
+                        wide += usize::from(gap > em * 0.5);
+                        let rest: String = text.chars().skip(l.next).collect();
+                        let head = shown[i].rsplit(' ').next().unwrap_or("");
+                        let tail = rest.split(' ').next().unwrap_or("");
+                        // A word wider than a line has to be cut.
+                        let fits_whole = (head.len() + tail.len()) as f32 * 0.6 < width_em;
+                        assert!(
+                            !l.hyphenated || rest.contains(' ') || !fits_whole,
+                            "{lang:?} {width_em} em, only a piece of a word left: {shown:#?}"
+                        );
+                        if lang.is_id() && l.hyphenated {
+                            assert!(
+                                !(head.trim_end_matches('-').contains('-') || tail.contains('-'))
+                                    || head.len() + tail.len() > 20,
+                                "{width_em} em, doubled word cut: {shown:#?}"
+                            );
+                        }
+                    }
+                }
+            }
+            println!(
+                "{lang:?}: {lines_total} lines, {hyphens} hyphens, {wide} wide, {ragged} ragged"
+            );
+            assert!(
+                ragged <= 1,
+                "{lang:?}: {ragged} ragged lines at reading widths"
+            );
+        }
     }
 }

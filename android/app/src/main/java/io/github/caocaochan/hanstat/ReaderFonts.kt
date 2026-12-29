@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +73,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipFile
 
 /** Where an installed family's files are. */
 internal enum class FontSource { System, Downloaded, Own }
@@ -224,12 +226,13 @@ internal object ReaderTypefaces {
         }
     }
 
-    private fun scriptPrefix(language: BookLanguage): String = when (language) {
-        BookLanguage.Simplified -> "zh_hans_"
-        BookLanguage.Traditional -> "zh_hant_"
-        BookLanguage.Korean -> "ko_"
-        BookLanguage.Japanese -> "ja_"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "latin_"
+    private fun scriptPrefix(language: BookLanguage): String = when {
+        language == BookLanguage.Simplified -> "zh_hans_"
+        language == BookLanguage.Traditional -> "zh_hant_"
+        language == BookLanguage.Korean -> "ko_"
+        language == BookLanguage.Japanese -> "ja_"
+        language.isLatin -> "latin_"
+        else -> "zh_hans_"
     }
 
     fun slotKey(slot: ReaderFontSlot, language: BookLanguage): String =
@@ -241,7 +244,7 @@ internal object ReaderTypefaces {
             ReaderFontSlot.Sans -> "zh_sans"
             ReaderFontSlot.Kai -> null
         }
-        BookLanguage.Korean, BookLanguage.Japanese, BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> null
+        else -> null
     }
 
     fun chosen(slot: ReaderFontSlot, language: BookLanguage): ChosenFont? =
@@ -433,7 +436,8 @@ internal object ReaderTypefaces {
         val upright = faces.filterNot { it.italic }.ifEmpty { faces }
         fun weightOf(face: FontFaceInfo, wanted: Int): Int =
             if (face.axisMax > 0u) wanted.coerceIn(face.axisMin.toInt(), face.axisMax.toInt()) else face.weight.toInt()
-        fun closest(wanted: Int) = upright.minByOrNull { kotlin.math.abs(weightOf(it, wanted) - wanted) }
+        fun closest(wanted: Int, from: List<FontFaceInfo> = upright) =
+            from.minByOrNull { kotlin.math.abs(weightOf(it, wanted) - wanted) }
         val targetReg = if (bodyWeight > 0) bodyWeight else 400
         val targetBold = (targetReg + 300).coerceIn(600, 900)
         val regularFace = closest(targetReg) ?: return null
@@ -442,7 +446,7 @@ internal object ReaderTypefaces {
             return Font.Builder(File(face.path)).setTtcIndex(face.index.toInt()).apply {
                 if (face.axisMax > 0u) setFontVariationSettings("'wght' $weight")
                 setWeight(weight)
-                setSlant(FontStyle.FONT_SLANT_UPRIGHT)
+                setSlant(if (face.italic && face !in upright) FontStyle.FONT_SLANT_ITALIC else FontStyle.FONT_SLANT_UPRIGHT)
             }.build()
         }
         val regular = font(regularFace, targetReg)
@@ -450,6 +454,16 @@ internal object ReaderTypefaces {
         val boldFace = closest(targetBold)
         if (boldFace != null && weightOf(boldFace, targetBold) >= 600 && weightOf(boldFace, targetBold) != regular.style.weight) {
             runCatching { family.addFont(font(boldFace, targetBold)) }
+        }
+        // The font's own italics; without them the platform slants the upright.
+        val italics = faces.filterNot { it in upright }
+        val italicFace = closest(targetReg, italics)
+        if (italicFace != null) {
+            runCatching { family.addFont(font(italicFace, targetReg)) }
+            val boldItalic = closest(targetBold, italics)
+            if (boldItalic != null && weightOf(boldItalic, targetBold) >= 600 &&
+                weightOf(boldItalic, targetBold) != weightOf(italicFace, targetReg)
+            ) runCatching { family.addFont(font(boldItalic, targetBold)) }
         }
         // Without a bold face the platform makes one (fake bold) for weight 700.
         return Typeface.CustomFallbackBuilder(family.build())
@@ -492,7 +506,18 @@ internal class ReaderFontStore(context: Context) {
             for (f in font.files) {
                 val partFile = File(part, "${f.name}.part")
                 downloadVerified(f.url, f.size.toLong(), f.sha256, partFile) { onProgress((done + it * f.size.toLong()) / total) }
-                if (!partFile.renameTo(File(part, f.name))) throw IOException("Could not save ${f.name}.")
+                if (f.members.isEmpty()) {
+                    if (!partFile.renameTo(File(part, f.name))) throw IOException("Could not save ${f.name}.")
+                } else {
+                    ZipFile(partFile).use { zip ->
+                        for (m in f.members) {
+                            val entry = zip.getEntry(m.path)?.takeIf { it.size == m.size.toLong() }
+                                ?: throw IOException("${f.name} has no ${m.name}.")
+                            File(part, m.name).outputStream().use { out -> zip.getInputStream(entry).use { it.copyTo(out) } }
+                        }
+                    }
+                    partFile.delete()
+                }
                 done += f.size.toLong()
             }
             dir.deleteRecursively()
@@ -504,7 +529,7 @@ internal class ReaderFontStore(context: Context) {
     }
 
     /**
-     * Copy a font file the user picked into the app; it must draw Chinese or Hangul.
+     * Copy a font file the user picked into the app; it must draw a script of the reader.
      * Returns the families it has.
      */
     fun import(uri: Uri): List<FontFamilyInfo> {
@@ -517,7 +542,7 @@ internal class ReaderFontStore(context: Context) {
         val found = scanFontFiles(listOf(tmp.path))
         if (found.isEmpty()) {
             tmp.delete()
-            throw IOException("That file isn't a font with Chinese or Korean characters.")
+            throw IOException("That file isn't a font with the letters or characters of your languages.")
         }
         val ext = if (name.substringAfterLast('.', "").lowercase() in FONT_EXTENSIONS) "" else ".ttf"
         var target = File(own, name + ext)
@@ -603,7 +628,7 @@ private const val SAMPLE_ZH = "夜深了，还想再读一页。"
 private const val SAMPLE_ZH_TC = "夜深了，還想再讀一頁。"
 private const val SAMPLE_KO = "밤이 깊었지만 한 페이지만 더."
 private const val SAMPLE_JA = "夜が更けても、もう一頁だけ。"
-private const val SAMPLE_LATIN = "The night grew late — „noch eine Seite“, « encore une page »."
+private const val SAMPLE_LATIN = "Quick foxes, œuvre, Übermaß, señor"
 
 /**
  * Aa → Fonts: the typeface the book uses, and the family for it among the installed fonts that
@@ -671,12 +696,13 @@ internal fun ReaderFontPanel(
             },
         )
     }
-    val sample = when (selectedLang) {
-        BookLanguage.Korean -> SAMPLE_KO
-        BookLanguage.Japanese -> SAMPLE_JA
-        BookLanguage.Traditional -> SAMPLE_ZH_TC
-        BookLanguage.Simplified -> SAMPLE_ZH
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> SAMPLE_LATIN
+    val sample = when {
+        selectedLang == BookLanguage.Korean -> SAMPLE_KO
+        selectedLang == BookLanguage.Japanese -> SAMPLE_JA
+        selectedLang == BookLanguage.Traditional -> SAMPLE_ZH_TC
+        selectedLang == BookLanguage.Simplified -> SAMPLE_ZH
+        selectedLang.isLatin -> SAMPLE_LATIN
+        else -> SAMPLE_ZH
     }
 
     SectionHeading("Fonts", "Back", onBack)
@@ -685,7 +711,7 @@ internal fun ReaderFontPanel(
         FilterChip(selectedLang == BookLanguage.Traditional, { selectedLang = BookLanguage.Traditional }, { Text("Traditional") })
         FilterChip(selectedLang == BookLanguage.Korean, { selectedLang = BookLanguage.Korean }, { Text("Korean") })
         FilterChip(selectedLang == BookLanguage.Japanese, { selectedLang = BookLanguage.Japanese }, { Text("Japanese") })
-        FilterChip(selectedLang.isLatin, { selectedLang = BookLanguage.English }, { Text("EN / DE / FR / ES") })
+        FilterChip(selectedLang.isLatin, { selectedLang = BookLanguage.English }, { Text("EN / DE / FR / ES / ID") })
     }
     Text("Font slot", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -705,12 +731,13 @@ internal fun ReaderFontPanel(
             )
         }
     }
-    val langLabel = when (selectedLang) {
-        BookLanguage.Simplified -> "Simplified Chinese"
-        BookLanguage.Traditional -> "Traditional Chinese"
-        BookLanguage.Korean -> "Korean"
-        BookLanguage.Japanese -> "Japanese"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "English, German, French & Spanish"
+    val langLabel = when {
+        selectedLang == BookLanguage.Simplified -> "Simplified Chinese"
+        selectedLang == BookLanguage.Traditional -> "Traditional Chinese"
+        selectedLang == BookLanguage.Korean -> "Korean"
+        selectedLang == BookLanguage.Japanese -> "Japanese"
+        selectedLang.isLatin -> "English, German, French, Spanish & Indonesian"
+        else -> "Simplified Chinese"
     }
     val slotDesc = if (selectedSlot == ReaderFontSlot.Kai) {
         "Used for EPUB Kai / FangSong passages (letters, epigraphs, citations) in $langLabel books."
@@ -784,7 +811,7 @@ internal fun ReaderFontPanel(
     }
 
     SectionHeading("Your fonts")
-    for (f in fitting.filter { it.source == FontSource.Own }) installedRow(f)
+    for (f in fitting.filter { it.source == FontSource.Own }) key(f.name) { installedRow(f) }
     OutlinedButton({ pick.launch(ReaderFontStore.MIME_TYPES) }, Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Symbol(Glyph.Import, LocalYedu.current.accentText, 18)
@@ -792,10 +819,10 @@ internal fun ReaderFontPanel(
         }
     }
 
-    val selectedLangCode = when (selectedLang) {
-        BookLanguage.Korean -> "ko"
-        BookLanguage.Japanese -> "ja"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "en"
+    val selectedLangCode = when {
+        selectedLang == BookLanguage.Korean -> "ko"
+        selectedLang == BookLanguage.Japanese -> "ja"
+        selectedLang.isLatin -> "en"
         else -> "zh"
     }
     val installedNames = list.orEmpty().map { it.name.lowercase() }.toSet()
@@ -803,7 +830,7 @@ internal fun ReaderFontPanel(
     val downloaded = fitting.filter { it.source == FontSource.Downloaded }
     if (list != null && (offers.isNotEmpty() || downloaded.isNotEmpty())) {
         SectionHeading("Downloads")
-        for (f in downloaded) installedRow(f)
+        for (f in downloaded) key(f.name) { installedRow(f) }
         for (d in offers) {
             FontDownloadRow(d, onDownload = {
                 FontDownloads.start(context, d) { info ->
@@ -831,7 +858,7 @@ internal fun ReaderFontPanel(
     if (list == null) {
         Text("Looking for fonts…", color = p.muted)
     } else {
-        for (f in fitting.filter { it.source == FontSource.System }) installedRow(f)
+        for (f in fitting.filter { it.source == FontSource.System }) key(f.name) { installedRow(f) }
     }
 }
 
@@ -865,7 +892,7 @@ private fun FontOption(
 }
 
 @Composable
-private fun FontDownloadRow(font: FontDownload, onDownload: () -> Unit) {
+private fun FontDownloadRow(font: FontDownload, onDownload: () -> Unit) = key(font.id) {
     val p = LocalYedu.current
     val context = LocalContext.current
     val cachedPreview = remember(font.id) { previewCache.get(font.id) }

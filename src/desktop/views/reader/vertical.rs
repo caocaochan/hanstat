@@ -76,11 +76,9 @@ pub(super) const V_SQUEEZE_LEN: usize = 38;
 /// Maps desktop [`Lang`] to shared [`hanstat_reading_core::typeset::ScriptLang`].
 pub(super) fn vertical_script_lang(lang: Lang) -> hanstat_reading_core::typeset::ScriptLang {
     match lang {
-        Lang::Zh | Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-            hanstat_reading_core::typeset::ScriptLang::ZhHans
-        }
         Lang::Ja => hanstat_reading_core::typeset::ScriptLang::Ja,
         Lang::Ko => hanstat_reading_core::typeset::ScriptLang::Ko,
+        _ => hanstat_reading_core::typeset::ScriptLang::ZhHans,
     }
 }
 
@@ -690,7 +688,8 @@ pub(super) fn cached_vertical_columns(
                         Lang::Ja => chapter.ja_indent_em(*para_idx),
                         Lang::Ko => chapter.ko_indent_em(*para_idx, typo.ko_indent),
                         Lang::Zh => chapter.zh_indent_em(*para_idx),
-                        Lang::En | Lang::De | Lang::Fr | Lang::Es => lay.indent_em,
+                        l if l.is_latin() => lay.indent_em,
+                        _ => lay.indent_em,
                     }
                 };
                 let indent = indent_f.round() as isize;

@@ -12,7 +12,7 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal val ALL_VOCAB_LANGS = listOf("zh", "ko", "ja", "en", "de", "fr", "es")
+internal val ALL_VOCAB_LANGS = BookLanguage.supportedCodes
 
 internal fun normalizeVocabLang(code: String?): String = when (code?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
     "ko", "kor" -> "ko"
@@ -21,6 +21,7 @@ internal fun normalizeVocabLang(code: String?): String = when (code?.lowercase()
     "de", "deu", "ger" -> "de"
     "fr", "fra", "fre" -> "fr"
     "es", "spa" -> "es"
+    "id", "ind", "in" -> "id"
     else -> "zh"
 }
 
@@ -63,6 +64,7 @@ internal data class VocabularyState(
     val cefrDeLevels: Set<Int> = emptySet(),
     val cefrFrLevels: Set<Int> = emptySet(),
     val cefrEsLevels: Set<Int> = emptySet(),
+    val cefrIdLevels: Set<Int> = emptySet(),
     val markedKnownByLang: Map<String, List<String>> = emptyMap(),
     val markedUnknownByLang: Map<String, List<String>> = emptyMap(),
     val namesByLang: Map<String, List<String>> = emptyMap(),
@@ -98,6 +100,7 @@ internal data class VocabularyState(
         CurriculumKind.CEFR_DE -> cefrDeLevels
         CurriculumKind.CEFR_FR -> cefrFrLevels
         CurriculumKind.CEFR_ES -> cefrEsLevels
+        CurriculumKind.CEFR_ID -> cefrIdLevels
     }
 
     fun levelsForLang(lang: String): Set<Int> = when (normalizeVocabLang(lang)) {
@@ -107,6 +110,7 @@ internal data class VocabularyState(
         "de" -> cefrDeLevels
         "fr" -> cefrFrLevels
         "es" -> cefrEsLevels
+        "id" -> cefrIdLevels
         else -> emptySet()
     }
 
@@ -223,6 +227,7 @@ internal class VocabularyStore(context: Context) {
         CurriculumKind.CEFR_DE -> "de:$level"
         CurriculumKind.CEFR_FR -> "fr:$level"
         CurriculumKind.CEFR_ES -> "es:$level"
+        CurriculumKind.CEFR_ID -> "id:$level"
     }
 
     private fun nextWordMark(cur: VocabularyState, code: String, word: String, status: String, nowMs: Long): Map<String, Map<String, LanVocabWordMark>> {
@@ -332,6 +337,7 @@ internal class VocabularyStore(context: Context) {
             CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = cur.cefrDeLevels.applyToggle(), levelStates = nextLevelStates)
             CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = cur.cefrFrLevels.applyToggle(), levelStates = nextLevelStates)
             CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = cur.cefrEsLevels.applyToggle(), levelStates = nextLevelStates)
+            CurriculumKind.CEFR_ID -> cur.copy(cefrIdLevels = cur.cefrIdLevels.applyToggle(), levelStates = nextLevelStates)
         }
         save(updated)
         updated
@@ -362,6 +368,7 @@ internal class VocabularyStore(context: Context) {
             CurriculumKind.CEFR_DE -> cur.copy(cefrDeLevels = levels, levelStates = nextLevelStates)
             CurriculumKind.CEFR_FR -> cur.copy(cefrFrLevels = levels, levelStates = nextLevelStates)
             CurriculumKind.CEFR_ES -> cur.copy(cefrEsLevels = levels, levelStates = nextLevelStates)
+            CurriculumKind.CEFR_ID -> cur.copy(cefrIdLevels = levels, levelStates = nextLevelStates)
         }
         save(updated)
         updated
@@ -738,6 +745,7 @@ internal class VocabularyStore(context: Context) {
         var cefrDe = cur.cefrDeLevels
         var cefrFr = cur.cefrFrLevels
         var cefrEs = cur.cefrEsLevels
+        var cefrId = cur.cefrIdLevels
         langs.forEach { (rawCode, bucket) ->
             val code = normalizeVocabLang(rawCode)
             if (code == "zh" || code == "ko") return@forEach
@@ -748,6 +756,7 @@ internal class VocabularyStore(context: Context) {
                 "de" -> cefrDe = cefrDe + bucket.levels
                 "fr" -> cefrFr = cefrFr + bucket.levels
                 "es" -> cefrEs = cefrEs + bucket.levels
+                "id" -> cefrId = cefrId + bucket.levels
             }
         }
         val existingByName = cur.wordLists.associateBy { it.name to it.lang }.toMutableMap()
@@ -772,6 +781,7 @@ internal class VocabularyStore(context: Context) {
             cefrDeLevels = cefrDe,
             cefrFrLevels = cefrFr,
             cefrEsLevels = cefrEs,
+            cefrIdLevels = cefrId,
             markedKnownByLang = nextKnown,
             markedUnknownByLang = nextUnknown,
             namesByLang = nextNames,
@@ -812,6 +822,7 @@ internal class VocabularyStore(context: Context) {
         var cefrDe = emptySet<Int>()
         var cefrFr = emptySet<Int>()
         var cefrEs = emptySet<Int>()
+        var cefrId = emptySet<Int>()
         mergedWire.langs.forEach { (rawCode, bucket) ->
             val code = normalizeVocabLang(rawCode)
             if (code == "zh" || code == "ko") return@forEach
@@ -825,6 +836,7 @@ internal class VocabularyStore(context: Context) {
                 "de" -> cefrDe = bucket.levels.toSet()
                 "fr" -> cefrFr = bucket.levels.toSet()
                 "es" -> cefrEs = bucket.levels.toSet()
+                "id" -> cefrId = bucket.levels.toSet()
             }
         }
         val nextLists = mergedWire.lists.map { l ->
@@ -853,6 +865,7 @@ internal class VocabularyStore(context: Context) {
             cefrDeLevels = cefrDe,
             cefrFrLevels = cefrFr,
             cefrEsLevels = cefrEs,
+            cefrIdLevels = cefrId,
             markedKnownByLang = nextKnown,
             markedUnknownByLang = nextUnknown,
             namesByLang = nextNames,
@@ -889,6 +902,7 @@ internal class VocabularyStore(context: Context) {
             putLang("de", v.cefrDeLevels)
             putLang("fr", v.cefrFrLevels)
             putLang("es", v.cefrEsLevels)
+            putLang("id", v.cefrIdLevels)
         }
         return LanVocabularyConfig(
             hsk2025 = v.hsk2025Levels.sorted(),
@@ -955,6 +969,7 @@ internal class VocabularyStore(context: Context) {
         put("cefrDeLevels", JSONArray(state.cefrDeLevels.sorted()))
         put("cefrFrLevels", JSONArray(state.cefrFrLevels.sorted()))
         put("cefrEsLevels", JSONArray(state.cefrEsLevels.sorted()))
+        put("cefrIdLevels", JSONArray(state.cefrIdLevels.sorted()))
         // Keep legacy Zh/Ko top-level keys written alongside per-lang maps.
         put("markedKnownZh", JSONArray(state.markedKnown("zh")))
         put("markedUnknownZh", JSONArray(state.markedUnknown("zh")))
@@ -1223,6 +1238,7 @@ internal class VocabularyStore(context: Context) {
             cefrDeLevels = intSet("cefrDeLevels"),
             cefrFrLevels = intSet("cefrFrLevels"),
             cefrEsLevels = intSet("cefrEsLevels"),
+            cefrIdLevels = intSet("cefrIdLevels"),
             markedKnownByLang = markedKnownByLang,
             markedUnknownByLang = markedUnknownByLang,
             namesByLang = namesByLang,

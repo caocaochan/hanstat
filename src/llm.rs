@@ -1411,19 +1411,21 @@ pub enum TranslationTarget {
     German,
     French,
     Spanish,
+    Indonesian,
     Japanese,
     Korean,
     Off,
 }
 
 impl TranslationTarget {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Auto,
         Self::English,
         Self::Chinese,
         Self::German,
         Self::French,
         Self::Spanish,
+        Self::Indonesian,
         Self::Japanese,
         Self::Korean,
         Self::Off,
@@ -1437,6 +1439,7 @@ impl TranslationTarget {
             Self::German => "German",
             Self::French => "French",
             Self::Spanish => "Spanish",
+            Self::Indonesian => "Indonesian",
             Self::Japanese => "Japanese",
             Self::Korean => "Korean",
             Self::Off => "Off",
@@ -1464,6 +1467,8 @@ impl TranslationTarget {
             (Self::French, _) => Some("French"),
             (Self::Spanish, Lang::Es) => None,
             (Self::Spanish, _) => Some("Spanish"),
+            (Self::Indonesian, Lang::Id) => None,
+            (Self::Indonesian, _) => Some("Indonesian"),
             (Self::Japanese, Lang::Ja) => None,
             (Self::Japanese, _) => Some("Japanese"),
             (Self::Korean, Lang::Ko) => None,

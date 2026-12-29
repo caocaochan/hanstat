@@ -125,7 +125,7 @@ internal fun CharactersOverTime(
                 lineTo(plot.left, plot.bottom)
                 close()
             }
-            drawPath(fill, p.accent.copy(alpha = 0.14f))
+            drawPath(fill, p.accent.tint(0.14f))
             drawPath(line, p.accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
             drawLine(p.border, Offset(plot.left, plot.bottom), Offset(plot.right, plot.bottom), 1.dp.toPx())
             // Date labels: as many as fit, days or months by span.
@@ -217,8 +217,10 @@ private fun BookStrip(books: List<RunBook>, first: Long, end: Long, onOpenBookBy
             val left = (x(b.firstDay) - half).coerceIn(0f, size.width - 4.dp.toPx())
             val right = maxOf(x(b.lastDay) + half, left + 4.dp.toPx()).coerceAtMost(size.width)
             val rect = Rect(left, k * 12.dp.toPx(), right, k * 12.dp.toPx() + h)
-            val shade = if (seen[k]++ % 2 == 0) p.accent else p.mauve
-            drawRoundRect(shade.copy(alpha = 0.8f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+            val even = seen[k]++ % 2 == 0
+            val shade = if (even) p.accent else p.mauve
+            if (p.isEInk && !even) inkFrame(rect.topLeft, rect.size, 1.dp.toPx(), p.text)
+            else drawRoundRect(shade.soft(0.8f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
             hits += rect to b.id
         }
     }

@@ -285,10 +285,11 @@ internal class SystemTtsSynthesizer(
                 if (chosen.isNotEmpty()) {
                     Locale.forLanguageTag(chosen)
                 } else {
-                    Locale.getDefault().takeIf { it.language.equals("es", ignoreCase = true) }
+                    Locale.getDefault().takeIf { it.toLanguageTag().startsWith("es", ignoreCase = true) }
                         ?: Locale.forLanguageTag("es")
                 }
             }
+            BookLanguage.Indonesian -> Locale.forLanguageTag("id-ID")
         }
         val utteranceId = UUID.randomUUID().toString()
         val outFile = File(cacheDir, "utt_$utteranceId.wav")

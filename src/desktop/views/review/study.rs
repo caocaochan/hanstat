@@ -1491,14 +1491,11 @@ fn finish_mascot_picture(app: &YeduApp, height: f32) -> Option<Div> {
     // selected mascot design on the Review finish screen.
     let settings = &app.store.settings;
     let night = crate::mascot::is_night_now(settings);
-    let picture = crate::mascot::preview_image(settings.mascot_design, night)?;
-    let sz = picture.size(0);
-    let width = height * sz.width.0 as f32 / sz.height.0.max(1) as f32;
-    Some(
-        div()
-            .flex_none()
-            .child(img(picture).w(px(width)).h(px(height))),
-    )
+    Some(div().flex_none().child(crate::mascot::preview(
+        settings.mascot_design,
+        night,
+        height,
+    )))
 }
 
 /// 1.5-second celebratory confetti burst (`done.png`).

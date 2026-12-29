@@ -23,6 +23,7 @@ pub enum CurriculumKind {
     CefrDe,
     CefrFr,
     CefrEs,
+    CefrId,
 }
 
 impl From<CurriculumKind> for Curriculum {
@@ -38,6 +39,7 @@ impl From<CurriculumKind> for Curriculum {
             CurriculumKind::CefrDe => Self::CefrDe,
             CurriculumKind::CefrFr => Self::CefrFr,
             CurriculumKind::CefrEs => Self::CefrEs,
+            CurriculumKind::CefrId => Self::CefrId,
         }
     }
 }
@@ -259,6 +261,21 @@ pub fn warm_vocab_tables() {
 pub struct LevelBarSegment {
     pub label: String,
     pub count: u64,
+    /// Which level of the list it is, from 0: its colour stays the same in
+    /// books that lack other levels.
+    pub level: u32,
+}
+
+fn level_segments(labels: &[&str], counts: &[u64]) -> Vec<LevelBarSegment> {
+    (0..)
+        .zip(labels.iter().zip(counts))
+        .filter(|(_, (_, n))| **n > 0)
+        .map(|(level, (label, &count))| LevelBarSegment {
+            label: (*label).to_owned(),
+            count,
+            level,
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -302,30 +319,17 @@ pub fn compute_book_level_bars(
                 bars.push(BookLevelBar {
                     title: "JLPT level (running words)".to_owned(),
                     note: "Exact JLPT + Jiten frequency fallback".to_owned(),
-                    segments: ["N5", "N4", "N3", "N2", "N1", "Other"]
-                        .into_iter()
-                        .zip(jlpt)
-                        .filter(|(_, n)| *n > 0)
-                        .map(|(lbl, count)| LevelBarSegment {
-                            label: lbl.to_owned(),
-                            count,
-                        })
-                        .collect(),
+                    segments: level_segments(&["N5", "N4", "N3", "N2", "N1", "Other"], &jlpt),
                 });
             }
             if jiten.iter().take(5).sum::<u64>() > 0 {
                 bars.push(BookLevelBar {
                     title: "Jiten Novel frequency (running words)".to_owned(),
                     note: "Ranked across Japanese light novels & fiction".to_owned(),
-                    segments: ["≤1k", "1k–3k", "3k–10k", "10k–30k", "30k+", "Unlisted"]
-                        .into_iter()
-                        .zip(jiten)
-                        .filter(|(_, n)| *n > 0)
-                        .map(|(lbl, count)| LevelBarSegment {
-                            label: lbl.to_owned(),
-                            count,
-                        })
-                        .collect(),
+                    segments: level_segments(
+                        &["≤1k", "1k–3k", "3k–10k", "10k–30k", "30k+", "Unlisted"],
+                        &jiten,
+                    ),
                 });
             }
             let mut grades = [0u64; 9]; // G1..G6, Joyo, Jinmei, Other
@@ -348,21 +352,16 @@ pub fn compute_book_level_bars(
                 bars.push(BookLevelBar {
                     title: "KANJIDIC2 school grade (kanji occurrences)".to_owned(),
                     note: "Grades 1–6, secondary Jōyō, and Jinmeiyō".to_owned(),
-                    segments: [
-                        "G1", "G2", "G3", "G4", "G5", "G6", "Jōyō", "Jinmei", "Other",
-                    ]
-                    .into_iter()
-                    .zip(grades)
-                    .filter(|(_, n)| *n > 0)
-                    .map(|(lbl, count)| LevelBarSegment {
-                        label: lbl.to_owned(),
-                        count,
-                    })
-                    .collect(),
+                    segments: level_segments(
+                        &[
+                            "G1", "G2", "G3", "G4", "G5", "G6", "Jōyō", "Jinmei", "Other",
+                        ],
+                        &grades,
+                    ),
                 });
             }
         }
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+        l if l.is_latin() => {
             let mut cefr = [0u64; 7]; // A1, A2, B1, B2, C1, C2, Other
             for w in &words {
                 let c = u64::from(w.count);
@@ -393,15 +392,7 @@ pub fn compute_book_level_bars(
                 bars.push(BookLevelBar {
                     title: "CEFR level (running words)".to_owned(),
                     note: format!("{} curriculum breakdown", l.name()),
-                    segments: ["A1", "A2", "B1", "B2", "C1", "C2", "Other"]
-                        .into_iter()
-                        .zip(cefr)
-                        .filter(|(_, n)| *n > 0)
-                        .map(|(lbl, count)| LevelBarSegment {
-                            label: lbl.to_owned(),
-                            count,
-                        })
-                        .collect(),
+                    segments: level_segments(&["A1", "A2", "B1", "B2", "C1", "C2", "Other"], &cefr),
                 });
             }
         }
@@ -432,24 +423,19 @@ pub fn compute_book_level_bars(
                 bars.push(BookLevelBar {
                     title: "HSK 3.0 level (running words)".to_owned(),
                     note: "Bands 1–6 and 7–9".to_owned(),
-                    segments: [
-                        "HSK 1",
-                        "HSK 2",
-                        "HSK 3",
-                        "HSK 4",
-                        "HSK 5",
-                        "HSK 6",
-                        "HSK 7–9",
-                        "Other",
-                    ]
-                    .into_iter()
-                    .zip(hsk)
-                    .filter(|(_, n)| *n > 0)
-                    .map(|(lbl, count)| LevelBarSegment {
-                        label: lbl.to_owned(),
-                        count,
-                    })
-                    .collect(),
+                    segments: level_segments(
+                        &[
+                            "HSK 1",
+                            "HSK 2",
+                            "HSK 3",
+                            "HSK 4",
+                            "HSK 5",
+                            "HSK 6",
+                            "HSK 7–9",
+                            "Other",
+                        ],
+                        &hsk,
+                    ),
                 });
             }
         }
@@ -482,18 +468,14 @@ pub fn compute_book_level_bars(
                 bars.push(BookLevelBar {
                     title: "NIKL / TOPIK level (running words)".to_owned(),
                     note: "Beginner, Intermediate, Advanced".to_owned(),
-                    segments: ["Beginner", "Intermediate", "Advanced", "Other"]
-                        .into_iter()
-                        .zip(nikl)
-                        .filter(|(_, n)| *n > 0)
-                        .map(|(lbl, count)| LevelBarSegment {
-                            label: lbl.to_owned(),
-                            count,
-                        })
-                        .collect(),
+                    segments: level_segments(
+                        &["Beginner", "Intermediate", "Advanced", "Other"],
+                        &nikl,
+                    ),
                 });
             }
         }
+        _ => {}
     }
     bars
 }
@@ -699,9 +681,7 @@ impl VocabMatcher {
             }
             match lang {
                 Lang::Zh if fold => fold_t2s(t),
-                Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                    vocab::normalize_european_list_entry(lang, t)
-                }
+                l if l.is_latin() => vocab::normalize_european_list_entry(l, t),
                 _ => t.to_owned(),
             }
         };
@@ -835,6 +815,7 @@ impl VocabMatcher {
             (Lang::De, Curriculum::CefrDe),
             (Lang::Fr, Curriculum::CefrFr),
             (Lang::Es, Curriculum::CefrEs),
+            (Lang::Id, Curriculum::CefrId),
         ] {
             for &lvl in &per_lang_in[lang].curriculum_levels {
                 let label = vocab::level_label(curriculum, lvl);
@@ -1061,9 +1042,8 @@ impl VocabMatcher {
             }
             Lang::Zh => self.highlight_chinese(&text, mode, &mut out),
             Lang::Ja => self.highlight_japanese(&text, mode, &mut out),
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                self.highlight_european(l, &text, mode, &mut out)
-            }
+            l if l.is_latin() => self.highlight_european(l, &text, mode, &mut out),
+            _ => {}
         }
         out
     }
@@ -1107,9 +1087,7 @@ impl VocabMatcher {
         let t = word.trim();
         match lang {
             Lang::Zh if self.match_script_variants => fold_t2s(t),
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                vocab::normalize_european_list_entry(lang, t)
-            }
+            l if l.is_latin() => vocab::normalize_european_list_entry(l, t),
             _ => t.to_owned(),
         }
     }
@@ -1510,10 +1488,11 @@ pub(crate) fn anki_words(per_lang: &PerLang<LangVocabInput>) -> Arc<AnkiWords> {
                             ja_fields.push((text, status));
                         }
                     }
-                    Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                        let (keys, _) = hanstat_analysis::european::anki_field_keys(lang, &text);
-                        out[lang].extend(keys.into_iter().map(|k| (k, status)));
+                    l if l.is_latin() => {
+                        let (keys, _) = hanstat_analysis::european::anki_field_keys(l, &text);
+                        out[l].extend(keys.into_iter().map(|k| (k, status)));
                     }
+                    _ => {}
                 }
             }
         }
@@ -2048,12 +2027,9 @@ impl BookAnalysisSession {
         let (mut name_tokens, mut name_unique) = (0u32, 0u32);
 
         for (w, count) in word_vec {
-            let char_len = w.chars().count();
-            if char_len > 0 {
-                let bucket = (char_len - 1).min(4);
-                word_length_counts[bucket] += 1;
-                word_length_tokens[bucket] = word_length_tokens[bucket].saturating_add(count);
-            }
+            let bucket = self.lang.word_length_group(&w);
+            word_length_counts[bucket] += 1;
+            word_length_tokens[bucket] = word_length_tokens[bucket].saturating_add(count);
             let status = matcher.status_of(&w, self.lang);
             let name = !status.is_known() && names.marks(&w);
             if name {
@@ -2484,16 +2460,10 @@ pub(crate) fn analyze_section(
                 total_words += 1;
             }
         }
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-            for (range, is_word) in hanstat_analysis::european::tokenize_european(lang, text) {
-                if !is_word {
-                    continue;
-                }
+        l if l.is_latin() => {
+            total_chars = hanstat_reading_core::tree::count_units(l, text) as u32;
+            for (range, _) in hanstat_analysis::european::tokenize_european(l, text) {
                 let surface = &text[range];
-                for c in surface.chars().filter(|c| c.is_alphabetic()) {
-                    *chars.entry(c).or_default() += 1;
-                    total_chars += 1;
-                }
                 let w = vocab::normalize_european_list_entry(lang, surface);
                 if !w.is_empty() {
                     *words.entry(w).or_default() += 1;
@@ -2501,6 +2471,7 @@ pub(crate) fn analyze_section(
                 }
             }
         }
+        _ => {}
     }
 
     SectionAnalysis {

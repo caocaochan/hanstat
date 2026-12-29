@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -100,6 +99,7 @@ private enum class CurriculumChoice(val label: String, val kind: CurriculumKind,
     CefrDe("CEFR German", CurriculumKind.CEFR_DE, "de"),
     CefrFr("CEFR French", CurriculumKind.CEFR_FR, "fr"),
     CefrEs("CEFR Spanish", CurriculumKind.CEFR_ES, "es"),
+    CefrId("CEFR Indonesian", CurriculumKind.CEFR_ID, "id"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -243,7 +243,7 @@ internal fun VocabularyScreen(
             selectedTabIndex = section.ordinal,
             containerColor = p.base,
             contentColor = p.accentText,
-            divider = { HorizontalDivider(color = p.border.copy(alpha = 0.6f)) },
+            divider = { HorizontalDivider(color = p.border.soft(0.6f)) },
         ) {
             VocabularySection.entries.forEach { option ->
                 Tab(
@@ -397,7 +397,7 @@ internal fun VocabularyScreen(
                                     .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
-                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(14.dp))
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -515,7 +515,7 @@ internal fun VocabularyScreen(
                                     .pageGroup()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(p.mantle)
-                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .border(1.dp, p.border.soft(0.6f), RoundedCornerShape(14.dp))
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -742,7 +742,7 @@ internal fun VocabularyScreen(
                                 }
                             }
                         }
-                        HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                        HorizontalDivider(color = p.border.soft(0.5f))
                     }
                 }
 

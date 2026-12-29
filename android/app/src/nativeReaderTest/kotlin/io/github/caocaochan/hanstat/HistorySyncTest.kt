@@ -67,10 +67,23 @@ class HistorySyncTest {
         }
         store.drain()
         assertEquals(before, store.events())
+        // Anki state before Phase 2 finishes must never clear already-recorded AnkiDroid words.
+        val anki = AnkiDroidState(
+            connection = AnkiConnectionState.Ready,
+            config = AnkiDroidConfig(enabled = true),
+            snapshot = AnkiCardSnapshot(mapOf("zh" to AnkiStatusWords(matureWords = listOf("灯塔", "远航")))),
+        )
+        store.vocabulary(words, anki)
+        store.drain()
+        val withAnki = store.events()
+        assertTrue(withAnki > before)
+        store.vocabulary(words, AnkiDroidState(loaded = false))
+        store.drain()
+        assertEquals(withAnki, store.events())
         // One that was loaded and is empty says that they are gone.
         store.vocabulary(VocabularyState(), AnkiDroidState())
         store.drain()
-        assertTrue(store.events() > before)
+        assertTrue(store.events() > withAnki)
     }
 
     @Test fun aWordFileThatCannotBeReadIsKept() {

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
@@ -481,7 +481,7 @@ private fun ActiveFilterChips(tab: ReviewTab, b: ReviewBrowse) {
         for ((label, iconPair, remove) in chips) {
             Row(
                 Modifier.clip(shape).background(if (p.isEInk) p.base else p.accent.copy(alpha = 0.14f))
-                    .border(1.dp, if (p.isEInk) p.border else p.accent.copy(alpha = 0.4f), shape)
+                    .border(1.dp, if (p.isEInk) p.border else p.accent.soft(0.4f), shape)
                     .clickable(onClick = remove).padding(horizontal = 10.dp, vertical = 6.dp),
                 Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
             ) {
@@ -502,7 +502,7 @@ private fun CardListRow(row: BrowseRow?, selected: Boolean, selecting: Boolean, 
     val p = LocalYedu.current
     val bg = if (selected) p.accent.copy(alpha = if (p.dark) 0.16f else 0.10f) else Color.Transparent
     Row(
-        Modifier.fillMaxWidth().background(bg).combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        Modifier.fillMaxWidth().background(if (p.isEInk) Color.Transparent else bg).inkEdge(RectangleShape, selected).combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
@@ -530,7 +530,7 @@ private fun CardListRow(row: BrowseRow?, selected: Boolean, selecting: Boolean, 
                 }
             }
             if (row != null && row.meaning.isNotEmpty()) {
-                Text(row.meaning, color = p.text.copy(alpha = 0.78f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.meaning, color = p.text.soft(0.78f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (row != null) {
@@ -619,8 +619,8 @@ private fun FilterSheet(tab: ReviewTab, b: ReviewBrowse, close: () -> Unit) = Ye
                 val shape = RoundedCornerShape(10.dp)
                 Box(
                     Modifier.size(40.dp).clip(shape)
-                        .background(if (on) color.copy(alpha = 0.22f) else Color.Transparent)
-                        .border(1.dp, if (on) color else p.border, shape)
+                        .background(if (on) color.tint(0.22f) else Color.Transparent)
+                        .border(if (on && p.isEInk) 3.dp else 1.dp, if (on) color else p.border, shape)
                         .clickable { b.flag = if (on) null else n; b.refresh() }
                         .semantics { contentDescription = "${FLAG_NAMES[n]} flag"; selected = on },
                     contentAlignment = Alignment.Center,
@@ -687,7 +687,7 @@ private fun FilterChipPill(label: String, on: Boolean, onClick: () -> Unit) {
         style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.clip(shape)
             .background(if (!on) Color.Transparent else if (p.isEInk) p.text else p.accent.copy(alpha = 0.18f))
-            .border(1.dp, if (on && !p.isEInk) p.accent.copy(alpha = 0.55f) else p.border, shape)
+            .border(1.dp, if (on && !p.isEInk) p.accent.soft(0.55f) else p.border, shape)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
     )
 }

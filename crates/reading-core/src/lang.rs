@@ -17,6 +17,7 @@ pub enum Lang {
     De,
     Fr,
     Es,
+    Id,
 }
 
 /// What is counted as a book's length and reading speed.
@@ -28,7 +29,7 @@ pub enum CountUnit {
     Syllables,
     /// Kana and kanji (Japanese 文字).
     KanaKanji,
-    /// Lexical words (English, German, French, Spanish).
+    /// Lexical words (English, German, French, Spanish, Indonesian).
     Words,
 }
 
@@ -39,6 +40,15 @@ impl CountUnit {
             Self::Han => "characters",
             Self::Syllables => "syllables",
             Self::KanaKanji => "characters",
+            Self::Words => "words",
+        }
+    }
+
+    /// Plural for tight places.
+    pub const fn plural_short(self) -> &'static str {
+        match self {
+            Self::Han | Self::KanaKanji => "chars",
+            Self::Syllables => "syllables",
             Self::Words => "words",
         }
     }
@@ -144,10 +154,19 @@ pub static LANGS: [LangSpec; Lang::COUNT] = [
         count_unit: CountUnit::Words,
         default_speed: 210.0,
     },
+    LangSpec {
+        lang: Lang::Id,
+        tag: "id",
+        name: "Indonesian",
+        native: "Bahasa Indonesia",
+        other_codes: &["ind", "in"],
+        count_unit: CountUnit::Words,
+        default_speed: 200.0,
+    },
 ];
 
 impl Lang {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
     pub const ALL: [Lang; Lang::COUNT] = [
         Lang::Zh,
         Lang::Ko,
@@ -156,6 +175,7 @@ impl Lang {
         Lang::De,
         Lang::Fr,
         Lang::Es,
+        Lang::Id,
     ];
 
     pub const fn index(self) -> usize {
@@ -202,9 +222,34 @@ impl Lang {
         matches!(self, Lang::Es)
     }
 
-    /// True for Latin-script European languages (`En`, `De`, `Fr`, `Es`).
+    pub const fn is_id(self) -> bool {
+        matches!(self, Lang::Id)
+    }
+
+    /// True for Latin-script languages (`En`, `De`, `Fr`, `Es`, `Id`).
     pub const fn is_latin(self) -> bool {
-        matches!(self, Lang::En | Lang::De | Lang::Fr | Lang::Es)
+        matches!(self, Lang::En | Lang::De | Lang::Fr | Lang::Es | Lang::Id)
+    }
+
+    /// Labels of the five groups of word lengths ([`Lang::word_length_group`]).
+    pub const fn word_length_labels(self) -> [&'static str; 5] {
+        if self.is_latin() {
+            ["1–2", "3–4", "5–6", "7–8", "9+"]
+        } else {
+            ["1", "2", "3", "4", "5+"]
+        }
+    }
+
+    /// Which of the five word-length groups `word` belongs to. Words written
+    /// with letters are longer, so theirs are two letters wide.
+    pub fn word_length_group(self, word: &str) -> usize {
+        let length = word.chars().count().max(1);
+        let group = if self.is_latin() {
+            length.div_ceil(2)
+        } else {
+            length
+        };
+        group.min(5) - 1
     }
 
     /// True for East Asian languages (`Zh`, `Ko`, `Ja`).
@@ -327,12 +372,18 @@ mod tests {
         assert_eq!(Lang::from_code("es"), Some(Lang::Es));
         assert_eq!(Lang::from_code("es-MX"), Some(Lang::Es));
         assert_eq!(Lang::from_code("spa"), Some(Lang::Es));
+        assert_eq!(Lang::from_code("id"), Some(Lang::Id));
+        assert_eq!(Lang::from_code("id-ID"), Some(Lang::Id));
+        assert_eq!(Lang::from_code("ind"), Some(Lang::Id));
+        assert_eq!(Lang::from_code("in"), Some(Lang::Id));
+        assert_eq!(Lang::from_code("ms"), None);
         assert_eq!(Lang::from_code("it"), None);
         assert_eq!(Lang::from_code("und"), None);
         assert_eq!(Lang::from_name("Japanese"), Some(Lang::Ja));
         assert_eq!(Lang::from_name("German"), Some(Lang::De));
         assert_eq!(Lang::from_name("French"), Some(Lang::Fr));
         assert_eq!(Lang::from_name("Spanish"), Some(Lang::Es));
+        assert_eq!(Lang::from_name("Indonesian"), Some(Lang::Id));
         assert_eq!(Lang::from_name("English"), Some(Lang::En));
         let l: Lang = serde_json::from_str("\"Korean\"").unwrap();
         assert_eq!(l, Lang::Ko);

@@ -83,7 +83,7 @@ private fun HomeGoal(model: OfflineLibraryModel, language: BookLanguage) {
             }
             if (card != null) {
                 Track((card.num("n") ?: 0.0).toFloat(), p.accent, Modifier.fillMaxWidth(), 8.dp)
-                Say(card.str("left").ifEmpty { card.str("value") }, 14f, p.text.copy(alpha = .85f))
+                Say(card.str("left").ifEmpty { card.str("value") }, 14f, p.text.soft(.85f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton({ open(progressStart(null, "tab" to "Goals")) }) { Text("Your goals") }

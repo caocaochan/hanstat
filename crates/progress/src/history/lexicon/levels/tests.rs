@@ -540,6 +540,11 @@ fn progress_levels_unique_entries_and_spellings() {
         en.iter()
             .any(|e| e.keys.contains(&"color".into()) && e.keys.contains(&"colour".into()))
     );
+    let id = entries(Lang::Id, Curriculum::CefrId);
+    assert!(
+        id.iter()
+            .any(|e| e.keys.contains(&"baca".into()) && e.keys.contains(&"membaca".into()))
+    );
 }
 /// A changed list needs a new goal. This shows when one changes.
 #[test]
@@ -564,6 +569,7 @@ list/en/1-6/own/18000/7d29357f
 list/de/1-6/own/18000/29dfd356
 list/fr/1-6/own/17998/449d466a
 list/es/1-6/own/18000/42cb10ae
+list/id/1-6/own/18000/38ed1974
 ";
 #[test]
 fn progress_goals_on_lists_characters_and_cards() -> Result<()> {
@@ -776,6 +782,7 @@ fn progress_ranks_bundled_lists() -> Result<()> {
         (Lang::De, 15_000),
         (Lang::Fr, 15_000),
         (Lang::Es, 15_000),
+        (Lang::Id, 15_000),
     ] {
         let v = ask(
             &mut db,

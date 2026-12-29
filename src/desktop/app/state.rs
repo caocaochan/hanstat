@@ -509,6 +509,7 @@ pub struct ResetBookConfirm {
     pub title: String,
     pub read_secs: f64,
     pub read_chars: u64,
+    pub lang: Lang,
     pub listen_secs: f64,
     pub finished: bool,
     pub in_library: bool,
@@ -689,6 +690,8 @@ pub struct LibColResizeDrag {
 pub struct ReaderSelection {
     pub chapter_idx: usize,
     pub para_idx: usize,
+    /// Where in the paragraph the text the bytes below count in starts.
+    pub text_start: usize,
     pub anchor_byte: usize,
     pub focus_byte: usize,
     pub text: String,
@@ -1110,6 +1113,7 @@ pub(super) type ReaderPagesKey = (
     u32,
     i32,
     i32,
+    u64,
 );
 
 pub struct PendingBookUndo {

@@ -133,14 +133,14 @@ fn level_words(lang: Lang) -> Box<dyn Iterator<Item = (u8, &'static str)>> {
     match lang {
         Lang::Ko => Box::new(korean::curriculum_words()),
         Lang::Ja => Box::new(japanese::curriculum_words()),
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-            if let Some(curr) = hanstat_reading_core::vocab::Curriculum::for_european(lang) {
+        l if l.is_latin() => {
+            if let Some(curr) = hanstat_reading_core::vocab::Curriculum::for_european(l) {
                 Box::new(hanstat_reading_core::vocab::entries(curr).iter().copied())
             } else {
                 Box::new(std::iter::empty())
             }
         }
-        Lang::Zh => Box::new(std::iter::empty()),
+        _ => Box::new(std::iter::empty()),
     }
 }
 
@@ -148,8 +148,8 @@ fn level_list(lang: Lang) -> &'static [u8] {
     match lang {
         Lang::Ko => &korean::LEVELS,
         Lang::Ja => &japanese::LEVELS,
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => &[1, 2, 3, 4, 5, 6],
-        Lang::Zh => &[],
+        l if l.is_latin() => &[1, 2, 3, 4, 5, 6],
+        _ => &[],
     }
 }
 
@@ -164,7 +164,7 @@ fn level_count(lang: Lang, level: u8) -> usize {
 fn level_chip(lang: Lang, level: u8) -> String {
     match lang {
         Lang::Ja => format!("JLPT {}", japanese::level_name(level)),
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
+        l if l.is_latin() => {
             format!("CEFR {}", hanstat_reading_core::vocab::cefr_name(level))
         }
         _ => format!("NIKL Level {level}"),
@@ -413,6 +413,7 @@ pub fn render_vocab_modal(
             Lang::De => th.yellow,
             Lang::Fr => th.green,
             Lang::Es => th.red,
+            Lang::Id => th.peach,
         },
         match lang {
             Lang::Zh => th.mauve_ink,
@@ -422,6 +423,7 @@ pub fn render_vocab_modal(
             Lang::De => th.yellow_ink,
             Lang::Fr => th.green_ink,
             Lang::Es => th.red_ink,
+            Lang::Id => th.peach_ink,
         },
         th.dark,
     )

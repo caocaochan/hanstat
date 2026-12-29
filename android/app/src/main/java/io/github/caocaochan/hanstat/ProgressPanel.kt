@@ -618,7 +618,7 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
         val weight = model.styleWeight()
         return JSONArray(of(language).map { b ->
             val s = model.shelfSummaries[b.id]
-            val units = s?.let { if (language.isLatin) it.totalWords else it.totalCharacters }?.toLong() ?: 0L
+            val units = s?.totalCharacters?.toLong() ?: 0L
             json("id" to b.id, "title" to b.title, "units" to units, "ms" to units * 60_000L / cpm,
                 "state" to if (b.read) "finished" else if ((model.places[b.id]?.progress ?: 0) > 0) "reading" else "new",
                 "band" to effectiveDifficultyBand(s?.coveragePercent, styles[b.id]?.styleOffset ?: 0.0, weight)?.ordinal)
@@ -719,7 +719,7 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
         val all = runCatching { model.lookupWord(word, language) }.getOrDefault(emptyList())
         val g = all.firstOrNull { it.term == word } ?: all.firstOrNull() ?: return "" to ""
         val said = g.readings.firstOrNull().orEmpty()
-        return said to firstSense(g.senses.flatMap { it.glosses })
+        return said to io.github.caocaochan.hanstat.readerbridge.dictFirstSense(g.senses.flatMap { it.glosses })
     }
 
     override suspend fun sentences(places: List<JSONObject>): List<String?> = withContext(Dispatchers.IO) {
@@ -781,19 +781,6 @@ internal class LibraryProgressHost(private val model: OfflineLibraryModel, priva
             else -> "Everything recorded so far is counted."
         }.let { history.problem ?: it }
     }
-}
-
-/** The interface is in English, so a short English sense comes first. */
-internal fun firstSense(glosses: List<String>): String {
-    val poor = listOf("surname ", "variant of", "old variant", "see ", "used in ", "abbr.")
-    var best = ""
-    for (d in glosses) {
-        val first = d.split('\n', ';', '；', '/', '|').map(String::trim).firstOrNull(String::isNotEmpty) ?: continue
-        val short = first.all { it.code < 128 } && first.length <= 48 && poor.none(first::startsWith)
-        if (short) return first
-        if (best.isEmpty()) best = if (first.length > 48) first.take(48) + "…" else first
-    }
-    return best
 }
 
 internal fun Context.displayName(uri: Uri): String =

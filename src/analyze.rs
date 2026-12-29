@@ -581,15 +581,15 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
     let mut wl = [0u64; 5];
     let mut han_in_words = 0u64;
     for (w, n) in &word_freq {
-        let l = w.chars().count();
-        wl[l.clamp(1, 5) - 1] += *n as u64;
+        wl[lang.word_length_group(w)] += *n as u64;
         let count = w
             .chars()
             .filter(|&c| match lang {
                 Lang::Ko => crate::korean::is_syllable(c),
                 Lang::Ja => crate::japanese::is_counted_char(c),
                 Lang::Zh => chars::is_han(c),
-                Lang::En | Lang::De | Lang::Fr | Lang::Es => c.is_alphabetic(),
+                l if l.is_latin() => c.is_alphabetic(),
+                _ => false,
             })
             .count();
         han_in_words += count as u64 * *n as u64;
@@ -623,7 +623,8 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         han_total,
         han_unique: char_freq.len(),
         han_hapax: char_freq.iter().filter(|(_, n)| *n == 1).count(),
-        nonspace_total: c.iter().sum::<u64>() - c[5],
+        // `han_total` of these languages counts words, not characters.
+        nonspace_total: c.iter().sum::<u64>() - c[5] - if lang.is_latin() { han_total } else { 0 },
         letters: c[1],
         digits: c[2],
         punctuation: c[3],

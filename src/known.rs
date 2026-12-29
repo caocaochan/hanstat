@@ -649,8 +649,8 @@ impl Settings {
                 .filter(|(level, _)| lw.levels.contains(level))
                 .map(|(_, key)| key)
                 .collect(),
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                if let Some(curr) = vocab::Curriculum::for_european(lang) {
+            l if l.is_latin() => {
+                if let Some(curr) = vocab::Curriculum::for_european(l) {
                     vocab::entries(curr)
                         .iter()
                         .filter(|(level, _)| lw.levels.contains(level))
@@ -1448,8 +1448,8 @@ impl Settings {
                         }
                     }
                 }
-                Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                    if let Some(curr) = vocab::Curriculum::for_european(lang) {
+                l if l.is_latin() => {
+                    if let Some(curr) = vocab::Curriculum::for_european(l) {
                         for &(lvl, w) in vocab::entries(curr) {
                             if lw.levels.contains(&lvl) {
                                 push_word(w, true);
@@ -1458,6 +1458,7 @@ impl Settings {
                     }
                 }
                 Lang::Zh => {}
+                _ => {}
             }
         }
         out
@@ -1650,7 +1651,8 @@ pub fn read_list_for(lang: Lang, path: &Path) -> Result<WordList, String> {
         Lang::Zh => read_word_list(path),
         Lang::Ko => read_korean_list(path),
         Lang::Ja => read_japanese_list(path),
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => read_european_list(lang, path),
+        l if l.is_latin() => read_european_list(l, path),
+        _ => read_word_list(path),
     }
 }
 

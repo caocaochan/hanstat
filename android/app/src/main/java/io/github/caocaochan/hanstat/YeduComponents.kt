@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
@@ -414,7 +413,7 @@ internal fun AppearancePicker(appearance: Appearance, onSelect: (Appearance) -> 
                             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                 for (color in listOf(light.base, dark.accent, dark.teal)) {
                                     Box(Modifier.size(12.dp).background(color, CircleShape)
-                                        .border(1.dp, p.text.copy(alpha = 0.18f), CircleShape))
+                                        .border(1.dp, p.text.soft(0.18f), CircleShape))
                                 }
                             }
                         },
@@ -589,6 +588,7 @@ internal fun activeLanguageCodes(
     if (vocab.cefrDeLevels.isNotEmpty()) add("de")
     if (vocab.cefrFrLevels.isNotEmpty()) add("fr")
     if (vocab.cefrEsLevels.isNotEmpty()) add("es")
+    if (vocab.cefrIdLevels.isNotEmpty()) add("id")
 }
 
 internal fun partitionLanguages(
@@ -649,7 +649,7 @@ internal fun YeduLanguageChip(
             border = FilterChipDefaults.filterChipBorder(
                 enabled = true,
                 selected = true,
-                selectedBorderColor = if (surface.eink) p.text else p.border.copy(alpha = 0.75f),
+                selectedBorderColor = if (surface.eink) p.text else p.border.soft(0.75f),
                 selectedBorderWidth = if (surface.eink) 1.5.dp else 1.dp,
             ),
             modifier = Modifier.semantics {
@@ -690,7 +690,7 @@ internal fun YeduLanguageChip(
             }
             if (secondary.isNotEmpty()) {
                 HorizontalDivider(
-                    color = p.border.copy(alpha = 0.55f),
+                    color = p.border.soft(0.55f),
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
                 secondary.forEach { lang ->
@@ -791,7 +791,7 @@ internal fun YeduLanguageDropdown(
             }
             if (secondary.isNotEmpty()) {
                 HorizontalDivider(
-                    color = p.border.copy(alpha = 0.55f),
+                    color = p.border.soft(0.55f),
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
                 secondary.forEach { lang ->
@@ -949,7 +949,7 @@ internal fun WordWrapText(text: String, style: TextStyle, modifier: Modifier = M
 internal fun BrandedTitle() {
     val p = LocalYedu.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(35.dp).clip(RoundedCornerShape(11.dp)).background(p.accent.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(35.dp).clip(RoundedCornerShape(11.dp)).tile(p.accent.copy(alpha = 0.15f), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
             Symbol(Glyph.AppIcon, p.accent, 20)
         }
         Spacer(Modifier.width(10.dp))

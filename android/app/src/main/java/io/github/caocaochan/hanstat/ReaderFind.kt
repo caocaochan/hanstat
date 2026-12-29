@@ -230,7 +230,7 @@ internal fun ReaderContents(
                         count?.let { "${nf.format(it)} ${tocUnitLabel(book.language, it)}" },
                     ).joinToString(" · ").ifEmpty { null }
                     Box(
-                        if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                        if (isCurrent) Modifier.fillMaxWidth().tile(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                         else Modifier.fillMaxWidth(),
                     ) {
                         ActionRow(
@@ -271,7 +271,7 @@ internal fun ReaderContents(
                             .fillMaxWidth()
                             .padding(start = (14 * entry.depth.toInt().coerceIn(0, 4)).dp)
                             .let {
-                                if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
+                                if (isCurrent) it.tile(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
                             },
                     ) {
                         ActionRow(
@@ -520,7 +520,7 @@ private fun highlightExcerpt(hit: ReaderSearchHit, term: String, p: YeduPalette)
         SpanStyle(
             color = p.accentText,
             fontWeight = FontWeight.SemiBold,
-            background = p.accent.copy(alpha = 0.16f),
+            background = p.accent.tint(0.16f),
         )
     }
     if (hit.excerptMatchStart in 0 until hit.excerptMatchEnd && hit.excerptMatchEnd <= excerpt.length) {

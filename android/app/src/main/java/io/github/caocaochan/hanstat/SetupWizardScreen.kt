@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
@@ -248,7 +249,18 @@ internal fun SetupWizardScreen(
                 is WizardDownloadKind.Font -> {
                     val spec = FontDownloads.catalogue.firstOrNull { it.id == k.id }
                     if (spec != null) {
-                        FontDownloads.start(context, spec) {}
+                        // The font someone picks here is the one their books open in,
+                        // unless they have chosen another before.
+                        val languages = selectedLangCodes
+                            .filter { code -> SetupWizardLogic.fontMatchesLanguages(spec.lang, setOf(code)) }
+                            .map(BookLanguage::fromTag)
+                        FontDownloads.start(context, spec) { info ->
+                            if (info != null) for (language in languages) {
+                                if (ReaderTypefaces.chosen(ReaderFontSlot.Serif, language) == null) ReaderTypefaces.choose(
+                                    context, ReaderFontSlot.Serif, language, ChosenFont(info.name, info.faces),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -570,7 +582,7 @@ internal fun SetupWizardScreen(
             }
 
             // Sticky Material 3 bottom action bar
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            HorizontalDivider(color = p.border.soft(0.6f))
             Surface(color = p.base) {
                 Row(
                     Modifier
@@ -679,9 +691,10 @@ internal fun SetupWizardScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (active) p.accent.copy(alpha = if (surface.eink) 0.12f else 0.16f)
+                                    if (active) p.accent.tint(0.16f)
                                     else Color.Transparent,
                                 )
+                                .inkEdge(RoundedCornerShape(10.dp), active)
                                 .clickable(enabled = canJump && !active) { stepIndex = idx }
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -721,7 +734,7 @@ internal fun SetupWizardScreen(
                     )
                 }
             }
-            Box(Modifier.width(1.dp).fillMaxHeight().background(p.border.copy(alpha = 0.6f)))
+            Box(Modifier.width(1.dp).fillMaxHeight().background(p.border.soft(0.6f)))
             contentColumn(Modifier.weight(1f))
         }
     } else {
@@ -767,7 +780,7 @@ private fun WizardSelectableCard(
         modifier
             .clip(shape)
             .background(bg)
-            .border(if (selected || surface.eink) 1.5.dp else 1.dp, borderColor, shape)
+            .border(if (selected && surface.eink) 3.dp else if (selected || surface.eink) 1.5.dp else 1.dp, borderColor, shape)
             .clickable(onClick = onClick)
             .padding(14.dp),
     ) {
@@ -847,9 +860,9 @@ private fun WizardWelcomeBody(
             if (!BuildConfig.EREADER_BUILD && !surface.eink) {
                 Box(
                     Modifier
-                        .size(74.dp)
+                        .sizeIn(minWidth = 74.dp, minHeight = 74.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(p.accent.copy(alpha = 0.12f)),
+                        .background(p.accent.tint(0.12f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     MascotLivePreview(design = mascotDesign, night = p.dark, scaleStep = 1)
@@ -1375,7 +1388,8 @@ private fun WizardVocabularyBody(
             "en" -> Triple(CurriculumKind.CEFR_EN, "CEFR ENGLISH A1–C2", listOf(1 to "A1", 2 to "A2", 3 to "B1", 4 to "B2", 5 to "C1", 6 to "C2"))
             "de" -> Triple(CurriculumKind.CEFR_DE, "CEFR GERMAN A1–C2", listOf(1 to "A1", 2 to "A2", 3 to "B1", 4 to "B2", 5 to "C1", 6 to "C2"))
             "fr" -> Triple(CurriculumKind.CEFR_FR, "CEFR FRENCH A1–C2", listOf(1 to "A1", 2 to "A2", 3 to "B1", 4 to "B2", 5 to "C1", 6 to "C2"))
-            else -> Triple(CurriculumKind.CEFR_ES, "CEFR SPANISH A1–C2", listOf(1 to "A1", 2 to "A2", 3 to "B1", 4 to "B2", 5 to "C1", 6 to "C2"))
+            "es" -> Triple(CurriculumKind.CEFR_ES, "CEFR SPANISH A1–C2", listOf(1 to "A1", 2 to "A2", 3 to "B1", 4 to "B2", 5 to "C1", 6 to "C2"))
+            else -> Triple(CurriculumKind.CEFR_ID, "CEFR INDONESIAN A1–C2", listOf(1 to "A1", 2 to "A2", 3 to "B1", 4 to "B2", 5 to "C1", 6 to "C2"))
         }
         val activeSet = vocab.levelsFor(kind)
         YeduCard(Modifier.fillMaxWidth()) {
@@ -1587,7 +1601,7 @@ private fun WizardPersonalizeBody(
                         WizardSelectableCard(
                             selected = active,
                             onClick = { onSelectMascotDesign(d) },
-                            modifier = Modifier.width(96.dp),
+                            modifier = Modifier.width(maxOf(96.dp, mascotSize(d, 1).width + 30.dp)),
                         ) {
                             Column(
                                 Modifier.fillMaxWidth(),

@@ -666,25 +666,30 @@ pub(super) fn render_tts_popover(
                                 }
                             })),
                         )
-                        .child(
-                            r_btn(
-                                "rtts-src-loc",
-                                "Local Qwen3",
-                                !using_native && src == crate::tts_engine::TtsSource::Local,
+                        .when(app.tts.config.active_slot.supports_local(), |row| {
+                            row.child(
+                                r_btn(
+                                    "rtts-src-loc",
+                                    "Local Qwen3",
+                                    !using_native && src == crate::tts_engine::TtsSource::Local,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.tts.config.prefer_duchinese_audio = false;
+                                        this.tts.config.source =
+                                            crate::tts_engine::TtsSource::Local;
+                                        this.tts.config.save();
+                                        if this.tts.is_active() {
+                                            this.tts.stop();
+                                            this.toggle_reader_tts(cx);
+                                        } else {
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
                             )
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.tts.config.prefer_duchinese_audio = false;
-                                this.tts.config.source = crate::tts_engine::TtsSource::Local;
-                                this.tts.config.save();
-                                if this.tts.is_active() {
-                                    this.tts.stop();
-                                    this.toggle_reader_tts(cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            })),
-                        )
+                        })
                         .child(
                             r_btn(
                                 "rtts-src-sys",

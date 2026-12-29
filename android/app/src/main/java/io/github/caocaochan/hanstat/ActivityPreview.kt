@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -389,7 +387,7 @@ internal fun ActivityPreview(
                                         .fillMaxWidth()
                                         .height((76f * frac).coerceAtLeast(if (v > 0) 4f else 2f).dp)
                                         .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                        .background(if (v > 0) p.accent else p.border.copy(alpha = 0.35f)),
+                                        .background(if (v > 0) p.accent else p.border.soft(0.35f)),
                                 )
                                 Text(
                                     m.getDisplayName(TextStyle.NARROW, locale),
@@ -417,7 +415,7 @@ internal fun ActivityPreview(
                             }
                             Column(
                                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                                    .background(LocalYedu.current.surface.copy(alpha = if (future) .35f else .8f))
+                                    .tile(LocalYedu.current.surface.copy(alpha = if (future) .35f else .8f), RoundedCornerShape(10.dp))
                                     .clickable(enabled = !future, role = Role.Button) {
                                         selectedDay = minOf(dates.first(), today).toEpochDay()
                                         period = ActivityPeriod.Month
@@ -581,7 +579,7 @@ internal fun ActivityPreview(
             }
         }
         if (speedPoints.isNotEmpty()) {
-            ReadingSpeedOverTime(speedPoints, locale)
+            ReadingSpeedOverTime(speedPoints, language, locale)
         }
         val booksRead = remember(periodReadMap, goalListening) {
             aggregateBooksReadInReader(periodReadMap, goalListening = goalListening)
@@ -676,7 +674,7 @@ internal fun ActivityPreview(
                                             (onOpenBookInReaderById ?: onOpenBookById).invoke(b.bookId)
                                         },
                                     )
-                                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                                    HorizontalDivider(color = p.border.soft(0.6f))
                                 }
                                 DropdownMenuItem(
                                     text = { Text("Delete reading stats…", color = p.red) },
@@ -722,7 +720,7 @@ internal fun ActivityPreview(
         }
         confirmDeleteBookStats?.let { target ->
             val inLibrary = libraryBookIds != null && target.bookId in libraryBookIds
-            val statsNote = "${formatReadingDuration(target.seconds)} · ${numberFormat.format(target.chars)} chars"
+            val statsNote = "${formatReadingDuration(target.seconds)} · ${numberFormat.format(target.chars)} ${language.countUnitShort}"
             val body = buildString {
                 append("Delete all reading stats ($statsNote) for “${target.bookTitle}”? ")
                 if (inLibrary) {
@@ -731,7 +729,7 @@ internal fun ActivityPreview(
                     append("This permanently removes its reader sessions.")
                 }
                 if (readBooks.any { it.bookId == target.bookId }) {
-                    append(" The read mark stays. Unmark the book separately to remove its backfilled characters.")
+                    append(" The read mark stays. Unmark the book separately to remove its backfilled reading.")
                 }
                 if (syncActive) {
                     append(" This will also remove its reading stats on synced devices.")
@@ -800,13 +798,19 @@ private fun ListeningVsReadingCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("Reading vs listening", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.border.copy(alpha = 0.4f))) {
+        if (p.isEInk) PartBar {
+            if (readFrac > 0f) PartBarPart(readFrac, 0, p.teal, listenFrac <= 0f)
+            if (listenFrac > 0f) PartBarPart(listenFrac, 1, p.accent, true)
+        } else Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.border.copy(alpha = 0.4f))) {
             if (readFrac > 0f) Box(Modifier.weight(readFrac).height(8.dp).background(p.teal))
             if (listenFrac > 0f) Box(Modifier.weight(listenFrac).height(8.dp).background(p.accent))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Reading", style = MaterialTheme.typography.labelSmall, color = p.tealText)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (p.isEInk) PartSwatch(0, p.text)
+                    Text("Reading", style = MaterialTheme.typography.labelSmall, color = p.tealText)
+                }
                 Text(
                     "${formatReadingDuration(readSeconds)} · ${numberFormat.format(readChars)} ch",
                     style = MaterialTheme.typography.bodySmall,
@@ -814,7 +818,10 @@ private fun ListeningVsReadingCard(
                 )
             }
             Column(Modifier.weight(1f)) {
-                Text("Listening", style = MaterialTheme.typography.labelSmall, color = p.accentText)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (p.isEInk) PartSwatch(1, p.text)
+                    Text("Listening", style = MaterialTheme.typography.labelSmall, color = p.accentText)
+                }
                 val listenDetail = if (listenSeconds > 0) {
                     "${formatReadingDuration(listenSeconds)} · ${numberFormat.format(listenChars)} ch"
                 } else {
@@ -829,6 +836,7 @@ private fun ListeningVsReadingCard(
 @Composable
 private fun ReadingSpeedOverTime(
     points: List<DailySpeedPoint>,
+    language: BookLanguage,
     locale: Locale,
 ) {
     val p = LocalYedu.current
@@ -853,14 +861,14 @@ private fun ReadingSpeedOverTime(
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Reading speed over time", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-            Text("Avg $avgCpm/m · Peak $peakCpm/m", style = MaterialTheme.typography.labelSmall, color = p.tealText)
+            Text("Avg $avgCpm · Peak $peakCpm ${language.speedUnitShort}", style = MaterialTheme.typography.labelSmall, color = p.tealText)
         }
         val maxY = (peakCpm * 1.15f).coerceAtLeast(100f)
         Canvas(
             Modifier
                 .fillMaxWidth()
                 .height(92.dp)
-                .semantics { contentDescription = "Reading speed chart: average $avgCpm characters per minute, peak $peakCpm" },
+                .semantics { contentDescription = "Reading speed chart: average $avgCpm ${language.countUnitPlural} per minute, peak $peakCpm" },
         ) {
             val padY = 8.dp.toPx()
             val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
@@ -1013,6 +1021,8 @@ internal fun ActivityYearHeatmap(
             val radius = CornerRadius(c * .22f)
             val goalStroke = Stroke(width = 1.2.dp.toPx())
             val todayStroke = Stroke(width = 1.dp.toPx())
+            val eink = p.isEInk
+            val line = .8.dp.toPx()
             // Month names over the week column holding each month's first day (pre-measured outside onDraw).
             for ((col, layout) in monthLayouts) {
                 val x = col * stride
@@ -1025,6 +1035,12 @@ internal fun ActivityYearHeatmap(
             for (i in levels.indices) {
                 val slot = i + lead
                 val topLeft = Offset((slot / 7) * stride, top + (slot % 7) * stride)
+                if (eink) {
+                    if (!isFuture[i]) heatMark(levels[i], topLeft, cellSize, p.text, hole = if (goalMet[i]) p.base else null)
+                    // Around the cell, which keeps its size.
+                    if (i == todayIdx) inkFrame(topLeft - Offset(g, g), Size(c + 2 * g, c + 2 * g), line, p.text)
+                    continue
+                }
                 drawRoundRect(
                     if (isFuture[i]) futureShade else shades[levels[i]],
                     topLeft, cellSize, radius,
@@ -1041,7 +1057,7 @@ internal fun ActivityYearHeatmap(
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(heatmapSummary, Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall)
         Text("Less", color = p.muted, style = MaterialTheme.typography.bodySmall)
-        shades.forEach { shade -> Box(Modifier.size(10.dp).background(shade, RoundedCornerShape(2.dp))) }
+        shades.forEachIndexed { i, shade -> HeatSwatch(i, shade, 10.dp, 2.dp) }
         Text("More", color = p.muted, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -1072,7 +1088,7 @@ private fun ActivityWeek(
                 Box(Modifier.fillMaxWidth().height(126.dp), contentAlignment = Alignment.BottomCenter) {
                     Box(
                         Modifier.height(heightDp.dp).fillMaxWidth()
-                            .background(if (day == selected) p.teal else p.accent.copy(alpha = .46f), RoundedCornerShape(6.dp)),
+                            .then(if (day == selected) Modifier.background(p.teal, RoundedCornerShape(6.dp)) else Modifier.tile(p.accent.copy(alpha = .46f), RoundedCornerShape(6.dp))),
                     )
                 }
                 Text(day.dayOfWeek.getDisplayName(TextStyle.NARROW, locale), color = p.muted)
@@ -1107,16 +1123,17 @@ private fun ActivityMonth(
                 val day = week.getOrNull(index)
                 val value = day?.let(valueOf) ?: 0
                 val background = when {
+                    p.isEInk -> if (day != null && day == selected) p.text else Color.Transparent
                     day == selected -> p.teal.copy(alpha = .35f)
                     value > 0 -> p.accent.copy(alpha = .15f)
                     else -> Color.Transparent
                 }
                 Box(
-                    Modifier.weight(1f).height(42.dp).background(background, RoundedCornerShape(7.dp))
+                    Modifier.weight(1f).height(42.dp).background(background, RoundedCornerShape(7.dp)).inkEdge(RoundedCornerShape(7.dp), value > 0)
                         .then(if (day == null) Modifier else Modifier.activityDay(day, selected, today, value, asChars, language, locale, onDay)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (day != null) Text(day.dayOfMonth.toString(), color = if (day > today) p.muted else p.text)
+                    if (day != null) Text(day.dayOfMonth.toString(), color = if (p.isEInk && day == selected) p.base else if (day > today) p.muted else p.text)
                 }
             }
         }

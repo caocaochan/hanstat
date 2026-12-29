@@ -1,40 +1,57 @@
-European Languages — Third-Party Data, Models, Patterns & Font Notices
-======================================================================
+Latin-Script Languages — Third-Party Data, Models, Patterns & Font Notices
+==========================================================================
 
-1. CEFR-en.tsv, CEFR-de.tsv & CEFR-es.tsv
+1. CEFR-en.tsv, CEFR-de.tsv, CEFR-es.tsv & CEFR-id.tsv
    Derived from wordfreq (Robyn Speer, https://github.com/rspeer/wordfreq,
-   data licensed under CC BY-SA 4.0) and Wiktionary/Kaikki lemma headwords
-   (https://kaikki.org / https://wiktionary.org, CC BY-SA 4.0).
+   data licensed under CC BY-SA 4.0), FrequencyWords (Hermit Dave,
+   https://github.com/hermitdave/FrequencyWords, CC BY-SA 4.0), and
+   Wiktionary/Kaikki lemma headwords (https://kaikki.org / https://wiktionary.org,
+   CC BY-SA 4.0). Indonesian canonical lemmas follow MALINDO Morph 2024
+   (CC BY 4.0).
    Redistributed under Creative Commons Attribution-ShareAlike 4.0 International
    (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
 
-2. CEFR-fr.tsv & eu-forms.tsv.gz
+2. CEFR-fr.tsv & en-forms.tsv.gz, de-forms.tsv.gz, fr-forms.tsv.gz, es-forms.tsv.gz
    Derived from Lexique 3.83 (Boris New, Christophe Pallier, Marc Brysbaert,
    Ludovic Ferrand; http://www.lexique.org, CC BY-SA 4.0) and Wiktionary/Kaikki
    inflection tables (https://kaikki.org / https://wiktionary.org, CC BY-SA 4.0),
    with French CEFR bands ranked by book corpus frequency (freqlivres).
    Redistributed under CC BY-SA 4.0.
 
-3. en-pos-v1.hpos.gz, de-pos-v1.hpos.gz, fr-pos-v1.hpos.gz, es-pos-v1.hpos.gz
+3. id-morph.tsv.gz
+   Indonesian attested root lexicon and morphological exception table derived
+   from MALINDO Morph 2024 (Nomoto et al., https://github.com/matbahasa/MALINDO_Morph,
+   CC BY 4.0), Indonesian Wiktionary/Kaikki headwords (CC BY-SA 4.0), and
+   wordfreq / FrequencyWords Indonesian frequency data (CC BY-SA 4.0).
+   Redistributed under CC BY-SA 4.0.
+
+4. en-pos-v1.hpos.gz, de-pos-v1.hpos.gz, fr-pos-v1.hpos.gz, es-pos-v1.hpos.gz,
+   id-pos-v1.hpos.gz
    Quantized int8 averaged-perceptron POS tagger weights trained on Universal
    Dependencies treebanks (https://universaldependencies.org):
    - UD_English-EWT (CC BY-SA 4.0)
    - UD_German-GSD (CC BY-SA 4.0)
    - UD_French-GSD (CC BY-SA 4.0)
    - UD_Spanish-GSD (CC BY-SA 4.0)
+   - UD_Indonesian-GSD & UD_Indonesian-CSUI (CC BY-SA 4.0)
    Redistributed under CC BY-SA 4.0.
 
-4. Starter Dictionaries (downloaded on demand via Yomitan format)
+5. Starter Dictionaries (downloaded on demand via Yomitan format)
    Wiktionary / Kaikki builds from yomidevs/wiktionary-to-yomitan
    (daxida/wty-release, CC BY-SA 4.0): EN->EN, EN IPA, DE->EN, DE->DE,
-   DE IPA, FR->EN, FR->FR, FR IPA, ES->EN, ES->ES, ES IPA.
+   DE IPA, FR->EN, FR->FR, FR IPA, ES->EN, ES->ES, ES IPA, ID->EN, ID->ID,
+   ID IPA.
 
-5. Hyphenation Patterns (`hypher` crate, MIT OR Apache-2.0)
-   Compiled TeX hyphenation pattern tries from tex-hyphen (LPPL / MIT):
-   English (`en`), German reformed orthography (`de-1996`), French (`fr`),
-   Spanish (`es`).
+6. Hyphenation
+   - English (`en`), German reformed orthography (`de-1996`), French (`fr`),
+     and Spanish (`es`): compiled TeX hyphenation pattern tries via `hypher`
+     (MIT OR Apache-2.0, patterns from tex-hyphen under LPPL / MIT).
+   - Indonesian (`id`): clean-room implementation written directly from the
+     public Indonesian spelling rules in EYD V (*Ejaan yang Disempurnakan
+     Edisi Kelima*, Badan Pengembangan dan Pembinaan Bahasa, 2022), without
+     TeX `hyph-id` patterns.
 
-6. Downloadable Latin Reader Fonts (downloaded on demand, SIL OFL-1.1)
+7. Downloadable Latin Reader Fonts (downloaded on demand, SIL OFL-1.1)
    - Literata (TypeTogether / Google Fonts, SIL OFL-1.1)
    - EB Garamond (Georg Duffner & Octavio Pardo, SIL OFL-1.1)
    - Source Serif 4 (Adobe, SIL OFL-1.1)

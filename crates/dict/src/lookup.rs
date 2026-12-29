@@ -60,6 +60,10 @@ pub struct Gloss {
     pub slot: u32,
     /// The term's score in its dictionary.
     pub score: i32,
+    /// The word this defines, if not the group's own: the one before it only
+    /// says "active of baca", and this is what baca means. `json` begins with
+    /// that word ([`super::gloss::with_base_word`]).
+    pub base: Option<String>,
 }
 
 /// A frequency list's ranks for a group's headword.
@@ -544,11 +548,8 @@ pub struct Engine {
     ko_longest: usize,
     /// Characters a Japanese lookup reads ([`JA_EXTRA`]).
     ja_longest: usize,
-    /// Characters an English, German, or French lookup reads.
-    en_longest: usize,
-    de_longest: usize,
-    fr_longest: usize,
-    es_longest: usize,
+    /// Characters a Latin-script lookup reads, per language.
+    latin_longest: hanstat_reading_core::lang::PerLang<usize>,
     /// The language of the book being read: text that could be Chinese or
     /// Japanese (kanji) is looked up as this ([`Engine::set_book_lang`]).
     book_lang: Lang,
@@ -564,10 +565,7 @@ impl Engine {
             longest: 0,
             ko_longest: 0,
             ja_longest: 0,
-            en_longest: 0,
-            de_longest: 0,
-            fr_longest: 0,
-            es_longest: 0,
+            latin_longest: hanstat_reading_core::lang::PerLang::default(),
             book_lang: Lang::Zh,
             cache: Vec::new(),
         }
@@ -620,10 +618,9 @@ impl Engine {
             0 => 0,
             n => (n + JA_EXTRA).min(JA_MAX_SCAN),
         };
-        e.en_longest = longest(Lang::En).min(LATIN_MAX_SCAN);
-        e.de_longest = longest(Lang::De).min(LATIN_MAX_SCAN);
-        e.fr_longest = longest(Lang::Fr).min(LATIN_MAX_SCAN);
-        e.es_longest = longest(Lang::Es).min(LATIN_MAX_SCAN);
+        for l in Lang::ALL.into_iter().filter(|l| l.is_latin()) {
+            e.latin_longest[l] = longest(l).min(LATIN_MAX_SCAN);
+        }
         e.freq_sort = freq_sort.and_then(|key| {
             e.dicts
                 .iter()
@@ -716,34 +713,8 @@ impl Engine {
             Lang::Zh => self.longest,
             Lang::Ko => self.ko_longest,
             Lang::Ja => self.ja_longest,
-            Lang::En => {
-                if self.en_longest > 0 {
-                    LATIN_MAX_SCAN
-                } else {
-                    0
-                }
-            }
-            Lang::De => {
-                if self.de_longest > 0 {
-                    LATIN_MAX_SCAN
-                } else {
-                    0
-                }
-            }
-            Lang::Fr => {
-                if self.fr_longest > 0 {
-                    LATIN_MAX_SCAN
-                } else {
-                    0
-                }
-            }
-            Lang::Es => {
-                if self.es_longest > 0 {
-                    LATIN_MAX_SCAN
-                } else {
-                    0
-                }
-            }
+            l if l.is_latin() && self.latin_longest[l] > 0 => LATIN_MAX_SCAN,
+            _ => 0,
         }
     }
 
@@ -763,9 +734,8 @@ impl Engine {
             Lang::Ko => self.lookup_ko_limit(&chars, MAX_GROUPS, false),
             Lang::Ja => self.lookup_ja_limit(&chars, MAX_GROUPS, false, None),
             Lang::Zh => self.lookup_uncached_min(&chars, 1, MAX_GROUPS, false),
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                self.lookup_latin_limit(lang, &chars, MAX_GROUPS, false)
-            }
+            l if l.is_latin() => self.lookup_latin_limit(l, &chars, MAX_GROUPS, false),
+            _ => unreachable!(),
         });
         if self.cache.len() >= CACHE {
             self.cache.remove(0);
@@ -792,9 +762,8 @@ impl Engine {
             Lang::Ko => self.lookup_ko_limit(&chars, limit, skip_form_strip),
             Lang::Ja => self.lookup_ja_limit(&chars, limit, skip_form_strip, None),
             Lang::Zh => self.lookup_uncached_min(&chars, 1, limit, skip_form_strip),
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-                self.lookup_latin_limit(lang, &chars, limit, skip_form_strip)
-            }
+            l if l.is_latin() => self.lookup_latin_limit(l, &chars, limit, skip_form_strip),
+            _ => unreachable!(),
         })
     }
 
@@ -965,11 +934,10 @@ impl Engine {
             return empty(order[0]);
         }
 
-        // 4. Latin letters -> ordered European candidate probing with bilingual gloss fallback
+        // 4. Latin letters -> ordered candidate probing with bilingual gloss fallback
         if first.is_alphabetic() {
-            const ALL_LATIN: [Lang; 4] = [Lang::En, Lang::De, Lang::Fr, Lang::Es];
-            let mut installed = Vec::with_capacity(4);
-            for l in ALL_LATIN {
+            let mut installed = Vec::new();
+            for l in Lang::ALL.into_iter().filter(|l| l.is_latin()) {
                 if self.has_term_dicts(l) {
                     installed.push(l);
                 }
@@ -1273,15 +1241,16 @@ impl Engine {
                 mwe_span.clone(),
                 None,
             );
-            // Lemmatized first word + rest of phrase (`gave up` → `give up`, `rendit compte` → `rendre compte`)
+            // Lemmatized first word + rest of phrase (`gave up` → `give up`, `rendit compte` → `rendre compte`,
+            // `bertanggung jawab` → `tanggung jawab`)
             let first_word = &sentence[spans[tok_idx].clone()];
-            let rest_phrase: String = spans[tok_idx + 1..tok_idx + wlen]
+            let rest_words: Vec<String> = spans[tok_idx + 1..tok_idx + wlen]
                 .iter()
                 .map(|r| eu_morph::normalize_apostrophes(&sentence[r.clone()]).to_lowercase())
-                .collect::<Vec<_>>()
-                .join(" ");
+                .collect();
+            let rest_phrase = rest_words.join(" ");
             let first_cands = deinflect_for_lang(lang, first_word);
-            for c in first_cands.into_iter().take(6) {
+            for c in first_cands.iter().take(6) {
                 if c.trace.is_empty() || c.fallback {
                     continue;
                 }
@@ -1293,11 +1262,65 @@ impl Engine {
                     matched_c,
                     1,
                     false,
-                    c.trace,
+                    c.trace.clone(),
                     None,
                     mwe_span.clone(),
                     None,
                 );
+            }
+            // Also reduce the LAST word of the phrase (crucial for Indonesian enclitics/particles
+            // on compounds like `rumah sakitnya` → `rumah sakit`, `orang tuaku` → `orang tua`,
+            // `tanggung jawabnya` → `tanggung jawab`, and both ends for `bertanggung jawabnya` → `tanggung jawab`).
+            let last_word = &sentence[spans[tok_idx + wlen - 1].clone()];
+            let last_cands = deinflect_for_lang(lang, last_word);
+            let prefix_words: String = spans[tok_idx..tok_idx + wlen - 1]
+                .iter()
+                .map(|r| eu_morph::normalize_apostrophes(&sentence[r.clone()]).to_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            for lc in last_cands.iter().take(4) {
+                if lc.trace.is_empty() || lc.fallback {
+                    continue;
+                }
+                let last_lemma_phrase = format!("{prefix_words} {}", lc.text);
+                state.probe(
+                    &mut self.stores,
+                    &last_lemma_phrase,
+                    eu_morph::pos::ANY,
+                    matched_c,
+                    1,
+                    false,
+                    lc.trace.clone(),
+                    None,
+                    mwe_span.clone(),
+                    None,
+                );
+                if lang == Lang::Id && wlen == 2 {
+                    for fc in first_cands.iter().take(4) {
+                        if fc.trace.is_empty() || fc.fallback {
+                            continue;
+                        }
+                        let both_phrase = format!("{} {}", fc.text, lc.text);
+                        let mut tr = lc.trace.clone();
+                        for &t in &fc.trace {
+                            if !tr.contains(&t) {
+                                tr.push(t);
+                            }
+                        }
+                        state.probe(
+                            &mut self.stores,
+                            &both_phrase,
+                            eu_morph::pos::ANY,
+                            matched_c,
+                            1,
+                            false,
+                            tr,
+                            None,
+                            mwe_span.clone(),
+                            None,
+                        );
+                    }
+                }
             }
         }
 
@@ -1458,6 +1481,7 @@ impl Engine {
             g.parts = parts;
             g.forms = forms_of(&g.parts, &g.headword);
             g.gender = extract_gender(lang, &g.parts);
+            self.add_base_meanings(&mut g);
             out.push(g);
             kept += 1;
         }
@@ -1469,6 +1493,48 @@ impl Engine {
                 .collect(),
             groups: out,
         })
+    }
+
+    /// Where a dictionary only says which word this is a form of ("active of
+    /// baca"), its entries for that word follow.
+    fn add_base_meanings(&mut self, g: &mut Group) {
+        /// One word's entries (noun, verb…) shown inside another's.
+        const MAX_BASE_ENTRIES: usize = 3;
+        for part in &mut g.parts {
+            let mut base: Option<String> = None;
+            let only_form = part.glossaries.iter().all(|gl| {
+                let Some(of) = gl.json.as_deref().ok().and_then(super::gloss::form_of) else {
+                    return false;
+                };
+                base.get_or_insert(of);
+                true
+            });
+            let Some(base) = base.filter(|b| only_form && *b != g.headword) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            self.stores[part.dict].terms_latin(&base, xxh64::key(&base), &mut found);
+            let terms: Vec<(usize, TermRef, u64)> = found
+                .into_iter()
+                .filter(|(_, folded)| !folded)
+                .filter_map(|(t, _)| {
+                    let r = self.stores[part.dict].record(t)?;
+                    (!r.is_non_lemma()).then_some((part.dict, t, r.order))
+                })
+                .collect();
+            let entries = self.parts(terms, true);
+            for mut gl in entries
+                .into_iter()
+                .flat_map(|p| p.glossaries)
+                .take(MAX_BASE_ENTRIES)
+            {
+                if let Ok(json) = &mut gl.json {
+                    *json = super::gloss::with_base_word(json, &base);
+                }
+                gl.base = Some(base.clone());
+                part.glossaries.push(gl);
+            }
+        }
     }
 
     /// Latin-script lookup starting at offset 0 of `chars` (delegates to full E2 engine).
@@ -1943,6 +2009,7 @@ impl Engine {
                 term_tags,
                 slot,
                 score,
+                base: None,
             };
             match parts.last_mut() {
                 Some(p) if p.dict == si => p.glossaries.push(gloss),
@@ -2593,6 +2660,22 @@ impl Engine {
             }
         }
         let mut out = if exact.is_empty() { fallback } else { exact };
+        if lang == Lang::Id && out.len() > 1 {
+            // Collapse redundant phonemic/phonetic variants (`/ˈteras/` + `[ˈt̪e.ras]`)
+            // so distinct `e`/`ɛ` vs `ə` readings (`teras`: `/ˈteras/` + `/təˈras/`,
+            // `apel`: `[ˈapɛl]` + `[ˈapəl]`, `mental`: `/ˈmɛntal/` + `[mənˈtal]`)
+            // both survive the 2-entry cap (§6.4).
+            let mut seen_keys: Vec<String> = Vec::with_capacity(out.len());
+            out.retain(|ipa| {
+                let k = normalize_id_ipa_key(ipa);
+                if seen_keys.contains(&k) {
+                    false
+                } else {
+                    seen_keys.push(k);
+                    true
+                }
+            });
+        }
         if lang.is_latin() && out.len() > 2 {
             out.truncate(2);
         }
@@ -3103,8 +3186,25 @@ fn deinflect_for_lang(lang: Lang, word: &str) -> Vec<hanstat_reading_core::eu_mo
         Lang::De => hanstat_reading_core::de::deinflect(word),
         Lang::Fr => hanstat_reading_core::fr::deinflect(word),
         Lang::Es => hanstat_reading_core::es::deinflect(word),
+        Lang::Id => hanstat_reading_core::id::deinflect(word),
         _ => Vec::new(),
     }
+}
+
+/// Canonical comparison key for Indonesian IPA so near-identical phonemic/phonetic
+/// notations (`/ˈteras/` vs `[ˈt̪e.ras]`) deduplicate while keeping `/e/`/`/ɛ/` vs `/ə/`
+/// readings distinct (`teras`, `apel`, `mental`, `merah`).
+fn normalize_id_ipa_key(ipa: &str) -> String {
+    let mut out = String::with_capacity(ipa.len());
+    for ch in ipa.chars() {
+        match ch {
+            '/' | '[' | ']' | '.' | 'ˈ' | 'ˌ' | '\u{032A}' | '\u{031A}' | '\u{0361}' | ' ' => {}
+            'ʔ' => out.push('k'),
+            'ɛ' => out.push('e'),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Split and normalize messy Wiktionary/Kaikki IPA strings (which may pack multiple
@@ -4015,5 +4115,277 @@ mod latin_tests {
         assert_eq!(lang, Lang::Ko);
         assert_eq!(nested.groups.len(), 1);
         assert_eq!(nested.groups[0].headword, "-으면");
+    }
+
+    #[test]
+    fn indonesian_compounds_reduplication_root_fallback_and_ipa_dedup() {
+        let (_dir, mut eng) = engine_with(
+            Lang::Id,
+            "wty-id-en",
+            &[
+                ("rumah sakit", "n", "", "hospital"),
+                ("tanggung jawab", "n", "", "responsibility"),
+                ("anak", "n", "", "child"),
+                ("membaca", "v", "", "to read"),
+                ("baca", "v", "", "read (root)"),
+                ("pembaca", "n", "", "reader"),
+                ("rumah", "n", "", "house"),
+                ("sakit", "adj", "", "sick"),
+            ],
+        );
+
+        // 1. Compound with enclitic on the LAST word (`rumah sakitnya` → `rumah sakit`)
+        let sent = "Dia pergi ke rumah sakitnya kemarin.";
+        let res = eng.lookup_latin_in_context_hinted(
+            Lang::Id,
+            sent,
+            sent.find("rumah").unwrap(),
+            None,
+            6,
+            true,
+        );
+        assert_eq!(res.groups[0].headword, "rumah sakit", "{:?}", res.groups);
+        assert!(
+            res.groups[0].gender.is_none(),
+            "Indonesian must never show gender badges"
+        );
+
+        // 2. Compound with prefix on the FIRST word (`bertanggung jawab` → `tanggung jawab`)
+        let sent2 = "Mereka bertanggung jawab atas kejadian itu.";
+        let res2 = eng.lookup_latin_in_context_hinted(
+            Lang::Id,
+            sent2,
+            sent2.find("bertanggung").unwrap(),
+            None,
+            6,
+            true,
+        );
+        assert_eq!(
+            res2.groups[0].headword, "tanggung jawab",
+            "{:?}",
+            res2.groups
+        );
+
+        // 3. Doubled word with enclitic selects the whole hyphenated token (`anak-anaknya` → `anak`)
+        let sent3 = "Semua anak-anaknya bermain di taman.";
+        let res3 = eng.lookup_latin_in_context_hinted(
+            Lang::Id,
+            sent3,
+            sent3.find("anak-anaknya").unwrap() + 6,
+            None,
+            6,
+            true,
+        );
+        assert_eq!(res3.groups[0].headword, "anak", "{:?}", res3.groups);
+
+        // 4. Passive & proclitic verb resolve to `membaca` and root `baca`
+        let sent4 = "Buku itu dibaca dan kubaca lagi.";
+        let res4 = eng.lookup_latin_in_context_hinted(
+            Lang::Id,
+            sent4,
+            sent4.find("dibaca").unwrap(),
+            None,
+            6,
+            true,
+        );
+        let heads4: Vec<&str> = res4.groups.iter().map(|g| g.headword.as_str()).collect();
+        assert!(heads4.contains(&"membaca"), "{heads4:?}");
+        assert!(heads4.contains(&"baca"), "{heads4:?}");
+
+        // 5. IPA deduplication preserves both `/e/` and `/ə/` readings (`teras`, `apel`)
+        assert_eq!(
+            normalize_id_ipa_key("/ˈteras/"),
+            normalize_id_ipa_key("[ˈt̪e.ras]")
+        );
+        assert_ne!(
+            normalize_id_ipa_key("/ˈteras/"),
+            normalize_id_ipa_key("/təˈras/")
+        );
+        assert_ne!(
+            normalize_id_ipa_key("[ˈapɛl]"),
+            normalize_id_ipa_key("[ˈapəl]")
+        );
+    }
+
+    #[test]
+    fn a_word_that_is_only_a_form_shows_its_base_words_meaning() {
+        let entry = |word: &str, tags: &str, gloss: &str| {
+            serde_json::json!([
+                word, "", tags, "", 0,
+                [{"type": "structured-content", "content": [
+                    {"tag": "div", "content": [{"tag": "details", "content": [
+                        {"tag": "summary", "content": "Etymology"}, "From Malay."]}]},
+                    {"tag": "ol", "content": [{"tag": "li", "content": gloss}]},
+                    {"tag": "div", "data": {"content": "backlink"},
+                     "content": [{"tag": "a", "href": "https://x", "content": "Wiktionary"}]}
+                ]}], 0, ""
+            ])
+        };
+        let (_dir, mut eng) = engine_with_raw(
+            Lang::Id,
+            "id",
+            &[
+                entry("membaca", "v", "active of baca"),
+                entry("baca", "v", "to read"),
+                entry("gelas", "n", "glass of baca"),
+            ],
+        );
+        let mut look = |w: &str| {
+            let r = eng.lookup_latin_in_context(Lang::Id, w, 0, 4, true);
+            r.groups[0].clone()
+        };
+        let g = look("membaca");
+        assert_eq!(g.headword, "membaca");
+        let texts: Vec<String> = g.parts[0]
+            .glossaries
+            .iter()
+            .flat_map(|gl| {
+                super::super::gloss::gloss_lines_with_plain(
+                    gl.json.as_ref().unwrap().as_bytes(),
+                    None,
+                )
+                .1
+            })
+            .collect();
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|t| *t != "Wiktionary")
+                .collect::<Vec<_>>(),
+            ["active of baca", "baca", "to read"]
+        );
+        assert_eq!(g.parts[0].glossaries[1].base.as_deref(), Some("baca"));
+        // Its one-line meaning is what the base word means.
+        assert_eq!(super::super::gloss::first_sense(&texts), "to read");
+        // "of" in an ordinary definition is not a form.
+        assert_eq!(look("gelas").parts[0].glossaries.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "imports real wty-id-en/id/ipa zips from HANSTAT_ID_ORACLE and measures popup hit rate (§5.8)"]
+    fn evaluate_indonesian_popup_coverage() {
+        let dir = std::env::var("HANSTAT_ID_ORACLE").expect("set HANSTAT_ID_ORACLE");
+        let base = std::path::Path::new(&dir);
+        let tmp = std::env::temp_dir().join(format!("hanstat_id_popup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for zip_name in ["wty-id-en.zip", "wty-id-id.zip", "wty-id-ipa.zip"] {
+            let p = base.join("dicts").join(zip_name);
+            let prog = crate::import::Progress::default();
+            let (_id, meta) = crate::manage::install(&tmp, &p, None, &prog, &cancel, |_| Ok(()))
+                .expect("install id dict");
+            assert_eq!(
+                meta.declared_lang().or(meta.detected_lang),
+                Some(Lang::Id),
+                "{zip_name} resolved wrong lang: {:?}",
+                meta
+            );
+        }
+        let (mut eng, errs) = Engine::load(&tmp, None);
+        assert!(errs.is_empty(), "engine load errors: {errs:?}");
+        println!(
+            "Loaded {} dicts: {:?}",
+            eng.dicts.len(),
+            eng.dicts
+                .iter()
+                .map(|d| (&d.title, d.lang, d.target_lang, d.pron))
+                .collect::<Vec<_>>()
+        );
+
+        // Verify `e` / `ə` IPA rendering on key words (§6.4)
+        for w in [
+            "teras", "apel", "bebek", "mental", "merah", "benar", "besar", "enak", "seri",
+        ] {
+            let pr = eng.pron_in(Lang::Id, w);
+            println!("  IPA {w}: {pr:?}");
+            assert!(!pr.is_empty(), "missing IPA for {w}");
+        }
+        let teras_pr = eng.pron_in(Lang::Id, "teras");
+        assert!(
+            teras_pr.iter().any(|p| p.contains('ə')) && teras_pr.iter().any(|p| p.contains('e')),
+            "teras must keep both /e/ and /ə/ IPA readings: {teras_pr:?}"
+        );
+
+        // Measure popup hit rate on unseen UD_Indonesian-PUD sentences (running non-PROPN words)
+        let conllu = std::fs::read_to_string(base.join("ud/id_pud-ud-test.conllu"))
+            .expect("read id_pud-ud-test.conllu");
+        let mut hit = 0usize;
+        let mut tot = 0usize;
+        let mut miss_counts: HashMap<String, usize> = HashMap::new();
+        let mut cur_text = String::new();
+        let mut propns: HashSet<String> = HashSet::new();
+
+        let eval_sent = |eng: &mut Engine,
+                         sent: &str,
+                         propns: &HashSet<String>,
+                         hit: &mut usize,
+                         tot: &mut usize,
+                         miss_counts: &mut HashMap<String, usize>| {
+            if sent.is_empty() {
+                return;
+            }
+            for span in hanstat_reading_core::eu_morph::tokenize_latin_spans(sent) {
+                let tok = &sent[span.clone()];
+                let low = tok.to_lowercase();
+                if tok.len() < 2
+                    || propns.contains(&low)
+                    || !tok.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+                {
+                    continue;
+                }
+                *tot += 1;
+                let res =
+                    eng.lookup_latin_in_context_hinted(Lang::Id, sent, span.start, None, 4, true);
+                if !res.groups.is_empty() {
+                    *hit += 1;
+                } else {
+                    *miss_counts.entry(low).or_default() += 1;
+                }
+            }
+        };
+
+        for line in conllu.lines() {
+            if let Some(t) = line.strip_prefix("# text = ") {
+                cur_text = t.to_owned();
+                propns.clear();
+            } else if line.is_empty() {
+                eval_sent(
+                    &mut eng,
+                    &cur_text,
+                    &propns,
+                    &mut hit,
+                    &mut tot,
+                    &mut miss_counts,
+                );
+                cur_text.clear();
+                propns.clear();
+            } else if !line.starts_with('#') {
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() >= 4 && matches!(cols[3], "PROPN" | "X" | "SYM") {
+                    propns.insert(cols[1].to_lowercase());
+                }
+            }
+        }
+        eval_sent(
+            &mut eng,
+            &cur_text,
+            &propns,
+            &mut hit,
+            &mut tot,
+            &mut miss_counts,
+        );
+
+        let pct = 100.0 * hit as f64 / tot.max(1) as f64;
+        let mut misses: Vec<(String, usize)> = miss_counts.into_iter().collect();
+        misses.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        println!(
+            "UD_Indonesian-PUD popup hit rate: {hit}/{tot} ({pct:.2}%), {} unique misses",
+            misses.len()
+        );
+        println!("Top 30 misses: {:?}", &misses[..misses.len().min(30)]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

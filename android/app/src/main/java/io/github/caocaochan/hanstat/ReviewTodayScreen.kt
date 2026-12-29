@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +71,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.max
 import kotlinx.coroutines.delay
 
 // Review > Today: what waits, the decks, and the days. The desktop's twin is src/desktop/views/review/today.rs.
@@ -224,7 +224,7 @@ private fun Pages(tab: ReviewTab) {
             Row(
                 Modifier.heightIn(min = 36.dp).clip(shape)
                     .background(if (!on) Color.Transparent else if (p.isEInk) p.text else p.accent.copy(alpha = 0.18f))
-                    .border(if (p.isEInk) 1.5.dp else 1.dp, if (on && !p.isEInk) p.accent.copy(alpha = 0.5f) else p.border, shape)
+                    .border(if (p.isEInk) 1.5.dp else 1.dp, if (on && !p.isEInk) p.accent.soft(0.5f) else p.border, shape)
                     .clickable {
                         tab.page = page
                         if (page == ReviewPage.Cards && !tab.browse.loaded) tab.browse.refresh()
@@ -297,7 +297,7 @@ private fun androidx.compose.foundation.layout.RowScope.Fact(glyph: Glyph, text:
     val p = LocalYedu.current
     val shape = RoundedCornerShape(12.dp)
     Row(
-        Modifier.weight(1f).heightIn(min = 38.dp).border(1.dp, p.border.copy(alpha = 0.7f), shape).semantics(mergeDescendants = true) { contentDescription = said }.padding(horizontal = 8.dp, vertical = 8.dp),
+        Modifier.weight(1f).heightIn(min = 38.dp).border(1.dp, p.border.soft(0.7f), shape).semantics(mergeDescendants = true) { contentDescription = said }.padding(horizontal = 8.dp, vertical = 8.dp),
         Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         Symbol(glyph, p.text, 16)
@@ -357,7 +357,7 @@ private fun ColumnScope.WhatWaits(tab: ReviewTab, s: ReviewSummary) {
 @Composable
 private fun Number(n: Int, what: String, color: Color) = Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
     Text(formatCount(n), Modifier.alignByBaseline(), color = color, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-    Text(what, Modifier.alignByBaseline(), color = LocalYedu.current.text.copy(alpha = 0.85f), fontSize = 14.sp)
+    Text(what, Modifier.alignByBaseline(), color = LocalYedu.current.text.soft(0.85f), fontSize = 14.sp)
 }
 
 // ---------------------------------------------------------------- decks
@@ -374,7 +374,7 @@ private fun Decks(tab: ReviewTab, s: ReviewSummary) {
     }
     PreferenceGroupCard {
         s.shown.forEachIndexed { i, r ->
-            if (i > 0) HorizontalDivider(thickness = 1.dp, color = if (p.isEInk) p.border else p.border.copy(alpha = 0.5f))
+            if (i > 0) HorizontalDivider(thickness = 1.dp, color = if (p.isEInk) p.border else p.border.soft(0.5f))
             Deck(tab, r) { asked = r to DeckAsk.Menu }
         }
     }
@@ -563,9 +563,17 @@ private fun Activity(tab: ReviewTab, s: ReviewSummary) = YeduCard {
         ) {
             val (side, round) = SQUARE.toPx() to CornerRadius(3.5.dp.toPx())
             val line = 1.dp.toPx()
+            val eink = p.isEInk
             weeks.forEachIndexed { x, week ->
                 week.forEachIndexed { y, d ->
                     val at = Offset(x * step, y * step)
+                    if (eink) {
+                        // Days to come have a frame, today one around its cell.
+                        val ahead = d.day > s.day
+                        heatMark(if (ahead && d.level == 0) -1 else d.level, at, Size(side, side), p.text, if (ahead) line else 0f)
+                        if (d.day == s.day) (step - side).let { inkFrame(Offset(max(0f, at.x - it), max(0f, at.y - it)), Size(side + 2 * it, side + 2 * it), line, p.text) }
+                        return@forEachIndexed
+                    }
                     drawRoundRect(fill(d), at, Size(side, side), round)
                     val edge = if (d.day == s.day) p.text else if (d.day > s.day) p.blue.copy(alpha = if (d.level == 0) .22f else .55f) else null
                     if (edge != null) drawRoundRect(edge, at + Offset(line / 2, line / 2), Size(side - line, side - line), round, Stroke(line))
@@ -577,11 +585,11 @@ private fun Activity(tab: ReviewTab, s: ReviewSummary) = YeduCard {
         val small = MaterialTheme.typography.bodySmall
         val shape = RoundedCornerShape(3.dp)
         Text("Less", color = p.muted, style = small)
-        for (l in 0..4) Box(Modifier.size(11.dp).background(p.heat(l), shape))
+        for (l in 0..4) HeatSwatch(l, p.heat(l), 11.dp, 3.dp)
         Text("More", color = p.muted, style = small)
         Spacer(Modifier.size(10.dp))
         Text("Coming up", color = p.muted, style = small)
-        for (l in listOf(1, 3, 4)) Box(Modifier.size(11.dp).background(fill(CalendarDay(Int.MAX_VALUE, 1, l)), shape).border(1.dp, p.blue.copy(alpha = .55f), shape))
+        for (l in listOf(1, 3, 4)) HeatSwatch(l, fill(CalendarDay(Int.MAX_VALUE, 1, l)), 11.dp, 3.dp, ring = true, edge = p.blue.copy(alpha = .55f))
     }
 }
 
@@ -612,7 +620,7 @@ private fun OneDay(tab: ReviewTab, d: ReviewDay, modifier: Modifier) {
                             Text(b.word.ifEmpty { "–" }, Modifier.weight(1f, false).alignByBaseline(), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(b.reading, Modifier.weight(1f, false).alignByBaseline(), color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (b.meaning.isNotEmpty()) Text(b.meaning, color = p.text.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (b.meaning.isNotEmpty()) Text(b.meaning, color = p.text.soft(0.8f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     RatingPill(b.rating)
                 }

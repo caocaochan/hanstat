@@ -30,7 +30,15 @@ fn percent(n: f64) -> String {
 }
 /// A word as a list item. The client adds its meaning from the dictionary.
 pub(super) fn entry(shown: &str, key: &str, sub: String, value: String, tone: &str) -> Value {
-    json!({"mark":shown,"title":shown,"gloss":shown,"sub":sub,"value":value,"tone":tone,"button":item("Word history".into(),key)})
+    let mut row = json!({"title":shown,"gloss":shown,"sub":sub,"value":value,"tone":tone,"button":item("Word history".into(),key)});
+    // The tile holds up to four characters: a word in Latin letters has none.
+    if !shown
+        .chars()
+        .any(|c| c.is_alphabetic() && (c as u32) < 0x1100)
+    {
+        row["mark"] = shown.into();
+    }
+    row
 }
 fn filters(on: bool, b: &mut Board) {
     b.set("filters", button("Filters", json!({"more":true}), on));

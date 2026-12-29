@@ -46,7 +46,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -182,7 +181,7 @@ internal fun EditSaid(e: CardEditor) {
     val color = if (bad) p.red else p.green
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = if (p.isEInk) 0f else 0.12f))
-            .border(1.dp, if (p.isEInk) p.border else color.copy(alpha = 0.45f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, if (p.isEInk) p.border else color.soft(0.45f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Symbol(if (bad) Glyph.Warning else Glyph.Confirm, if (p.isEInk) p.text else color, 18)
@@ -375,7 +374,7 @@ private fun SoundChip(e: CardEditor, f: EditField, m: EditMedium) {
 @Composable
 private fun EditImage(m: EditMedium, wide: Dp, high: Dp) {
     val p = LocalYedu.current
-    Box(Modifier.size(wide, high).clip(RoundedCornerShape(12.dp)).background(p.surface), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(wide, high).clip(RoundedCornerShape(12.dp)).tile(p.surface, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
         if (m.file == null) return@Box Text("Missing", color = p.muted, style = MaterialTheme.typography.bodySmall)
         // As wide as it has to be to fill the place.
         val shape = m.width.coerceAtLeast(1).toFloat() / m.height.coerceAtLeast(1)

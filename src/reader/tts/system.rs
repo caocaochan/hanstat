@@ -52,6 +52,7 @@ pub fn language_matches(bcp47: &str, lang: Lang, traditional: bool) -> bool {
         Lang::De => lower.starts_with("de"),
         Lang::Fr => lower.starts_with("fr"),
         Lang::Es => lower.starts_with("es"),
+        Lang::Id => lower.starts_with("id") || lower == "in" || lower.starts_with("in-"),
     }
 }
 
@@ -396,6 +397,7 @@ mod platform {
             Lang::De => "de",
             Lang::Fr => "fr",
             Lang::Es => "es",
+            Lang::Id => "id",
         });
         let out = std::process::Command::new("espeak-ng")
             .arg("-v")

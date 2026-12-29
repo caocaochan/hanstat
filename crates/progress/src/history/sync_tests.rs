@@ -422,6 +422,149 @@ fn a_false_change_of_the_word_lists_is_removed() -> Result<()> {
 }
 
 #[test]
+fn tidy_cleans_anki_slow_and_restart_bounces_without_losing_real_changes() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    let tidy = |db: &mut Store| -> Result<i64> {
+        let mut removed = 0;
+        loop {
+            let r = db.apply(json!({"op":"tidy"}))?;
+            removed += r["removed"].as_i64().unwrap();
+            if r["more"] != true {
+                return Ok(removed);
+            }
+        }
+    };
+    let count_events = |db: &Store| -> i64 {
+        db.0.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    };
+    let t = |ms: i64| json!({"at": i64::from(DAY) * 86_400_000 + ms});
+    let anki_words: Vec<String> = (0..2500).map(|i| format!("卡{i}")).collect();
+    let zh_manual: Vec<String> = (0..3000).map(|i| format!("词{i}")).collect();
+
+    // Baseline: zh manual (fold=true default), zh anki:ankidroid, ko levels/ko/1, ko anki:ankidroid
+    db.apply(
+        json!({"op":"scan","source":"manual","lang":"zh","fold":true,"clock":t(0),
+        "groups":[{"status":"Listed","words":&zh_manual},{"status":"Unknown","words":[]}]}),
+    )?;
+    db.apply(json!({"op":"scan","source":"anki:ankidroid","lang":"zh","fold":true,"clock":t(0),
+        "groups":[{"status":"Mature","words":&anki_words[..2000]},{"status":"Young","words":&anki_words[2000..]}]}))?;
+    db.apply(
+        json!({"op":"scan","source":"levels","lang":"ko","fold":false,"clock":t(0),
+        "groups":[{"status":"Listed","curriculum":"ko","levels":[1]}]}),
+    )?;
+    db.apply(
+        json!({"op":"scan","source":"anki:ankidroid","lang":"ko","fold":false,"clock":t(0),
+        "groups":[{"status":"Mature","words":["가게","가격"]}]}),
+    )?;
+    let baseline = count_events(&db);
+    let ko_level_n = db.0.query_row(
+        "SELECT count(*) FROM events WHERE source='levels/ko/1'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?;
+    assert!(ko_level_n > 100);
+
+    // 1. Slow-startup single-source bounce on AnkiDroid (category=8, 45s apart, fold unchanged -> kind='change')
+    db.apply(
+        json!({"op":"scan","source":"anki","lang":"zh","fold":true,"clock":t(100_000),"groups":[]}),
+    )?;
+    db.apply(json!({"op":"scan","source":"anki:ankidroid","lang":"zh","fold":true,"clock":t(145_000),
+        "groups":[{"status":"Mature","words":&anki_words[..2000]},{"status":"Young","words":&anki_words[2000..]}]}))?;
+    assert_eq!(count_events(&db), baseline + 5_000);
+
+    // Simulate a v1-tidied 2026.12.29.00 DB whose `tidied` cursor already reached max(seq)
+    // without `tidy_version`. The new tidy must re-scan once and remove the category=8 bounce.
+    let top: i64 =
+        db.0.query_row("SELECT max(seq) FROM events", [], |r| r.get(0))?;
+    set(&db.0, "tidied", top)?;
+    assert_eq!(tidy(&mut db)?, 5_000);
+    assert_eq!(count_events(&db), baseline);
+
+    // 2. Overnight multi-family startup wipe (8 hours later, across multiple 4096-row batches!):
+    //    zh manual (3000) + zh anki:ankidroid (2500) + ko levels/ko/1 all wiped at the exact same timestamp.
+    //    One Anki word ("卡2499") genuinely matured from Young -> Mature overnight and MUST NOT be removed.
+    let wipe_t = t(500_000);
+    db.apply(
+        json!({"op":"scan","source":"manual","lang":"zh","fold":true,"clock":&wipe_t,
+        "groups":[{"status":"Listed","words":[]},{"status":"Unknown","words":[]}]}),
+    )?;
+    db.apply(
+        json!({"op":"scan","source":"anki","lang":"zh","fold":true,"clock":&wipe_t,"groups":[]}),
+    )?;
+    db.apply(
+        json!({"op":"scan","source":"levels","lang":"ko","fold":false,"clock":&wipe_t,"groups":[]}),
+    )?;
+
+    let reload_t = t(500_000 + 8 * 3_600_000);
+    db.apply(
+        json!({"op":"scan","source":"manual","lang":"zh","fold":true,"clock":&reload_t,
+        "groups":[{"status":"Listed","words":&zh_manual},{"status":"Unknown","words":[]}]}),
+    )?;
+    let mut matured = anki_words[..2000].to_vec();
+    matured.push(anki_words[2499].clone());
+    db.apply(json!({"op":"scan","source":"anki:ankidroid","lang":"zh","fold":true,"clock":&reload_t,
+        "groups":[{"status":"Mature","words":&matured},{"status":"Young","words":&anki_words[2000..2499]}]}))?;
+    db.apply(
+        json!({"op":"scan","source":"levels","lang":"ko","fold":false,"clock":&reload_t,
+        "groups":[{"status":"Listed","curriculum":"ko","levels":[1]}]}),
+    )?;
+
+    let expected_removed = (3000 + 2499 + ko_level_n) * 2;
+    assert_eq!(tidy(&mut db)?, expected_removed);
+    // Only the 2 rows for the genuinely matured word remain beyond baseline.
+    assert_eq!(count_events(&db), baseline + 2);
+
+    // 3. Genuine user disables Anki globally across TWO languages (zh + ko at the exact same ms),
+    //    then re-enables 2 hours later. Because only the "anki" family was wiped, MUST BE KEPT!
+    let off_t = t(50_000_000);
+    db.apply(
+        json!({"op":"scan","source":"anki","lang":"zh","fold":true,"clock":&off_t,"groups":[]}),
+    )?;
+    db.apply(
+        json!({"op":"scan","source":"anki","lang":"ko","fold":false,"clock":&off_t,"groups":[]}),
+    )?;
+    let on_t = t(50_000_000 + 2 * 3_600_000);
+    db.apply(json!({"op":"scan","source":"anki:ankidroid","lang":"zh","fold":true,"clock":&on_t,
+        "groups":[{"status":"Mature","words":&matured},{"status":"Young","words":&anki_words[2000..2499]}]}))?;
+    db.apply(
+        json!({"op":"scan","source":"anki:ankidroid","lang":"ko","fold":false,"clock":&on_t,
+        "groups":[{"status":"Mature","words":["가게","가격"]}]}),
+    )?;
+    let after_real_anki_toggle = count_events(&db);
+    assert_eq!(tidy(&mut db)?, 0);
+    assert_eq!(count_events(&db), after_real_anki_toggle);
+
+    // 4. Genuine user unchecks Korean level 1 alone, then re-checks it 2 hours later -> MUST BE KEPT!
+    let uncheck_t = t(70_000_000);
+    db.apply(json!({"op":"scan","source":"levels","lang":"ko","fold":false,"clock":&uncheck_t,"groups":[]}))?;
+    let recheck_t = t(70_000_000 + 2 * 3_600_000);
+    db.apply(
+        json!({"op":"scan","source":"levels","lang":"ko","fold":false,"clock":&recheck_t,
+        "groups":[{"status":"Listed","curriculum":"ko","levels":[1]}]}),
+    )?;
+    let after_real_level_toggle = count_events(&db);
+    assert_eq!(tidy(&mut db)?, 0);
+    assert_eq!(count_events(&db), after_real_level_toggle);
+
+    // 5. Single-word manual list emptied and re-added 2 hours later -> MUST BE KEPT!
+    db.apply(
+        json!({"op":"scan","source":"manual","lang":"ja","fold":false,"clock":t(0),
+        "groups":[{"status":"Listed","words":["本"]},{"status":"Unknown","words":[]}]}),
+    )?;
+    db.apply(
+        json!({"op":"scan","source":"manual","lang":"ja","fold":false,"clock":t(80_000_000),
+        "groups":[{"status":"Listed","words":[]},{"status":"Unknown","words":[]}]}),
+    )?;
+    db.apply(json!({"op":"scan","source":"manual","lang":"ja","fold":false,"clock":t(80_000_000 + 2 * 3_600_000),
+        "groups":[{"status":"Listed","words":["本"]},{"status":"Unknown","words":[]}]}))?;
+    let after_single_manual = count_events(&db);
+    assert_eq!(tidy(&mut db)?, 0);
+    assert_eq!(count_events(&db), after_single_manual);
+    Ok(())
+}
+
+#[test]
 fn an_old_history_file_that_was_put_back_leaves_nothing_out() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (file, old) = (dir.path().join("a.sqlite"), dir.path().join("old.sqlite"));

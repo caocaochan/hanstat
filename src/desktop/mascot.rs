@@ -10,7 +10,7 @@ use gpui::{
     Pixels, RenderImage, Window, canvas, div, fill, img, point, prelude::*, px, size,
 };
 use hanstat::settings::{MascotDesign, Settings};
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,19 +24,26 @@ use hanstat_reading_core::seasonal::Season;
 const FRAME_W: u32 = core_mascot::FRAME_W;
 const FRAME_H: u32 = core_mascot::FRAME_H;
 const FRAMES: usize = core_mascot::FRAMES;
-const PREVIEW_SCALE: u32 = 2;
 
-/// Integer physical device pixels per source sprite pixel.
-/// Always an exact integer so GPUI's linear texture sampler hits 1:1 texel
-/// centers with zero smooth-scaling blur on pixel art.
-pub fn physical_scale(settings: &Settings, scale_factor: f32) -> u32 {
+fn source_density(design: MascotDesign) -> u32 {
+    if is_indonesian(design) { 2 } else { 1 }
+}
+
+/// Device pixels per 70×78 layout unit. A 2× sheet needs an even scale
+/// so every source pixel occupies an equal, whole number of device pixels.
+pub(crate) fn snapped_scale(design: MascotDesign, requested: f32) -> u32 {
+    let density = source_density(design);
+    (requested / density as f32).ceil().max(1.0) as u32 * density
+}
+
+fn physical_scale(settings: &Settings, scale_factor: f32) -> u32 {
     let step = settings.mascot_scale_clamped() as f32;
     let dpr = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
     } else {
         1.0
     };
-    (step * dpr).round().max(1.0) as u32
+    snapped_scale(settings.mascot_design, step * dpr)
 }
 
 /// Exact logical (CSS/DIP) size corresponding to integer [`physical_scale`].
@@ -919,6 +926,132 @@ static FR_MALE_NIGHT: &[(&str, &[u8])] = fr_night_lines!("../../assets/mascot/fr
 static FR_FEMALE_DAY: &[(&str, &[u8])] = fr_day_lines!("../../assets/mascot/french/female/line-");
 static FR_FEMALE_NIGHT: &[(&str, &[u8])] =
     fr_night_lines!("../../assets/mascot/french/female/line-");
+
+macro_rules! id_day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "Selamat pagi! Satu halaman lagi sebelum kopi dingin.",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "Pelan-pelan saja, yang penting setiap kalimat terasa.",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "Hari yang cerah untuk menambah kosakata baru.",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "Yuk lanjutkan bab yang kemarin sempat terhenti!",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "Satu paragraf lagi, siapa tahu ada kata favorit baru.",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "Membaca sebentar setiap hari jauh lebih ampuh daripada sekaligus.",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "Kalau ada kata asing, ketuk saja—tidak perlu menebak sendiri.",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "Semangat! Progresmu hari ini sudah mulai terasa.",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "Ceritanya makin seru, jangan sampai ketinggalan!",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "Tarik napas dulu, lalu nikmati halaman berikutnya.",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "Kata demi kata, lama-lama jadi bukit.",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "Asyik juga ya, membaca sambil santai begini.",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "Wah, sudah sejauh ini membacanya—keren!",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "Jangan lupa istirahat ya kalau mata sudah lelah.",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "Sedikit demi sedikit, besok pasti masih ingat.",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "Tutup hari dengan beberapa halaman yang menyenangkan.",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "Kalau sudah lelah, tandai halamannya—nanti kita lanjut lagi.",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "Suasana tenang membuat setiap kalimat terasa lebih dekat.",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "Satu bab lagi, yuk!",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "Hebat, masih sempat menyisihkan waktu membaca hari ini.",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "Pelan saja, tidak ada yang mengejar.",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+macro_rules! id_night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "Selamat malam. Waktu yang tenang untuk membaca pelan-pelan.",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "Lampu temaram dan satu bab lagi sebelum tidur.",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "Malam ini cocok untuk cerita yang ringan dan hangat.",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "Sunyi malam begini enak sekali untuk meresapi bacaan.",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "Semoga bacaan malam ini membawa mimpi indah.",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
+
+static ID_MALE_DAY: &[(&str, &[u8])] = id_day_lines!("../../assets/mascot/indonesian/male/line-");
+static ID_MALE_NIGHT: &[(&str, &[u8])] =
+    id_night_lines!("../../assets/mascot/indonesian/male/line-");
+static ID_FEMALE_DAY: &[(&str, &[u8])] =
+    id_day_lines!("../../assets/mascot/indonesian/female/line-");
+static ID_FEMALE_NIGHT: &[(&str, &[u8])] =
+    id_night_lines!("../../assets/mascot/indonesian/female/line-");
 static WANGLIN_LINES: &[(&str, &[u8])] = &[
     (
         "顺为凡，逆则仙，只在心中一念间。",
@@ -1758,6 +1891,42 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
         (MascotDesign::Design48, true) => {
             include_bytes!("../../assets/mascot/french/provencale-night.png")
         }
+        (MascotDesign::Design49, false) => {
+            include_bytes!("../../assets/mascot/indonesian/silat-day.png")
+        }
+        (MascotDesign::Design49, true) => {
+            include_bytes!("../../assets/mascot/indonesian/silat-night.png")
+        }
+        (MascotDesign::Design50, false) => {
+            include_bytes!("../../assets/mascot/indonesian/dalang-day.png")
+        }
+        (MascotDesign::Design50, true) => {
+            include_bytes!("../../assets/mascot/indonesian/dalang-night.png")
+        }
+        (MascotDesign::Design51, false) => {
+            include_bytes!("../../assets/mascot/indonesian/angklung-day.png")
+        }
+        (MascotDesign::Design51, true) => {
+            include_bytes!("../../assets/mascot/indonesian/angklung-night.png")
+        }
+        (MascotDesign::Design52, false) => {
+            include_bytes!("../../assets/mascot/indonesian/kebaya-day.png")
+        }
+        (MascotDesign::Design52, true) => {
+            include_bytes!("../../assets/mascot/indonesian/kebaya-night.png")
+        }
+        (MascotDesign::Design53, false) => {
+            include_bytes!("../../assets/mascot/indonesian/batik-day.png")
+        }
+        (MascotDesign::Design53, true) => {
+            include_bytes!("../../assets/mascot/indonesian/batik-night.png")
+        }
+        (MascotDesign::Design54, false) => {
+            include_bytes!("../../assets/mascot/indonesian/bali-day.png")
+        }
+        (MascotDesign::Design54, true) => {
+            include_bytes!("../../assets/mascot/indonesian/bali-night.png")
+        }
     }
 }
 
@@ -1804,41 +1973,50 @@ pub fn pick_shuffled_design(current: MascotDesign) -> MascotDesign {
     }
 }
 
-/// Cached 2× nearest-neighbour frame-0 preview sprite for the Settings Mascot picker.
-pub fn preview_image(design: MascotDesign, night: bool) -> Option<Arc<RenderImage>> {
-    type PreviewCache = Mutex<HashMap<(u8, bool), Arc<RenderImage>>>;
+#[derive(gpui::IntoElement)]
+struct MascotPreview {
+    design: MascotDesign,
+    night: bool,
+    height: f32,
+}
+
+pub fn preview(design: MascotDesign, night: bool, height: f32) -> impl IntoElement {
+    MascotPreview {
+        design,
+        night,
+        height,
+    }
+}
+
+impl gpui::RenderOnce for MascotPreview {
+    fn render(self, window: &mut Window, _: &mut gpui::App) -> impl IntoElement {
+        let dpr = window.scale_factor();
+        let scale = snapped_scale(self.design, self.height * dpr / FRAME_H as f32);
+        div().flex_none().children(
+            preview_image(self.design, self.night, scale).map(|image| pixel_image(image, dpr)),
+        )
+    }
+}
+
+fn preview_image(design: MascotDesign, night: bool, scale: u32) -> Option<Arc<RenderImage>> {
+    type PreviewCache = Mutex<HashMap<(u8, bool, u32), Arc<RenderImage>>>;
     static CACHE: OnceLock<PreviewCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (design as u8, night);
+    let key = (design as u8, night, scale);
     if let Ok(g) = cache.lock()
         && let Some(img) = g.get(&key)
     {
         return Some(img.clone());
     }
-    let decoded = image::load_from_memory(sheet_bytes(design, night)).ok()?;
-    let sheet = decoded.to_rgba8();
-    let sw = FRAME_W.min(sheet.width());
-    let sh = FRAME_H.min(sheet.height());
-    let mut scaled = RgbaImage::new(sw * PREVIEW_SCALE, sh * PREVIEW_SCALE);
-    for y in 0..sh {
-        for x in 0..sw {
-            let p = *sheet.get_pixel(x, y);
-            let bgra = image::Rgba([p[2], p[1], p[0], p[3]]);
-            for dy in 0..PREVIEW_SCALE {
-                for dx in 0..PREVIEW_SCALE {
-                    scaled.put_pixel(x * PREVIEW_SCALE + dx, y * PREVIEW_SCALE + dy, bgra);
-                }
-            }
-        }
-    }
-    let render_img = Arc::new(RenderImage::new(vec![Frame::new(scaled)]));
+    let sheet = decode_sheet(design, night)?;
+    let render_img = render_frame(&sheet, 0, 0, scale);
     if let Ok(mut g) = cache.lock() {
         g.insert(key, render_img.clone());
     }
     Some(render_img)
 }
 
-/// Sprite sheet row bases (each row has `FRAMES` = 12 frames of 70×78).
+/// Sprite sheet row bases (each row has 12 frames).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Idle = 0,
@@ -1902,6 +2080,10 @@ fn is_french(design: MascotDesign) -> bool {
     core_mascot::is_french(design as u8 + 1)
 }
 
+fn is_indonesian(design: MascotDesign) -> bool {
+    core_mascot::is_indonesian(design as u8 + 1)
+}
+
 fn is_wanglin(design: MascotDesign) -> bool {
     core_mascot::is_wanglin(design as u8 + 1)
 }
@@ -1914,22 +2096,25 @@ fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8])
         is_spanish(design),
         is_german(design),
         is_french(design),
+        is_indonesian(design),
         is_female(design),
     ) {
-        (true, _, _, _, _, _, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
-        (true, _, _, _, _, _, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
-        (_, true, _, _, _, _, true) => (KR_FEMALE_DAY, KR_FEMALE_NIGHT),
-        (_, true, _, _, _, _, false) => (KR_MALE_DAY, KR_MALE_NIGHT),
-        (_, _, true, _, _, _, true) => (EN_FEMALE_DAY, EN_FEMALE_NIGHT),
-        (_, _, true, _, _, _, false) => (EN_MALE_DAY, EN_MALE_NIGHT),
-        (_, _, _, true, _, _, true) => (ES_FEMALE_DAY, ES_FEMALE_NIGHT),
-        (_, _, _, true, _, _, false) => (ES_MALE_DAY, ES_MALE_NIGHT),
-        (_, _, _, _, true, _, true) => (DE_FEMALE_DAY, DE_FEMALE_NIGHT),
-        (_, _, _, _, true, _, false) => (DE_MALE_DAY, DE_MALE_NIGHT),
-        (_, _, _, _, _, true, true) => (FR_FEMALE_DAY, FR_FEMALE_NIGHT),
-        (_, _, _, _, _, true, false) => (FR_MALE_DAY, FR_MALE_NIGHT),
-        (_, _, _, _, _, _, true) => (FEMALE_DAY, FEMALE_NIGHT),
-        (_, _, _, _, _, _, false) => (MALE_DAY, MALE_NIGHT),
+        (true, _, _, _, _, _, _, true) => (JP_FEMALE_DAY, JP_FEMALE_NIGHT),
+        (true, _, _, _, _, _, _, false) => (JP_MALE_DAY, JP_MALE_NIGHT),
+        (_, true, _, _, _, _, _, true) => (KR_FEMALE_DAY, KR_FEMALE_NIGHT),
+        (_, true, _, _, _, _, _, false) => (KR_MALE_DAY, KR_MALE_NIGHT),
+        (_, _, true, _, _, _, _, true) => (EN_FEMALE_DAY, EN_FEMALE_NIGHT),
+        (_, _, true, _, _, _, _, false) => (EN_MALE_DAY, EN_MALE_NIGHT),
+        (_, _, _, true, _, _, _, true) => (ES_FEMALE_DAY, ES_FEMALE_NIGHT),
+        (_, _, _, true, _, _, _, false) => (ES_MALE_DAY, ES_MALE_NIGHT),
+        (_, _, _, _, true, _, _, true) => (DE_FEMALE_DAY, DE_FEMALE_NIGHT),
+        (_, _, _, _, true, _, _, false) => (DE_MALE_DAY, DE_MALE_NIGHT),
+        (_, _, _, _, _, true, _, true) => (FR_FEMALE_DAY, FR_FEMALE_NIGHT),
+        (_, _, _, _, _, true, _, false) => (FR_MALE_DAY, FR_MALE_NIGHT),
+        (_, _, _, _, _, _, true, true) => (ID_FEMALE_DAY, ID_FEMALE_NIGHT),
+        (_, _, _, _, _, _, true, false) => (ID_MALE_DAY, ID_MALE_NIGHT),
+        (_, _, _, _, _, _, _, true) => (FEMALE_DAY, FEMALE_NIGHT),
+        (_, _, _, _, _, _, _, false) => (MALE_DAY, MALE_NIGHT),
     };
     let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
         WANGLIN_LINES
@@ -2215,11 +2400,9 @@ impl MascotState {
         }
         self.clear_frames(window);
         self.loaded_key = Some(key);
-        let bytes = sheet_bytes(key.0, key.1);
-        let Ok(decoded) = image::load_from_memory(bytes) else {
+        let Some(sheet) = decode_sheet(key.0, key.1) else {
             return night;
         };
-        let sheet = decoded.to_rgba8();
         // Lazy row decoding: slice only Row 0 (Idle, 12 frames) upfront so first-frame
         // mascot setup is ~9x faster; Rows 1..=8 are sliced on first animation use.
         self.idle_frames = slice_row(&sheet, Row::Idle as u32, phys_scale);
@@ -2591,55 +2774,60 @@ impl MascotState {
     }
 }
 
-fn slice_row(sheet: &RgbaImage, row: u32, scale: u32) -> Vec<Arc<RenderImage>> {
-    let scale = scale.max(1) as usize;
-    let mut out = Vec::with_capacity(FRAMES);
-    let y0 = row * FRAME_H;
-    if y0 + FRAME_H > sheet.height() {
-        return out;
-    }
-    let fw = FRAME_W as usize;
-    let fh = FRAME_H as usize;
-    let out_w = fw * scale;
-    let out_h = fh * scale;
-    let row_bytes = out_w * 4;
-    let sheet_w = sheet.width() as usize;
-    let sheet_raw = sheet.as_raw();
+fn decode_sheet(design: MascotDesign, night: bool) -> Option<RgbaImage> {
+    let sheet = image::load_from_memory(sheet_bytes(design, night))
+        .ok()?
+        .into_rgba8();
+    let density = source_density(design);
+    let expected = (FRAME_W * density * FRAMES as u32, FRAME_H * density * 9);
+    (sheet.dimensions() == expected).then_some(sheet)
+}
 
-    for f in 0..(FRAMES as u32) {
-        let x0 = f * FRAME_W;
-        if x0 + FRAME_W > sheet.width() {
-            break;
-        }
-        let mut raw = vec![0u8; row_bytes * out_h];
-        for y in 0..fh {
-            let src_row_off = ((y0 as usize + y) * sheet_w + x0 as usize) * 4;
-            let dst_first_row = y * scale * row_bytes;
-            for x in 0..fw {
-                let s = src_row_off + x * 4;
-                // GPUI RenderImage expects BGRA pixel order
-                let bgra = [
-                    sheet_raw[s + 2],
-                    sheet_raw[s + 1],
-                    sheet_raw[s],
-                    sheet_raw[s + 3],
-                ];
-                let d0 = dst_first_row + x * scale * 4;
-                for dx in 0..scale {
-                    let d = d0 + dx * 4;
-                    raw[d..d + 4].copy_from_slice(&bgra);
-                }
-            }
-            for dy in 1..scale {
-                let dst_off = (y * scale + dy) * row_bytes;
-                raw.copy_within(dst_first_row..dst_first_row + row_bytes, dst_off);
-            }
-        }
-        if let Some(buf) = RgbaImage::from_raw(out_w as u32, out_h as u32, raw) {
-            out.push(Arc::new(RenderImage::new(vec![Frame::new(buf)])));
-        }
-    }
-    out
+fn render_frame(sheet: &RgbaImage, row: u32, col: u32, scale: u32) -> Arc<RenderImage> {
+    let w = sheet.width() / FRAMES as u32;
+    let h = sheet.height() / 9;
+    let frame = image::imageops::crop_imm(sheet, col * w, row * h, w, h);
+    let width = FRAME_W * scale;
+    let height = FRAME_H * scale;
+    debug_assert!(width.is_multiple_of(w) && height.is_multiple_of(h));
+    let pixels = if width == w {
+        frame.to_image()
+    } else {
+        image::imageops::resize(&*frame, width, height, image::imageops::FilterType::Nearest)
+    };
+    crate::quote_export::rgba_to_render_image(pixels)
+}
+
+fn slice_row(sheet: &RgbaImage, row: u32, scale: u32) -> Vec<Arc<RenderImage>> {
+    (0..FRAMES as u32)
+        .map(|col| render_frame(sheet, row, col, scale))
+        .collect()
+}
+
+// GPUI floors origins and ceils extents after multiplying by the display
+// scale. Bias by one float step to keep the round trip on the right side
+// of each integer boundary, including for non-integral display scales.
+fn image_bounds(origin: gpui::Point<Pixels>, w: f32, h: f32, dpr: f32) -> Bounds<Pixels> {
+    let origin = origin.map(|p| px(((f32::from(p) * dpr).round() / dpr).next_up()));
+    Bounds::new(origin, size(px(w.next_down()), px(h.next_down())))
+}
+
+// Layout may round our DIP dimensions. Paint the pre-expanded texture at
+// its exact device size regardless of the rounded layout box.
+fn pixel_image(image: Arc<RenderImage>, dpr: f32) -> impl IntoElement + Styled {
+    let pixels = image.size(0);
+    let w = pixels.width.0 as f32 / dpr;
+    let h = pixels.height.0 as f32 / dpr;
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let bounds = image_bounds(bounds.origin, w, h, dpr);
+            let _ = window.paint_image(bounds, Default::default(), image, 0, false);
+        },
+    )
+    .flex_none()
+    .w(px(w))
+    .h(px(h))
 }
 
 /// Build a single unified rounded-rectangle + curved comic speech-tail path.
@@ -3346,12 +3534,7 @@ fn render_mascot_overlay_inner(
         sprite_box = sprite_box.child(back_fx);
     }
 
-    sprite_box = sprite_box.child(
-        img(image)
-            .w(px(sprite_w))
-            .h(px(sprite_h))
-            .object_fit(ObjectFit::Fill),
-    );
+    sprite_box = sprite_box.child(pixel_image(image, dpr));
 
     if let Some(season) = hat {
         let (x, y) = season.hat_origin(settings.mascot_design.number(), mascot.frame);
@@ -3370,12 +3553,10 @@ fn render_mascot_overlay_inner(
             (season, image)
         });
         sprite_box = sprite_box.child(
-            img(image.clone())
+            pixel_image(image.clone(), dpr)
                 .absolute()
                 .left(px(x as f32 * sprite_px))
-                .top(px(y as f32 * sprite_px))
-                .w(px(width as f32 * sprite_px))
-                .h(px(height as f32 * sprite_px)),
+                .top(px(y as f32 * sprite_px)),
         );
     }
 
@@ -3659,10 +3840,74 @@ mod tests {
             bundled_line(MascotDesign::Design48, FR_FEMALE_DAY.len()),
             FR_FEMALE_NIGHT[0]
         );
+        assert_eq!(ID_MALE_DAY.len(), MALE_DAY.len());
+        assert_eq!(ID_MALE_NIGHT.len(), MALE_NIGHT.len());
+        assert_eq!(ID_FEMALE_DAY.len(), FEMALE_DAY.len());
+        assert_eq!(ID_FEMALE_NIGHT.len(), FEMALE_NIGHT.len());
+        for &(text, clip) in ID_MALE_DAY
+            .iter()
+            .chain(ID_MALE_NIGHT)
+            .chain(ID_FEMALE_DAY)
+            .chain(ID_FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=6.0).contains(&s), "id {text}: {s}s");
+        }
+        assert_eq!(bundled_line(MascotDesign::Design49, 0), ID_MALE_DAY[0]);
+        assert_eq!(bundled_line(MascotDesign::Design52, 0), ID_FEMALE_DAY[0]);
+        assert_eq!(
+            bundled_line(MascotDesign::Design54, ID_FEMALE_DAY.len()),
+            ID_FEMALE_NIGHT[0]
+        );
     }
 
     #[test]
-    fn japanese_mascot_sheets_meet_contributing_rules() {
+    fn mascot_bounds_survive_gpui_device_rounding() {
+        for dpr in [1.0, 1.1, 1.25, 1.35, 1.5, 1.75, 2.0, 2.625] {
+            for scale in 1..=16 {
+                let w = (FRAME_W * scale) as f32;
+                let h = (FRAME_H * scale) as f32;
+                let origin = point(px(71.0 / dpr), px(-3.0 / dpr));
+                let bounds = image_bounds(origin, w / dpr, h / dpr, dpr);
+                assert_eq!((f32::from(bounds.origin.x) * dpr).floor(), 71.0);
+                assert_eq!((f32::from(bounds.origin.y) * dpr).floor(), -3.0);
+                assert_eq!((f32::from(bounds.size.width) * dpr).ceil(), w);
+                assert_eq!((f32::from(bounds.size.height) * dpr).ceil(), h);
+            }
+        }
+    }
+
+    #[test]
+    fn mascot_pixel_scale_rounds_up_and_preserves_every_texel() {
+        for (design, density) in [(MascotDesign::Design12, 1), (MascotDesign::Design49, 2)] {
+            let sheet = decode_sheet(design, false).unwrap();
+            for dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 2.625] {
+                for step in 1..=6 {
+                    let requested = step as f32 * dpr;
+                    let scale = snapped_scale(design, requested);
+                    assert_eq!(scale % density, 0);
+                    assert!(scale as f32 >= requested);
+                    assert!(((scale - density) as f32) < requested);
+                }
+            }
+            for (row, col, multiple) in [(0, 0, 1), (8, 11, 2), (5, 4, 3)] {
+                let frame = render_frame(&sheet, row, col, multiple * density);
+                let w = FRAME_W * density;
+                let h = FRAME_H * density;
+                let bytes = frame.as_bytes(0).unwrap();
+                assert_eq!(bytes.len(), (w * h * multiple * multiple * 4) as usize);
+                for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                    let x = i as u32 / multiple % w;
+                    let y = i as u32 / (w * multiple * multiple);
+                    let [r, g, b, a] = sheet.get_pixel(col * w + x, row * h + y).0;
+                    assert_eq!(*pixel, [b, g, r, a]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mascot_sheets_meet_contributing_rules() {
         for design in [
             MascotDesign::Design12,
             MascotDesign::Design13,
@@ -3701,25 +3946,41 @@ mod tests {
             MascotDesign::Design46,
             MascotDesign::Design47,
             MascotDesign::Design48,
+            MascotDesign::Design49,
+            MascotDesign::Design50,
+            MascotDesign::Design51,
+            MascotDesign::Design52,
+            MascotDesign::Design53,
+            MascotDesign::Design54,
         ] {
             for night in [false, true] {
                 let img = image::load_from_memory(sheet_bytes(design, night))
                     .expect("decode sheet")
                     .to_rgba8();
-                assert_eq!(img.dimensions(), (FRAME_W * FRAMES as u32, FRAME_H * 9));
+                let density = source_density(design);
+                let (w, h) = (FRAME_W * density, FRAME_H * density);
+                assert_eq!(img.dimensions(), (w * FRAMES as u32, h * 9));
+                if is_indonesian(design) {
+                    let mode = if night { "night" } else { "day" };
+                    let file = format!("mascot_d{}_{mode}.png", design.number());
+                    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("android/app/src/main/res/drawable-nodpi")
+                        .join(file);
+                    assert!(std::fs::read(path).unwrap() == sheet_bytes(design, night));
+                }
                 for row in 0..9u32 {
                     for col in 0..FRAMES as u32 {
                         let mut opaque = 0usize;
-                        for y in 0..FRAME_H {
-                            for x in 0..FRAME_W {
-                                let a = img.get_pixel(col * FRAME_W + x, row * FRAME_H + y)[3];
+                        for y in 0..h {
+                            for x in 0..w {
+                                let a = img.get_pixel(col * w + x, row * h + y)[3];
                                 assert!(
                                     a == 0 || a == 255,
                                     "{design:?} night={night} non-binary alpha {a}"
                                 );
                                 if a > 0 {
                                     assert!(
-                                        x > 0 && x < FRAME_W - 1 && y > 0 && y < FRAME_H - 1,
+                                        x > 0 && x < w - 1 && y > 0 && y < h - 1,
                                         "{design:?} night={night} cell ({col},{row}) touches border at ({x},{y})"
                                     );
                                     opaque += 1;
@@ -3727,7 +3988,7 @@ mod tests {
                             }
                         }
                         assert!(
-                            opaque > 800,
+                            opaque > 800 * (density * density) as usize,
                             "{design:?} night={night} cell ({col},{row}) opaque={opaque}"
                         );
                     }

@@ -86,6 +86,7 @@ pub fn method_for(lang: Lang) -> &'static str {
     static GERMAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static FRENCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static SPANISH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static INDONESIAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     match lang {
         Lang::Ko => KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id)),
         Lang::Ja => JAPANESE.get_or_init(|| format!("{}/ja/v1", STYLE_LLM.id)),
@@ -93,6 +94,7 @@ pub fn method_for(lang: Lang) -> &'static str {
         Lang::De => GERMAN.get_or_init(|| format!("{}/de/v1", STYLE_LLM.id)),
         Lang::Fr => FRENCH.get_or_init(|| format!("{}/fr/v1", STYLE_LLM.id)),
         Lang::Es => SPANISH.get_or_init(|| format!("{}/es/v1", STYLE_LLM.id)),
+        Lang::Id => INDONESIAN.get_or_init(|| format!("{}/id/v1", STYLE_LLM.id)),
         Lang::Zh => method(),
     }
 }
@@ -132,7 +134,8 @@ pub fn samples(book: &Book) -> Option<Vec<String>> {
         Lang::Ko => crate::korean::is_syllable,
         Lang::Ja => crate::japanese::is_counted_char,
         Lang::Zh => is_han,
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => char::is_alphabetic,
+        l if l.is_latin() => char::is_alphabetic,
+        _ => is_han,
     };
     let count = |s: &str| s.chars().filter(|&c| letter(c)).count();
     let body: Vec<&Vec<String>> = book
@@ -511,6 +514,22 @@ const SPANISH_QUESTIONS: [&str; 5] = [
     "Solo lo implícito: elipsis, cambios de perspectiva, alusiones y sobreentendidos (1 = explícito y lineal, 9 = muy implícito). ¿Nota?",
 ];
 
+const INDONESIAN_SYSTEM: &str = "Anda menilai tingkat kesulitan gaya bahasa sebuah teks sastra berbahasa Indonesia pada skala 1 (sangat sederhana) hingga 9 (sangat rumit). Nilai struktur kalimat, ragam bahasa (baku, percakapan sehari-hari, bahasa gaul, atau ejaan lama/sastra klasik), retorika, dan makna tersirat, dengan anggapan pembaca sudah mengetahui kosakatanya.\n\
+1: Kalimat sangat pendek, bahasa sederhana seperti buku cerita anak, dan alur langsung.\n\
+3: Fiksi modern yang jelas dan mengalir, struktur kalimat mudah diikuti.\n\
+5: Novel sastra modern atau populer dengan kalimat majemuk beragam, perpaduan ragam baku dan percakapan, serta gaya penceritaan yang terolah.\n\
+7: Prosa sastra atau esai padat, kalimat panjang bertingkat, metafora berlapis, bahasa percakapan kental/dialek daerah, atau bahasa klasik/ejaan lama.\n\
+9: Prosa puitis, filosofis, eksperimental, atau klasik yang sangat padat dan penuh makna tersirat.\n\
+Jawab hanya dengan satu angka dari 1 sampai 9.";
+
+const INDONESIAN_QUESTIONS: [&str; 5] = [
+    "Menurut skala di atas, berapa tingkat kesulitan gaya bahasa keseluruhan kutipan ini?",
+    "Khusus struktur kalimat: panjang kalimat, anak kalimat bertingkat, inversi, dan kerumitan sintaksis (1 = kalimat tunggal pendek, 9 = kalimat majemuk bertingkat yang panjang dan rumit). Angka?",
+    "Khusus ragam bahasa dan ejaan: bahasa baku formal, percakapan sehari-hari/gaul, pengaruh daerah, atau gaya klasik/ejaan lama (1 = bahasa sehari-hari lugas dan baku sederhana, 9 = sangat klasik, sangat kolokial/dialek, atau ejaan lama yang padat). Angka?",
+    "Khusus retorika dan deskripsi: metafora, ironi, kedalaman psikologis, dan perbandingan narasi dengan dialog (1 = langsung dan banyak dialog, 9 = sangat padat dan kiasan). Angka?",
+    "Khusus konteks dan makna tersirat: elipsis, perpindahan sudut pandang, sindiran, dan acuan yang tidak dijelaskan (1 = gamblang dan runtut, 9 = sangat tersirat). Angka?",
+];
+
 fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
     let (system, prompt) = match lang {
         Lang::Ko => (
@@ -536,6 +555,10 @@ fn request(sample: &str, question: &str, lang: Lang) -> serde_json::Value {
         Lang::Es => (
             SPANISH_SYSTEM,
             format!("Fragmento:\n{sample}\n\n{question} Responde solo con un dígito (1–9)."),
+        ),
+        Lang::Id => (
+            INDONESIAN_SYSTEM,
+            format!("Kutipan:\n{sample}\n\n{question} Jawab hanya dengan satu angka (1–9)."),
         ),
         Lang::Zh => (
             SYSTEM,
@@ -622,6 +645,7 @@ impl Server {
             Lang::De => &GERMAN_QUESTIONS,
             Lang::Fr => &FRENCH_QUESTIONS,
             Lang::Es => &SPANISH_QUESTIONS,
+            Lang::Id => &INDONESIAN_QUESTIONS,
             Lang::Zh => &QUESTIONS,
         };
         let mut answers = Vec::with_capacity(questions.len());

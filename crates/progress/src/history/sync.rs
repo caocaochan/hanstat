@@ -382,18 +382,123 @@ fn resume(c: &Connection, v: &Value) -> Result<Value> {
     }
     Ok(json!({"cursor":cursor,"total":total}))
 }
-/// How far apart the two halves of a false change can be.
+/// How far apart the two halves of a rapid false change can be.
 const FALSE_CHANGE_MS: i64 = 10_000;
-/// Until 2026.12.28.01 the phone could record its word lists before they were
-/// loaded: every word as gone, and a second later as back. Such a pair says
-/// nothing, but there were 55,000 entries of them for each such start. If the
-/// app was closed in between, the words came back at its next start, so of
-/// `normalize`, which is not about the words, the time doesn't count. Removes
-/// some and tells if there are `more`. It goes on from where it was, as an
-/// older version of another device can send them again.
+/// How far apart a whole-source empty wipe and its reload can be during a slow
+/// startup on a phone or e-reader.
+const EMPTY_WIPE_MS: i64 = 120_000;
+/// Bump when `tidy` learns to clean a new class of false entries, so databases
+/// that already finished an earlier pass re-scan once from the start.
+const TIDY_VERSION: &str = "2";
+
+/// Content digests of empty `groups` payloads written by `events::scan_one`.
+fn empty_group_hashes() -> &'static [String; 4] {
+    static HASHES: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
+    HASHES.get_or_init(|| {
+        [
+            json!([]),
+            json!([{"status":"Listed","words":[]},{"status":"Unknown","words":[]}]),
+            json!([{"status":"Listed","words":[]}]),
+            json!([{"status":"Excluded","words":[]}]),
+        ]
+        .map(|v| digest(serde_json::to_vec(&v).unwrap_or_default()))
+    })
+}
+
+fn is_empty_revision(rev: &str) -> bool {
+    rev.rsplit_once(':')
+        .is_some_and(|(_, hash)| empty_group_hashes().iter().any(|h| h == hash))
+}
+
+fn source_family(source: &str) -> &str {
+    if source.starts_with("anki:") || source == "anki" {
+        "anki"
+    } else if let Some((head, _)) = source.split_once('/') {
+        head
+    } else {
+        source
+    }
+}
+
+/// Whether `(origin, at_ms)` is a simultaneous empty-source startup wipe:
+/// either two or more distinct source families (`manual`, `levels`, `lists`,
+/// `books`, `across`, `taken_back`, `anki`) were wiped to empty at that exact
+/// millisecond, or `manual`/`across` had more than one word wiped to empty at
+/// once. Neither can happen through normal user edits.
+fn is_startup_wipe(c: &Connection, origin: &str, day: i32, at_ms: i64) -> Result<bool> {
+    let key = format!("wipe:{origin}:{at_ms}");
+    if meta(c, &key)? == "1" {
+        return Ok(true);
+    }
+    let langs: Vec<String> = c
+        .prepare_cached("SELECT DISTINCT lang FROM sources WHERE origin=?")?
+        .query_map([origin], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut families = std::collections::BTreeSet::<String>::new();
+    let mut multi_bulk = false;
+    let mut asc = c.prepare_cached(
+        "SELECT source,json_extract(payload,'$.extra.after'),json_extract(payload,'$.extra.revision')
+         FROM events INDEXED BY by_lang_kind_day_at
+         WHERE lang=?1 AND kind=?2 AND day=?3 AND at_ms=?4 AND origin=?5
+         ORDER BY id ASC LIMIT 2",
+    )?;
+    let mut desc = c.prepare_cached(
+        "SELECT source,json_extract(payload,'$.extra.after'),json_extract(payload,'$.extra.revision')
+         FROM events INDEXED BY by_lang_kind_day_at
+         WHERE lang=?1 AND kind=?2 AND day=?3 AND at_ms=?4 AND origin=?5
+         ORDER BY id DESC LIMIT 2",
+    )?;
+    'scan: for lang in &langs {
+        for kind in ["change", "normalize"] {
+            for stmt in [&mut asc, &mut desc] {
+                let rows: Vec<(String, Option<String>, Option<String>)> = stmt
+                    .query_map(params![lang, kind, day, at_ms, origin], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut bulk_rows = 0usize;
+                for (source, after, rev) in rows {
+                    if after.as_deref() == Some("") && rev.as_deref().is_some_and(is_empty_revision)
+                    {
+                        let fam = source_family(&source);
+                        families.insert(fam.to_owned());
+                        if matches!(fam, "manual" | "across") {
+                            bulk_rows += 1;
+                        }
+                    }
+                }
+                if bulk_rows >= 2 {
+                    multi_bulk = true;
+                }
+                if families.len() >= 2 || multi_bulk {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    if families.len() >= 2 || multi_bulk {
+        set(c, &key, "1")?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Until 2026.12.28.01 the phone could record its word lists and AnkiDroid
+/// snapshot before they were loaded: every word as gone, and moments later
+/// (or at the next start if closed in between) as back. Such a pair says
+/// nothing, but there were 50,000+ entries of them for each such start.
+/// Removes matching cancelling pairs in small batches and tells if there are
+/// `more`. It goes on from where it was, as an older version of another device
+/// can send them again.
 fn tidy(c: &Connection) -> Result<Value> {
     const BATCH: i64 = 4096;
-    let from = meta(c, "tidied")?.parse::<i64>().unwrap_or(0);
+    let from = if meta(c, "tidy_version")? == TIDY_VERSION {
+        meta(c, "tidied")?.parse::<i64>().unwrap_or(0)
+    } else {
+        set(c, "tidy_version", TIDY_VERSION)?;
+        set(c, "tidied", 0)?;
+        0
+    };
     let newest: i64 = c.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
     if from >= newest {
         return Ok(json!({"more":false,"removed":0,"percent":100}));
@@ -404,19 +509,71 @@ fn tidy(c: &Connection) -> Result<Value> {
         |r| r.get(0),
     )?;
     // By the few entries of a word: SQLite would walk back through all of the device.
-    let pairs: Vec<(i64, i64)> = c
+    type Candidate = (i64, i64, String, i64, String, i32, i64, String, String);
+    let candidates: Vec<Candidate> = c
         .prepare_cached(
-            "SELECT b.seq,(SELECT CASE WHEN json_extract(g.payload,'$.extra.after')=''
-   AND json_extract(g.payload,'$.extra.before')=json_extract(b.payload,'$.extra.after')
-   AND json_extract(g.payload,'$.extra.display')=json_extract(b.payload,'$.extra.display') AND (g.kind='normalize' OR g.at_ms>=b.at_ms-?3) THEN g.seq END
-  FROM events g INDEXED BY by_word WHERE g.lang=b.lang AND g.word=b.word AND g.at_ms BETWEEN CASE b.kind WHEN 'normalize' THEN 0 ELSE b.at_ms-?3 END AND b.at_ms
-   AND g.origin=b.origin AND g.source=b.source AND g.id<b.id AND g.kind IN ('baseline','change','normalize')
-  ORDER BY g.id DESC LIMIT 1) gone
- FROM events b WHERE b.seq>?1 AND b.seq<=?2 AND b.category=4 AND b.kind IN ('change','normalize') AND b.word!=''
-  AND json_extract(b.payload,'$.extra.before')='' AND json_extract(b.payload,'$.extra.after')!='' AND gone IS NOT NULL",
+            "SELECT b.seq,b.at_ms,b.kind,g.seq,g.origin,g.day,g.at_ms,g.kind,
+  coalesce(json_extract(g.payload,'$.extra.revision'),'')
+ FROM events b
+ JOIN events g ON g.seq=(
+  SELECT g2.seq FROM events g2 INDEXED BY by_word
+  WHERE g2.lang=b.lang AND g2.word=b.word AND g2.at_ms BETWEEN 0 AND b.at_ms
+   AND g2.origin=b.origin AND g2.source=b.source AND g2.id<b.id
+   AND g2.kind IN ('baseline','change','normalize')
+  ORDER BY g2.id DESC LIMIT 1)
+ WHERE b.seq>?1 AND b.seq<=?2 AND b.category IN (4,8) AND b.kind IN ('change','normalize') AND b.word!=''
+  AND json_extract(b.payload,'$.extra.before')='' AND json_extract(b.payload,'$.extra.after')!=''
+  AND json_extract(g.payload,'$.extra.after')=''
+  AND json_extract(g.payload,'$.extra.before')=json_extract(b.payload,'$.extra.after')
+  AND json_extract(g.payload,'$.extra.display')=json_extract(b.payload,'$.extra.display')",
         )?
-        .query_map(params![from, end, FALSE_CHANGE_MS], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![from, end], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?
         .collect::<rusqlite::Result<_>>()?;
+    let mut wipe_cache = std::collections::BTreeMap::<(String, i64), bool>::new();
+    let mut pairs = Vec::with_capacity(candidates.len());
+    for (b_seq, b_at, b_kind, g_seq, g_origin, g_day, g_at, g_kind, g_rev) in candidates {
+        let gap = b_at.saturating_sub(g_at);
+        let empty = is_empty_revision(&g_rev);
+        let is_false = if b_at >= g_at && gap <= FALSE_CHANGE_MS {
+            true
+        } else if b_kind == "normalize" && g_kind == "normalize" {
+            if empty {
+                let key = (g_origin.clone(), g_at);
+                if wipe_cache.insert(key, true).is_none() {
+                    set(c, &format!("wipe:{g_origin}:{g_at}"), "1")?;
+                }
+            }
+            true
+        } else if empty && b_at >= g_at && gap <= EMPTY_WIPE_MS {
+            true
+        } else if empty {
+            let key = (g_origin.clone(), g_at);
+            if let Some(&cached) = wipe_cache.get(&key) {
+                cached
+            } else {
+                let confirmed = is_startup_wipe(c, &g_origin, g_day, g_at)?;
+                wipe_cache.insert(key, confirmed);
+                confirmed
+            }
+        } else {
+            false
+        };
+        if is_false {
+            pairs.push((b_seq, g_seq));
+        }
+    }
     let mut remove = c.prepare_cached("DELETE FROM events WHERE seq=?")?;
     for (back, gone) in &pairs {
         remove.execute([back])?;

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -444,7 +443,7 @@ internal fun ReviewPrepareSheet(tab: ReviewTab) {
                             .fillMaxWidth()
                             .clip(covShape)
                             .background(if (p.isEInk) p.base else p.green.copy(alpha = if (p.dark) 0.14f else 0.10f))
-                            .border(1.dp, if (p.isEInk) p.border else p.green.copy(alpha = 0.35f), covShape)
+                            .border(1.dp, if (p.isEInk) p.border else p.green.soft(0.35f), covShape)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         Arrangement.spacedBy(10.dp),
                         Alignment.CenterVertically,
@@ -635,7 +634,7 @@ internal fun ReviewReturnBar(
         color = p.surface,
         tonalElevation = if (p.isEInk) 0.dp else 6.dp,
         shadowElevation = if (p.isEInk) 0.dp else 8.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (p.isEInk) p.text else p.accent.copy(alpha = 0.45f)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (p.isEInk) p.text else p.accent.soft(0.45f)),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
@@ -702,7 +701,8 @@ internal fun ReviewHomeCard(
                 val arcColor = if (allDone) p.green else p.accent
                 Canvas(Modifier.size(58.dp)) {
                     val stroke = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
-                    drawArc(trackColor, 0f, 360f, false, style = stroke)
+                    // On e-ink a thin circle, for the arc to stand out.
+                    drawArc(trackColor, 0f, 360f, false, style = if (p.isEInk) Stroke(1.dp.toPx()) else stroke)
                     if (frac > 0f) drawArc(arcColor, -90f, 360f * frac, false, style = stroke)
                 }
                 Text(

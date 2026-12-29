@@ -1045,9 +1045,10 @@ fn main() {
                     Some("german") | Some("de") => LanguageChoice::German,
                     Some("french") | Some("fr") => LanguageChoice::French,
                     Some("spanish") | Some("es") => LanguageChoice::Spanish,
+                    Some("indonesian") | Some("id") | Some("ind") => LanguageChoice::Indonesian,
                     _ => {
                         eprintln!(
-                            "--language expects auto, chinese, korean, japanese, english, german, french or spanish"
+                            "--language expects auto, chinese, korean, japanese, english, german, french, spanish or indonesian"
                         );
                         std::process::exit(2);
                     }
@@ -1235,8 +1236,8 @@ fn main() {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean|japanese|english|german|french|spanish] [--encoding ENCODING] [--korean-level 1..6] [--jlpt N5..N1] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
-                     \x20      hanstat-cli --plan [--language chinese|korean|japanese|english|german|french|spanish] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
+                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean|japanese|english|german|french|spanish|indonesian] [--encoding ENCODING] [--korean-level 1..6] [--jlpt N5..N1] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
+                     \x20      hanstat-cli --plan [--language chinese|korean|japanese|english|german|french|spanish|indonesian] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
                      \x20      [--anki] [--anki-list] [--anki-collection collection.anki2] [--anki-deck NAME]... [--anki-field \"NOTE TYPE:FIELD\"]... [--anki-mature-stability DAYS] [--anki-save]\n\
                      \x20      [--known] [--level N] [--hsk2021 N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
                      \n\
@@ -1306,13 +1307,15 @@ fn main() {
             Some(LanguageChoice::German) => Lang::De,
             Some(LanguageChoice::French) => Lang::Fr,
             Some(LanguageChoice::Spanish) => Lang::Es,
+            Some(LanguageChoice::Indonesian) => Lang::Id,
             _ => Lang::Zh,
         };
         let kind = match plan_lang {
             Lang::Ko => SegmenterKind::Kiwi,
             Lang::Ja => SegmenterKind::Sudachi,
-            Lang::En | Lang::De | Lang::Fr | Lang::Es => SegmenterKind::European,
+            l if l.is_latin() => SegmenterKind::European,
             Lang::Zh => kind,
+            _ => kind,
         };
         let anki_col = open_anki();
         let anki_k = anki_col.as_ref().map(|loaded| {
@@ -1712,7 +1715,7 @@ fn print_text(r: &Report, top: usize) {
         } else if japanese {
             "Kana and kanji"
         } else if latin {
-            "Letters"
+            "Words with names"
         } else {
             "Chinese characters"
         },
@@ -1752,19 +1755,26 @@ fn print_text(r: &Report, top: usize) {
         r.foreign_words_unique,
         r.numbers
     );
+    let unit = if latin { "words" } else { "chars" };
     println!(
-        "Paragraphs {}   sentences {}   avg sentence {:.1} chars   avg paragraph {:.1} chars   avg word {:.2} chars",
-        r.paragraphs, r.sentences, r.avg_sentence_han, r.avg_paragraph_han, r.avg_word_len
+        "Paragraphs {}   sentences {}   avg sentence {:.1} {unit}   avg paragraph {:.1} {unit}   avg word {:.2} {}",
+        r.paragraphs,
+        r.sentences,
+        r.avg_sentence_han,
+        r.avg_paragraph_han,
+        r.avg_word_len,
+        if latin { "letters" } else { "chars" }
     );
     let wl = r.word_length_tokens;
     let wt = r.words_total.max(1) as f64;
     println!(
-        "Word length (tokens): 1:{:.1}%  2:{:.1}%  3:{:.1}%  4:{:.1}%  5+:{:.1}%",
-        wl[0] as f64 * 100.0 / wt,
-        wl[1] as f64 * 100.0 / wt,
-        wl[2] as f64 * 100.0 / wt,
-        wl[3] as f64 * 100.0 / wt,
-        wl[4] as f64 * 100.0 / wt
+        "Word length (tokens): {}",
+        lang.word_length_labels()
+            .iter()
+            .zip(wl)
+            .map(|(label, n)| format!("{label}:{:.1}%", n as f64 * 100.0 / wt))
+            .collect::<Vec<_>>()
+            .join("  ")
     );
     println!();
     println!("Coverage   chars   words");
@@ -1832,8 +1842,9 @@ fn print_text(r: &Report, top: usize) {
             match lang {
                 Lang::Ko => "hangul",
                 Lang::Ja => "chars",
-                Lang::En | Lang::De | Lang::Fr | Lang::Es => "letters",
+                l if l.is_latin() => "words",
                 Lang::Zh => "han",
+                _ => "han",
             },
             s.han,
             s.unique_han,

@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -302,7 +303,7 @@ internal fun ReviewWritingPad(
                     Modifier
                         .clip(badgeShape)
                         .background(if (p.isEInk) p.base else p.accent.copy(alpha = if (p.dark) 0.18f else 0.12f))
-                        .border(1.dp, if (p.isEInk) p.text else p.accent.copy(alpha = 0.35f), badgeShape)
+                        .border(1.dp, if (p.isEInk) p.text else p.accent.soft(0.35f), badgeShape)
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = p.accentText,
@@ -345,7 +346,7 @@ internal fun ReviewWritingPad(
                                 when {
                                     p.isEInk && active -> p.text
                                     active -> p.accent
-                                    done -> p.green.copy(alpha = 0.55f)
+                                    done -> p.green.soft(0.55f)
                                     else -> p.border
                                 },
                                 slotShape,
@@ -472,7 +473,7 @@ internal fun ReviewWritingPad(
                         Modifier
                             .clip(badgeShape)
                             .background(if (p.isEInk) p.base else p.accent.copy(alpha = if (p.dark) 0.18f else 0.12f))
-                            .border(1.dp, if (p.isEInk) p.text else p.accent.copy(alpha = 0.35f), badgeShape)
+                            .border(1.dp, if (p.isEInk) p.text else p.accent.soft(0.35f), badgeShape)
                             .padding(horizontal = 10.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = p.accentText,
@@ -505,7 +506,7 @@ internal fun ReviewWritingPad(
                                 when {
                                     p.isEInk && selected -> p.text
                                     selected -> p.accent
-                                    slotDone -> p.green.copy(alpha = 0.55f)
+                                    slotDone -> p.green.soft(0.55f)
                                     else -> p.border
                                 },
                                 chipShape,
@@ -546,8 +547,8 @@ internal fun ReviewWritingPad(
 
         val ink = p.text
         val accent = if (p.isEInk) p.text else p.accent
-        val ghost = if (p.isEInk) p.muted.copy(alpha = 0.22f) else p.accent.copy(alpha = if (p.dark) 0.22f else 0.16f)
-        val gridCol = p.border.copy(alpha = if (p.isEInk) 0.7f else 0.55f)
+        val ghost = if (p.isEInk) patternBrush(1) else SolidColor(p.accent.copy(alpha = if (p.dark) 0.22f else 0.16f))
+        val gridCol = p.border.soft(0.55f)
 
         val canvasDesc = when {
             complete -> "Writing canvas, character complete"

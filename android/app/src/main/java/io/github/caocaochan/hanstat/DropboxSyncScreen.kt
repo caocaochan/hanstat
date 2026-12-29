@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -145,9 +144,10 @@ internal fun DropboxSyncScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(
+                                .tile(
                                     if (model.authExpired) p.peach.copy(alpha = 0.14f)
                                     else p.green.copy(alpha = 0.14f),
+                                    RoundedCornerShape(999.dp),
                                 )
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
@@ -196,7 +196,7 @@ internal fun DropboxSyncScreen(
                         }
                     }
 
-                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    HorizontalDivider(color = p.border.soft(0.6f))
 
                     Row(
                         Modifier.fillMaxWidth(),
@@ -258,7 +258,7 @@ internal fun DropboxSyncScreen(
                                 .pageGroup()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(p.surface)
-                                .border(1.dp, p.peach.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                .border(1.dp, p.peach.soft(0.5f), RoundedCornerShape(14.dp))
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -391,7 +391,7 @@ internal fun DropboxSyncScreen(
                                     }
                                 }
                             }
-                            HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                            HorizontalDivider(color = p.border.soft(0.5f))
                         }
                         Text("On this phone", style = MaterialTheme.typography.labelMedium, color = p.muted)
                         if (localBooks.isEmpty()) {

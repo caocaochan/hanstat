@@ -17,6 +17,8 @@ pub mod fonts;
 pub mod fr;
 pub mod hangul;
 pub mod help;
+pub mod id;
+pub mod id_hyphen;
 pub mod ja;
 pub mod jiten;
 pub mod knowledge;

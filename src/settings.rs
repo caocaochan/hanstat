@@ -197,7 +197,7 @@ pub struct Settings {
     /// can make a GPU whine. Read at startup only (the app's `startup` module).
     pub vsync: bool,
     /// Languages the user is actively studying (ordered, deduplicated).
-    /// Empty means unfiltered / show all 7 languages.
+    /// Empty means unfiltered / show all languages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studied_languages: Vec<Lang>,
     /// Whether the first-run setup wizard has been completed or skipped.
@@ -442,10 +442,16 @@ pub enum MascotDesign {
     Design46,
     Design47,
     Design48,
+    Design49,
+    Design50,
+    Design51,
+    Design52,
+    Design53,
+    Design54,
 }
 
 impl MascotDesign {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 54] = [
         Self::Design1,
         Self::Design2,
         Self::Design3,
@@ -494,6 +500,12 @@ impl MascotDesign {
         Self::Design46,
         Self::Design47,
         Self::Design48,
+        Self::Design49,
+        Self::Design50,
+        Self::Design51,
+        Self::Design52,
+        Self::Design53,
+        Self::Design54,
     ];
 
     pub fn label(self) -> &'static str {
@@ -546,15 +558,21 @@ impl MascotDesign {
             Self::Design46 => "Design 46",
             Self::Design47 => "Design 47",
             Self::Design48 => "Design 48",
+            Self::Design49 => "Design 49",
+            Self::Design50 => "Design 50",
+            Self::Design51 => "Design 51",
+            Self::Design52 => "Design 52",
+            Self::Design53 => "Design 53",
+            Self::Design54 => "Design 54",
         }
     }
 
-    /// 1-based design number (`1..=48`), matching `hanstat_reading_core::mascot`.
+    /// 1-based design number (`1..=54`), matching `hanstat_reading_core::mascot`.
     pub const fn number(self) -> u8 {
         self as u8 + 1
     }
 
-    /// Look up a design from its 1-based number (`1..=48`).
+    /// Look up a design from its 1-based number (`1..=54`).
     pub const fn from_number(n: u8) -> Option<Self> {
         if n >= 1 && (n as usize) <= Self::ALL.len() {
             Some(Self::ALL[(n - 1) as usize])
@@ -575,7 +593,9 @@ impl MascotDesign {
 
     /// Slice of all designs belonging to `lang`.
     pub fn for_lang(lang: hanstat_reading_core::lang::Lang) -> &'static [Self] {
-        let (first, last) = hanstat_reading_core::mascot::designs_for_lang(lang);
+        let Some((first, last)) = hanstat_reading_core::mascot::designs_for_lang(lang) else {
+            return &[];
+        };
         &Self::ALL[(first - 1) as usize..last as usize]
     }
 }
@@ -828,7 +848,7 @@ impl Settings {
 
     /// Partition `Lang::ALL` into `(active, other)` where `active` contains
     /// `studied_languages` unioned with `extra_active` (e.g. languages that have
-    /// books in the Library). When empty or all 7 are active, `other` is empty.
+    /// books in the Library). When empty or all are active, `other` is empty.
     pub fn partition_languages(&self, extra_active: &[Lang]) -> (Vec<Lang>, Vec<Lang>) {
         if self.studied_languages.is_empty() && extra_active.is_empty() {
             return (Lang::ALL.to_vec(), Vec::new());
@@ -1230,7 +1250,7 @@ mod tests {
 
         let (active, other) = s.partition_languages(&[Lang::Ko]);
         assert_eq!(active, vec![Lang::Zh, Lang::Ko]);
-        assert_eq!(other.len(), 5);
+        assert_eq!(other.len(), Lang::COUNT - 2);
         assert!(!other.contains(&Lang::Zh));
         assert!(!other.contains(&Lang::Ko));
 

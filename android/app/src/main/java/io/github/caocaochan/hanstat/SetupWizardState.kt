@@ -108,6 +108,7 @@ internal object SetupWizardLogic {
         "german", "de" -> "de"
         "french", "fr" -> "fr"
         "spanish", "es" -> "es"
+        "indonesian", "id", "ind" -> "id"
         else -> "zh"
     }
 
@@ -119,6 +120,7 @@ internal object SetupWizardLogic {
         "de" -> "wty-de-en"
         "fr" -> "wty-fr-en"
         "es" -> "wty-es-en"
+        "id" -> "wty-id-en"
         else -> null
     }
 
@@ -126,13 +128,13 @@ internal object SetupWizardLogic {
         "zh" -> "lxgw-wenkai-screen-1.530"
         "ja" -> "shippori-mincho-1.02"
         "ko" -> "nanum-myeongjo-2.032"
-        else -> "literata-3.103"
+        else -> "font-literata"
     }
 
     fun fontMatchesLanguages(fontLangCode: String, selectedLangCodes: Set<String>): Boolean {
-        val isLatinFont = fontLangCode in setOf("en", "de", "fr", "es", "latin")
+        val isLatinFont = fontLangCode == "latin" || fontLangCode in BookLanguage.latinCodeSet
         return if (isLatinFont) {
-            selectedLangCodes.any { it in setOf("en", "de", "fr", "es") }
+            selectedLangCodes.any { it in BookLanguage.latinCodeSet }
         } else {
             fontLangCode in selectedLangCodes
         }
@@ -142,7 +144,7 @@ internal object SetupWizardLogic {
         "zh" -> "Chinese"
         "ja" -> "Japanese"
         "ko" -> "Korean"
-        else -> "Latin (EN / DE / FR / ES)"
+        else -> "Latin (EN / DE / FR / ES / ID)"
     }
 
     fun recommendedModelIds(selectedLangCodes: Set<String>, installedModels: Set<AnalysisModelId>): Set<AnalysisModelId> =
@@ -171,12 +173,14 @@ internal object SetupWizardLogic {
         BookLanguage.German -> "Deutsch"
         BookLanguage.French -> "Français"
         BookLanguage.Spanish -> "Español"
+        BookLanguage.Indonesian -> "Bahasa Indonesia"
     }
 
-    fun languageTagline(lang: BookLanguage): String = when (lang) {
-        BookLanguage.Simplified, BookLanguage.Traditional -> "HSK · TOCFL · LTP / Jieba"
-        BookLanguage.Korean -> "NIKL · Kiwi morphology"
-        BookLanguage.Japanese -> "JLPT · Sudachi & furigana"
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> "CEFR · Built-in analyser"
+    fun languageTagline(lang: BookLanguage): String = when {
+        lang == BookLanguage.Simplified || lang == BookLanguage.Traditional -> "HSK · TOCFL · LTP / Jieba"
+        lang == BookLanguage.Korean -> "NIKL · Kiwi morphology"
+        lang == BookLanguage.Japanese -> "JLPT · Sudachi & furigana"
+        lang.isLatin -> "CEFR · Built-in analyser"
+        else -> "CEFR · Built-in analyser"
     }
 }

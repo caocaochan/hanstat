@@ -118,6 +118,7 @@ impl LocalSettings {
             Some(Lang::De) => "german",
             Some(Lang::Fr) => "french",
             Some(Lang::Es) => "spanish",
+            Some(Lang::Id) => "indonesian",
             Some(Lang::Ja) => "japanese",
             Some(Lang::Ko) => "korean",
             Some(Lang::Zh) => "chinese",
@@ -564,6 +565,10 @@ impl AzureVoice {
         self.locale.starts_with("es-")
     }
 
+    pub fn is_indonesian(&self) -> bool {
+        self.locale.starts_with("id-")
+    }
+
     pub fn is_chinese(&self) -> bool {
         self.locale_name.starts_with("Chinese")
             || self.locale.starts_with("zh-")
@@ -610,7 +615,8 @@ fn azure_locale_rank(v: &AzureVoice) -> u8 {
         "es-US" => 16,
         "es-AR" => 17,
         "es-CO" => 18,
-        _ => 19,
+        "id-ID" => 19,
+        _ => 20,
     }
 }
 
@@ -627,6 +633,7 @@ pub fn available_azure_voices_for(all: Vec<AzureVoice>, lang: Lang) -> Vec<Azure
                 Lang::De => v.is_german(),
                 Lang::Fr => v.is_french(),
                 Lang::Es => v.is_spanish(),
+                Lang::Id => v.is_indonesian(),
             };
             lang_ok && v.voice_type.contains("Neural") && v.status.eq_ignore_ascii_case("GA")
         })
@@ -652,7 +659,8 @@ pub fn available_azure_voices_all_cjk(all: Vec<AzureVoice>) -> Vec<AzureVoice> {
                 || v.is_english()
                 || v.is_german()
                 || v.is_french()
-                || v.is_spanish())
+                || v.is_spanish()
+                || v.is_indonesian())
                 && v.voice_type.contains("Neural")
                 && v.status.eq_ignore_ascii_case("GA")
         })
@@ -989,6 +997,22 @@ pub fn default_azure_voices() -> Vec<AzureVoice> {
             "Female",
             "es-US",
             "Spanish (United States)",
+        ),
+        (
+            "id-ID-GadisNeural",
+            "Gadis",
+            "Gadis",
+            "Female",
+            "id-ID",
+            "Indonesian (Indonesia)",
+        ),
+        (
+            "id-ID-ArdiNeural",
+            "Ardi",
+            "Ardi",
+            "Male",
+            "id-ID",
+            "Indonesian (Indonesia)",
         ),
     ];
     rows.iter()

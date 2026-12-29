@@ -185,11 +185,12 @@ private fun Stage(e: CardEditor, d: EditDrawing, modifier: Modifier) = BoxWithCo
             drawCircle(p.accent, 7.dp.toPx(), at(x), style = Stroke(2.5.dp.toPx()))
         }
         if (shown != null) drawImage(shown, dstOffset = IntOffset(origin.x.roundToInt(), origin.y.roundToInt()), dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+        else if (p.isEInk) inkFrame(origin, size, 1.dp.toPx(), p.text)
         else drawRect(p.surface, origin, size)
         d.covers.forEachIndexed { i, c ->
             val outline = path(c.outline, true)
             val on = d.selected == i
-            drawPath(outline, COVER.copy(alpha = 0.86f))
+            drawPath(outline, if (p.isEInk) Color.White else COVER.copy(alpha = 0.86f))
             drawPath(outline, if (on) p.accent else EDGE, style = Stroke((if (on) 3.dp else 1.3.dp).toPx()))
             val b = outline.getBounds()
             val fs = minOf(b.height * 0.6f, b.width * 0.8f, 24.sp.toPx())

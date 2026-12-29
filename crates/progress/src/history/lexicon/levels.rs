@@ -34,6 +34,7 @@ fn editions(l: Lang) -> &'static [Edition] {
         Lang::De => &[("de", Curriculum::CefrDe, "CEFR by word frequency")],
         Lang::Fr => &[("fr", Curriculum::CefrFr, "CEFR by word frequency")],
         Lang::Es => &[("es", Curriculum::CefrEs, "CEFR by word frequency")],
+        Lang::Id => &[("id", Curriculum::CefrId, "CEFR by word frequency")],
     }
 }
 pub(super) struct Entry {
@@ -67,6 +68,8 @@ pub(super) fn entries(l: Lang, c: Curriculum) -> Arc<Vec<Entry>> {
             let k = known::key(l, w);
             if l == Lang::En {
                 keys.extend(hanstat_reading_core::en::us_uk_variants(&k))
+            } else if l == Lang::Id {
+                keys.extend(hanstat_reading_core::id::credit_equivalents(&k))
             }
             keys.insert(0, k);
         }
@@ -565,6 +568,7 @@ pub(super) fn prints() -> Vec<String> {
         Lang::De,
         Lang::Fr,
         Lang::Es,
+        Lang::Id,
     ]
     .into_iter()
     .flat_map(|l| {

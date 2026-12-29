@@ -169,11 +169,13 @@ internal class ProgressHistory(
      */
     fun tidy(): Unit = queue { if (tidyStep() != null) tidy() }
 
-    /** IO only. The same before a sync, for a few seconds. True if all of it is done or nothing can be done now. */
+    /** IO only. The same before a sync, for a few seconds. True only if all of it is done. */
     fun tidyNow(report: (SyncProgress) -> Unit = {}): Boolean {
         val end = android.os.SystemClock.elapsedRealtime() + 5_000L
         while (true) {
-            val percent = runCatching { tidyStep() }.getOrNull() ?: return true
+            val step = runCatching { tidyStep() }
+            if (step.isFailure) return false
+            val percent = step.getOrNull() ?: return true
             report(SyncProgress(SyncStep.Preparing, "Cleaning up progress history, only this once: $percent%", percent, 100L))
             if (android.os.SystemClock.elapsedRealtime() > end) return false
         }
@@ -318,6 +320,7 @@ internal class ProgressHistory(
                     ALL_VOCAB_LANGS.forEach { put(it, "${config.source(it)}/${config.includeSuspended}") }
                 })
             val availability = when {
+                !state.loaded -> "off"
                 !active -> "clear"
                 refreshed && state.snapshot.totalCount == 0 && state.error == null -> "clear"
                 !refreshed && state.snapshot.totalCount == 0 -> "off"

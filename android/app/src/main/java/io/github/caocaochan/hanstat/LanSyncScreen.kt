@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -292,7 +291,7 @@ private fun PairedDesktopCard(
             }
         }
 
-        HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+        HorizontalDivider(color = p.border.soft(0.45f))
         SyncChoices(desktop.prefs, onUpdatePrefs, dictionaries, syncing = job != null)
         TextButton(
             onClick = onForget,
@@ -314,7 +313,7 @@ private fun ConflictCard(
             .fillMaxWidth()
             .clip(shape)
             .background(p.mantle)
-            .border(1.dp, p.yellow.copy(alpha = 0.65f), shape)
+            .border(1.dp, p.yellow.soft(0.65f), shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -814,7 +813,7 @@ private fun ReviewTransfer(
                         Text(note, style = MaterialTheme.typography.bodySmall, color = p.muted)
                     }
                     if (review.grant != null) {
-                        HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                        HorizontalDivider(color = p.border.soft(0.45f))
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -849,7 +848,7 @@ private fun ReviewTransfer(
                             .fillMaxWidth()
                             .clip(shape)
                             .background(p.mantle)
-                            .border(1.dp, p.yellow.copy(alpha = 0.65f), shape)
+                            .border(1.dp, p.yellow.soft(0.65f), shape)
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -975,7 +974,7 @@ private fun ReviewTransfer(
                             }
 
                             if (filteredUploads.isNotEmpty()) {
-                                if (filteredDownloads.isNotEmpty()) HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                                if (filteredDownloads.isNotEmpty()) HorizontalDivider(color = p.border.soft(0.45f))
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1011,7 +1010,7 @@ private fun ReviewTransfer(
         }
 
         // Sticky Bottom Action Bar
-        HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+        HorizontalDivider(color = p.border.soft(0.5f))
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1075,7 +1074,7 @@ private fun SyncFinishedScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = p.border.copy(alpha = 0.45f))
+                HorizontalDivider(color = p.border.soft(0.45f))
                 val summary = summarizeReceipts(state.phone, state.desktop)
                 Text(summary, style = MaterialTheme.typography.bodyMedium)
                 SyncProblems((state.phone.errors + state.desktop.errors).distinct())
@@ -1109,7 +1108,7 @@ private fun SyncCard(content: @Composable () -> Unit) {
             .fillMaxWidth()
             .clip(shape)
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.6f), shape)
+            .border(1.dp, p.border.soft(0.6f), shape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1125,7 +1124,7 @@ private fun StatusBadge(label: String, active: Boolean) {
     Row(
         Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(bg)
+            .tile(bg, RoundedCornerShape(999.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1181,7 +1180,7 @@ internal fun SyncOptionChip(label: String, selected: Boolean, onClick: () -> Uni
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = p.border.copy(alpha = 0.7f),
+            borderColor = p.border.soft(0.7f),
             borderWidth = 1.dp,
             selectedBorderColor = activeAccent,
             selectedBorderWidth = 1.5.dp,

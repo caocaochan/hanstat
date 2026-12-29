@@ -619,6 +619,7 @@ pub fn search_page(title: &str, author: &str, lang: Lang) -> String {
         Lang::Ko => "표지",
         Lang::Fr => "couverture",
         Lang::Es => "portada",
+        Lang::Id => "sampul",
         _ => "cover",
     };
     let words = [title.trim(), author.trim(), cover];

@@ -276,6 +276,20 @@ pub fn ensure_reader_font_loaded(
     Some(families[idx].render_family().to_owned())
 }
 
+/// Register the downloaded and imported fonts for `langs`, so that a list of
+/// fonts draws each one's sample in the font itself.
+pub fn load_listed_fonts(families: &mut [ReaderFontFamily], langs: &[Lang], cx: &App) {
+    let names: Vec<String> = families
+        .iter()
+        .filter(|f| f.gpui_family.is_none() && !f.disk_faces_loaded)
+        .filter(|f| langs.iter().any(|&lang| f.fits(lang)))
+        .map(|f| f.name.clone())
+        .collect();
+    for name in names {
+        ensure_reader_font_loaded(families, &name, cx);
+    }
+}
+
 /// Ensure all currently configured fonts in `ReaderPrefs` are registered in GPUI,
 /// batch-registering any missing files and calling `all_font_names()` only once.
 pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFontFamily], cx: &App) {
@@ -518,6 +532,8 @@ fn default_latin_font(families: &[ReaderFontFamily], slot: ReaderFontSlot) -> St
         "Source Serif 4",
         "Source Serif Pro",
         "Lora",
+        "Libron",
+        "Amaron",
         "Libre Baskerville",
         "Georgia",
         "Palatino Linotype",
@@ -576,13 +592,10 @@ pub fn slot_pref(prefs: &ReaderPrefs, slot: ReaderFontSlot, lang: Lang) -> Optio
         (ReaderFontSlot::Serif, Lang::Ja) => prefs.ja_serif.as_deref(),
         (ReaderFontSlot::Sans, Lang::Ja) => prefs.ja_sans.as_deref(),
         (ReaderFontSlot::Kai, Lang::Ja) => prefs.ja_kai.as_deref(),
-        (
-            ReaderFontSlot::Serif | ReaderFontSlot::Kai,
-            Lang::En | Lang::De | Lang::Fr | Lang::Es,
-        ) => prefs.latin_serif.as_deref(),
-        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr | Lang::Es) => {
-            prefs.latin_sans.as_deref()
+        (ReaderFontSlot::Serif | ReaderFontSlot::Kai, l) if l.is_latin() => {
+            prefs.latin_serif.as_deref()
         }
+        (ReaderFontSlot::Sans, l) if l.is_latin() => prefs.latin_sans.as_deref(),
         (ReaderFontSlot::Serif, _) => prefs.serif.as_deref(),
         (ReaderFontSlot::Sans, _) => prefs.sans.as_deref(),
         (ReaderFontSlot::Kai, _) => prefs.kai.as_deref(),
@@ -603,11 +616,8 @@ pub fn slot_pref_mut(
         (ReaderFontSlot::Serif, Lang::Ja) => &mut prefs.ja_serif,
         (ReaderFontSlot::Sans, Lang::Ja) => &mut prefs.ja_sans,
         (ReaderFontSlot::Kai, Lang::Ja) => &mut prefs.ja_kai,
-        (
-            ReaderFontSlot::Serif | ReaderFontSlot::Kai,
-            Lang::En | Lang::De | Lang::Fr | Lang::Es,
-        ) => &mut prefs.latin_serif,
-        (ReaderFontSlot::Sans, Lang::En | Lang::De | Lang::Fr | Lang::Es) => &mut prefs.latin_sans,
+        (ReaderFontSlot::Serif | ReaderFontSlot::Kai, l) if l.is_latin() => &mut prefs.latin_serif,
+        (ReaderFontSlot::Sans, l) if l.is_latin() => &mut prefs.latin_sans,
         (ReaderFontSlot::Serif, _) => &mut prefs.serif,
         (ReaderFontSlot::Sans, _) => &mut prefs.sans,
         (ReaderFontSlot::Kai, _) => &mut prefs.kai,
@@ -832,6 +842,7 @@ pub fn font_preview_sample(lang: Lang, traditional: bool) -> &'static str {
         (Lang::De, _) => "Äöüß · Lesen",
         (Lang::Fr, _) => "Éèç · Lecture",
         (Lang::Es, _) => "Ñáé · Lectura",
+        (Lang::Id, _) => "Aa Bb · Membaca",
     }
 }
 

@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -424,6 +425,7 @@ private fun ReadingGoalAndSpeedSettings(
     var deWpmText by rememberSaveable(settings.manualGermanWpm) { mutableStateOf(if (settings.manualGermanWpm > 0) settings.manualGermanWpm.toString() else "") }
     var frWpmText by rememberSaveable(settings.manualFrenchWpm) { mutableStateOf(if (settings.manualFrenchWpm > 0) settings.manualFrenchWpm.toString() else "") }
     var esWpmText by rememberSaveable(settings.manualSpanishWpm) { mutableStateOf(if (settings.manualSpanishWpm > 0) settings.manualSpanishWpm.toString() else "") }
+    var idWpmText by rememberSaveable(settings.manualIndonesianWpm) { mutableStateOf(if (settings.manualIndonesianWpm > 0) settings.manualIndonesianWpm.toString() else "") }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
 
     var measuredByLang by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
@@ -437,7 +439,7 @@ private fun ReadingGoalAndSpeedSettings(
     val minutePresets = listOf(0, 15, 25, 30, 45, 60)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         minutePresets.forEach { m ->
-            androidx.compose.material3.FilterChip(
+            FilterChip(
                 selected = settings.dailyGoalMinutes == m,
                 onClick = {
                     onGoal(m)
@@ -465,7 +467,7 @@ private fun ReadingGoalAndSpeedSettings(
     val charPresets = listOf(0, 2000, 5000, 10000, 20000)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         charPresets.forEach { c ->
-            androidx.compose.material3.FilterChip(
+            FilterChip(
                 selected = settings.dailyGoalChars == c,
                 onClick = { onUpdate { it.copy(dailyGoalChars = c) } },
                 label = { Text(if (c == 0) "Chars: Off" else "${nf.format(c)} ch") },
@@ -479,7 +481,7 @@ private fun ReadingGoalAndSpeedSettings(
             val parsed = customCharText.toIntOrNull()?.coerceIn(0, 200_000)
             if (parsed != null) onUpdate { it.copy(dailyGoalChars = parsed) }
         },
-        label = { Text("Characters / syllables per day (0 = off)") },
+        label = { Text("Characters, syllables or words per day (0 = off)") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
@@ -603,6 +605,17 @@ private fun ReadingGoalAndSpeedSettings(
             singleLine = true,
             modifier = Modifier.weight(1f),
         )
+        OutlinedTextField(
+            value = idWpmText,
+            onValueChange = { raw ->
+                idWpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = idWpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualIndonesianWpm = parsed) }
+            },
+            label = { Text("Indonesian wpm (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
     }
 
     SectionHeading("Timer & day boundary")
@@ -651,7 +664,7 @@ private fun ReadingGoalAndSpeedSettings(
         Text("Reset all reading stats", color = p.red)
     }
     if (confirmReset) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("Reset all reading stats?") },
             text = {
@@ -800,6 +813,7 @@ internal fun groupDictionariesByLanguage(dictionaries: List<InstalledDictionary>
         "German" to 4,
         "French" to 5,
         "Spanish" to 6,
+        "Indonesian" to 7,
     )
     val grouped = linkedMapOf<String, MutableList<DictionaryLanguageItem>>()
     dictionaries.forEachIndexed { idx, dict ->
@@ -818,6 +832,7 @@ private val DictionaryLanguageOptions = listOf(
     Triple("de", "German", "German (Deutsch)"),
     Triple("fr", "French", "French (Français)"),
     Triple("es", "Spanish", "Spanish (Español)"),
+    Triple("id", "Indonesian", "Indonesian (Bahasa Indonesia)"),
 )
 
 @Composable
@@ -935,7 +950,7 @@ private fun DictionarySettings(
                         .background(p.mantle)
                         .border(
                             if (dragging) 2.dp else 1.dp,
-                            if (dragging) p.accent else p.border.copy(alpha = 0.6f),
+                            if (dragging) p.accent else p.border.soft(0.6f),
                             cardShape,
                         )
                         .padding(start = 2.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
@@ -1001,7 +1016,7 @@ private fun DictionarySettings(
                                 Modifier
                                     .size(30.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(p.crust),
+                                    .tile(p.crust, RoundedCornerShape(8.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1023,13 +1038,13 @@ private fun DictionarySettings(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (dict.enabled && dict.termCount > 0) {
-                            androidx.compose.material3.FilterChip(
+                            FilterChip(
                                 selected = collapsed,
                                 onClick = { onToggleCollapsed(dict.id, !collapsed) },
                                 label = { Text(if (collapsed) "Starts collapsed" else "Start collapsed") },
                             )
                         }
-                        androidx.compose.material3.FilterChip(
+                        FilterChip(
                             selected = dict.languageOverride.isNotBlank(),
                             onClick = { languageEditDict = dict },
                             label = { Text(dict.languageLabel) },
@@ -1041,7 +1056,7 @@ private fun DictionarySettings(
                                 )
                             },
                         )
-                        androidx.compose.material3.FilterChip(
+                        FilterChip(
                             selected = detailsOpen,
                             onClick = {
                                 expandedDetailsIds = if (detailsOpen) expandedDetailsIds - dict.id else expandedDetailsIds + dict.id
@@ -1051,7 +1066,7 @@ private fun DictionarySettings(
                         val availUpdate = dictUpdates[dict.id]
                         if (availUpdate != null) {
                             val updatingThis = installingDefaultDictId == dict.id
-                            androidx.compose.material3.FilterChip(
+                            FilterChip(
                                 selected = true,
                                 enabled = installingDefaultDictId == null,
                                 onClick = { onApplyUpdate(dict, availUpdate) },
@@ -1083,7 +1098,7 @@ private fun DictionarySettings(
                                 .fillMaxWidth()
                                 .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 2.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(p.crust)
+                                .tile(p.crust, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
@@ -1212,7 +1227,7 @@ private fun DictionarySettings(
                 .fillMaxWidth()
                 .clip(starterShape)
                 .background(p.mantle)
-                .border(1.dp, p.border.copy(alpha = 0.6f), starterShape)
+                .border(1.dp, p.border.soft(0.6f), starterShape)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1269,7 +1284,7 @@ private fun DictionarySettings(
                 moveWithin(edit.items, edit.from, wanted.coerceIn(1, count) - 1)
             }
         }
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { positionEdit = null },
             title = { Text("Move “${dict.title}”") },
             text = {
@@ -1295,7 +1310,7 @@ private fun DictionarySettings(
         )
     }
     languageEditDict?.let { target ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { languageEditDict = null },
             title = { Text("Dictionary language") },
             text = {
@@ -1401,7 +1416,7 @@ private fun AnalysisSettings(
         skipHapax,
         onSkipHapax,
     )
-    HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+    HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
     SectionHeading("Matching rules")
     AnalysisCheckRow(
         "Match Chinese script variants",
@@ -1419,7 +1434,7 @@ private fun AnalysisSettings(
         onSetMatchingRules(matchScriptVariants, enabled)
     }
     if (!BuildConfig.EREADER_BUILD) {
-        HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
         SectionHeading("Chinese segmenter")
         AnalysisChoices(
             "Default Chinese segmenter",
@@ -1427,10 +1442,10 @@ private fun AnalysisSettings(
             if (preferJieba) "Jieba" else "Auto (LTP)",
         ) { chosen -> onPreferJieba(chosen == "Jieba") }
         LtpModelPanel(state, sizeBytes, onDownload)
-        HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
         SectionHeading("Korean morphology")
         KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
-        HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = LocalYedu.current.border.soft(0.6f))
         SectionHeading("Japanese morphology")
         SudachiModelPanel(sudachiState, sudachiSizeBytes, sudachiUnpackedBytes, onDownloadSudachi)
     }
@@ -1678,7 +1693,7 @@ private fun VoiceSettingsScreen(
         config.pauseOnLookup,
     ) { enabled -> onUpdate { it.copy(pauseOnLookup = enabled) } }
 
-    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+    HorizontalDivider(color = p.border.soft(0.6f))
     SectionHeading("Device TTS (offline)")
     Text(
         "Used offline when a chapter has no imported .hbook or native audio and Azure Speech is not configured.",
@@ -1735,7 +1750,7 @@ private fun VoiceSettingsScreen(
         },
     ) { Text("Open Android TTS settings") }
 
-    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+    HorizontalDivider(color = p.border.soft(0.6f))
     SectionHeading("Azure Speech (optional)")
     OutlinedTextField(
         value = regionDraft,
@@ -1813,6 +1828,7 @@ private fun VoiceSettingsScreen(
     val deVoices = voices.filter { it.locale.startsWith("de-") }
     val frVoices = voices.filter { it.locale.startsWith("fr-") }
     val esVoices = voices.filter { it.locale.startsWith("es-") }
+    val idVoices = voices.filter { it.locale.startsWith("id-") }
 
     if (zhSimpVoices.isNotEmpty()) {
         val selected = zhSimpVoices.firstOrNull { it.shortName == config.voiceZhSimp }?.label ?: config.voiceZhSimp
@@ -1914,6 +1930,19 @@ private fun VoiceSettingsScreen(
             onSelect = { label ->
                 esVoices.firstOrNull { it.label == label }?.let { v ->
                     onUpdate { it.copy(voiceEs = v.shortName) }
+                }
+            },
+        )
+    }
+    if (idVoices.isNotEmpty()) {
+        val selected = idVoices.firstOrNull { it.shortName == config.voiceId }?.label ?: config.voiceId
+        YeduDropdown(
+            label = "Indonesian voice",
+            options = idVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                idVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceId = v.shortName) }
                 }
             },
         )
@@ -2117,7 +2146,7 @@ private fun StorageAndModelsSettings(
                     formatStorageBytes(snap.reviewBackupsBytes),
                 )
             }
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            HorizontalDivider(color = p.border.soft(0.6f))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Total app data", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Text(formatStorageBytes(snap.totalBytes), style = MaterialTheme.typography.titleSmall, color = p.accentText)
@@ -2239,7 +2268,7 @@ private fun StorageAndModelsSettings(
     }
 
     reviewBackups?.let { copies ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { reviewBackups = null },
             title = { Text("Restore a Review backup") },
             text = {
@@ -2287,7 +2316,7 @@ private fun StorageAndModelsSettings(
     }
 
     reviewRestoreTarget?.let { (path, label) ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { reviewRestoreTarget = null },
             title = { Text("Restore this backup?") },
             text = { Text("Replace your current Review cards with $label? A backup of your current cards will be kept first.") },
@@ -2325,7 +2354,7 @@ private fun StorageAndModelsSettings(
     }
 
     when (confirmAction) {
-        "remove_ltp" -> androidx.compose.material3.AlertDialog(
+        "remove_ltp" -> AlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Remove LTP model?") },
             text = { Text("Frees ${formatStorageBytes(usage?.ltpBytes ?: ltpSizeBytes)}. Chinese analysis will fall back to Jieba after restarting the app until you download it again.") },
@@ -2339,7 +2368,7 @@ private fun StorageAndModelsSettings(
             },
             dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
         )
-        "remove_kiwi" -> androidx.compose.material3.AlertDialog(
+        "remove_kiwi" -> AlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Remove Kiwi model?") },
             text = { Text("Frees ${formatStorageBytes(usage?.kiwiBytes ?: kiwiUnpackedBytes)}. Korean analysis will fall back to word-unit counts after restarting the app until you download it again.") },
@@ -2353,7 +2382,7 @@ private fun StorageAndModelsSettings(
             },
             dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
         )
-        "remove_sudachi" -> androidx.compose.material3.AlertDialog(
+        "remove_sudachi" -> AlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Remove Sudachi dictionary?") },
             text = { Text("Frees ${formatStorageBytes(usage?.sudachiBytes ?: sudachiUnpackedBytes)}. Japanese morphological analysis, furigana generation, and lemma highlights will stay off until you download it again.") },
@@ -2367,7 +2396,7 @@ private fun StorageAndModelsSettings(
             },
             dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
         )
-        "clear_audio" -> androidx.compose.material3.AlertDialog(
+        "clear_audio" -> AlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Clear all book audio?") },
             text = { Text("Removes ${formatStorageBytes(usage?.audioCacheBytes ?: 0L)} of cached TTS, DuChinese, and imported .hbook clips. Your books and reading progress stay untouched.") },
@@ -2383,7 +2412,7 @@ private fun StorageAndModelsSettings(
             },
             dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
         )
-        "delete_review_all" -> androidx.compose.material3.AlertDialog(
+        "delete_review_all" -> AlertDialog(
             onDismissRequest = { confirmAction = null },
             title = { Text("Delete all review data?") },
             text = {
@@ -2453,7 +2482,7 @@ private fun ComicSettings(offlineLibrary: OfflineLibraryModel) {
             onDownload = offlineLibrary::downloadComicOcr,
             onRemove = { removing = true },
         )
-        if (removing) androidx.compose.material3.AlertDialog(
+        if (removing) AlertDialog(
             onDismissRequest = { removing = false },
             title = { Text("Remove text recognition?") },
             text = { Text("Frees ${formatStorageBytes(bytes)}. Pages already read keep their text. New pages need it downloaded again.") },
@@ -2624,7 +2653,9 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Size", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        Text("${m.scaleStep}×", color = p.accentText, style = MaterialTheme.typography.labelLarge)
+        val sprite = mascotSize(m.design, m.scaleStep)
+        val dimensions = with(LocalDensity.current) { "${sprite.width.roundToPx()}×${sprite.height.roundToPx()} px" }
+        Text("${m.scaleStep}× · $dimensions", color = p.accentText, style = MaterialTheme.typography.labelLarge)
     }
     YeduSlider(
         state = rememberSyncedSliderState(m.scaleStep.toFloat(), MASCOT_SCALE_MIN.toFloat()..MASCOT_SCALE_MAX.toFloat(), steps = MASCOT_SCALE_MAX - MASCOT_SCALE_MIN - 1),
@@ -2644,7 +2675,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         langTabs.forEach { tab ->
-            androidx.compose.material3.FilterChip(
+            FilterChip(
                 selected = tab.tag == activeTab.tag,
                 onClick = { selectedLangTag = tab.tag },
                 label = { Text(tab.nativeName, maxLines = 1) },
@@ -2660,11 +2691,12 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             val thumb = thumbs[d]
             val selected = d == m.design
             val name = remember(d) { mascotDesignName(d) }
+            val thumbSize = mascotThumbnailSize(d, 56.dp)
             Column(
                 modifier = Modifier
-                    .size(86.dp, 90.dp)
+                    .size(maxOf(86.dp, thumbSize.width + 10.dp), maxOf(90.dp, thumbSize.height + 36.dp))
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) p.accent.copy(alpha = 0.22f) else p.surface)
+                    .background(if (selected) p.accent.tint(0.22f) else p.surface)
                     .border(if (selected) 2.dp else 1.dp, if (selected) p.accent else p.border, RoundedCornerShape(10.dp))
                     .clickable {
                         // A hand pick restarts the shuffle's timer, as on desktop.
@@ -2681,10 +2713,10 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
                         thumb,
                         contentDescription = name,
                         filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
-                        modifier = Modifier.size(50.dp, 56.dp),
+                        modifier = Modifier.requiredSize(thumbSize),
                     )
                 } else {
-                    Box(Modifier.size(50.dp, 56.dp))
+                    Box(Modifier.requiredSize(thumbSize))
                 }
                 Text(
                     name,
@@ -2745,7 +2777,9 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
 private fun MinuteButton(label: String, minutes: Int, onPick: (Int) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.material3.OutlinedButton(onClick = {
-        android.app.TimePickerDialog(context, { _, h, min -> onPick(h * 60 + min) }, minutes / 60, minutes % 60, true).show()
+        android.app.TimePickerDialog(context, { _, h, min -> onPick(h * 60 + min) }, minutes / 60, minutes % 60, true).apply {
+            if (BuildConfig.EREADER_BUILD) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }.show()
     }) { Text("$label %02d:%02d".format(minutes / 60, minutes % 60)) }
 }
 
@@ -2860,7 +2894,7 @@ private fun HowAnalysisWorksScreen() {
                 .pageGroup()
                 .clip(RoundedCornerShape(14.dp))
                 .background(p.mantle)
-                .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -2892,7 +2926,7 @@ private fun HowAnalysisWorksScreen() {
     )
     InfoCard(
         "5. Reading speed & time estimates",
-        "Active reading speed (characters per minute) is measured automatically from timed sessions over the last 30 days. You can set a manual speed per language in Reading goal & speed, and choose whether read-along audio counts toward speed or your daily goal.",
+        "Active reading speed (characters or words per minute) is measured automatically from timed sessions over the last 30 days. You can set a manual speed per language in Reading goal & speed, and choose whether read-along audio counts toward speed or your daily goal.",
     )
 }
 
@@ -2931,7 +2965,7 @@ private fun SystemInfoScreen(
             .pageGroup()
             .clip(RoundedCornerShape(14.dp))
             .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .border(1.dp, p.border.soft(0.65f), RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -2977,12 +3011,12 @@ private fun SystemInfoScreen(
 
     val exits = remember { CrashLogStore.exits(context) }
     if (exits.isNotEmpty()) {
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = p.border.soft(0.6f))
         SectionHeading("Recent unexpected exits")
         exits.forEach { Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall) }
     }
 
-    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+    HorizontalDivider(color = p.border.soft(0.6f))
     SectionHeading("Last crash log")
     if (crashLog.isNullOrBlank()) {
         Text("No crashes recorded on this device.", color = p.muted)
@@ -2993,7 +3027,7 @@ private fun SystemInfoScreen(
                 .pageGroup()
                 .clip(RoundedCornerShape(12.dp))
                 .background(p.mantle)
-                .border(1.dp, p.red.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                .border(1.dp, p.red.soft(0.45f), RoundedCornerShape(12.dp))
                 .padding(12.dp),
         ) {
             Text(

@@ -73,7 +73,8 @@ pub use european::{
     highlight_european_utf16, load_european_pos_model, search_european_lemma_utf16,
 };
 pub use fonts::{
-    FontDownload, FontDownloadFile, FontFaceInfo, FontFamilyInfo, font_downloads, scan_font_files,
+    FontArchiveMember, FontDownload, FontDownloadFile, FontFaceInfo, FontFamilyInfo,
+    font_downloads, scan_font_files,
 };
 pub use japanese::{
     GeneratedFuriganaSpan, SudachiModelSpec, Utf16Span, japanese_format_anki_furigana,
@@ -190,6 +191,7 @@ pub enum TextLanguage {
     German,
     French,
     Spanish,
+    Indonesian,
 }
 
 impl From<TextLanguage> for LanguageChoice {
@@ -203,6 +205,7 @@ impl From<TextLanguage> for LanguageChoice {
             TextLanguage::German => Self::German,
             TextLanguage::French => Self::French,
             TextLanguage::Spanish => Self::Spanish,
+            TextLanguage::Indonesian => Self::Indonesian,
         }
     }
 }

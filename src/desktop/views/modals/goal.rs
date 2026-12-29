@@ -85,7 +85,7 @@ pub(super) fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(kicker("CHARACTERS PER DAY", th.muted))
+                .child(kicker("CHARACTERS OR WORDS PER DAY", th.muted))
                 .child(char_chips),
         )
         .child(

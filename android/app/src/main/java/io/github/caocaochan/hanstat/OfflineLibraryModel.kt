@@ -321,7 +321,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val ankiWaitingLock = kotlinx.coroutines.sync.Mutex()
     @Volatile
     private var ankiHeld = false
-    var anki by mutableStateOf(AnkiDroidState())
+    var anki by mutableStateOf(AnkiDroidState(loaded = false))
         private set
     var shelfPrefs by mutableStateOf(ShelfPreferences())
         private set
@@ -337,7 +337,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
 
     fun updateStudiedLanguages(codes: List<String>) {
-        val allowed = setOf("zh", "ko", "ja", "en", "de", "fr", "es")
+        val allowed = BookLanguage.supportedCodeSet
         val clean = codes.map { it.trim().lowercase() }.filter { it in allowed }.distinct()
         libraryMetaStore.saveStudiedLanguages(clean)
         studiedLanguages = clean
@@ -3084,7 +3084,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             next.manualEnglishWpm != prev.manualEnglishWpm ||
             next.manualGermanWpm != prev.manualGermanWpm ||
             next.manualFrenchWpm != prev.manualFrenchWpm ||
-            next.manualSpanishWpm != prev.manualSpanishWpm
+            next.manualSpanishWpm != prev.manualSpanishWpm ||
+            next.manualIndonesianWpm != prev.manualIndonesianWpm
         if (speedsChanged) {
             touchSyncSettingTs("tracker", "reading_speeds")
         } else {
@@ -3444,6 +3445,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         german = cfg.german,
                         french = cfg.french,
                         spanish = cfg.spanish,
+                        indonesian = cfg.indonesian,
                         deckId = cfg.chinese.deckId.takeIf { it > 0 } ?: cfg.deckId.takeIf { it > 0 } ?: fresh.config.deckId,
                         deckName = cfg.chinese.deckName.ifBlank { cfg.deckName.ifBlank { fresh.config.deckName } },
                         modelId = cfg.chinese.modelId.takeIf { it > 0 } ?: cfg.modelId.takeIf { it > 0 } ?: fresh.config.modelId,
@@ -3729,7 +3731,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             BookLanguage.English -> java.util.Locale.US
             BookLanguage.German -> java.util.Locale.GERMANY
             BookLanguage.French -> java.util.Locale.FRANCE
-            BookLanguage.Spanish -> java.util.Locale("es", "ES")
+            BookLanguage.Spanish -> java.util.Locale.forLanguageTag("es-ES")
+            BookLanguage.Indonesian -> java.util.Locale.forLanguageTag("id-ID")
         }
         try {
             engine = android.speech.tts.TextToSpeech(appContext) { status ->
@@ -4935,7 +4938,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val visible = books.filter { it.language.dictCode == code }
         for (b in visible) {
             val s = shelfSummaries[b.id]
-            val length = s?.let { if (b.language.isLatin) it.totalWords else it.totalCharacters }?.toLong() ?: 0L
+            val length = s?.totalCharacters?.toLong() ?: 0L
             catalog.put(JSONObject().put("id", b.id).put("title", b.title).put("author", b.author)
                 .put("series", b.series).put("finished", finished[b.id])
                 .put("read", (places[b.id]?.progress ?: 0) / 100.0)
@@ -7162,6 +7165,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             "de" to cfg.german,
             "fr" to cfg.french,
             "es" to cfg.spanish,
+            "id" to cfg.indonesian,
         )
         for ((tag, prof) in langPairs) {
             if (prof.deckName.isBlank() && prof.modelName.isBlank() && prof.fields.isEmpty()) continue
@@ -7223,6 +7227,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 "de" to BookLanguage.German,
                 "fr" to BookLanguage.French,
                 "es" to BookLanguage.Spanish,
+                "id" to BookLanguage.Indonesian,
             )
             for ((tag, lang) in langMap) {
                 val pObj = profilesObj.optJSONObject(tag) ?: continue
@@ -7538,6 +7543,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (t.manualGermanWpm > 0) speeds.put("de", t.manualGermanWpm)
         if (t.manualFrenchWpm > 0) speeds.put("fr", t.manualFrenchWpm)
         if (t.manualSpanishWpm > 0) speeds.put("es", t.manualSpanishWpm)
+        if (t.manualIndonesianWpm > 0) speeds.put("id", t.manualIndonesianWpm)
         val shelfPrefs = libraryMetaStore.loadPreferences()
         val styleWeightH = appContext.getSharedPreferences("reading_stats", Context.MODE_PRIVATE)
             .getInt("style_weight_hundredths", 100)
@@ -7565,6 +7571,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 manualGermanWpm = sp("de", next.manualGermanWpm),
                 manualFrenchWpm = sp("fr", next.manualFrenchWpm),
                 manualSpanishWpm = sp("es", next.manualSpanishWpm),
+                manualIndonesianWpm = sp("id", next.manualIndonesianWpm),
             )
         }
         var changed = false
@@ -7740,6 +7747,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             .put("de", slot(cfg.voiceDe, cfg.playbackSpeed, cfg.azureRate))
             .put("fr", slot(cfg.voiceFr, cfg.playbackSpeed, cfg.azureRate))
             .put("es", slot(cfg.voiceEs, cfg.playbackSpeed, cfg.azureRate))
+            .put("id", slot(cfg.voiceId, cfg.playbackSpeed, cfg.azureRate))
         return JSONObject()
             .put("slots", slots)
             .put("pause_for_popup", cfg.pauseOnLookup)
@@ -7763,6 +7771,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             voiceDe = voiceFor("de", cur.voiceDe),
             voiceFr = voiceFor("fr", cur.voiceFr),
             voiceEs = voiceFor("es", cur.voiceEs),
+            voiceId = voiceFor("id", cur.voiceId),
             playbackSpeed = zhSlot?.optInt("playback_speed_hundredths", (cur.playbackSpeed * 100f).roundToInt())
                 ?.coerceIn(50, 250)?.div(100f) ?: cur.playbackSpeed,
             playbackSpeedKo = koSlot?.optInt("playback_speed_hundredths", (cur.playbackSpeedKo * 100f).roundToInt())

@@ -201,7 +201,7 @@ pub(super) fn trim_memory() {
 fn bundled(l: Lang) -> Option<Source> {
     let (name, note) = match l {
         Lang::Ja => ("Jiten, novels", "Jiten novel ranks, bundled"),
-        Lang::En | Lang::De | Lang::Es => (
+        Lang::En | Lang::De | Lang::Es | Lang::Id => (
             "wordfreq",
             "The 18,000 commonest words by wordfreq, bundled",
         ),

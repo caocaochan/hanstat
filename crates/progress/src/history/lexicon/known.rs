@@ -32,6 +32,7 @@ fn family(c: Curriculum) -> &'static [&'static str] {
         Curriculum::CefrDe => &["de"],
         Curriculum::CefrFr => &["fr"],
         Curriculum::CefrEs => &["es"],
+        Curriculum::CefrId => &["id"],
     }
 }
 impl Basis {

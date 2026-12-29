@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -112,7 +111,7 @@ internal fun AnkiSettingsScreen(
                         .fillMaxWidth()
                         .clip(cardShape)
                         .background(p.mantle)
-                        .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
+                        .border(1.dp, p.border.soft(0.6f), cardShape)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -168,6 +167,7 @@ internal fun AnkiSourcesAndDestination(
         "de" -> BookLanguage.German
         "fr" -> BookLanguage.French
         "es" -> BookLanguage.Spanish
+        "id" -> BookLanguage.Indonesian
         else -> BookLanguage.Simplified
     }
     var markerTargetField by remember { mutableStateOf<String?>(null) }
@@ -281,6 +281,7 @@ internal fun AnkiSourcesAndDestination(
         BookLanguage.German to "German",
         BookLanguage.French to "French",
         BookLanguage.Spanish to "Spanish",
+        BookLanguage.Indonesian to "Indonesian",
     ).filter { (langOpt, _) -> langOpt != editingBookLang && !config.profile(langOpt).isEmpty }
     if (copyCandidates.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -436,7 +437,7 @@ internal fun AnkiSourcesAndDestination(
                 .pageGroup()
                 .clip(RoundedCornerShape(12.dp))
                 .background(p.mantle)
-                .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                .border(1.dp, p.border.soft(0.5f), RoundedCornerShape(12.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -488,7 +489,7 @@ internal fun AnkiSourcesAndDestination(
                                 }.padding(vertical = 10.dp),
                                 color = if (deck.id == profile.deckId) p.accentText else p.text,
                             )
-                            HorizontalDivider(color = p.border.copy(alpha = 0.35f))
+                            HorizontalDivider(color = p.border.soft(0.35f))
                         }
                     }
                 }
@@ -544,7 +545,7 @@ internal fun AnkiSourcesAndDestination(
                                 }.padding(vertical = 10.dp),
                                 color = if (model.id == profile.modelId) p.accentText else p.text,
                             )
-                            HorizontalDivider(color = p.border.copy(alpha = 0.35f))
+                            HorizontalDivider(color = p.border.soft(0.35f))
                         }
                     }
                 }
@@ -593,7 +594,7 @@ internal fun AnkiSourcesAndDestination(
                             Text(info.marker, style = MaterialTheme.typography.labelLarge, color = p.accentText)
                             Text(info.description, style = MaterialTheme.typography.bodySmall, color = p.muted)
                         }
-                        HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+                        HorizontalDivider(color = p.border.soft(0.4f))
                     }
                 }
             },

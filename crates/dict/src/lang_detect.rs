@@ -116,6 +116,13 @@ pub fn infer_lang_from_title_opt(title: &str) -> Option<Lang> {
     {
         return Some(Lang::Es);
     }
+    if lower.contains("indonesian")
+        || lower.contains("bahasa indonesia")
+        || lower.contains("kamus besar")
+        || lower.contains("kbbi")
+    {
+        return Some(Lang::Id);
+    }
     if lower.contains("english")
         || lower.contains("wordnet")
         || lower.contains("merriam")
@@ -142,6 +149,14 @@ pub fn infer_lang_from_title_opt(title: &str) -> Option<Lang> {
             "zh" | "zho" | "chi" | "cmn" => return Some(Lang::Zh),
             "fr" | "fra" | "fre" => return Some(Lang::Fr),
             "es" | "spa" => return Some(Lang::Es),
+            "ind" => return Some(Lang::Id),
+            "id" => {
+                let is_upper = tok.text.chars().all(|c| c.is_ascii_uppercase());
+                let code_sep = tok.prev_sep_is_code() || tok.next_sep_is_code();
+                if is_upper || code_sep || i == 0 {
+                    return Some(Lang::Id);
+                }
+            }
             // Guard against lowercase French/Spanish preposition `" de "` in prose titles.
             "de" | "deu" | "ger" => {
                 let is_upper = tok.text.chars().all(|c| c.is_ascii_uppercase());
@@ -234,6 +249,7 @@ fn token_to_lang(tok: &str) -> Option<Lang> {
         "es" | "spa" | "spanish" | "español" | "espanol" | "espagnol" | "spanisch" => {
             Some(Lang::Es)
         }
+        "id" | "ind" | "indonesian" | "indonesia" | "indonésien" | "indonesisch" => Some(Lang::Id),
         _ => None,
     }
 }
@@ -371,7 +387,7 @@ fn is_latin_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
 }
 
-/// Classify a Latin-script dictionary (`En`, `De`, `Fr`, `Es`) from sampled headwords
+/// Classify a Latin-script dictionary (`En`, `De`, `Fr`, `Es`, `Id`) from sampled headwords
 /// and an optional title hint. Designed for vocabulary/lemma lists (where function
 /// words are sparse and diacritics, capitalization, suffixes, and digraphs carry the signal).
 fn classify_latin_dict(exprs: &[&str], title_hint: Option<Lang>) -> Lang {
@@ -379,6 +395,7 @@ fn classify_latin_dict(exprs: &[&str], title_hint: Option<Lang>) -> Lang {
     let mut de = 0u32;
     let mut fr = 0u32;
     let mut es = 0u32;
+    let mut id = 0u32;
 
     let mut diacritic_words = 0u32;
     let mut titlecase_words = 0u32;
@@ -488,19 +505,23 @@ fn classify_latin_dict(exprs: &[&str], title_hint: Option<Lang>) -> Lang {
             .split(|c: char| !c.is_alphabetic())
             .filter(|t| t.chars().count() >= 2)
         {
-            score_function_word(tok, &mut en, &mut de, &mut fr, &mut es);
-            score_orthography(tok, &mut en, &mut de, &mut fr, &mut es);
+            score_function_word(tok, &mut en, &mut de, &mut fr, &mut es, &mut id);
+            score_orthography(tok, &mut en, &mut de, &mut fr, &mut es, &mut id);
         }
     }
 
-    // German noun capitalization rate (~35–60% in German dicts vs <10% in EN/FR/ES).
+    // German noun capitalization rate (~35–60% in German dicts vs <10% in EN/FR/ES/ID).
     if word_count >= 20 && titlecase_words * 4 >= word_count {
         de += titlecase_words * 2;
     }
 
-    // Pure-ASCII vocabulary strongly favors English over DE/FR/ES.
+    // Pure-ASCII vocabulary favors English/Indonesian over DE/FR/ES.
     if word_count >= 20 && diacritic_words * 50 < word_count {
-        en += word_count;
+        if id > en {
+            id += word_count;
+        } else {
+            en += word_count;
+        }
     }
 
     let scores = [
@@ -508,6 +529,7 @@ fn classify_latin_dict(exprs: &[&str], title_hint: Option<Lang>) -> Lang {
         (Lang::De, de),
         (Lang::Fr, fr),
         (Lang::Es, es),
+        (Lang::Id, id),
     ];
     let (best_lang, best_score) = scores
         .into_iter()
@@ -542,7 +564,14 @@ fn classify_latin_dict(exprs: &[&str], title_hint: Option<Lang>) -> Lang {
     best_lang
 }
 
-fn score_function_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &mut u32) {
+fn score_function_word(
+    w: &str,
+    en: &mut u32,
+    de: &mut u32,
+    fr: &mut u32,
+    es: &mut u32,
+    id: &mut u32,
+) {
     const EN: &[&str] = &[
         "the", "and", "that", "with", "this", "from", "they", "which", "would", "there", "their",
         "about", "into", "through", "where", "while", "because", "between", "against", "without",
@@ -572,6 +601,72 @@ fn score_function_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &m
         "algo", "aquí", "allí", "después", "antes", "ahora", "luego",
     ];
 
+    const ID: &[&str] = &[
+        "yang",
+        "dan",
+        "dari",
+        "untuk",
+        "dengan",
+        "pada",
+        "dalam",
+        "tidak",
+        "adalah",
+        "akan",
+        "juga",
+        "atau",
+        "sudah",
+        "saya",
+        "kamu",
+        "mereka",
+        "kami",
+        "kita",
+        "bisa",
+        "dapat",
+        "oleh",
+        "sebagai",
+        "karena",
+        "tetapi",
+        "namun",
+        "bahwa",
+        "jika",
+        "kalau",
+        "ketika",
+        "seperti",
+        "hanya",
+        "saja",
+        "masih",
+        "belum",
+        "sedang",
+        "telah",
+        "harus",
+        "sangat",
+        "lebih",
+        "paling",
+        "semua",
+        "setiap",
+        "beberapa",
+        "siapa",
+        "bagaimana",
+        "mengapa",
+        "setelah",
+        "sebelum",
+        "hingga",
+        "sampai",
+        "tanpa",
+        "tentang",
+        "terhadap",
+        "bukan",
+        "jangan",
+        "sendiri",
+        "sebuah",
+        "banyak",
+        "orang",
+        "rumah",
+        "waktu",
+        "tahun",
+        "hari",
+    ];
+
     if EN.contains(&w) {
         *en += 6;
     }
@@ -584,9 +679,19 @@ fn score_function_word(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &m
     if ES.contains(&w) {
         *es += 6;
     }
+    if ID.contains(&w) {
+        *id += 6;
+    }
 }
 
-fn score_orthography(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &mut u32) {
+fn score_orthography(
+    w: &str,
+    en: &mut u32,
+    de: &mut u32,
+    fr: &mut u32,
+    es: &mut u32,
+    id: &mut u32,
+) {
     let char_len = w.chars().count();
     if char_len < 3 {
         return;
@@ -687,6 +792,34 @@ fn score_orthography(w: &str, en: &mut u32, de: &mut u32, fr: &mut u32, es: &mut
         *en += 4;
     } else if char_len >= 5 && (w.ends_with("ish") || w.ends_with("ize") || w.ends_with("ify")) {
         *en += 3;
+    }
+
+    // High-signal Indonesian patterns (digraphs `ng`/`ny`/`sy`/`kh`, `meN-/peN-/ber-/ter-`, `-kan`/`-nya`)
+    if w.contains("ng") && !w.ends_with("ing") && !w.ends_with("ung") {
+        *id += 3;
+    }
+    if w.contains("ny") || w.contains("sy") {
+        *id += 4;
+    }
+    if char_len >= 5
+        && (w.starts_with("meng")
+            || w.starts_with("meny")
+            || w.starts_with("memb")
+            || w.starts_with("peng")
+            || w.starts_with("peny")
+            || w.starts_with("pemb")
+            || w.starts_with("diper")
+            || w.starts_with("memper"))
+    {
+        *id += 6;
+    } else if char_len >= 6
+        && (w.starts_with("ber") || w.starts_with("ter") || w.starts_with("ke"))
+        && (w.ends_with("kan") || w.ends_with("an") || w.ends_with("nya"))
+    {
+        *id += 5;
+    }
+    if char_len >= 5 && (w.ends_with("kan") || w.ends_with("nya")) {
+        *id += 4;
     }
 }
 
@@ -862,6 +995,43 @@ mod tests {
             guess_lang_from_entries("OpaqueDict", en_lemmas, false),
             Lang::En
         );
+    }
+
+    #[test]
+    fn classifies_indonesian_lemmas_even_without_title_hint() {
+        let id_lemmas = [
+            ("membaca", ""),
+            ("menulis", ""),
+            ("berjalan", ""),
+            ("pekerjaan", ""),
+            ("pengetahuan", ""),
+            ("kehidupan", ""),
+            ("masyarakat", ""),
+            ("pemerintah", ""),
+            ("menggunakan", ""),
+            ("menyampaikan", ""),
+            ("perjalanan", ""),
+            ("kebudayaan", ""),
+            ("perpustakaan", ""),
+            ("bagaimana", ""),
+            ("sekarang", ""),
+            ("bersama", ""),
+            ("kembali", ""),
+            ("menjadi", ""),
+            ("terjadi", ""),
+            ("sebuah", ""),
+            ("banyak", ""),
+            ("dengan", ""),
+        ];
+        assert_eq!(
+            guess_lang_from_entries("OpaqueDict", id_lemmas, false),
+            Lang::Id
+        );
+        assert_eq!(infer_lang_from_title_opt("wty-id-en"), Some(Lang::Id));
+        assert_eq!(infer_lang_from_title_opt("wty-id-id"), Some(Lang::Id));
+        assert_eq!(infer_lang_from_title_opt("wty-id-ipa"), Some(Lang::Id));
+        assert_eq!(infer_target_lang_from_title("wty-id-en"), Some(Lang::En));
+        assert_eq!(infer_target_lang_from_title("wty-id-id"), Some(Lang::Id));
     }
 
     #[test]

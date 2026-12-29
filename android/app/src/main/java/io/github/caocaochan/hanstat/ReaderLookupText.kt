@@ -26,6 +26,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -187,6 +189,11 @@ internal fun PopupText(
     onTap: ((Offset) -> Boolean)? = null,
 ) = PopupText(remember(text) { AnnotatedString(text) }, modifier, style, color, end, null, onTap)
 
+/** A popup entry's word. */
+@Composable
+internal fun lookupHeadwordStyle(): TextStyle =
+    MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 25.sp)
+
 private val ReadingStyle @Composable get() = MaterialTheme.typography.labelSmall.copy(lineHeight = 15.sp)
 
 /**
@@ -199,6 +206,8 @@ internal fun LookupHeadword(
     modifier: Modifier = Modifier,
     spoken: String = "",
     over: AnnotatedString? = null,
+    /** [over] is a line of text of its own: the word starts where it does. */
+    overStart: Boolean = false,
     more: AnnotatedString? = null,
     reading: (@Composable () -> Unit)? = null,
     form: String? = null,
@@ -215,7 +224,7 @@ internal fun LookupHeadword(
         contents = listOf(
             {
                 PopupText(
-                    word, style = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 25.sp),
+                    word, style = lookupHeadwordStyle(),
                     color = color, end = if (hasForm) CopySpace else CopyLine,
                     onTextLayout = { laid.result = it },
                     onTap = if (onLookup == null) null else ({ pos ->
@@ -240,8 +249,9 @@ internal fun LookupHeadword(
                     Modifier.drawBehind {
                         val inset = 3.dp.toPx()
                         drawRoundRect(
-                            articleColor.copy(alpha = 0.14f), Offset(0f, inset),
+                            articleColor.soft(0.14f), Offset(0f, inset),
                             Size(size.width, size.height - inset * 2), CornerRadius(6.dp.toPx()),
+                            if (BuildConfig.EREADER_BUILD) Stroke(1.dp.toPx()) else Fill,
                         )
                     }.padding(horizontal = 5.dp),
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -266,10 +276,10 @@ internal fun LookupHeadword(
         val text = words.first().measure(Constraints(maxWidth = (constraints.maxWidth - left).coerceAtLeast(1)))
         val lines = checkNotNull(laid.result)
         // The narrower of word and reading is centred on the other.
-        val middle = max(left + text.width / 2, if (reading == null) (top?.width ?: 0) / 2 else 0)
+        val middle = max(left + text.width / 2, if (reading == null && !overStart) (top?.width ?: 0) / 2 else 0)
             .coerceAtMost(max(left, constraints.maxWidth - text.width) + text.width / 2)
         val wordX = middle - text.width / 2
-        val topX = if (reading == null && top != null) (middle - top.width / 2).coerceAtLeast(0) else 0
+        val topX = if (reading == null && !overStart && top != null) (middle - top.width / 2).coerceAtLeast(0) else 0
         val placed = ArrayList<Triple<Placeable, Int, Int>>()
         var bottom = wordAt + text.height
         // Beside the text before it, or on a line of its own.

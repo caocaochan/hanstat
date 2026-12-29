@@ -134,8 +134,8 @@ pub(crate) fn book_sections_full_with_segmenter(
                 return fallback;
             }
         }
-        Lang::En | Lang::De | Lang::Fr | Lang::Es => {
-            if let Ok(full) = european_sections(book, lang, matcher) {
+        l if l.is_latin() => {
+            if let Ok(full) = european_sections(book, l, matcher) {
                 return full;
             }
         }
@@ -154,6 +154,7 @@ pub(crate) fn book_sections_full_with_segmenter(
                 return fallback;
             }
         }
+        _ => {}
     }
     BookSections {
         sections: book
@@ -174,13 +175,7 @@ fn european_sections(
     matcher: &VocabMatcher,
 ) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
-    let choice = match lang {
-        Lang::En => LanguageChoice::English,
-        Lang::De => LanguageChoice::German,
-        Lang::Fr => LanguageChoice::French,
-        Lang::Es => LanguageChoice::Spanish,
-        _ => LanguageChoice::Auto,
-    };
+    let choice = LanguageChoice::from_lang(lang);
     let parsed = extract::load_for_language(path, *encoding, choice)?;
     let (stats, auto_names) = hanstat_analysis::european::analyze_european(
         &parsed,
@@ -378,8 +373,13 @@ fn sections_for_reader(
             let chars: FxHashMap<char, u32> = st.han.into_iter().collect();
             let words: FxHashMap<String, u32> = st.words.into_iter().collect();
             let grammar: FxHashMap<String, u32> = st.grammar.into_iter().collect();
-            let total_chars = chars.values().copied().sum();
             let han_total = st.class_counts[0];
+            // What the language counts: words where letters say nothing.
+            let total_chars = if parsed.lang.is_latin() {
+                han_total as u32
+            } else {
+                chars.values().copied().sum()
+            };
             let unglued: FxHashMap<String, u32> = st.unglued.into_iter().collect();
             let proper_names: FxHashMap<String, u32> = st.proper_names.into_iter().collect();
             let total_words = words.values().copied().sum();

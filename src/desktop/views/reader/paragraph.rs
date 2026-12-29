@@ -1,5 +1,6 @@
 //! A paragraph or heading of horizontal text.
 
+use super::measure::ParaSet;
 use super::*;
 
 /// Custom GPUI paragraph element powered by our CLREQ/KLREQ print-grade East Asian
@@ -78,6 +79,8 @@ pub(super) struct ReaderParagraph {
     /// Optional UTF-8 byte prefix cutoff for paint-time VN typewriter reveal.
     /// Layout always runs on the full `text` so line breaks and height never jump.
     pub(super) reveal_bytes: Option<usize>,
+    /// The paragraph `text` is a part of, when it goes over a page.
+    pub(super) whole: Option<ParaSet>,
 }
 
 /// Pre-laid-out VN heading element that reveals characters at paint time without shifting layout.
@@ -548,35 +551,55 @@ pub(crate) fn paint_ruby(
     }
 }
 
+/// Ruby bases of more than one character and `sup`/`sub` spans bound to their base:
+/// kept on one line (JLREQ §3.3.6, KLREQ §7.1.4 #6).
+pub(super) fn kept_ranges(
+    text: &str,
+    ruby: &[RubySpan],
+    spans: &[StyledTextSpan],
+) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = ruby
+        .iter()
+        .filter(|r| {
+            text.get(r.bytes.clone())
+                .is_some_and(|b| b.chars().nth(1).is_some())
+        })
+        .map(|r| r.bytes.clone())
+        .collect();
+    for sp in spans.iter().filter(|s| s.valign != 0) {
+        if sp.bytes.start > 0
+            && sp.bytes.end <= text.len()
+            && let Some((prev_start, _)) = text[..sp.bytes.start].char_indices().next_back()
+        {
+            out.push(prev_start..sp.bytes.end);
+        }
+    }
+    out
+}
+
 impl ReaderParagraph {
     pub(super) fn reveal_bytes(mut self, bytes: Option<usize>) -> Self {
         self.reveal_bytes = bytes;
         self
     }
 
-    /// Ruby bases of more than one character and `sup`/`sub` spans bound to their base:
-    /// kept on one line (JLREQ §3.3.6, KLREQ §7.1.4 #6).
-    pub(super) fn ruby_keep(&self) -> Vec<std::ops::Range<usize>> {
-        let mut out: Vec<std::ops::Range<usize>> = self
-            .ruby
-            .iter()
-            .filter(|r| {
-                self.text
-                    .get(r.bytes.clone())
-                    .is_some_and(|b| b.chars().nth(1).is_some())
-            })
-            .map(|r| r.bytes.clone())
-            .collect();
-        for sp in self.css_spans.iter().filter(|s| s.valign != 0) {
-            if sp.bytes.start > 0
-                && sp.bytes.end <= self.text.len()
-                && let Some((prev_start, _)) =
-                    self.text[..sp.bytes.start].char_indices().next_back()
-            {
-                out.push(prev_start..sp.bytes.end);
-            }
+    /// What this is typeset with.
+    fn set(&self) -> ParaSet {
+        if let Some(whole) = &self.whole {
+            return whole.clone();
         }
-        out
+        ParaSet {
+            text: self.text.clone(),
+            font_family: self.font_family.clone(),
+            font_weight: self.font_weight,
+            font_size: self.font_size,
+            line_height: self.line_height,
+            indent: self.first_line_indent,
+            opts: self.typo_opts,
+            keep: kept_ranges(&self.text, &self.ruby, &self.css_spans).into(),
+            spans: self.css_spans.clone(),
+            only: None,
+        }
     }
 
     /// `bounds` less the book's inline margins and vertical padding.
@@ -627,17 +650,10 @@ impl Element for ReaderParagraph {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let text = self.text.clone();
-        let font_family = self.font_family.clone();
-        let font_weight = self.font_weight;
-        let font_size = self.font_size;
+        let set = self.set();
         let line_height = self.line_height;
-        let indent = self.first_line_indent;
-        let opts = self.typo_opts;
         let margins = self.margin_start + self.margin_end;
         let pad_v = self.pad_top + self.pad_bottom;
-        let keep = self.ruby_keep();
-        let css_spans_for_layout = self.css_spans.clone();
 
         let mut style = Style::default();
         style.size.width = gpui::relative(1.0).into();
@@ -656,23 +672,7 @@ impl Element for ReaderParagraph {
                 let outer_w = wrap_w;
                 let wrap_w = (wrap_w - px(margins)).max(px(80.0));
 
-                let mut f = font(font_family.clone());
-                f.weight = font_weight;
-                f.fallbacks = Some(typo_fallbacks(opts));
-                let ts = typeset_paragraph_cached_styled(
-                    &text,
-                    &font_family,
-                    f,
-                    font_size,
-                    line_height,
-                    f32::from(wrap_w),
-                    indent,
-                    opts,
-                    &keep,
-                    &css_spans_for_layout,
-                    window,
-                    cx,
-                );
+                let ts = set.typeset(f32::from(wrap_w), window, cx);
                 size(outer_w, ts.height().max(line_height) + px(pad_v))
             });
 
@@ -689,23 +689,7 @@ impl Element for ReaderParagraph {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let wrap_w = f32::from(self.inner(bounds).size.width);
-        let mut f = font(self.font_family.clone());
-        f.weight = self.font_weight;
-        f.fallbacks = Some(typo_fallbacks(self.typo_opts));
-        let typeset = typeset_paragraph_cached_styled(
-            &self.text,
-            &self.font_family,
-            f,
-            self.font_size,
-            self.line_height,
-            wrap_w,
-            self.first_line_indent,
-            self.typo_opts,
-            &self.ruby_keep(),
-            &self.css_spans,
-            window,
-            cx,
-        );
+        let typeset = self.set().typeset(wrap_w, window, cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         ParagraphPrepaint { typeset, hitbox }
     }
@@ -1071,6 +1055,7 @@ impl Element for ReaderParagraph {
                         && let Some(sel) = &mut app.reader_selection
                         && sel.chapter_idx == chapter_idx
                         && sel.para_idx == para_idx
+                        && sel.text_start == byte_offset
                     {
                         sel.focus_byte = end_b;
                         let r = sel.byte_range();
@@ -1259,6 +1244,7 @@ impl Element for ReaderParagraph {
                         app.reader_selection = Some(ReaderSelection {
                             chapter_idx,
                             para_idx,
+                            text_start: byte_offset,
                             anchor_byte: b,
                             focus_byte: b,
                             text: String::new(),

@@ -75,6 +75,7 @@ internal fun ControlGuideDialog(start: String, keys: ReaderKeymap, dismiss: () -
         selected = if (expand) id else -1
     }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        NoDim()
         BoxWithConstraints(Modifier.fillMaxSize().background(p.base).safeDrawingPadding().imePadding()) {
             val wide = maxWidth >= 720.dp
             val rail = wide || (index && !searching)

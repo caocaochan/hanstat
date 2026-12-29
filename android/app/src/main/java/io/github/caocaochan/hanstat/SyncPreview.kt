@@ -402,7 +402,7 @@ private fun TransferPreview(
 private fun ScannerPreview() {
     val p = LocalYedu.current
     Box(
-        Modifier.widthIn(max = 400.dp).fillMaxWidth().aspectRatio(1.13f).background(p.crust, RoundedCornerShape(22.dp)),
+        Modifier.widthIn(max = 400.dp).fillMaxWidth().aspectRatio(1.13f).tile(p.crust, RoundedCornerShape(22.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize(0.62f)) {

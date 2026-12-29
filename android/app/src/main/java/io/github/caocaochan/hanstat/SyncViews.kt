@@ -117,8 +117,8 @@ internal fun SyncAsk(text: String, content: @Composable ColumnScope.() -> Unit =
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(p.yellow.copy(alpha = 0.10f))
-            .border(1.dp, p.yellow.copy(alpha = 0.55f), shape)
+            .background(p.yellow.tint(0.10f))
+            .border(1.dp, p.yellow.soft(0.55f), shape)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

@@ -315,7 +315,7 @@ private fun Waiting(slow: Boolean) {
     Column(Modifier.widthIn(max = 1040.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Box(Modifier.height(22.dp)) { if (slow) Say("Loading…", 14.5f, p.muted) }
         listOf(230.dp to .13f, 54.dp to .1f, 54.dp to .07f).forEach { (tall, tint) ->
-            Box(Modifier.fillMaxWidth().height(tall).background(mix(p.muted, p.mantle, tint), RoundedCornerShape(12.dp)))
+            Box(Modifier.fillMaxWidth().height(tall).tile(mix(p.muted, p.mantle, tint), RoundedCornerShape(12.dp)))
         }
     }
 }
@@ -345,7 +345,7 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
         ) {
             // Above the page, since the button that failed may be far down.
             if (x.message.isNotEmpty()) item("message") {
-                Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).background(mix(p.peach, p.mantle, .13f), RoundedCornerShape(9.dp)).padding(13.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).tile(mix(p.peach, p.mantle, .13f), RoundedCornerShape(9.dp)).padding(13.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Icon("alert", p.peach, 20); Say(x.message, 14.5f, p.text, Modifier.weight(1f))
                     Box(Modifier.clip(RoundedCornerShape(7.dp)).clickable(role = Role.Button) { x.load() }.padding(8.dp)) { Say("Try again", 14.5f, p.accentText, weight = FontWeight.Medium) }
                 }
@@ -456,7 +456,7 @@ private fun Quick(all: List<JSONObject>, x: ProgressPanel) {
     val p = LocalYedu.current
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
         all.forEach { b -> Press(b, x, Modifier.weight(1f)) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 36.dp).background(if (p.isEInk) p.surface else mix(p.accent, p.base, TINT), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp), Alignment.Center) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 36.dp).tile(mix(p.accent, p.base, TINT), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp), Alignment.Center) {
                 Say(b.str("label"), 14f, p.accentText, weight = FontWeight.Medium, lines = 2, align = TextAlign.Center)
             }
         } }
@@ -495,7 +495,7 @@ private fun Rail(x: ProgressPanel) {
         fun line(label: String, icon: String, tab: String, inner: Boolean, danger: Boolean = false) {
             val on = x.tab == tab
             Press(open(tab), x, Modifier.fillMaxWidth().semantics { selected = on }) {
-                Row(Modifier.fillMaxWidth().heightIn(min = if (inner) 38.dp else 44.dp).background(if (on) mix(p.accent, p.mantle, .16f) else p.mantle, RoundedCornerShape(8.dp)).padding(start = if (inner) 40.dp else 11.dp, end = 8.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = if (inner) 38.dp else 44.dp).background(if (on && !p.isEInk) mix(p.accent, p.mantle, .16f) else p.mantle, RoundedCornerShape(8.dp)).inkEdge(RoundedCornerShape(8.dp), on).padding(start = if (inner) 40.dp else 11.dp, end = 8.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
                     if (!inner) Icon(icon, if (on) p.accentText else p.text, 19)
                     Say(label, 14.5f, if (danger) p.red else if (on) p.accentText else p.text, weight = if (on || !inner) FontWeight.Medium else null, lines = 1)
                 }
@@ -550,6 +550,7 @@ internal fun ProgressOver(model: OfflineLibraryModel, ask: Pair<BookLanguage, JS
     val shut = { model.progressPanels.closeOver(); close() }
     ProgressActions(x, model, go, passage)
     Dialog({ if (!x.deep || !x.goBack()) shut() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        NoDim()
         Surface(Modifier.fillMaxSize(), color = LocalYedu.current.base, contentColor = LocalYedu.current.text) {
             Box(Modifier.fillMaxSize().navigationBarsPadding()) { ProgressScreen(x, active, shut) }
         }

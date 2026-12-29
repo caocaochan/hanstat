@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -246,7 +245,7 @@ internal fun LiveReadAloudSheet(
     }
     if (onSleepTimer != null) {
         var customMins by rememberSaveable { mutableStateOf("") }
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = p.border.soft(0.6f))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Sleep timer", style = MaterialTheme.typography.labelMedium, color = p.muted)
             state.sleepTimerBadge?.let { badge ->
@@ -301,7 +300,7 @@ internal fun LiveReadAloudSheet(
         var genDone by rememberSaveable { mutableStateOf(0) }
         var genTotal by rememberSaveable { mutableStateOf(0) }
         var genMsg by rememberSaveable { mutableStateOf<String?>(null) }
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = p.border.soft(0.6f))
         TextButton(onClick = { showPregen = !showPregen }) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Symbol(if (showPregen) Glyph.Collapse else Glyph.Expand, p.accentText, 16)
@@ -551,7 +550,7 @@ internal fun ReaderSessionStats(
         } else null,
         listening = if (anyListening && listenSeconds > 0) formatReadingDuration(listenSeconds) else null,
     )
-    HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+    HorizontalDivider(color = p.border.soft(0.4f))
     val todayEffSecs = todaySummary.effectiveSeconds(goalListening)
     val todayEffChars = todaySummary.effectiveChars(goalListening)
     StatsTableRow(
@@ -561,7 +560,7 @@ internal fun ReaderSessionStats(
         speed = todaySummary.speedCpm(speedAudio)?.let { "${nf.format(it)} $unitShort" } ?: "—",
         listening = if (anyListening && todaySummary.listenSecondsToday > 0) formatReadingDuration(todaySummary.listenSecondsToday) else null,
     )
-    HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+    HorizontalDivider(color = p.border.soft(0.4f))
     StatsTableRow(
         label = "This book",
         time = formatReadingDuration(bookTotals.effectiveSeconds(goalListening)),
@@ -569,7 +568,7 @@ internal fun ReaderSessionStats(
         speed = bookTotals.speedCpm(speedAudio)?.let { "${nf.format(it)} $unitShort" } ?: "—",
         listening = if (anyListening && bookTotals.listenSeconds > 0) formatReadingDuration(bookTotals.listenSeconds) else null,
     )
-    HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+    HorizontalDivider(color = p.border.soft(0.4f))
     StatsTableRow(
         label = "All ${language.groupLabel} books",
         time = formatReadingDuration(languageTotals.effectiveSeconds(goalListening)),

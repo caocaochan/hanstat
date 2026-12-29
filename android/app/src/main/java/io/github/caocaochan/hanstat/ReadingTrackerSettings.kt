@@ -74,6 +74,8 @@ internal data class ReadingTrackerSettings(
     val manualFrenchWpm: Int = 0,
     /** Optional manual Spanish reading speed in words/min (0 = use 30-day measured speed). */
     val manualSpanishWpm: Int = 0,
+    /** Optional manual Indonesian reading speed in words/min (0 = use 30-day measured speed). */
+    val manualIndonesianWpm: Int = 0,
     /** Historical dated goal changes (`fromDay` epoch day ascending). */
     val goalHistory: List<GoalHistoryEntry> = emptyList(),
 ) {
@@ -84,6 +86,7 @@ internal data class ReadingTrackerSettings(
         BookLanguage.German -> manualGermanWpm
         BookLanguage.French -> manualFrenchWpm
         BookLanguage.Spanish -> manualSpanishWpm
+        BookLanguage.Indonesian -> manualIndonesianWpm
         BookLanguage.Simplified, BookLanguage.Traditional -> manualChineseCpm
     }
 
@@ -178,6 +181,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             manualGermanWpm = prefs.getInt("manual_wpm_de", 0).coerceIn(0, 5_000),
             manualFrenchWpm = prefs.getInt("manual_wpm_fr", 0).coerceIn(0, 5_000),
             manualSpanishWpm = prefs.getInt("manual_wpm_es", 0).coerceIn(0, 5_000),
+            manualIndonesianWpm = prefs.getInt("manual_wpm_id", 0).coerceIn(0, 5_000),
             goalHistory = history,
         )
     }
@@ -218,6 +222,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putInt("manual_wpm_de", settings.manualGermanWpm.coerceIn(0, 5_000))
             putInt("manual_wpm_fr", settings.manualFrenchWpm.coerceIn(0, 5_000))
             putInt("manual_wpm_es", settings.manualSpanishWpm.coerceIn(0, 5_000))
+            putInt("manual_wpm_id", settings.manualIndonesianWpm.coerceIn(0, 5_000))
             putString("tracker_goal_history", histJson)
         }
     }

@@ -114,7 +114,7 @@ internal enum class CardScriptKey(
             BookLanguage.Traditional -> ZhHant
             BookLanguage.Japanese -> Ja
             BookLanguage.Korean -> Ko
-            BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish, null -> Latin
+            else -> Latin
         }
 
         fun fromTag(raw: String?): CardScriptKey = when (raw?.trim()?.lowercase()) {
@@ -583,7 +583,7 @@ internal fun CardTypographyStudyPanel(
                     Text(
                         if (abs(sz - sz.roundToInt()) < 0.05f) "${sz.roundToInt()}" else "%.1f".format(sz),
                         style = MaterialTheme.typography.labelSmall,
-                        color = fg.copy(alpha = 0.78f),
+                        color = fg.soft(0.78f),
                     )
                 }
             }
@@ -768,7 +768,7 @@ private fun PartEditorCard(
                     .fillMaxWidth()
                     .clip(bannerShape)
                     .background(if (p.isEInk) p.base else p.teal.copy(alpha = 0.14f))
-                    .border(1.dp, if (p.isEInk) p.text else p.teal.copy(alpha = 0.5f), bannerShape)
+                    .border(1.dp, if (p.isEInk) p.text else p.teal.soft(0.5f), bannerShape)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 Arrangement.SpaceBetween,
                 Alignment.CenterVertically,
@@ -1000,7 +1000,7 @@ private fun CardFontPickerSheet(
                 val wantLang = script.bookLanguage
                 val matching = allFonts.filter { fontFitsBookLanguage(it.info, wantLang) }
                 if (matching.isNotEmpty()) {
-                    HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = p.border.copy(alpha = 0.5f))
+                    HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = p.border.soft(0.5f))
                     Text("${script.label.uppercase()} FONTS", Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = kickerStyle(), color = p.muted)
                     for (fam in matching) {
                         val active = if (isDeck) (deckFont as? CardFontChoice.Family)?.name?.equals(fam.name, true) == true
@@ -1013,7 +1013,7 @@ private fun CardFontPickerSheet(
                 if (!wantLang.isLatin && part.allowsLatinFonts) {
                     val latin = allFonts.filter { fontFitsBookLanguage(it.info, BookLanguage.English) && matching.none { m -> m.name == it.name } }.take(20)
                     if (latin.isNotEmpty()) {
-                        HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = p.border.copy(alpha = 0.5f))
+                        HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = p.border.soft(0.5f))
                         Text("LATIN / BILINGUAL FONTS", Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = kickerStyle(), color = p.muted)
                         for (fam in latin) {
                             val active = if (isDeck) (deckFont as? CardFontChoice.Family)?.name?.equals(fam.name, true) == true
@@ -1037,7 +1037,7 @@ private fun CardFontPickerSheet(
                     }
                 }
                 if (offers.isNotEmpty()) {
-                    HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = p.border.copy(alpha = 0.5f))
+                    HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = p.border.soft(0.5f))
                     Text("DOWNLOADABLE FONTS", Modifier.padding(horizontal = 24.dp, vertical = 4.dp), style = kickerStyle(), color = p.muted)
                     for (dl in offers) {
                         val prog = FontDownloads.progress[dl.id]
@@ -1118,11 +1118,12 @@ private fun FontOptionRow(fam: InstalledFont, sample: String, active: Boolean, o
 }
 
 private fun fontFitsBookLanguage(info: io.github.caocaochan.hanstat.readerbridge.FontFamilyInfo, lang: BookLanguage): Boolean =
-    when (lang) {
-        BookLanguage.Simplified, BookLanguage.Traditional -> info.chinese
-        BookLanguage.Japanese -> info.japanese
-        BookLanguage.Korean -> info.hangul
-        BookLanguage.English, BookLanguage.German, BookLanguage.French, BookLanguage.Spanish -> info.latin
+    when {
+        lang == BookLanguage.Simplified || lang == BookLanguage.Traditional -> info.chinese
+        lang == BookLanguage.Japanese -> info.japanese
+        lang == BookLanguage.Korean -> info.hangul
+        lang.isLatin -> info.latin
+        else -> info.latin
     }
 
 /**
@@ -1319,7 +1320,7 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
                     val fg = if (!active) p.text else if (p.isEInk) p.base else accentText
                     if (mod) Spacer(Modifier.size(5.dp).clip(CircleShape).background(if (active && p.isEInk) p.base else accent))
                     Text(part.shortLabel, style = MaterialTheme.typography.labelMedium, color = fg, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
-                    Text(if (abs(sz - sz.roundToInt()) < 0.05f) "${sz.roundToInt()}" else "%.1f".format(sz), style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.78f))
+                    Text(if (abs(sz - sz.roundToInt()) < 0.05f) "${sz.roundToInt()}" else "%.1f".format(sz), style = MaterialTheme.typography.labelSmall, color = fg.soft(0.78f))
                 }
             }
         }
@@ -1389,7 +1390,7 @@ internal fun CardTypographyEditorOverlay(tab: ReviewTab) {
                     deckScope = null
                     pickingDeck = false
                 }
-                if (decks.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.copy(alpha = 0.5f))
+                if (decks.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 4.dp), color = p.border.soft(0.5f))
                 for (d in decks) {
                     val cnt = prefs.deckOverrideCount(d.id)
                     val label = if (cnt > 0) "${d.name} ($cnt custom)" else d.name

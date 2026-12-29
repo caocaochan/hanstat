@@ -27,18 +27,65 @@ jobs:
     name: Version
     uses: ./.github/workflows/version.yml
 
-  android:
-    name: Android
-    needs: version
+  native:
+    name: Native (${{ matrix.abi }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            rust_target: aarch64-linux-android
+            bindgen: true
+          - abi: armeabi-v7a
+            rust_target: armv7-linux-androideabi
+            bindgen: false
+          - abi: x86_64
+            rust_target: x86_64-linux-android
+            bindgen: false
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: android-reader
+          key: android-reader-${{ matrix.abi }}
+      - name: Install Android NDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'ndk;30.0.16248370'
+          log-accepted-android-sdk-licenses: false
+      - name: Build native reader (${{ matrix.abi }})
+        shell: pwsh
+        run: |
+          $params = @{
+            Ndk = "$env:ANDROID_HOME/ndk/30.0.16248370"
+            Abis = '${{ matrix.abi }}'
+            JniOutput = 'native-out/jni'
+            KotlinOutput = 'native-out/kotlin'
+            Profile = 'android-release'
+          }
+          if ('${{ matrix.bindgen }}' -ne 'true') { $params.SkipBindgen = $true }
+          & ./android/build-native-reader.ps1 @params
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-reader-${{ matrix.abi }}
+          path: native-out
+          if-no-files-found: error
+          retention-days: 1
+
+  preview-standard:
+    name: Preview & lint (standard)
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-reader-*
+          merge-multiple: true
+          path: android/prebuilt-native
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -50,25 +97,167 @@ jobs:
       - name: Install Android SDK packages
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platforms;android-37.1 build-tools;36.0.0 ndk;30.0.16248370'
+          packages: 'platforms;android-37.1 build-tools;36.0.0'
           log-accepted-android-sdk-licenses: false
-      - name: Build and lint the Android previews
+      - name: Build and lint standard preview
         working-directory: android
-        run: bash ./gradlew --no-daemon :app:assembleStandardDebug :app:assembleEreaderDebug :app:assembleStandardDebugAndroidTest :app:assembleEreaderDebugAndroidTest :app:lintStandardDebug :app:lintEreaderDebug
+        run: bash ./gradlew --no-daemon -Pyedu.prebuiltNativeReader="$PWD/prebuilt-native" :app:assembleStandardDebug :app:assembleStandardDebugAndroidTest :app:lintStandardDebug
       - uses: actions/upload-artifact@v7
         with:
-          name: yedu-android-preview
-          path: |
-            android/app/build/outputs/apk/standard/debug/app-standard-debug.apk
-            android/app/build/outputs/apk/ereader/debug/app-ereader-debug.apk
+          name: preview-apk-standard
+          path: android/app/build/outputs/apk/standard/debug/app-standard-debug.apk
           if-no-files-found: error
-          retention-days: 7
-      - name: Build release APKs
-        if: needs.version.outputs.release == 'true'
+          retention-days: 1
+
+  preview-ereader:
+    name: Preview & lint (ereader)
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-reader-*
+          merge-multiple: true
+          path: android/prebuilt-native
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-37.1 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Build and lint ereader preview
+        working-directory: android
+        run: bash ./gradlew --no-daemon -Pyedu.prebuiltNativeReader="$PWD/prebuilt-native" :app:assembleEreaderDebug :app:assembleEreaderDebugAndroidTest :app:lintEreaderDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: preview-apk-ereader
+          path: android/app/build/outputs/apk/ereader/debug/app-ereader-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release-standard:
+    name: Release APK (standard)
+    needs: [version, native]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-reader-*
+          merge-multiple: true
+          path: android/prebuilt-native
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-37.1 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Build standard release APKs
         working-directory: android
         env:
           YEDU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
-        run: bash ./gradlew --no-daemon :app:assembleStandardRelease :app:assembleEreaderRelease
+        run: bash ./gradlew --no-daemon -Pyedu.prebuiltNativeReader="$PWD/prebuilt-native" :app:assembleStandardRelease -x lintVitalStandardRelease
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-release-standard
+          path: android/app/build/outputs/apk/standard/release/app-standard-*-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release-ereader:
+    name: Release APK (ereader)
+    needs: [version, native]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-reader-*
+          merge-multiple: true
+          path: android/prebuilt-native
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-37.1 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Build ereader release APKs
+        working-directory: android
+        env:
+          YEDU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: bash ./gradlew --no-daemon -Pyedu.prebuiltNativeReader="$PWD/prebuilt-native" -Pyedu.androidAbis=arm64-v8a,armeabi-v7a :app:assembleEreaderRelease -x lintVitalEreaderRelease
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-release-ereader
+          path: android/app/build/outputs/apk/ereader/release/app-ereader-*-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  android:
+    name: Android
+    needs: [version, preview-standard, preview-ereader, release-standard, release-ereader]
+    if: >-
+      !cancelled() &&
+      needs.version.result == 'success' &&
+      needs.preview-standard.result == 'success' &&
+      needs.preview-ereader.result == 'success' &&
+      (needs.release-standard.result == 'success' || needs.release-standard.result == 'skipped') &&
+      (needs.release-ereader.result == 'success' || needs.release-ereader.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: preview-apk-*
+          merge-multiple: true
+          path: preview-apks
+      - uses: actions/upload-artifact@v7
+        with:
+          name: yedu-android-preview
+          path: preview-apks/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/checkout@v7
+        if: needs.version.outputs.release == 'true'
+      - name: Install Android build-tools
+        if: needs.version.outputs.release == 'true'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v8
+        if: needs.version.outputs.release == 'true'
+        with:
+          name: unsigned-release-standard
+          path: android/app/build/outputs/apk/standard/release
+      - uses: actions/download-artifact@v8
+        if: needs.version.outputs.release == 'true'
+        with:
+          name: unsigned-release-ereader
+          path: android/app/build/outputs/apk/ereader/release
       - name: Sign release APKs
         if: needs.version.outputs.release == 'true'
         shell: pwsh
@@ -151,7 +340,7 @@ jobs:
 
   after:
     name: Next
-    needs: [version, android]
+    needs: [version, native, preview-standard, preview-ereader, release-standard, release-ereader, android]
     if: (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       actions: write

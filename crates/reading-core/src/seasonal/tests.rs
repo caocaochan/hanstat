@@ -123,13 +123,14 @@ fn hats_fit_every_design_and_frame() {
         );
         for design in 1..=DESIGNS {
             for frame in 0..crate::mascot::FRAMES {
-                // Computing it proves that nothing leaves the sprite at the top or left.
+                // The taller hats sit partly above the Indonesian frames.
                 let (x, y) = season.hat_origin(design, frame);
                 assert!(x as usize + width <= crate::mascot::FRAME_W as usize + 4);
                 // The eyes begin about ten rows below the brim.
-                let brim = usize::from(BRIMS[design as usize - 1].1);
+                assert!(y >= -10);
+                let brim = i16::from(BRIMS[design as usize - 1].1);
                 for (row, cells) in hat.rows.iter().enumerate() {
-                    if y as usize + row > brim + 8 {
+                    if y + row as i16 > brim + 8 {
                         // Only hair at the sides may be covered.
                         let face = (width / 2).saturating_sub(8)..width / 2 + 8;
                         assert!(

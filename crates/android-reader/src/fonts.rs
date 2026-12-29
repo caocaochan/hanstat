@@ -4,6 +4,7 @@
 //!
 //! Uses the shared OpenType table reader in [`hanstat_reading_core::fonts`].
 
+use hanstat_media::models::Unpack;
 use hanstat_reading_core::fonts as core_fonts;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -96,6 +97,16 @@ pub struct FontDownloadFile {
     pub url: String,
     pub size: u64,
     pub sha256: String,
+    /// The files to take out when this one is a zip; empty: it is the font itself.
+    pub members: Vec<FontArchiveMember>,
+}
+
+/// One file inside a downloaded zip.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FontArchiveMember {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
 }
 
 /// A font the reader offers to download, from its author's own release.
@@ -146,6 +157,20 @@ pub fn font_downloads() -> Vec<FontDownload> {
                     url: f.url.into(),
                     size: f.size,
                     sha256: f.sha256.into(),
+                    members: match f.unpack {
+                        Unpack::Zip(members) => members
+                            .iter()
+                            .map(|m| FontArchiveMember {
+                                path: m.path.into(),
+                                name: m.name.into(),
+                                size: m.size,
+                            })
+                            .collect(),
+                        Unpack::Keep => Vec::new(),
+                        Unpack::TarGz(_) | Unpack::ZipFolder { .. } => {
+                            unreachable!("{}: the phone unpacks plain zips only", f.name)
+                        }
+                    },
                 })
                 .collect(),
         })
@@ -179,6 +204,20 @@ pub fn font_fits_language_family(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zipped_fonts_name_the_files_to_take_out() {
+        let all = font_downloads();
+        let amaron = all.iter().find(|d| d.family == "Amaron").unwrap();
+        let names: Vec<_> = amaron.files[0].members.iter().map(|m| &m.name).collect();
+        assert!(names.iter().any(|n| *n == "Amaron-BoldItalic.ttf"));
+        let zipped = |f: &FontDownloadFile| f.name.ends_with(".zip");
+        assert!(
+            all.iter()
+                .flat_map(|d| &d.files)
+                .all(|f| zipped(f) != f.members.is_empty())
+        );
+    }
 
     /// Windows' own CJK fonts, when the test runs there: Microsoft YaHei
     /// draws Chinese, Malgun Gothic Hangul; Arial neither.
@@ -280,7 +319,7 @@ mod tests {
 #[cfg(test)]
 mod preview {
     use super::*;
-    use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+    use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont, point};
     use std::path::PathBuf;
 
     /// Pixels per dp, and the sizes of the app's live rows (`ReaderFonts.kt`).
@@ -316,8 +355,10 @@ mod preview {
         );
         std::fs::create_dir_all(&out).unwrap();
         for d in font_downloads() {
-            let nested = dir.join(&d.id).join(&d.files[0].name);
-            let flat = dir.join(&d.files[0].name);
+            let file = &d.files[0];
+            let name = file.members.first().map_or(&file.name, |m| &m.name);
+            let nested = dir.join(&d.id).join(name);
+            let flat = dir.join(name);
             let path = if nested.exists() {
                 nested
             } else if flat.exists() {
@@ -333,7 +374,7 @@ mod preview {
                         && match d.lang.as_str() {
                             "ko" => f.hangul,
                             "ja" => f.japanese,
-                            "en" | "de" | "fr" | "es" => f.latin,
+                            "en" | "de" | "fr" | "es" | "id" => f.latin,
                             _ => f.chinese,
                         }
                 }),
@@ -345,7 +386,9 @@ mod preview {
                     .collect::<Vec<_>>()
             );
             let data = std::fs::read(&path).unwrap();
-            let font = FontVec::try_from_vec(data).unwrap();
+            let mut font = FontVec::try_from_vec(data).unwrap();
+            // The weight text is read in: Source Sans 3's file opens at 200.
+            font.set_variation(b"wght", 400.0);
             let png = render(
                 &font,
                 &[(&d.label, LABEL_SP * SCALE), (&d.sample, SAMPLE_SP * SCALE)],
@@ -364,6 +407,16 @@ mod preview {
     /// Lines of text, one under the other, as a grey+alpha PNG.
     fn render(font: &FontVec, lines: &[(&str, f32)]) -> Vec<u8> {
         let max_w = (MAX_WIDTH_DP * SCALE) as usize;
+        // A line too wide for the preview is set smaller, never cut off.
+        let lines: Vec<(&str, f32)> = lines
+            .iter()
+            .map(|&(text, size)| {
+                let sf = font.as_scaled(em_scale(font, size));
+                let width: f32 = text.chars().map(|c| sf.h_advance(sf.glyph_id(c))).sum();
+                (text, size * ((max_w as f32 - 2.0 * PAD) / width).min(1.0))
+            })
+            .collect();
+        let lines = lines.as_slice();
         let mut rows: Vec<(f32, f32, f32)> = Vec::new(); // (size, top, ascent)
         let mut top = 0f32;
         let mut width = 0f32;

@@ -424,19 +424,21 @@ pub(super) fn render_settings_audio(
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            segmented_item(
-                                "tts-src-loc",
-                                "Local Qwen3-TTS",
-                                src == TtsSource::Local,
-                                th,
+                        .when(app.tts.config.active_slot.supports_local(), |track| {
+                            track.child(
+                                segmented_item(
+                                    "tts-src-loc",
+                                    "Local Qwen3-TTS",
+                                    src == TtsSource::Local,
+                                    th,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.tts.config.source = TtsSource::Local;
+                                    this.tts.config.save();
+                                    cx.notify();
+                                })),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.tts.config.source = TtsSource::Local;
-                                this.tts.config.save();
-                                cx.notify();
-                            })),
-                        )
+                        })
                         .child(
                             segmented_item(
                                 "tts-src-sys",

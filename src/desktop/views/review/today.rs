@@ -16,7 +16,7 @@ use crate::store::fmt_int;
 use crate::theme::{YeduTheme, with_alpha};
 use gpui::{
     Context, CursorStyle, Div, FontWeight, Hsla, SharedString, Stateful, Window, deferred, div,
-    img, prelude::*, px, relative, rems,
+    prelude::*, px, relative, rems,
 };
 use hanstat_review::store::now_ms;
 use hanstat_review::study::What;
@@ -92,11 +92,11 @@ pub fn mascot_picture(app: &YeduApp, height: f32) -> Option<Div> {
         return None;
     }
     let night = mascot::is_night_now(settings);
-    let picture = mascot::preview_image(settings.mascot_design, night)?;
-    let size = picture.size(0);
-    let width = height * size.width.0 as f32 / size.height.0.max(1) as f32;
-    let picture = img(picture).w(px(width)).h(px(height));
-    Some(div().flex_none().child(picture))
+    Some(
+        div()
+            .flex_none()
+            .child(mascot::preview(settings.mascot_design, night, height)),
+    )
 }
 
 fn title(text: impl Into<SharedString>, th: &YeduTheme) -> Div {

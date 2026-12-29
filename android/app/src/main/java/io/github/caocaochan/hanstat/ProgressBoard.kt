@@ -34,7 +34,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
@@ -62,6 +61,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -77,6 +78,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -107,12 +109,17 @@ internal fun android.graphics.Bitmap.asImage(): ImageBitmap = asImageBitmap()
 internal fun progressText(size: Float, weight: FontWeight? = null, family: FontFamily = Inter) =
     TextStyle(fontFamily = family, fontSize = size.sp, lineHeight = (size * 1.36f).sp, fontWeight = weight)
 
+/** Whether [text] is in Chinese, Japanese or Korean, which the literary font is for. */
+internal fun hasEastAsian(text: String) = text.codePoints().anyMatch {
+    it in 0x1100..0x11FF || it in 0x2E80..0xD7FF || it in 0xF900..0xFAFF || it in 0xFF00..0xFFEF || it in 0x20000..0x3FFFF
+}
+
 /** Text of a page. */
 @Composable
 internal fun Say(
     text: String, size: Float, color: Color, modifier: Modifier = Modifier, weight: FontWeight? = null,
     lines: Int = Int.MAX_VALUE, align: TextAlign? = null, literary: Boolean = false,
-) = Text(text, modifier, color = color, style = progressText(size, weight, if (literary) LocalChineseUiFont.current ?: FontFamily.Serif else Inter),
+) = Text(text, modifier, color = color, style = progressText(size, weight, if (literary && hasEastAsian(text)) LocalChineseUiFont.current ?: FontFamily.Serif else Inter),
     maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis, textAlign = align)
 
 internal fun Modifier.says(text: String) = if (text.isEmpty()) this else semantics { contentDescription = text }
@@ -122,8 +129,9 @@ internal fun Modifier.says(text: String) = if (text.isEmpty()) this else semanti
 internal fun Modifier.chosen(on: Boolean): Modifier {
     if (!on) return this
     val p = LocalYedu.current
-    val color = if (p.isEInk) p.surface else mix(p.accent, p.base, TINT)
-    return drawBehind { val out = 6.dp.toPx(); drawRoundRect(color, Offset(-out, 0f), Size(size.width + 2 * out, size.height), CornerRadius(7.dp.toPx())) }
+    val color = if (p.isEInk) p.text else mix(p.accent, p.base, TINT)
+    val style = if (p.isEInk) Stroke(with(LocalDensity.current) { 1.5.dp.toPx() }) else Fill
+    return drawBehind { val out = 6.dp.toPx(); drawRoundRect(color, Offset(-out, 0f), Size(size.width + 2 * out, size.height), CornerRadius(7.dp.toPx()), style) }
 }
 internal const val TINT = .13f
 
@@ -213,8 +221,8 @@ internal fun Primary(b: JSONObject?, x: ProgressPanel, modifier: Modifier = Modi
     val off = b.yes("off")
     val back = if (off) mix(p.border, p.base, .8f) else if (b.yes("danger")) p.red else p.accent
     Press(b, x, modifier.semantics { if (off) disabled() }) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(back, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 8.dp), Alignment.Center) {
-            Say(b.label(), 15f, if (off) p.muted else p.onAccent, weight = FontWeight.SemiBold, lines = 2, align = TextAlign.Center)
+        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).then(if (off) Modifier.tile(back, RoundedCornerShape(8.dp)) else Modifier.background(back, RoundedCornerShape(8.dp))).padding(horizontal = 6.dp, vertical = 8.dp), Alignment.Center) {
+            Say(b.label(), 15f, if (off && p.isEInk) p.muted.copy(alpha = .45f) else if (off) p.muted else p.onAccent, weight = FontWeight.SemiBold, lines = 2, align = TextAlign.Center)
         }
     }
 }
@@ -273,6 +281,18 @@ internal val progressCovers = object : android.util.LruCache<String, ImageBitmap
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
 }
 
+/** [most], or as small as the longest word needs to stay in one piece within [room]. */
+@Composable
+private fun coverTitleSize(title: String, most: Float, room: Dp): Float {
+    if (hasEastAsian(title)) return most
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(title, most, room, density) {
+        val longest = title.split(Regex("(?<=-)|\\s+")).maxOf { measurer.measure(it, progressText(most), softWrap = false, maxLines = 1).size.width + 1 }
+        (most * minOf(1f, with(density) { room.toPx() } / longest)).coerceAtLeast(4f)
+    }
+}
+
 /** A cover, or the title of a book without one on a plain board. */
 @Composable
 internal fun BookCover(id: String, wide: Dp, x: ProgressPanel, modifier: Modifier = Modifier) {
@@ -284,11 +304,14 @@ internal fun BookCover(id: String, wide: Dp, x: ProgressPanel, modifier: Modifie
         if (key != null && value == null) value = withContext(Dispatchers.IO) { decodeSampledCover(file.path, 320)?.also { progressCovers.put(key, it) } }
     }
     val shape = RoundedCornerShape(if (wide < 40.dp) 4.dp else 6.dp)
-    Box(modifier.width(wide).aspectRatio(2f / 3f).clip(shape).background(mix(p.accent, p.mantle, .25f)).then(if (p.isEInk) Modifier.border(1.dp, p.border, shape) else Modifier)) {
+    Box(modifier.width(wide).aspectRatio(2f / 3f).clip(shape).background(if (p.isEInk) p.base else mix(p.accent, p.mantle, .25f)).then(if (p.isEInk) Modifier.border(1.dp, p.border, shape) else Modifier)) {
         val image = art
         if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
             colorFilter = if (LocalEInkSettings.current.grayscaleImages) EInkComposeGrayscaleFilter else null)
-        else if (book != null) Say(book.title, if (wide < 40.dp) 9f else 12f, p.text, Modifier.align(Alignment.Center).padding(4.dp), lines = 4, align = TextAlign.Center, literary = true)
+        else if (book != null) {
+            val pad = if (wide < 40.dp) 3.dp else 4.dp
+            Say(book.title, coverTitleSize(book.title, if (wide < 40.dp) 9f else 12f, wide - pad * 2), p.text, Modifier.align(Alignment.Center).padding(pad), lines = 4, align = TextAlign.Center, literary = true)
+        }
         else Icon("book", p.muted, 16, modifier = Modifier.align(Alignment.Center))
     }
 }
@@ -300,11 +323,11 @@ private fun Lead(v: JSONObject, x: ProgressPanel, plain: Boolean) {
     when {
         v.str("cover").isNotEmpty() -> BookCover(v.str("cover"), 32.dp, x)
         v.str("emblem").isNotEmpty() -> Emblem(v.str("emblem"), 42.dp, v)
-        v.str("glyph").isNotEmpty() -> Box(Modifier.size(40.dp).background(p.surface, RoundedCornerShape(9.dp)), Alignment.Center) { Icon(v.str("glyph"), p.accentText, 21) }
-        v.str("icon").isNotEmpty() -> Box(Modifier.size(38.dp).background(p.surface, CircleShape), Alignment.Center) { Icon(v.str("icon"), if (v.str("tone").isEmpty()) p.text.copy(alpha = .8f) else p.ink(v.str("tone")), 19) }
+        v.str("glyph").isNotEmpty() -> Box(Modifier.size(40.dp).tile(p.surface, RoundedCornerShape(9.dp)), Alignment.Center) { Icon(v.str("glyph"), p.accentText, 21) }
+        v.str("icon").isNotEmpty() -> Box(Modifier.size(38.dp).tile(p.surface, CircleShape), Alignment.Center) { Icon(v.str("icon"), if (v.str("tone").isEmpty()) p.text.soft(.8f) else p.ink(v.str("tone")), 19) }
         mark.isNotEmpty() -> {
             val n = mark.codePointCount(0, mark.length)
-            Box(Modifier.size(40.dp).background(p.surface, RoundedCornerShape(8.dp)), Alignment.Center) {
+            Box(Modifier.size(40.dp).tile(p.surface, RoundedCornerShape(8.dp)), Alignment.Center) {
                 Say(if (n in 3..4) mark.substring(0, mark.offsetByCodePoints(0, 2)) + "\n" + mark.substring(mark.offsetByCodePoints(0, 2)) else mark,
                     if (n == 1) 23f else if (n == 2) 17f else 13.5f, p.text, align = TextAlign.Center, literary = true, lines = 2)
             }
@@ -405,7 +428,8 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
                 Press(k, x, Modifier.fillMaxWidth(), k.label() + ", " + k.str("value")) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                         val on = k.opt("on") != false
-                        Icon(if (on) "check" else "", if (on) p.tone(k.str("tone")) else p.muted, 18)
+                        if (p.isEInk) PartSwatch(if (on) toneSlot(k.str("tone")) else NO_LEVEL, p.text)
+                        else Icon(if (on) "check" else "", if (on) p.tone(k.str("tone")) else p.muted, 18)
                         Say(k.label(), 14.5f, if (on) p.text else p.muted, Modifier.weight(1f))
                         Say(k.str("value"), 14.5f, if (on) p.ink(k.str("tone")) else p.muted, weight = FontWeight.Medium)
                     }
@@ -457,7 +481,7 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
         "funnel" -> FunnelBlock(v.parts("rows"), x)
         "welcome" -> Column(Modifier.fillMaxWidth().padding(top = 38.dp, bottom = 14.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
             Box(Modifier.size(150.dp), Alignment.Center) {
-                Box(Modifier.size(150.dp).background(p.surface.copy(alpha = .4f), CircleShape)); Box(Modifier.size(110.dp).background(p.surface.copy(alpha = .8f), CircleShape))
+                Box(Modifier.size(150.dp).background(p.surface.tint(.4f), CircleShape)); Box(Modifier.size(110.dp).tile(p.surface.copy(alpha = .8f), CircleShape))
                 Icon("book", p.accentText, 66)
                 Icon("star", p.tone("yellow"), 22, true, Modifier.align(Alignment.TopEnd).padding(top = 17.dp, end = 17.dp))
                 Icon("star", p.tone("lavender"), 14, true, Modifier.align(Alignment.TopStart).padding(top = 33.dp, start = 14.dp))
@@ -516,6 +540,7 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).background(if (p.isEInk) p.base else mix(tone, p.surface, .16f), RoundedCornerShape(6.dp))
                     .then(if (t.yes("on") || p.isEInk) Modifier.border(if (t.yes("on")) 1.6.dp else 1.dp, if (t.yes("on")) p.accent else tone, RoundedCornerShape(6.dp)) else Modifier), Alignment.Center) {
                     Say(t.str("mark"), 21f, p.text, literary = true, lines = 1)
+                    if (p.isEInk && toneSlot(t.str("tone")) != NO_LEVEL) StateStrip(toneSlot(t.str("tone")))
                 }
             }
             }
@@ -535,7 +560,7 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(if (shown.size > 4) 9.dp else 11.dp), Alignment.CenterVertically) {
                     shown.forEach { BookCover(it, 59.dp, x) }
                     if (more > 0) Press(v.obj("button") ?: JSONObject(), x, Modifier, "$more more books") {
-                        Box(Modifier.size(59.dp, 88.dp).background(p.surface, RoundedCornerShape(6.dp)), Alignment.Center) { Say("+$more", 16f, p.muted, weight = FontWeight.Medium, lines = 1) }
+                        Box(Modifier.size(59.dp, 88.dp).tile(p.surface, RoundedCornerShape(6.dp)), Alignment.Center) { Say("+$more", 16f, p.muted, weight = FontWeight.Medium, lines = 1) }
                     }
                 }
             }
@@ -562,13 +587,14 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
         }
         "twin" -> TwinBlock(v.parts("rows"), x)
         "dots" -> Column(Modifier.fillMaxWidth()) {
-            val side = if (v.parts("rows").all { it.str("mark").let { m -> m.codePointCount(0, m.length) } <= 3 }) 62.dp else 92.dp
+            val letters = v.parts("rows").any { !hasEastAsian(it.str("mark")) }
+            val side = if (letters) 124.dp else if (v.parts("rows").all { it.str("mark").let { m -> m.codePointCount(0, m.length) } <= 3 }) 62.dp else 92.dp
             v.parts("rows").forEach { r ->
                 Press(r.obj("button") ?: r, x, Modifier.chosen(r.yes("on")).fillMaxWidth(), r.str("say").ifEmpty { r.str("mark") + ", " + r.str("value") }) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 42.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                        Say(r.str("mark"), 19f, p.text, Modifier.width(side), literary = true, lines = 1)
+                        Say(r.str("mark"), if (letters) 14.5f else 19f, p.text, Modifier.width(side), literary = true, lines = 1)
                         Row(Modifier.weight(1f), Arrangement.SpaceBetween) {
-                            r.values("days").forEach { d -> Box(Modifier.size(12.dp).then(if (d == true) Modifier.background(p.accent, CircleShape) else if (p.isEInk) Modifier.border(1.dp, p.border, CircleShape) else Modifier.background(p.surface, CircleShape))) }
+                            r.values("days").forEach { d -> Box(Modifier.size(12.dp).then(if (d == true) Modifier.background(p.accent, CircleShape) else if (p.isEInk) Modifier.border(1.dp, p.border, CircleShape) else Modifier.tile(p.surface, CircleShape))) }
                         }
                         Say(r.str("value"), 14f, p.muted, Modifier.widthIn(min = 72.dp), align = TextAlign.End)
                     }
@@ -581,7 +607,7 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
                 v.parts("days").forEach { d ->
                     val on = d.yes("on")
                     Press(d, x, Modifier.weight(1f).widthIn(max = 62.dp), d.str("say").ifEmpty { d.label() }) {
-                        Box(Modifier.fillMaxWidth().height(42.dp).background(if (on) p.accent else p.surface, RoundedCornerShape(8.dp)), Alignment.Center) { Say(d.label(), 14.5f, if (on) p.onAccent else p.muted, weight = FontWeight.Medium, lines = 1) }
+                        Box(Modifier.fillMaxWidth().height(42.dp).then(if (on) Modifier.background(p.accent, RoundedCornerShape(8.dp)) else Modifier.tile(p.surface, RoundedCornerShape(8.dp))), Alignment.Center) { Say(d.label(), 14.5f, if (on) p.onAccent else p.muted, weight = FontWeight.Medium, lines = 1) }
                     }
                 }
             }
@@ -644,7 +670,7 @@ internal fun Block(v: JSONObject, x: ProgressPanel, first: Boolean = false, wide
         "switch" -> SwitchBlock(v, x)
         "note", "result" -> {
             val tone = v.str("tone").ifEmpty { "accent" }
-            Row(Modifier.fillMaxWidth().background(mix(p.tone(tone), p.base, if (p.isEInk) .06f else TINT), RoundedCornerShape(9.dp)).then(if (p.isEInk) Modifier.border(1.dp, p.border, RoundedCornerShape(9.dp)) else Modifier)
+            Row(Modifier.fillMaxWidth().background(if (p.isEInk) p.base else mix(p.tone(tone), p.base, TINT), RoundedCornerShape(9.dp)).then(if (p.isEInk) Modifier.border(1.dp, p.border, RoundedCornerShape(9.dp)) else Modifier)
                 .padding(horizontal = 15.dp, vertical = if (v.str("title").isEmpty()) 13.dp else 16.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
                 if (v.str("icon").isNotEmpty()) Icon(v.str("icon"), p.ink(tone), 20)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -719,7 +745,7 @@ private fun Top(v: JSONObject, x: ProgressPanel) {
             when {
                 v.str("cover").isNotEmpty() -> BookCover(v.str("cover"), 44.dp, x)
                 v.str("emblem").isNotEmpty() -> Emblem(v.str("emblem"), 76.dp, v)
-                v.str("icon").isNotEmpty() -> Box(Modifier.size(49.dp).background(if (p.isEInk) p.surface else mix(p.accent, p.base, TINT), RoundedCornerShape(10.dp)), Alignment.Center) { Icon(v.str("icon"), p.ink(v.str("tone"), p.accentText), 24) }
+                v.str("icon").isNotEmpty() -> Box(Modifier.size(49.dp).tile(mix(p.accent, p.base, TINT), RoundedCornerShape(10.dp)), Alignment.Center) { Icon(v.str("icon"), p.ink(v.str("tone"), p.accentText), 24) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (titled) 4.dp else 8.dp)) {
                 val badge = v.obj("badge")?.takeIf { it.acts() }
@@ -813,7 +839,7 @@ private fun SwitchBlock(v: JSONObject, x: ProgressPanel) {
         Press(b, x, Modifier.fillMaxWidth(), quiet = true) {
             Row(Modifier.fillMaxWidth().heightIn(min = if (v.str("glyph").isEmpty()) 44.dp else 70.dp).padding(vertical = 5.dp).semantics(mergeDescendants = true) { role = Role.Switch; stateDescription = if (b.yes("on")) "On" else "Off" },
                 Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                if (v.str("glyph").isNotEmpty()) Box(Modifier.size(40.dp).background(p.surface, RoundedCornerShape(9.dp)), Alignment.Center) { Icon(v.str("glyph"), p.accentText, 21) }
+                if (v.str("glyph").isNotEmpty()) Box(Modifier.size(40.dp).tile(p.surface, RoundedCornerShape(9.dp)), Alignment.Center) { Icon(v.str("glyph"), p.accentText, 21) }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Say(v.label(), 14.5f, p.text, weight = FontWeight.Medium)
                     if (v.str("sub").isNotEmpty()) Say(v.str("sub"), 13f, p.muted)
@@ -857,7 +883,7 @@ private fun Field(f: JSONObject, x: ProgressPanel, modifier: Modifier) {
             if (open) {
                 val state = rememberDatePickerState(initialSelectedDateMillis = (day ?: LocalDate.now()).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
                 fun set(to: String) { open = false; x.fields[key] = to; x.adjust(key, to, f.obj("with")) }
-                DatePickerDialog({ open = false }, confirmButton = { androidx.compose.material3.TextButton({ state.selectedDateMillis?.let { set(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) } }) { Text("Choose") } },
+                DatePickerDialog({ open = false }, modifier = Modifier.inkEdge(androidx.compose.material3.DatePickerDefaults.shape), confirmButton = { NoDim(); androidx.compose.material3.TextButton({ state.selectedDateMillis?.let { set(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) } }) { Text("Choose") } },
                     dismissButton = { Row { if (shown.isNotEmpty()) androidx.compose.material3.TextButton({ set("") }) { Text("Clear") }; androidx.compose.material3.TextButton({ open = false }) { Text("Cancel") } } }) { DatePicker(state) }
             }
             return
@@ -1003,7 +1029,7 @@ internal fun GoalCard(x: ProgressPanel) {
             }
             Track((card.num("n") ?: 0.0).toFloat(), p.accent, Modifier.fillMaxWidth(), 8.dp)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-                Say(card.str("left").ifEmpty { card.str("value") }, 14f, p.text.copy(alpha = .85f), Modifier.weight(1f)); Go(card.obj("button"), x)
+                Say(card.str("left").ifEmpty { card.str("value") }, 14f, p.text.soft(.85f), Modifier.weight(1f)); Go(card.obj("button"), x)
             }
         }
     }

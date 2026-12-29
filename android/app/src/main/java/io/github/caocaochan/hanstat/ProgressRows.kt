@@ -16,7 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -34,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -60,7 +63,7 @@ internal fun CoverImage(file: File?) {
             decodeSampledCover(existing.path, 320)?.also { progressCovers.put(key, it) }
         }
     }
-    val shape = Modifier.size(44.dp, 64.dp).clip(RoundedCornerShape(4.dp)).background(LocalYedu.current.border)
+    val shape = Modifier.size(44.dp, 64.dp).clip(RoundedCornerShape(4.dp)).tile(LocalYedu.current.border, RoundedCornerShape(4.dp))
     image?.let { Image(it, null, shape, contentScale = ContentScale.Crop) } ?: Box(shape)
 }
 
@@ -88,6 +91,8 @@ internal fun RowPlot(row: JSONObject, activate: (JSONObject) -> Unit) {
     val labels = plot.strings("labels")
     if (labels.isEmpty()) return
     var chosen by remember(plot, labels.size, plot.optString("range")) { mutableIntStateOf(labels.lastIndex) }
+    val eink = p.isEInk
+    val patterns = if (eink) List(6) { patternBrush((it + first) % 6) } else emptyList()
     val series = plot.objects("series").withIndex().filter { it.value.optBoolean("on", true) }
     val bars = plot.optBoolean("bars")
     val pick = plot.optJSONArray("picks")?.optJSONObject(chosen)
@@ -113,25 +118,33 @@ internal fun RowPlot(row: JSONObject, activate: (JSONObject) -> Unit) {
         val step = size.width / labels.size
         val pad = 6.dp.toPx()
         val h = size.height - pad * 2
-        for (k in 0..4) drawLine(p.border, Offset(0f, pad + h * k / 4), Offset(size.width, pad + h * k / 4))
-        drawLine(p.muted, Offset(step * (chosen + .5f), 0f), Offset(step * (chosen + .5f), size.height))
+        for (k in 0..4) gridLine(p, pad + h * k / 4, color = p.border, wide = Stroke.HairlineWidth)
+        // A whole pixel on e-ink; a hairline between two would be grey.
+        val mark = (step * (chosen + .5f)).let { if (eink) it.roundToInt() + .5f else it }
+        drawLine(p.muted, Offset(mark, 0f), Offset(mark, size.height), if (eink) 1.dp.toPx().roundToInt().toFloat() else Stroke.HairlineWidth)
         series.forEachIndexed { slot, (k, s) ->
             val values = s.getJSONArray("values")
             var last: Offset? = null
+            // Dashes run on from point to point only along one path.
+            val path = if (eink && !bars) Path() else null
             for (j in 0 until values.length()) {
                 if (values.isNull(j)) { last = null; continue }
                 val at = Offset(step * (j + .5f), pad + h * (1 - values.getDouble(j).toFloat()))
                 if (bars) {
                     val each = (step * .76f / series.size).coerceIn(1f, 34.dp.toPx())
                     val high = (pad + h - at.y).coerceAtLeast(2.dp.toPx())
-                    drawRect(colors[k % 6], Offset(at.x - each * series.size / 2 + each * slot, pad + h - high), Size(each, high))
+                    if (eink) Offset(at.x - each * series.size / 2 + each * slot, pad + h - high).let {
+                        drawRect(patterns[k % 6], it, Size(each, high)); inkFrame(it, Size(each, high), 1.dp.toPx(), p.text)
+                    } else drawRect(colors[k % 6], Offset(at.x - each * series.size / 2 + each * slot, pad + h - high), Size(each, high))
                     continue
                 }
-                last?.let { drawLine(colors[k % 6], it, at, 2.2.dp.toPx()) }
+                if (path != null) { if (last == null) path.moveTo(at.x, at.y) else path.lineTo(at.x, at.y) }
+                else last?.let { drawLine(colors[k % 6], it, at, 2.2.dp.toPx()) }
                 val lone = last == null && (j + 1 >= values.length() || values.isNull(j + 1))
                 if (j == chosen || lone) drawCircle(colors[k % 6], 4.dp.toPx(), at)
                 last = at
             }
+            if (path != null) drawPath(path, p.text, style = Stroke(2.2.dp.toPx(), pathEffect = dashes((k + first) % 6)))
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -159,16 +172,17 @@ internal fun RowGrid(row: JSONObject, activate: (JSONObject) -> Unit) {
         // The same colours as the matrix.
         val part = c.optInt("part", 4).takeIf { it < 4 }?.let(colors::get)
         val fill = when {
+            p.isEInk -> p.base
             part != null -> lerp(p.base, part, .32f)
             v == null -> p.base
             v <= 0 -> p.border
             else -> lerp(p.border, p.green, share)
         }
-        Box(modifier.clip(shape).background(fill)
+        Box(modifier.clip(shape).background(fill).then(if (p.isEInk && v != null && part == null) Modifier.levelBar(v, p.text) else Modifier)
             .then(when {
                 chosen == j -> Modifier.border(2.dp, p.text, shape)
                 c.optBoolean("mark") -> Modifier.border(2.dp, p.peach, shape)
-                v == null && part == null -> Modifier.border(1.dp, p.border, shape)
+                p.isEInk || v == null && part == null -> Modifier.border(1.dp, p.border, shape)
                 else -> Modifier
             })
             .clickable(onClickLabel = c.optString("label")) {
@@ -177,14 +191,15 @@ internal fun RowGrid(row: JSONObject, activate: (JSONObject) -> Unit) {
             }
             .semantics { contentDescription = c.optString("label") },
             contentAlignment = Alignment.Center) {
-            val ink = if (v != null && share > .6f) p.base else p.text
+            val ink = if (v != null && share > .6f && !p.isEInk) p.base else p.text
             val dated = row.optBoolean("calendar_month")
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(c.optString("t"), color = ink, fontWeight = if (c.optBoolean("now")) FontWeight.Bold else null,
                     style = if (side < 30) MaterialTheme.typography.labelSmall else if (dated) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium)
                 if (dated) Text(if (c.isNull("s")) "" else c.getString("s"), color = ink, maxLines = 1, style = MaterialTheme.typography.labelSmall)
             }
-            if (part != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(part))
+            if (part != null && p.isEInk) StateStrip(c.optInt("part"))
+            else if (part != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(part))
         }
     }
     if (columns == 0) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -226,12 +241,13 @@ internal fun RowMatrix(row: JSONObject, activate: (JSONObject) -> Unit) {
                 // The last state is a plain outline: nothing is recorded.
                 val color = colors.getOrNull(state).takeIf { state < 4 }
                 Box(Modifier.height(side).padding(2.dp).clip(shape)
-                    .then(if (color != null) Modifier.background(lerp(p.base, color, .32f)) else Modifier.border(1.dp, p.border, shape))
+                    .then(if (color != null && !p.isEInk) Modifier.background(lerp(p.base, color, .32f)) else Modifier.border(1.dp, p.border, shape))
                     .clickable { activate(JSONObject().put("patch", JSONObject().put("open", row.optString("opens") + c.getString(0)).put("page", 0))) }
                     .semantics { contentDescription = c.getString(2) },
                     contentAlignment = Alignment.Center) {
                     Text(c.getString(0), color = p.text, style = MaterialTheme.typography.titleMedium)
-                    if (color != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(color))
+                    if (color != null && p.isEInk) StateStrip(state)
+                    else if (color != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(color))
                 }
             }
         }
