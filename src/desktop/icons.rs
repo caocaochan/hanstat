@@ -259,6 +259,14 @@ macro_rules! reed {
 
 include!(concat!(env!("OUT_DIR"), "/reed.rs"));
 
+// Active `save-word` fills the ribbon while punching out the two word lines with even-odd fill.
+const SAVE_WORD_ACTIVE_SVG: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill-rule="evenodd">"#,
+    r#"<path d="M5 21V5Q5 3 7 3H17Q19 3 19 5V21L12 16.5ZM9 7H15A1 1 0 0 1 15 9H9A1 1 0 0 1 9 7ZM9 11H12A1 1 0 0 1 12 13H9A1 1 0 0 1 9 11Z" fill="currentColor" fill-rule="evenodd" />"#,
+    r#"<path d="M5 21V5Q5 3 7 3H17Q19 3 19 5V21L12 16.5Z" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" />"#,
+    r#"</svg>"#,
+);
+
 pub struct ReedAssets;
 
 impl gpui::AssetSource for ReedAssets {
@@ -278,6 +286,7 @@ impl gpui::AssetSource for ReedAssets {
                 svg.replace(r#"fill="none""#, r#"fill="currentColor""#)
                     .into_bytes(),
             ),
+            Some("save-word.svg") => Cow::Borrowed(SAVE_WORD_ACTIVE_SVG.as_bytes()),
             Some(_) => Cow::Owned(
                 svg.replace(r#"stroke-width="1.95""#, r#"stroke-width="2.55""#)
                     .into_bytes(),
@@ -389,6 +398,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn save_word_active_uses_filled_cutout_paths() {
+        let inactive = ReedAssets.load(Icon::SaveWord.path(false)).unwrap().unwrap();
+        let active = ReedAssets.load(Icon::SaveWord.path(true)).unwrap().unwrap();
+        let inactive_svg = std::str::from_utf8(&inactive).unwrap();
+        let active_svg = std::str::from_utf8(&active).unwrap();
+        assert!(inactive_svg.contains(r#"fill="none""#));
+        assert!(!inactive_svg.contains(r#"fill="currentColor""#));
+        assert!(active_svg.contains(r#"fill="currentColor" fill-rule="evenodd""#));
+        assert!(active_svg.contains(r#"stroke-width="1.95""#));
     }
 
     #[test]

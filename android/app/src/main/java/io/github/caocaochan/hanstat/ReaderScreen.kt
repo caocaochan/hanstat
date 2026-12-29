@@ -3163,7 +3163,7 @@ internal fun ReaderScreen(
                     }
                     if (saved.canEdit && ((layout.visualNovel && isPageReady) || hud.page != null)) {
                         if (currentBookmark != null) {
-                            ReaderTool("Manage bookmark", glyph = Glyph.Bookmark, place = 2) {
+                            ReaderTool("Manage bookmark", glyph = Glyph.Bookmark, place = 2, filled = true) {
                                 activeItemId = currentBookmark.id
                                 detailReturn = ReaderPanel.Actions
                                 panel = ReaderPanel.SavedItem

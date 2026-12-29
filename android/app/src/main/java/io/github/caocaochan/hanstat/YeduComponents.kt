@@ -343,6 +343,7 @@ internal fun ActionRow(
     titleFontFamily: FontFamily? = null,
     /** Stands in front instead of [glyph]. */
     picture: (@Composable () -> Unit)? = null,
+    filled: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
@@ -357,7 +358,7 @@ internal fun ActionRow(
         horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (picture != null) picture() else if (glyph != null) Symbol(glyph, p.accent, if (compact) 20 else 21)
+        if (picture != null) picture() else if (glyph != null) Symbol(glyph, p.accent, if (compact) 20 else 21, filled = filled)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)) {
             Text(
                 title,

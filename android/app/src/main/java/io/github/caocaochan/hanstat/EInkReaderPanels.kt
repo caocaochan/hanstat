@@ -291,16 +291,17 @@ internal fun ReaderTool(
     place: Int,
     short: String = title,
     picture: (@Composable () -> Unit)? = null,
+    filled: Boolean = false,
     onClick: () -> Unit,
 ) {
-    if (!BuildConfig.EREADER_BUILD) return ActionRow(title, detail, glyph, picture = picture, onClick = onClick)
+    if (!BuildConfig.EREADER_BUILD) return ActionRow(title, detail, glyph, picture = picture, filled = filled, onClick = onClick)
     val p = LocalYedu.current
     val shape = RoundedCornerShape(8.dp)
     Column(
         Modifier.layoutId(place).clip(shape).border(1.5.dp, p.border, shape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 4.dp, vertical = 8.dp),
         Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
     ) {
-        if (picture != null) picture() else if (glyph != null) Symbol(glyph, p.text, 26)
+        if (picture != null) picture() else if (glyph != null) Symbol(glyph, p.text, 26, filled = filled)
         Text(short, color = p.text, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
