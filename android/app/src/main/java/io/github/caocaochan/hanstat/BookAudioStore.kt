@@ -91,7 +91,22 @@ internal fun voicePreviewSentenceFor(language: BookLanguage): String = when (lan
     BookLanguage.Indonesian -> "Hujan sore turun perlahan di atas atap ketika ia membuka buku pada bab pertama."
 }
 
+internal enum class ReadAloudProvider(val prefValue: String) {
+    Device("device"),
+    Azure("azure"),
+    ;
+
+    companion object {
+        fun fromPref(raw: String?, fallbackHasAzure: Boolean): ReadAloudProvider = when (raw?.trim()?.lowercase()) {
+            "azure" -> Azure
+            "device" -> Device
+            else -> if (fallbackHasAzure) Azure else Device
+        }
+    }
+}
+
 internal data class ReadAloudConfig(
+    val provider: ReadAloudProvider = ReadAloudProvider.Device,
     val azureRegion: String = "",
     val azureKey: String = "",
     val voiceZhSimp: String = "zh-CN-XiaoxiaoNeural",
@@ -118,6 +133,10 @@ internal data class ReadAloudConfig(
 ) {
     val hasAzure: Boolean
         get() = validAzureRegion(azureRegion) && azureKey.trim().isNotEmpty()
+
+    /** True when live Read Aloud and word pronunciation should use Azure Speech. */
+    val useAzure: Boolean
+        get() = provider == ReadAloudProvider.Azure && hasAzure
 
     fun voiceFor(language: BookLanguage): String = when (language) {
         BookLanguage.Simplified -> voiceZhSimp.ifBlank { "zh-CN-XiaoxiaoNeural" }
@@ -310,8 +329,12 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             rateMap[lang] = (if (prefs.contains(rKey)) prefs.getInt(rKey, fallbackR) else fallbackR).coerceIn(-50, 100)
             speedMap[lang] = (if (prefs.contains(sKey)) prefs.getFloat(sKey, fallbackS) else fallbackS).coerceIn(0.5f, 2.5f)
         }
+        val region = prefs.getString("azure_region", "").orEmpty()
+        val hasAzureCreds = validAzureRegion(region) && decryptedKey.isNotEmpty()
+        val provider = ReadAloudProvider.fromPref(prefs.getString("tts_provider", null), hasAzureCreds)
         return ReadAloudConfig(
-            azureRegion = prefs.getString("azure_region", "").orEmpty(),
+            provider = provider,
+            azureRegion = region,
             azureKey = decryptedKey,
             voiceZhSimp = prefs.getString("voice_zh_simp", "zh-CN-XiaoxiaoNeural").orEmpty().ifBlank { "zh-CN-XiaoxiaoNeural" },
             voiceZhTrad = prefs.getString("voice_zh_trad", "zh-TW-HsiaoChenNeural").orEmpty().ifBlank { "zh-TW-HsiaoChenNeural" },
@@ -339,6 +362,7 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         val cleanKey = config.azureKey.trim()
         val sealedKey = if (cleanKey.isNotEmpty()) sealAzureKey(cleanKey) else null
         prefs.edit {
+            putString("tts_provider", config.provider.prefValue)
             putString("azure_region", config.azureRegion.trim().lowercase())
             remove("azure_key")
             if (sealedKey != null) {

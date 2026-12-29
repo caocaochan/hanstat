@@ -640,4 +640,153 @@ class LookupPopupTest {
             inst.runOnMainSync { activity.finish() }
         }
     }
+
+    @Test
+    fun lookupSpokenTextPrefersKanaForJapaneseAndHeadwordOtherwise() {
+        val jaWithKana = DictionaryLookupGroup(
+            term = "今日",
+            matchedLength = 2,
+            readings = listOf("きょう"),
+            freqs = emptyList(),
+            senses = emptyList(),
+        )
+        assertEquals("きょう", lookupSpokenText(jaWithKana, BookLanguage.Japanese))
+
+        val jaNoReading = DictionaryLookupGroup(
+            term = "ありがとう",
+            matchedLength = 5,
+            readings = emptyList(),
+            freqs = emptyList(),
+            senses = emptyList(),
+        )
+        assertEquals("ありがとう", lookupSpokenText(jaNoReading, BookLanguage.Japanese))
+
+        val zh = DictionaryLookupGroup(
+            term = "学校",
+            matchedLength = 2,
+            readings = listOf("xué xiào"),
+            freqs = emptyList(),
+            senses = emptyList(),
+        )
+        assertEquals("学校", lookupSpokenText(zh, BookLanguage.Simplified))
+    }
+
+    @Test
+    fun readAloudProviderMigratesAndPreservesAzureCredentials() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefsName = "read_aloud_provider_test_${System.nanoTime()}"
+        val prefs = ctx.getSharedPreferences(prefsName, android.content.Context.MODE_PRIVATE)
+        try {
+            // Legacy prefs with Azure creds but no explicit tts_provider migrate to Azure.
+            prefs.edit()
+                .putString("azure_region", "eastus")
+                .putString("azure_key", "dummy-test-key")
+                .commit()
+            val store = BookAudioStore(ctx, prefsName)
+            val migrated = store.loadConfig()
+            assertEquals(ReadAloudProvider.Azure, migrated.provider)
+            assertTrue(migrated.useAzure)
+
+            // Switching to Device keeps saved Azure region & key intact.
+            store.saveConfig(migrated.copy(provider = ReadAloudProvider.Device))
+            val deviceCfg = store.loadConfig()
+            assertEquals(ReadAloudProvider.Device, deviceCfg.provider)
+            assertTrue(deviceCfg.hasAzure)
+            assertEquals(false, deviceCfg.useAzure)
+            assertEquals("eastus", deviceCfg.azureRegion)
+            assertEquals("dummy-test-key", deviceCfg.azureKey)
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun speakerButtonSpeaksJapaneseKanaAndRespectsHideToggle() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val spoken = java.util.concurrent.CopyOnWriteArrayList<Pair<String, BookLanguage>>()
+        fun clickByDescription(node: SemanticsNode, desc: String): Boolean {
+            if (node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == desc } == true) {
+                if (node.config.getOrNull(SemanticsProperties.Disabled) != null) return false
+                return node.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true
+            }
+            return node.children.any { clickByDescription(it, desc) }
+        }
+        val group = DictionaryLookupGroup(
+            term = "今日",
+            matchedLength = 2,
+            readings = listOf("きょう"),
+            freqs = emptyList(),
+            senses = listOf(sense("JMdict", line(span("today"), marker = "1."))),
+        )
+        val activity = inst.startActivitySync(
+            Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            var hideSpeak by androidx.compose.runtime.mutableStateOf(false)
+            inst.runOnMainSync {
+                activity.setContent {
+                    YeduTheme(Appearance.Light) {
+                        Box(Modifier.fillMaxSize().background(LocalYedu.current.base).safeDrawingPadding()) {
+                            ReaderLookupSheet(
+                                popupSettings = if (hideSpeak) PopupSettings(hiddenControls = setOf("speak")) else PopupSettings(),
+                                visible = true,
+                                groups = listOf(group),
+                                selectedText = "今日",
+                                language = BookLanguage.Japanese,
+                                sample = false,
+                                knownWords = emptySet(),
+                                hasDictionaries = true,
+                                vocabVersion = 0,
+                                knowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
+                                onMarkKnown = { _, _, _ -> },
+                                isName = { _, _ -> false },
+                                onToggleName = { _, _ -> },
+                                wordInfo = { _, _ -> null },
+                                wordInfoVersion = 0,
+                                onSampleMarkKnown = { _, _ -> },
+                                onAnki = { _, _ -> },
+                                playback = null,
+                                onTools = null,
+                                performance = remember { ReaderPerformance() },
+                                performanceId = null,
+                                onSpeakWord = { text, lang ->
+                                    spoken += text to lang
+                                    null
+                                },
+                                onDismiss = {},
+                            )
+                        }
+                    }
+                }
+            }
+            val deadline = System.currentTimeMillis() + 5_000L
+            var clicked = false
+            while (System.currentTimeMillis() < deadline && !clicked) {
+                inst.runOnMainSync {
+                    val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                    if (tree != null) clicked = clickByDescription(tree, "Pronounce word")
+                }
+                if (!clicked) Thread.sleep(60L)
+            }
+            assertTrue("Expected Pronounce word speaker button next to the headword", clicked)
+            val waitSpoken = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < waitSpoken && spoken.isEmpty()) Thread.sleep(50L)
+            assertEquals(listOf("きょう" to BookLanguage.Japanese), spoken.toList())
+
+            // Hiding "speak" removes the speaker button.
+            inst.runOnMainSync { hideSpeak = true }
+            val hideDeadline = System.currentTimeMillis() + 3_000L
+            var stillPresent = true
+            while (System.currentTimeMillis() < hideDeadline && stillPresent) {
+                inst.runOnMainSync {
+                    val tree = root(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode
+                    stillPresent = tree != null && clickByDescription(tree, "Pronounce word")
+                }
+                if (stillPresent) Thread.sleep(60L)
+            }
+            assertEquals("Expected Pronounce word button to hide when disabled", false, stillPresent)
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
 }

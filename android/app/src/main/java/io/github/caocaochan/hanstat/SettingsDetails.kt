@@ -1603,9 +1603,41 @@ private fun VoiceSettingsScreen(
     var statusFailed by rememberSaveable { mutableStateOf(false) }
 
     Text(
-        "Imported .hbook packages always play offline first. Configure Azure Speech below for online neural voices and pre-generation, or leave it blank to use Android's built-in TTS offline.",
+        "Imported .hbook packages and native chapter recordings always play offline first. Choose Device TTS for offline voices or Azure Speech for online neural voices and pre-generation.",
         color = p.muted,
     )
+
+    if (BuildConfig.EREADER_BUILD) {
+        EInkChoices(
+            "Voice provider",
+            listOf(
+                ReadAloudProvider.Device to "Device TTS",
+                ReadAloudProvider.Azure to "Azure Speech",
+            ),
+            config.provider,
+        ) { chosen -> onUpdate { it.copy(provider = chosen) } }
+    } else {
+        SectionHeading("Voice provider")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = config.provider == ReadAloudProvider.Device,
+                onClick = { onUpdate { it.copy(provider = ReadAloudProvider.Device) } },
+                label = { Text("Device TTS (offline)") },
+            )
+            FilterChip(
+                selected = config.provider == ReadAloudProvider.Azure,
+                onClick = { onUpdate { it.copy(provider = ReadAloudProvider.Azure) } },
+                label = { Text("Azure Speech (online)") },
+            )
+        }
+    }
+    if (config.provider == ReadAloudProvider.Azure && !config.hasAzure) {
+        Text(
+            "Enter your Azure region and subscription key below to use Azure Speech. Device TTS will be used until credentials are saved.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
 
     var selectedLangSlot by rememberSaveable { mutableStateOf(BookLanguage.Simplified.name) }
     val activeLang = remember(selectedLangSlot) {
@@ -1627,7 +1659,7 @@ private fun VoiceSettingsScreen(
             val fileRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val store = BookAudioStore(context)
-                    if (config.hasAzure) {
+                    if (config.useAzure) {
                         store.prepareAzureVoicePreview(config, lang)
                     } else {
                         val synth = SystemTtsSynthesizer(context, config.systemTtsEngine, systemDefaultTtsPkg)
@@ -1682,24 +1714,37 @@ private fun VoiceSettingsScreen(
         }
     }
     val slotSpeed = config.speedFor(activeLang)
-    NumericSliderHeader(
-        label = "${activeLang.label} playback speed",
-        displayValue = String.format(java.util.Locale.US, "%.2f×", slotSpeed),
-        initialInput = String.format(java.util.Locale.US, "%.2f", slotSpeed),
-        rangeHint = "0.50–2.50×",
-        min = 0.50f,
-        max = 2.50f,
-        step = 0.05f,
-        allowDecimal = true,
-        onCommit = { v -> onUpdate { it.withSpeedFor(activeLang, v.coerceIn(0.50f, 2.50f)) } },
-    )
-    YeduSlider(
-        state = rememberSyncedSliderState(slotSpeed.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
-        onValueChange = { v ->
+    if (BuildConfig.EREADER_BUILD) {
+        EInkStepper(
+            "${activeLang.label} playback speed",
+            slotSpeed.coerceIn(0.50f, 2.50f),
+            0.50f..2.50f,
+            0.05f,
+            { String.format(java.util.Locale.US, "%.2f×", it) },
+        ) { v ->
             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
             onUpdate { it.withSpeedFor(activeLang, snapped) }
-        },
-    )
+        }
+    } else {
+        NumericSliderHeader(
+            label = "${activeLang.label} playback speed",
+            displayValue = String.format(java.util.Locale.US, "%.2f×", slotSpeed),
+            initialInput = String.format(java.util.Locale.US, "%.2f", slotSpeed),
+            rangeHint = "0.50–2.50×",
+            min = 0.50f,
+            max = 2.50f,
+            step = 0.05f,
+            allowDecimal = true,
+            onCommit = { v -> onUpdate { it.withSpeedFor(activeLang, v.coerceIn(0.50f, 2.50f)) } },
+        )
+        YeduSlider(
+            state = rememberSyncedSliderState(slotSpeed.coerceIn(0.50f, 2.50f), 0.50f..2.50f),
+            onValueChange = { v ->
+                val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.50f)
+                onUpdate { it.withSpeedFor(activeLang, snapped) }
+            },
+        )
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         androidx.compose.material3.OutlinedButton(
             enabled = !previewBusy,
@@ -1721,7 +1766,7 @@ private fun VoiceSettingsScreen(
     HorizontalDivider(color = p.border.soft(0.6f))
     SectionHeading("Device TTS (offline)")
     Text(
-        "Used offline when a chapter has no imported .hbook or native audio and Azure Speech is not configured.",
+        "Used offline when Device TTS is selected, or when Azure Speech is not configured.",
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -1809,7 +1854,19 @@ private fun VoiceSettingsScreen(
             onClick = {
                 val cleanRegion = regionDraft.trim().lowercase()
                 val cleanKey = keyState.text.toString().trim()
-                onUpdate { it.copy(azureRegion = cleanRegion, azureKey = cleanKey) }
+                val hadAzure = config.hasAzure
+                val nowHasAzure = validAzureRegion(cleanRegion) && cleanKey.isNotEmpty()
+                onUpdate {
+                    it.copy(
+                        azureRegion = cleanRegion,
+                        azureKey = cleanKey,
+                        provider = when {
+                            cleanRegion.isEmpty() && cleanKey.isEmpty() -> ReadAloudProvider.Device
+                            !hadAzure && nowHasAzure -> ReadAloudProvider.Azure
+                            else -> it.provider
+                        },
+                    )
+                }
                 if (cleanRegion.isEmpty() && cleanKey.isEmpty()) {
                     statusFailed = false
                     status = "Cleared Azure credentials. Device TTS will be used for uncached chapters."
@@ -1837,7 +1894,7 @@ private fun VoiceSettingsScreen(
             TextButton(onClick = {
                 regionDraft = ""
                 keyState.clearText()
-                onUpdate { it.copy(azureRegion = "", azureKey = "") }
+                onUpdate { it.copy(azureRegion = "", azureKey = "", provider = ReadAloudProvider.Device) }
                 statusFailed = false
                 status = "Cleared Azure credentials."
             }) { Text("Clear") }
@@ -1973,24 +2030,37 @@ private fun VoiceSettingsScreen(
         )
     }
     val slotRate = config.rateFor(activeLang)
-    NumericSliderHeader(
-        label = "${activeLang.label} Azure synthesis rate",
-        displayValue = if (slotRate > 0) "+${slotRate}%" else "${slotRate}%",
-        initialInput = slotRate.toString(),
-        rangeHint = "-50% to +100%",
-        min = -50f,
-        max = 100f,
-        step = 5f,
-        allowDecimal = false,
-        onCommit = { v -> onUpdate { it.withRateFor(activeLang, v.roundToInt().coerceIn(-50, 100)) } },
-    )
-    YeduSlider(
-        state = rememberSyncedSliderState(slotRate.toFloat().coerceIn(-50f, 100f), -50f..100f),
-        onValueChange = { v ->
+    if (BuildConfig.EREADER_BUILD) {
+        EInkStepper(
+            "${activeLang.label} Azure synthesis rate",
+            slotRate.toFloat().coerceIn(-50f, 100f),
+            -50f..100f,
+            5f,
+            { v -> val r = v.roundToInt(); if (r > 0) "+${r}%" else "${r}%" },
+        ) { v ->
             val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
             onUpdate { it.withRateFor(activeLang, snapped) }
-        },
-    )
+        }
+    } else {
+        NumericSliderHeader(
+            label = "${activeLang.label} Azure synthesis rate",
+            displayValue = if (slotRate > 0) "+${slotRate}%" else "${slotRate}%",
+            initialInput = slotRate.toString(),
+            rangeHint = "-50% to +100%",
+            min = -50f,
+            max = 100f,
+            step = 5f,
+            allowDecimal = false,
+            onCommit = { v -> onUpdate { it.withRateFor(activeLang, v.roundToInt().coerceIn(-50, 100)) } },
+        )
+        YeduSlider(
+            state = rememberSyncedSliderState(slotRate.toFloat().coerceIn(-50f, 100f), -50f..100f),
+            onValueChange = { v ->
+                val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
+                onUpdate { it.withRateFor(activeLang, snapped) }
+            },
+        )
+    }
 }
 
 internal fun formatStorageBytes(bytes: Long): String {

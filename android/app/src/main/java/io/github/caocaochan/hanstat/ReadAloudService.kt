@@ -377,6 +377,7 @@ internal object ReadAloudEngine {
     private var onChapterFinished: ((Int) -> Unit)? = null
     private var pausedByLookup = false
     private var pausedByGoalSound = false
+    private var pausedByWordAudio = false
     @Volatile var onSentenceCompleted: ((CompletedSpokenSentence) -> Unit)? = null
 
     private fun currentBookSpeed(): Float {
@@ -476,6 +477,7 @@ internal object ReadAloudEngine {
         onChapterFinished = onChapterEnd
         pausedByLookup = false
         pausedByGoalSound = false
+        pausedByWordAudio = false
 
         if (chapterSentences.isEmpty()) {
             _state.value = ReadAloudState(
@@ -529,6 +531,7 @@ internal object ReadAloudEngine {
         onChapterFinished = onChapterEnd
         pausedByLookup = false
         pausedByGoalSound = false
+        pausedByWordAudio = false
 
         if (nativeClips.isEmpty()) {
             _state.value = ReadAloudState(
@@ -841,11 +844,7 @@ internal object ReadAloudEngine {
                         playing = false,
                         loading = false,
                         sourceLabel = "Unavailable",
-                        error = if (BuildConfig.EREADER_BUILD) {
-                            "No offline .hbook audiobook is imported for this book. Export an .hbook from desktop 夜读 to listen on E-Ink."
-                        } else {
-                            "No offline audio, Azure Speech key, or Android TTS voice is available for ${book.language.label}."
-                        },
+                        error = "No offline audio, Azure Speech key, or Android TTS voice is available for ${book.language.label}.",
                     )
                     return@launch
                 }
@@ -872,7 +871,7 @@ internal object ReadAloudEngine {
                     error = null,
                 )
                 // Prefetch next 2 sentences if using Azure TTS so transitions are instant.
-                if (!BuildConfig.EREADER_BUILD && activeConfig.hasAzure && sentence.clipPath == null) {
+                if (activeConfig.useAzure && sentence.clipPath == null) {
                     prefetchNextSentences(store, book, index + 1)
                 }
             } catch (cancelled: CancellationException) {
@@ -900,11 +899,9 @@ internal object ReadAloudEngine {
                 return f to label
             }
         }
-        // 2. E-Ink flavor plays pre-generated offline .hbook audio only (no cloud/local TTS synthesis).
-        if (BuildConfig.EREADER_BUILD) return null
-        // Azure Neural TTS (check cache first, then synthesize & cache in desktop-compatible .hbook layout).
+        // 2. Azure Neural TTS when selected & configured (check cache first, then synthesize & cache).
         val cfg = activeConfig
-        if (cfg.hasAzure) {
+        if (cfg.useAzure) {
             val voice = cfg.voiceFor(book.language)
             val rate = cfg.rateFor(book.language)
             val clipFile = store.azureClipFile(book.id, voice, rate, sentence.text)
@@ -915,7 +912,7 @@ internal object ReadAloudEngine {
             val shortVoice = voice.substringAfterLast('-').removeSuffix("Neural")
             return clipFile to "Azure · $shortVoice"
         }
-        // 3. Built-in Android System TTS fallback (synthesized to temp WAV so Media3/lockscreen/speed all work!).
+        // 3. Built-in Android System TTS (synthesized to temp WAV so Media3/lockscreen/speed all work!).
         val app = appContext ?: return null
         val tts = acquireSystemTts(app, cfg.systemTtsEngine)
         tts.cleanupOldTemps()
@@ -925,6 +922,40 @@ internal object ReadAloudEngine {
             cfg.systemTtsLocaleEs,
         ) ?: return null
         return wav to tts.sourceLabel
+    }
+
+    /**
+     * Synthesize [text] into [dest] using the warm Android [SystemTtsSynthesizer]
+     * configured with [requestedEngine] and [spanishLocaleTag].
+     */
+    suspend fun synthesizeDeviceTtsToFile(
+        context: Context,
+        text: String,
+        language: BookLanguage,
+        requestedEngine: String,
+        spanishLocaleTag: String,
+        dest: File,
+    ): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val app = context.applicationContext
+        val tts = acquireSystemTts(app, requestedEngine)
+        tts.cleanupOldTemps()
+        val wav = tts.synthesizeToTempWav(clean, language, spanishLocaleTag) ?: return false
+        return try {
+            dest.parentFile?.mkdirs()
+            val tmp = File(dest.parentFile, "${dest.name}.tmp")
+            wav.copyTo(tmp, overwrite = true)
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            dest.isFile && dest.length() > 44L
+        } catch (_: Exception) {
+            false
+        } finally {
+            wav.delete()
+        }
     }
 
     private suspend fun acquireSystemTts(
@@ -947,7 +978,7 @@ internal object ReadAloudEngine {
 
     private fun prefetchNextSentences(store: BookAudioStore, book: ImportedBook, startIdx: Int) {
         val cfg = activeConfig
-        if (!cfg.hasAzure) return
+        if (!cfg.useAzure) return
         val voice = cfg.voiceFor(book.language)
         val rate = cfg.rateFor(book.language)
         val targets = (startIdx until (startIdx + 2).coerceAtMost(sentences.size)).map { sentences[it] }
@@ -1003,6 +1034,7 @@ internal object ReadAloudEngine {
         val cur = _state.value
         if (!cur.active) return
         pausedByLookup = false
+        pausedByWordAudio = false
         if (cur.error != null) {
             if (nativeClips.isNotEmpty()) playNativeClipAt(cur.sentenceIndex, autoPlay = true)
             else playSentenceAt(cur.sentenceIndex, autoPlay = true)
@@ -1032,7 +1064,7 @@ internal object ReadAloudEngine {
         val exo = player ?: return
         if (pausedByLookup && _state.value.active) {
             pausedByLookup = false
-            if (!pausedByGoalSound) exo.play()
+            if (!pausedByGoalSound && !pausedByWordAudio) exo.play()
         }
     }
 
@@ -1101,7 +1133,23 @@ internal object ReadAloudEngine {
         val exo = player ?: return
         if (pausedByGoalSound && _state.value.active) {
             pausedByGoalSound = false
-            if (!pausedByLookup) exo.play()
+            if (!pausedByLookup && !pausedByWordAudio) exo.play()
+        }
+    }
+
+    fun pauseForWordAudio() {
+        val exo = player ?: return
+        if (_state.value.active && exo.isPlaying) {
+            pausedByWordAudio = true
+            exo.pause()
+        }
+    }
+
+    fun resumeAfterWordAudio() {
+        val exo = player ?: return
+        if (pausedByWordAudio && _state.value.active) {
+            pausedByWordAudio = false
+            if (!pausedByLookup && !pausedByGoalSound) exo.play()
         }
     }
 
@@ -1215,6 +1263,7 @@ internal object ReadAloudEngine {
         nativeCurrentAudioPath = null
         pausedByLookup = false
         pausedByGoalSound = false
+        pausedByWordAudio = false
         onChapterFinished = null
         player?.volume = 1.0f
         player?.stop()

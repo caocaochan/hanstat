@@ -1177,6 +1177,7 @@ private fun YeduApp(
                     lookupLatinContext = { para, off -> offlineLibrary.lookupLatinContext(para, off, selectedBook.language) },
                     lookupInPopup = { req, lang -> offlineLibrary.lookupInPopup(req, lang) },
                     explainKoreanGrammar = { surface, headword, trace -> offlineLibrary.explainKoreanGrammar(surface, headword, trace) },
+                    onSpeakWord = { text, lang -> offlineLibrary.wordClip(text, lang) },
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
                     loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
                     loadBookAudioProfiles = { imp -> offlineLibrary.scanBookAudioSummary(imp)?.profiles.orEmpty() },
@@ -1191,7 +1192,7 @@ private fun YeduApp(
                             cfg.withSpeedFor(selectedBook.language, speed)
                         }
                     },
-                    canPregenerateAudio = !BuildConfig.EREADER_BUILD && offlineLibrary.readAloudConfig.hasAzure,
+                    canPregenerateAudio = offlineLibrary.readAloudConfig.hasAzure,
                     onPregenerateChapters = imported?.takeIf { scratch == null }?.let { imp ->
                         { spines, onProg ->
                             offlineLibrary.pregenerateAzureAudio(imp, spinesOnly = spines, onProgress = onProg)

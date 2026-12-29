@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -171,6 +172,8 @@ internal fun ReaderLookupSheet(
     onNestedLookup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
     /** On-demand Korean conjugation & grammar breakdown (curated offline notes + live KRDICT/STDICT excerpts). */
     onExplainKoreanGrammar: (suspend (String, String, List<String>) -> KoGrammarExplanation)? = null,
+    /** Synthesize or load a cached audio clip for pronouncing a popup word with the active Read Aloud voice. */
+    onSpeakWord: (suspend (String, BookLanguage) -> java.io.File?)? = null,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val savedThemes: List<SavedReaderTheme> = remember(ctx, popupSettings.popupThemeId) {
@@ -273,6 +276,78 @@ internal fun ReaderLookupSheet(
         }
     }
     fun ankiTermKey(term: String, lang: BookLanguage = activeLanguage): String = "${lang.name}:$term"
+    var speakingKey by remember { mutableStateOf<String?>(null) }
+    var speakJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var wordPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    fun stopSpeakingWord() {
+        speakJob?.cancel()
+        speakJob = null
+        wordPlayer?.let { mp ->
+            runCatching { mp.stop() }
+            runCatching { mp.release() }
+        }
+        wordPlayer = null
+        speakingKey = null
+        ReadAloudEngine.resumeAfterWordAudio()
+    }
+    LaunchedEffect(visible) {
+        if (!visible) stopSpeakingWord()
+    }
+    DisposableEffect(Unit) {
+        onDispose { stopSpeakingWord() }
+    }
+    fun speakWord(key: String, text: String, lang: BookLanguage) {
+        val synth = onSpeakWord ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        stopSpeakingWord()
+        speakingKey = key
+        speakJob = sheetScope.launch {
+            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { synth(clean, lang) }.getOrNull()
+            }
+            if (speakingKey != key) return@launch
+            if (file == null || !file.isFile || file.length() == 0L) {
+                speakingKey = null
+                notifyFeedback("No Read aloud voice is available for ${lang.label}.", isError = true)
+                return@launch
+            }
+            ReadAloudEngine.pauseForWordAudio()
+            val mp = android.media.MediaPlayer()
+            runCatching {
+                mp.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                mp.setDataSource(file.absolutePath)
+                mp.setOnCompletionListener { player ->
+                    runCatching { player.release() }
+                    if (wordPlayer === player) wordPlayer = null
+                    if (speakingKey == key) speakingKey = null
+                    ReadAloudEngine.resumeAfterWordAudio()
+                }
+                mp.setOnErrorListener { player, _, _ ->
+                    runCatching { player.release() }
+                    if (wordPlayer === player) wordPlayer = null
+                    if (speakingKey == key) speakingKey = null
+                    ReadAloudEngine.resumeAfterWordAudio()
+                    notifyFeedback("Could not play pronunciation.", isError = true)
+                    true
+                }
+                mp.prepare()
+                wordPlayer = mp
+                mp.start()
+            }.onFailure {
+                runCatching { mp.release() }
+                if (wordPlayer === mp) wordPlayer = null
+                if (speakingKey == key) speakingKey = null
+                ReadAloudEngine.resumeAfterWordAudio()
+                notifyFeedback("Could not play pronunciation.", isError = true)
+            }
+        }
+    }
     fun runQuickAdd(term: String, lang: BookLanguage, action: suspend () -> AnkiAddResult) {
         val key = ankiTermKey(term, lang)
         if (ankiAddingTerms[key] == true) return
@@ -541,9 +616,15 @@ internal fun ReaderLookupSheet(
                                     }
                                 }
                             }
+                            val spokenText = lookupSpokenText(group, activeLanguage)
+                            val speakKey = "term-$index-${activeLanguage.name}-$spokenText"
                             LookupTerm(
                                 group, activeLanguage, status, named, info, popupSettings, frequencyTitles, openNested,
                                 allowLatinLookup = hasLatinDicts,
+                                speaking = speakingKey == speakKey,
+                                onSpeak = onSpeakWord?.takeIf { spokenText.isNotEmpty() }?.let {
+                                    { speakWord(speakKey, spokenText, activeLanguage) }
+                                },
                                 onMarkKnown = { onMarkKnown(knownWord, activeLanguage, !status.listedOrStudied) },
                                 onToggleName = { onToggleName(group.written, activeLanguage) },
                                 saved = saved,
@@ -829,7 +910,26 @@ internal fun ReaderLookupSheet(
                     }
                     sample -> {
                         item(key = "sample-title", contentType = "term") {
-                            LookupHeadword(AnnotatedString(activeSelectedText.take(16)), Modifier.measureLookupResult(performance, performanceId))
+                            val sampleTerm = activeSelectedText.trim().take(16)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                LookupHeadword(
+                                    AnnotatedString(sampleTerm),
+                                    Modifier.weight(1f, fill = false).measureLookupResult(performance, performanceId),
+                                )
+                                if (popupSettings.shows("speak") && onSpeakWord != null && sampleTerm.isNotEmpty()) {
+                                    val speakKey = "sample-${activeLanguage.name}-$sampleTerm"
+                                    LookupIcon(
+                                        Glyph.Sound,
+                                        "Pronounce word",
+                                        onClick = { speakWord(speakKey, sampleTerm, activeLanguage) },
+                                        on = speakingKey == speakKey,
+                                    )
+                                }
+                            }
                         }
                         val entries = PreviewWords.filter { it.language == language && activeSelectedText.contains(it.term) }
                         items(entries) { word ->
@@ -851,7 +951,25 @@ internal fun ReaderLookupSheet(
                             val term = activeSelectedText.trim().take(16)
                             val status = remember(term, activeLanguage, vocabVersion) { knowledgeStatus(term, activeLanguage) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                LookupHeadword(AnnotatedString(term), Modifier.weight(1f).measureLookupResult(performance, performanceId))
+                                Row(
+                                    Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    LookupHeadword(
+                                        AnnotatedString(term),
+                                        Modifier.weight(1f, fill = false).measureLookupResult(performance, performanceId),
+                                    )
+                                    if (popupSettings.shows("speak") && onSpeakWord != null && term.isNotEmpty()) {
+                                        val speakKey = "empty-${activeLanguage.name}-$term"
+                                        LookupIcon(
+                                            Glyph.Sound,
+                                            "Pronounce word",
+                                            onClick = { speakWord(speakKey, term, activeLanguage) },
+                                            on = speakingKey == speakKey,
+                                        )
+                                    }
+                                }
                                 if (term.isNotEmpty()) {
                                     val named = remember(term, activeLanguage, vocabVersion) { isName(term, activeLanguage) }
                                     val dupKey = ankiTermKey(term, activeLanguage)
@@ -1088,6 +1206,15 @@ private fun cachedPinyinToneSpans(reading: String, headword: String): List<io.gi
     return pinyinToneSpans(reading, headword).also { pinyinSpansCache.put(key, it) }
 }
 
+/** Text to pronounce for a popup entry: kana reading for Japanese when available, otherwise headword. */
+internal fun lookupSpokenText(group: DictionaryLookupGroup, language: BookLanguage): String {
+    if (language == BookLanguage.Japanese) {
+        val kana = group.readings.firstOrNull { it.isNotBlank() }?.trim()
+        if (!kana.isNullOrEmpty()) return kana
+    }
+    return group.term.trim()
+}
+
 @Composable
 private fun LookupTerm(
     group: DictionaryLookupGroup,
@@ -1105,6 +1232,8 @@ private fun LookupTerm(
     onAnki: () -> Unit,
     onAnkiLongPress: () -> Unit,
     onHistory: (() -> Unit)? = null,
+    speaking: Boolean = false,
+    onSpeak: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     allowLatinLookup: Boolean = true,
     ankiDuplicate: Boolean = false,
@@ -1204,18 +1333,28 @@ private fun LookupTerm(
     })
     val forms = if (popupSettings.shows("forms")) group.forms.joinToString(" · ") else ""
     val trace = if (popupSettings.shows("grammar")) group.trace else emptyList()
+    val showSpeak = popupSettings.shows("speak") && onSpeak != null
+    val speakButton: (@Composable () -> Unit)? = if (!showSpeak) null else ({
+        LookupIcon(
+            Glyph.Sound,
+            "Pronounce word",
+            onClick = onSpeak,
+            on = speaking,
+        )
+    })
     Column(Modifier.fillMaxWidth()) {
         if (BuildConfig.EREADER_BUILD) {
             val pronunciation = (if (showPitch) readings.drop(1) else readings) +
                 ipaReadings.filterNot { it in readings }
             EInkTermHeading(word, pronunciation.joinToString(" · "), badgeLine, article, forms,
-                modifier, allowLatinLookup, onLookup, pitch, actions) {
+                modifier, allowLatinLookup, onLookup, pitch, actions, speakButton) {
                 LookupInfoLine("", frequencyBadges, if (onToggleKoreanGrammar == null) trace else emptyList(), info)
             }
         } else {
-            HeadingWithActions(word.text, actions) {
+            HeadingWithActions(word.text, actions, extraHeadingWidth = if (showSpeak) 34.dp else 0.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     LookupHeadword(
-                        word, modifier,
+                        word, modifier.weight(1f, fill = false),
                         spoken = (readings + ipaReadings).joinToString(", "),
                         over = sounds.first,
                         overStart = readings.isEmpty() && ipaReadings.size > 1,
@@ -1228,6 +1367,8 @@ private fun LookupTerm(
                         allowLatinLookup = allowLatinLookup,
                         onLookup = onLookup,
                     )
+                    speakButton?.invoke()
+                }
             }
             LookupInfoLine(badgeLine, frequencyBadges, if (onToggleKoreanGrammar == null) trace else emptyList(), info)
         }
@@ -1242,12 +1383,18 @@ private fun LookupTerm(
  * have to be broken to stand there.
  */
 @Composable
-private fun HeadingWithActions(word: String, actions: @Composable () -> Unit, heading: @Composable () -> Unit) {
+private fun HeadingWithActions(
+    word: String,
+    actions: @Composable () -> Unit,
+    extraHeadingWidth: androidx.compose.ui.unit.Dp = 0.dp,
+    heading: @Composable () -> Unit,
+) {
     val measurer = rememberTextMeasurer()
     val style = lookupHeadwordStyle()
     val density = LocalDensity.current
-    val whole = remember(word, style, density) {
-        word.split(' ', '-').maxOf { measurer.measure(it, style, softWrap = false).size.width }
+    val whole = remember(word, style, density, extraHeadingWidth) {
+        word.split(' ', '-').maxOf { measurer.measure(it, style, softWrap = false).size.width } +
+            with(density) { extraHeadingWidth.roundToPx() }
     }
     Layout(contents = listOf(heading, { Row { actions() } }), Modifier.fillMaxWidth()) { (headings, icons), limits ->
         val gap = 6.dp.roundToPx()

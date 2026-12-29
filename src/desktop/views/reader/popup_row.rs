@@ -261,6 +261,23 @@ fn action(
         .child(icon(which, 18.0, on, tint))
 }
 
+/// Text to pronounce for a popup entry: the kana reading for Japanese when
+/// available, otherwise the headword.
+pub(super) fn popup_spoken_text(g: &crate::dict_popup::PopupGroup, lang: Lang) -> String {
+    if lang.is_ja() {
+        let raw = g.raw_reading.trim();
+        if !raw.is_empty() {
+            return raw.to_owned();
+        }
+        let kana: String = g.reading_tones.iter().map(|(s, _)| s.as_str()).collect();
+        let trimmed = kana.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    g.headword.trim().to_owned()
+}
+
 pub(super) fn render_popup_row(
     app: &YeduApp,
     lookup: &ActiveLookup,
@@ -473,12 +490,16 @@ pub(super) fn render_popup_row(
                 );
 
             // A word too long to stand beside the icons whole gets a line of its own.
+            let spoken_word = popup_spoken_text(g, lang_for_word);
+            let show_speak = pop_cfg.shows("speak") && !spoken_word.is_empty();
+            let speaking_this = app.popup_word_audio_active == Some((level, gi));
             let icons = ["known", "name", "save", "history", "card"]
                 .iter()
                 .filter(|k| pop_cfg.shows(k))
                 .count();
+            let speak_w = if show_speak { 38.0 } else { 0.0 };
             let own_line = pctx.width > 0.0
-                && unbreakable_width(&g.headword, pctx.head_fs)
+                && unbreakable_width(&g.headword, pctx.head_fs) + speak_w
                     > pctx.width - POPUP_SIDES - 8.0 - icons as f32 * 30.0;
             let mut header = div()
                 .w_full()
@@ -521,6 +542,40 @@ pub(super) fn render_popup_row(
                             )
                         })
                         .child(headword_el)
+                        .when(show_speak, |d| {
+                            let word_to_speak = spoken_word.clone();
+                            let app_c = pctx.app_ent.clone();
+                            d.child(
+                                action(
+                                    ("pop-speak", id_base + gi),
+                                    Icon::Sound,
+                                    speaking_this,
+                                    if speaking_this {
+                                        rth.accent()
+                                    } else {
+                                        rth.text()
+                                    },
+                                    true,
+                                    rth,
+                                )
+                                .tooltip(tip("Pronounce word", app_th.dark))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let text = word_to_speak.clone();
+                                    app_c.update(cx, |this, cx| {
+                                        this.speak_popup_word(
+                                            level,
+                                            gi,
+                                            text,
+                                            lang_for_word,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            )
+                        })
                         .children(pron)
                         .when(
                             pop_cfg.shows("status") && matches!(
@@ -1791,5 +1846,53 @@ pub(super) fn render_popup_row(
                 )
                 .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lang, popup_spoken_text};
+    use crate::dict_popup::PopupGroup;
+
+    fn sample_group(headword: &str, raw_reading: &str, reading_tones: Vec<(&str, u8)>) -> PopupGroup {
+        PopupGroup {
+            headword: headword.to_owned(),
+            book_word: headword.to_owned(),
+            form: headword.to_owned(),
+            written: headword.to_owned(),
+            raw_reading: raw_reading.to_owned(),
+            scripts_simp: None,
+            scripts_trad: None,
+            unlisted: false,
+            forms: Vec::new(),
+            pron: Vec::new(),
+            pitch: Vec::new(),
+            gender: None,
+            trace: Vec::new(),
+            reading_tones: reading_tones
+                .into_iter()
+                .map(|(s, t)| (s.to_owned(), t))
+                .collect(),
+            freqs_full: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn popup_spoken_text_prefers_kana_for_japanese_and_headword_elsewhere() {
+        let ja = sample_group("今日", "きょう", vec![("きょう", 0)]);
+        assert_eq!(popup_spoken_text(&ja, Lang::Ja), "きょう");
+
+        let ja_tones_only = sample_group("橋", "", vec![("はし", 0)]);
+        assert_eq!(popup_spoken_text(&ja_tones_only, Lang::Ja), "はし");
+
+        let ja_kana_headword = sample_group("ありがとう", "", vec![]);
+        assert_eq!(popup_spoken_text(&ja_kana_headword, Lang::Ja), "ありがとう");
+
+        let zh = sample_group("学校", "xue2 xiao4", vec![("xué", 2), ("xiào", 4)]);
+        assert_eq!(popup_spoken_text(&zh, Lang::Zh), "学校");
+
+        let en = sample_group("evening", "", vec![]);
+        assert_eq!(popup_spoken_text(&en, Lang::En), "evening");
     }
 }

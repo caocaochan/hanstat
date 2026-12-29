@@ -2517,6 +2517,7 @@ fn popup_controls(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> D
         (
             "Word actions",
             &[
+                ("speak", "Pronounce word", Icon::Sound),
                 ("known", "Mark known", Icon::KnownWord),
                 ("name", "Mark as name", Icon::ProperName),
                 ("save", "Save word", Icon::SaveWord),

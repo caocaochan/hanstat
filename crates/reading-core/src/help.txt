@@ -70,6 +70,7 @@ complete|Mark as read|Record completion and review the proposed reading dates an
 review|Prepare next chapter|Choose unknown words from the next chapter for flashcards.
 @dictionary|Reading|Popup dictionary
 #Word actions
+sound|Pronounce word|Hear the word spoken with your selected Read aloud voice.|Uses the kana reading for Japanese words.|speak audio listen voice
 known-word|Mark known|Add the word to your known vocabulary.|Select again to unmark it. A studied word marked Young or Mature is read-only here.|check list tick unknown remove from known vocabulary|mark-known
 proper-name|Mark as name|Treat the word as a name or special term.|Select again to remove the name tag.|person user profile
 D:save-word|Save word|Add the word to this book’s saved list.|Select again to remove it. Export from Book → Export → Saved words CSV.|bookmark ribbon unsave

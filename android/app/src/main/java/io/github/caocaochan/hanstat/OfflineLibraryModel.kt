@@ -3718,56 +3718,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return addAnkiNoteFields(language, fields, cardContext.word, cardContext)
     }
 
-    private fun synthesizeSystemTtsToFile(text: String, language: BookLanguage, dest: File): Boolean {
-        val latch = java.util.concurrent.CountDownLatch(1)
-        var ok = false
-        var engine: android.speech.tts.TextToSpeech? = null
-        val utteranceId = "yedu_${System.nanoTime()}"
-        val locale = when (language) {
-            BookLanguage.Simplified -> java.util.Locale.SIMPLIFIED_CHINESE
-            BookLanguage.Traditional -> java.util.Locale.TRADITIONAL_CHINESE
-            BookLanguage.Korean -> java.util.Locale.KOREA
-            BookLanguage.Japanese -> java.util.Locale.JAPAN
-            BookLanguage.English -> java.util.Locale.US
-            BookLanguage.German -> java.util.Locale.GERMANY
-            BookLanguage.French -> java.util.Locale.FRANCE
-            BookLanguage.Spanish -> java.util.Locale.forLanguageTag("es-ES")
-            BookLanguage.Indonesian -> java.util.Locale.forLanguageTag("id-ID")
-        }
-        try {
-            engine = android.speech.tts.TextToSpeech(appContext) { status ->
-                if (status != android.speech.tts.TextToSpeech.SUCCESS) {
-                    latch.countDown()
-                    return@TextToSpeech
-                }
-                val tts = engine ?: return@TextToSpeech
-                tts.language = locale
-                tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                    override fun onStart(id: String?) = Unit
-                    override fun onDone(id: String?) {
-                        if (id == utteranceId) {
-                            ok = dest.isFile && dest.length() > 64L
-                            latch.countDown()
-                        }
-                    }
-                    @Deprecated("Deprecated in Android API")
-                    override fun onError(id: String?) {
-                        if (id == utteranceId) latch.countDown()
-                    }
-                    override fun onError(id: String?, errorCode: Int) {
-                        if (id == utteranceId) latch.countDown()
-                    }
-                })
-                val res = tts.synthesizeToFile(text, null, dest, utteranceId)
-                if (res != android.speech.tts.TextToSpeech.SUCCESS) latch.countDown()
-            }
-            latch.await(8, java.util.concurrent.TimeUnit.SECONDS)
-        } catch (_: Throwable) {
-            ok = false
-        } finally {
-            runCatching { engine?.shutdown() }
-        }
-        return ok
+    private suspend fun synthesizeSystemTtsToFile(text: String, language: BookLanguage, dest: File): Boolean {
+        val cfg = readAloudConfig
+        return ReadAloudEngine.synthesizeDeviceTtsToFile(
+            context = appContext,
+            text = text,
+            language = language,
+            requestedEngine = cfg.systemTtsEngine,
+            spanishLocaleTag = cfg.systemTtsLocaleEs,
+            dest = dest,
+        )
     }
 
     /** The fields with audio and picture, and what is missing. [give] takes a file and says what stands for it in a field. */
@@ -3804,24 +3764,30 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return fields.map { it.replace(PICTURE_TAG, tag.orEmpty()) } to if (tag == null) "picture unavailable" else null
     }
 
-    /** A word read by the voice of Read aloud, for cards. Not for the UI thread. */
-    internal fun wordClip(word: String, language: BookLanguage): File? {
+    /** A word read by the voice of Read aloud, for cards and popup pronunciation. Not for the UI thread. */
+    internal suspend fun wordClip(word: String, language: BookLanguage): File? {
+        val clean = word.trim()
+        if (clean.isEmpty()) return null
         val cfg = readAloudConfig
-        val cachedMp3 = wordAudioClip(appContext.filesDir, cfg, language, word, azure = true)
-        val cachedWav = wordAudioClip(appContext.filesDir, cfg, language, word, azure = false)
+        val cachedMp3 = wordAudioClip(appContext.filesDir, cfg, language, clean, azure = true)
+        val cachedWav = wordAudioClip(appContext.filesDir, cfg, language, clean, azure = false)
         cachedMp3.parentFile?.mkdirs()
-        if (cachedMp3.isFile && cachedMp3.length() > 64L) return cachedMp3
-        if (cfg.hasAzure) {
-            runCatching { audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, cfg.voiceFor(language), cfg.rateFor(language), word, cachedMp3) }
+        if (cfg.useAzure) {
+            if (cachedMp3.isFile && cachedMp3.length() > 64L) return cachedMp3
+            runCatching {
+                audioStore.synthesizeAzureSentence(
+                    cfg.azureRegion, cfg.azureKey, cfg.voiceFor(language), cfg.rateFor(language), clean, cachedMp3,
+                )
+            }
             if (cachedMp3.isFile && cachedMp3.length() > 64L) return cachedMp3
         }
-        // The device voice stands in while Azure can't be reached.
-        if (cachedWav.length() > 64L || synthesizeSystemTtsToFile(word, language, cachedWav)) return cachedWav
+        // Device TTS when selected, or standing in while Azure can't be reached.
+        if (cachedWav.length() > 64L || synthesizeSystemTtsToFile(clean, language, cachedWav)) return cachedWav
         cachedWav.delete() // Perhaps cut off in the middle.
         return null
     }
 
-    private fun attachAnkiAudioIfNeeded(
+    private suspend fun attachAnkiAudioIfNeeded(
         profile: AnkiCardProfile,
         model: AnkiModelInfo,
         fields: List<String>,
@@ -3838,7 +3804,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     /** What [give] makes of the word's and the sentence's voice clip, and what is missing. */
-    private fun cardClips(
+    private suspend fun cardClips(
         ctx: AnkiCardContext, language: BookLanguage, needsWord: Boolean, needsSentence: Boolean, give: (File, String) -> String?,
     ): Triple<String, String, List<String>> {
         val cfg = readAloudConfig
@@ -3876,7 +3842,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val clipFile = extractedFile
                 if (clipFile != null && clipFile.isFile && clipFile.length() > 64L) {
                     give(clipFile, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
-                } else if (cfg.hasAzure) {
+                } else if (cfg.useAzure) {
                     audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, fallbackMp3)
                     give(fallbackMp3, "yedu_sentence_$hashHex")?.let { sentenceTag = it }
                 }

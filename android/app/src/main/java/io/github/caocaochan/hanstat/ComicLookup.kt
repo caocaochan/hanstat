@@ -179,6 +179,7 @@ internal fun ComicLookupPopup(
         lookupWord = { model.lookupWord(it, language) },
         lookupInPopup = { request, lang -> model.lookupInPopup(request, lang) },
         explainKoreanGrammar = { surface, headword, trace -> model.explainKoreanGrammar(surface, headword, trace) },
+        onSpeakWord = { text, lang -> model.wordClip(text, lang) },
         ankiState = model.anki,
         onQuickAddAnkiCard = { context, lang ->
             model.review.maker.make(context.copy(picture = panel(), offset = lookup.bubble?.second, chapterSpine = lookup.bubble?.first ?: context.chapterSpine, comic = true), lang)

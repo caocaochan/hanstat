@@ -161,6 +161,15 @@ internal fun SettingsPreview(
             onClick = { onDetail(SettingsGroup.Dictionary) },
         )
     }
+    val voicesRow = @Composable {
+        PreferenceRow(
+            title = SettingsGroup.Voices.title,
+            detail = SettingsGroup.Voices.detail,
+            glyph = Glyph.ReadAloud,
+            selected = selectedGroup == SettingsGroup.Voices,
+            onClick = { onDetail(SettingsGroup.Voices) },
+        )
+    }
     val shortcutsRow = @Composable {
         PreferenceRow(
             title = SettingsGroup.Shortcuts.title,
@@ -347,7 +356,7 @@ internal fun SettingsPreview(
 
     if (BuildConfig.EREADER_BUILD) {
         PreviewPanel {
-            SettingsTab("Reading", readerRow, einkRow, dictionaryRow, shortcutsRow)
+            SettingsTab("Reading", readerRow, einkRow, dictionaryRow, voicesRow, shortcutsRow)
             SettingsTab("Learning", goalsRow, analysisRow, howRow, comicsRow, reviewRow)
             SettingsTab("Sync", dropboxRow, computerRow, ankiRow, lastingTalesRow)
             SettingsTab(
@@ -484,16 +493,8 @@ internal fun SettingsPreview(
                 readerRow()
                 PreferenceDivider()
                 dictionaryRow()
-                if (!BuildConfig.EREADER_BUILD) {
-                    PreferenceDivider()
-                    PreferenceRow(
-                        title = SettingsGroup.Voices.title,
-                        detail = SettingsGroup.Voices.detail,
-                        glyph = Glyph.ReadAloud,
-                        selected = selectedGroup == SettingsGroup.Voices,
-                        onClick = { onDetail(SettingsGroup.Voices) },
-                    )
-                }
+                PreferenceDivider()
+                voicesRow()
                 PreferenceDivider()
                 shortcutsRow()
             }

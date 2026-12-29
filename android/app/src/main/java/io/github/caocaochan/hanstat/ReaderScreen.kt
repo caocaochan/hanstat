@@ -475,6 +475,7 @@ internal fun ReaderScreen(
     lookupLatinContext: (suspend (String, Int) -> List<DictionaryLookupGroup>)? = null,
     lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
     explainKoreanGrammar: (suspend (String, String, List<String>) -> io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation)? = null,
+    onSpeakWord: (suspend (String, BookLanguage) -> java.io.File?)? = null,
     bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
@@ -2700,6 +2701,7 @@ internal fun ReaderScreen(
             lookupWord = lookupWord,
             lookupInPopup = lookupInPopup,
             explainKoreanGrammar = explainKoreanGrammar,
+            onSpeakWord = onSpeakWord,
             onLookupLoaded = syncViewportLookupOverlay,
             ankiState = ankiState,
             onQuickAddAnkiCard = onQuickAddAnkiCard,
@@ -3992,6 +3994,7 @@ internal fun ReaderLookupOverlay(
     lookupWord: suspend (String) -> List<DictionaryLookupGroup>,
     lookupInPopup: (suspend (NestedLookupRequest, BookLanguage) -> PopupLookupResult)? = null,
     explainKoreanGrammar: (suspend (String, String, List<String>) -> io.github.caocaochan.hanstat.readerbridge.KoGrammarExplanation)? = null,
+    onSpeakWord: (suspend (String, BookLanguage) -> java.io.File?)? = null,
     onLookupLoaded: () -> Unit = {},
     ankiState: AnkiDroidState,
     onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult,
@@ -4159,6 +4162,7 @@ internal fun ReaderLookupOverlay(
             PopupLookupResult(lookupWord(req.displayQuery), lang)
         },
         onExplainKoreanGrammar = explainKoreanGrammar,
+        onSpeakWord = onSpeakWord,
         onDismiss = onDismiss,
     )
 }

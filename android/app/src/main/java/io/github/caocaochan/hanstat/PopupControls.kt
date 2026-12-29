@@ -21,6 +21,7 @@ private data class PopupOption(val key: String, val label: String, val glyph: Gl
 
 private val popupOptions = listOf(
     "Word actions" to listOf(
+        PopupOption("speak", "Pronounce word", Glyph.Sound),
         PopupOption("known", "Mark known", Glyph.KnownWord),
         PopupOption("name", "Mark as name", Glyph.ProperName),
         PopupOption("save", "Save word", Glyph.SaveWord),

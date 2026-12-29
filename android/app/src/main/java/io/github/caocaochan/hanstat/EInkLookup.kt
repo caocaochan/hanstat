@@ -158,6 +158,7 @@ internal fun EInkTermHeading(
     word: AnnotatedString, reading: String, levels: String, article: String?, forms: String,
     modifier: Modifier, latin: Boolean, lookup: ((NestedLookupRequest) -> Unit)?,
     pitch: (@Composable () -> Unit)?, actions: @Composable () -> Unit,
+    speak: (@Composable () -> Unit)? = null,
     details: @Composable () -> Unit,
 ) {
     val type = MaterialTheme.typography
@@ -168,6 +169,7 @@ internal fun EInkTermHeading(
             if (article != null) PopupText(article, style = type.labelLarge, end = CopySpace)
             LookupText(word, lookup, allowLatinLookup = latin, style = type.titleLarge.copy(fontSize = 25.sp, lineHeight = 31.sp),
                 end = if (reading.isEmpty()) CopyLine else CopySpace)
+            speak?.invoke()
             pitch?.invoke()
             if (reading.isNotBlank()) PopupText(reading, style = type.titleSmall)
             if (levels.isNotBlank()) PopupText(levels, style = type.labelSmall.copy(fontWeight = FontWeight.Medium), color = p.muted)

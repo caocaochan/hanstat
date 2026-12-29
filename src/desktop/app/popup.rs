@@ -387,7 +387,85 @@ impl YeduApp {
         }
     }
 
+    pub fn stop_popup_word_audio(&mut self) {
+        self.popup_word_audio_gen = self.popup_word_audio_gen.wrapping_add(1);
+        if let Some(flag) = self.popup_word_audio_stop.take() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.popup_word_audio_active = None;
+        self.tts.set_word_sound_pause(false);
+    }
+
+    /// Pronounce a dictionary popup word with the active Read Aloud voice for `lang`.
+    pub fn speak_popup_word(
+        &mut self,
+        level: usize,
+        gi: usize,
+        text: String,
+        lang: Lang,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = text.trim().to_owned();
+        if clean.is_empty() {
+            return;
+        }
+        self.stop_voice_preview();
+        self.stop_popup_word_audio();
+        let traditional = if lang.is_zh() {
+            if !self.no_book_shown()
+                && let Some(open) = &self.store.open_book
+            {
+                open.script_lang() == hanstat_reading_core::typeset::ScriptLang::ZhHant
+            } else {
+                self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Traditional
+            }
+        } else {
+            false
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        self.popup_word_audio_stop = Some(stop);
+        let word_gen = self.popup_word_audio_gen;
+        self.popup_word_audio_active = Some((level, gi));
+        self.tts.set_word_sound_pause(true);
+        self.notify_dict_popup(cx);
+        let tts_cfg = self.tts.config.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let (samples, rate) = crate::tts_engine::synthesize_popup_word_audio(
+                        &tts_cfg,
+                        lang,
+                        traditional,
+                        &clean,
+                    )?;
+                    if stop_bg.load(std::sync::atomic::Ordering::Relaxed) || samples.is_empty() {
+                        return Ok(());
+                    }
+                    crate::tts_engine::play_f32_samples_cancellable(&samples, rate, &stop_bg)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.popup_word_audio_gen != word_gen {
+                    return;
+                }
+                app.popup_word_audio_stop = None;
+                app.popup_word_audio_active = None;
+                app.tts.set_word_sound_pause(false);
+                if let Err(e) = res {
+                    app.push_toast(e, cx);
+                }
+                app.notify_dict_popup(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn close_all_popups(&mut self) -> bool {
+        self.stop_popup_word_audio();
         self.finish_history_lookup();
         let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
         self.popup_children.clear();

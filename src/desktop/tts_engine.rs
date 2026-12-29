@@ -1008,6 +1008,7 @@ pub struct TtsController {
     pub active_source_label: Arc<Mutex<Option<String>>>,
     pub paused_by_popup: bool,
     pub paused_by_goal_sound: bool,
+    pub paused_by_word_sound: bool,
     pub active_book_id: String,
     pub batch: Option<BatchGenProgress>,
 }
@@ -1045,6 +1046,7 @@ impl TtsController {
             active_source_label: Arc::new(Mutex::new(None)),
             paused_by_popup: false,
             paused_by_goal_sound: false,
+            paused_by_word_sound: false,
             active_book_id: String::new(),
             batch: None,
         }
@@ -1081,6 +1083,7 @@ impl TtsController {
             self.paused.store(next, Ordering::SeqCst);
             self.paused_by_popup = false;
             self.paused_by_goal_sound = false;
+            self.paused_by_word_sound = false;
         }
     }
 
@@ -1089,6 +1092,7 @@ impl TtsController {
             self.paused.store(paused, Ordering::SeqCst);
             self.paused_by_popup = false;
             self.paused_by_goal_sound = false;
+            self.paused_by_word_sound = false;
         }
     }
 
@@ -1151,8 +1155,26 @@ impl TtsController {
             self.paused.store(true, Ordering::SeqCst);
             self.paused_by_goal_sound = true;
         } else if !active && self.paused_by_goal_sound {
-            self.paused.store(false, Ordering::SeqCst);
             self.paused_by_goal_sound = false;
+            if !self.paused_by_popup && !self.paused_by_word_sound {
+                self.paused.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn set_word_sound_pause(&mut self, active: bool) {
+        if !self.is_active() {
+            self.paused_by_word_sound = false;
+            return;
+        }
+        if active && !self.paused.load(Ordering::Relaxed) {
+            self.paused.store(true, Ordering::SeqCst);
+            self.paused_by_word_sound = true;
+        } else if !active && self.paused_by_word_sound {
+            self.paused_by_word_sound = false;
+            if !self.paused_by_popup && !self.paused_by_goal_sound {
+                self.paused.store(false, Ordering::SeqCst);
+            }
         }
     }
 
@@ -1217,6 +1239,7 @@ impl TtsController {
         self.chapter_finished.store(false, Ordering::SeqCst);
         self.paused_by_popup = false;
         self.paused_by_goal_sound = false;
+        self.paused_by_word_sound = false;
         self.active_para.store(usize::MAX, Ordering::SeqCst);
         self.sentence_index.store(0, Ordering::SeqCst);
         self.total_sentences.store(0, Ordering::SeqCst);
@@ -1274,8 +1297,10 @@ impl TtsController {
             self.paused.store(true, Ordering::SeqCst);
             self.paused_by_popup = true;
         } else if !popup_open && self.paused_by_popup {
-            self.paused.store(false, Ordering::SeqCst);
             self.paused_by_popup = false;
+            if !self.paused_by_goal_sound && !self.paused_by_word_sound {
+                self.paused.store(false, Ordering::SeqCst);
+            }
         }
     }
 
@@ -4620,6 +4645,73 @@ pub fn resolve_card_tts_audio(
             }))
         }
     }
+}
+
+/// Synthesize (or load from the word-audio cache) and decode a single dictionary
+/// popup word using the active language slot's selected Read Aloud voice.
+pub fn synthesize_popup_word_audio(
+    tts_config: &TtsConfig,
+    lang: Lang,
+    traditional: bool,
+    text: &str,
+) -> Result<(Vec<f32>, u32), String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("Nothing to pronounce.".to_owned());
+    }
+    let want_slot = match lang {
+        Lang::Ko => VoiceLangSlot::Korean,
+        Lang::Ja => VoiceLangSlot::Japanese,
+        Lang::En => VoiceLangSlot::English,
+        Lang::De => VoiceLangSlot::German,
+        Lang::Fr => VoiceLangSlot::French,
+        Lang::Es => VoiceLangSlot::Spanish,
+        Lang::Id => VoiceLangSlot::Indonesian,
+        Lang::Zh if traditional => VoiceLangSlot::Traditional,
+        Lang::Zh => VoiceLangSlot::Simplified,
+    };
+    let slot_cfg = if tts_config.active_slot == want_slot {
+        tts_config.clone()
+    } else {
+        TtsConfig::load_for_slot(want_slot)
+    };
+    if slot_cfg.source == TtsSource::Local {
+        if !want_slot.supports_local() {
+            return Err(format!(
+                "Local voice does not support {}. Choose Azure or System voice in Read aloud settings.",
+                want_slot.label()
+            ));
+        }
+        if !hanstat::tts_core::local::downloaded() {
+            return Err(
+                "Local voice model is not downloaded yet. Download it or pick another voice in Read aloud settings."
+                    .to_owned(),
+            );
+        }
+    }
+    let ctx = CardAudioContext {
+        book_id: String::new(),
+        chapter_idx: 0,
+        para_idx: 0,
+        sentence_byte_range: None,
+        chapter_paragraphs: Vec::new(),
+        traditional,
+        lang,
+        native: None,
+        tts_config: slot_cfg,
+    };
+    let Some(clip) = resolve_card_tts_audio(&ctx, clean, false)? else {
+        return Err(format!(
+            "No Read aloud voice is available for {}.",
+            want_slot.label()
+        ));
+    };
+    let start = &clip.bytes[..clip.bytes.len().min(256)];
+    if start.windows(8).any(|w| w == b"OpusHead") {
+        return hanstat::tts_core::opus::decode(clip.bytes);
+    }
+    let ext = clip.media_name.rsplit('.').next().unwrap_or("mp3");
+    decode_audio_mono(clip.bytes, ext)
 }
 
 #[cfg(test)]
