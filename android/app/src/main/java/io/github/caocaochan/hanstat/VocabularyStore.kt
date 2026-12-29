@@ -144,6 +144,11 @@ internal data class VocabularyState(
         matchWordForms = matchWordForms,
         skipHapax = skipHapax,
     )
+
+    companion object {
+        /** Stands in until the saved one is loaded. It says nothing about the words of the user. */
+        val NotLoaded = VocabularyState()
+    }
 }
 
 internal class VocabularyStore(context: Context) {
@@ -154,6 +159,9 @@ internal class VocabularyStore(context: Context) {
     private var cachedState: VocabularyState? = null
     private var cachedStamp: Long = -1L
     private var cachedLen: Long = -1L
+
+    /** There is a file that can't be read. The next [save] keeps it beside the new one. */
+    private var unreadable = false
 
     fun load(): VocabularyState = synchronized(lock) {
         if (!file.isFile) {
@@ -167,8 +175,12 @@ internal class VocabularyStore(context: Context) {
         cachedState?.let { hit ->
             if (stamp == cachedStamp && len == cachedLen) return hit
         }
-        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return VocabularyState()
-        val parsed = runCatching { parseState(JSONObject(raw)) }.getOrDefault(VocabularyState())
+        val parsed = runCatching { parseState(JSONObject(file.readText(Charsets.UTF_8))) }.getOrElse {
+            android.util.Log.w("Vocabulary", "The word file can't be read", it)
+            unreadable = true
+            return VocabularyState.NotLoaded
+        }
+        unreadable = false
         cachedState = parsed
         cachedStamp = stamp
         cachedLen = len
@@ -179,7 +191,16 @@ internal class VocabularyStore(context: Context) {
         dir.mkdirs()
         val payload = serializeState(state).toString()
         val tmp = File(dir, "state.json.tmp")
-        tmp.writeText(payload, Charsets.UTF_8)
+        java.io.FileOutputStream(tmp).use {
+            it.write(payload.toByteArray(Charsets.UTF_8))
+            // Before it takes the place of the old one, which is complete.
+            it.fd.sync()
+        }
+        if (unreadable) {
+            val kept = File(dir, "state.json.unreadable-${System.currentTimeMillis()}")
+            if (!file.renameTo(kept)) throw java.io.IOException("The word file can't be read or kept, so nothing was saved.")
+            unreadable = false
+        }
         if (!tmp.renameTo(file)) {
             file.writeText(payload, Charsets.UTF_8)
             tmp.delete()

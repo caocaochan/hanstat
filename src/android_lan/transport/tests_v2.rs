@@ -544,3 +544,209 @@ fn damaged_entries_do_not_stop_a_sync() {
 fn hex_of(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
 }
+
+mod history {
+    //! The reading history between this computer and a phone.
+    use super::super::*;
+    use hanstat_progress::exchange::exchange;
+    use hanstat_progress::history::Store;
+    use serde_json::{Value, json};
+
+    const MASK: u8 = 15;
+
+    fn store() -> Store {
+        Store::open(std::path::Path::new(":memory:")).unwrap()
+    }
+    fn look_up(db: &mut Store, times: i64) {
+        for i in 0..times {
+            db.apply(json!({"op":"event","kind":"lookup","lang":"zh","word":"明","clock":{"at":1_750_000_000_000i64 + i}}))
+                .unwrap();
+        }
+    }
+    fn lookups(db: &mut Store) -> i64 {
+        db.apply(json!({"op":"status","lang":"zh"})).unwrap()["lookups"]
+            .as_i64()
+            .unwrap()
+    }
+
+    /// A phone that goes away after so many messages.
+    struct Cut(TcpStream, u64);
+    impl Read for Cut {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl Write for Cut {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.1 = self.1.checked_sub(1).ok_or(io::ErrorKind::BrokenPipe)?;
+            Ok(())
+        }
+    }
+
+    /// One sync. `knows` tells for the computer and the phone if they say what
+    /// they have, as versions up to 2026.12.28.01 don't. The phone goes away
+    /// after `cut` pages. Returns the pages that the computer has counted.
+    fn sync(pc: &mut Store, phone: &mut Store, knows: (bool, bool), cut: u64) -> Option<u64> {
+        let held = |db: &mut Store, knows: bool| -> lan::HistoryHeld {
+            match knows {
+                true => serde_json::from_value(db.apply(json!({"op":"held"})).unwrap()).unwrap(),
+                false => Default::default(),
+            }
+        };
+        let (pc_held, phone_held) = (held(pc, knows.0), held(phone, knows.1));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let to = listener.local_addr().unwrap();
+        std::thread::scope(|threads| {
+            let computer = threads.spawn(move || {
+                let mut stream = listener.accept().unwrap().0;
+                let mut pages = 0;
+                exchange(
+                    &mut stream,
+                    true,
+                    MASK,
+                    &phone_held,
+                    true,
+                    |v| pc.apply(v).map_err(|e| e.to_string()),
+                    |_, done, total| {
+                        assert!(total == 0 || done <= total, "{done} of {total}");
+                        pages += 1;
+                    },
+                )
+                .map(|told| {
+                    assert!(told.is_empty(), "{told:?}");
+                    pages
+                })
+                .ok()
+            });
+            if knows.1 {
+                let mut stream = Cut(TcpStream::connect(to).unwrap(), cut);
+                let apply = |v| phone.apply(v).map_err(|e| e.to_string());
+                let told = exchange(
+                    &mut stream,
+                    false,
+                    MASK,
+                    &pc_held,
+                    true,
+                    apply,
+                    |_, _, _| {},
+                );
+                assert!(told.map_or(cut < u64::MAX, |told| told.is_empty()));
+                drop(stream);
+                return computer.join().unwrap();
+            }
+            let mut stream = TcpStream::connect(to).unwrap();
+            let mut talk = || -> io::Result<()> {
+                let mut peer = pc_held.device.clone();
+                let start = phone.apply(json!({"op":"resume","held":pc_held})).unwrap();
+                for category in [1u8, 2, 4, 8] {
+                    loop {
+                        let chunk: Value = read_frame(&mut stream)?;
+                        if chunk["done"] == true {
+                            break;
+                        }
+                        let ack = phone
+                            .apply(json!({"op":"receive","category":category,"chunk":chunk}))
+                            .unwrap();
+                        if peer.is_empty() {
+                            peer = ack["origin"].as_str().unwrap().to_owned();
+                        }
+                        write_frame(&mut stream, &ack)?;
+                    }
+                    let mut cursor = start["cursor"][category.to_string()].clone();
+                    loop {
+                        let page = phone
+                            .apply(json!({"op":"page","category":category,"cursor":cursor,"skip_origin":peer}))
+                            .unwrap();
+                        write_frame(&mut stream, &page)?;
+                        if page["done"] == true {
+                            break;
+                        }
+                        read_frame::<Value>(&mut stream)?;
+                        cursor = page["cursor"].clone();
+                    }
+                }
+                Ok(())
+            };
+            talk().unwrap();
+            drop(stream);
+            computer.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn versions_that_say_what_they_have_and_older_ones() {
+        for knows in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut pc, mut phone) = (store(), store());
+            look_up(&mut pc, 300);
+            look_up(&mut phone, 600);
+            for more in [0, 1, 0] {
+                look_up(&mut pc, more);
+                look_up(&mut phone, more);
+                sync(&mut pc, &mut phone, knows, u64::MAX).unwrap();
+                assert_eq!(lookups(&mut pc), lookups(&mut phone), "{knows:?}");
+            }
+            assert_eq!(lookups(&mut pc), 902, "{knows:?}");
+            let again = sync(&mut pc, &mut phone, knows, u64::MAX).unwrap();
+            assert_eq!(
+                again == 0,
+                knows == (true, true),
+                "{knows:?}: {again} pages"
+            );
+            // An older version, updated: once more everything, then no more.
+            sync(&mut pc, &mut phone, (true, true), u64::MAX).unwrap();
+            assert_eq!(sync(&mut pc, &mut phone, (true, true), u64::MAX), Some(0));
+            // And back to an older one.
+            look_up(&mut phone, 1);
+            sync(&mut pc, &mut phone, knows, u64::MAX).unwrap();
+            assert_eq!((lookups(&mut pc), lookups(&mut phone)), (903, 903));
+        }
+    }
+
+    #[test]
+    fn a_sync_that_breaks_off_goes_on_later() {
+        let (mut pc, mut phone) = (store(), store());
+        look_up(&mut pc, 1500);
+        look_up(&mut phone, 1500);
+        // It breaks off again and again, and still gets further each time.
+        let mut tries = 0;
+        while sync(&mut pc, &mut phone, (true, true), 8).is_none() {
+            tries += 1;
+            assert!(tries < 20, "it never gets to the end");
+        }
+        assert_eq!((lookups(&mut pc), lookups(&mut phone)), (3000, 3000));
+        assert_eq!(sync(&mut pc, &mut phone, (true, true), u64::MAX), Some(0));
+    }
+
+    #[test]
+    fn a_device_that_starts_anew_gets_everything() {
+        let (mut pc, mut phone) = (store(), store());
+        look_up(&mut pc, 300);
+        look_up(&mut phone, 300);
+        sync(&mut pc, &mut phone, (true, true), u64::MAX).unwrap();
+        // The app was installed again: its own entries come back as well.
+        phone = store();
+        look_up(&mut phone, 1);
+        sync(&mut pc, &mut phone, (true, true), u64::MAX).unwrap();
+        assert_eq!((lookups(&mut pc), lookups(&mut phone)), (601, 601));
+
+        // A backup from before the last entries replaces what is here.
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup");
+        phone
+            .apply(json!({"op":"backup_write","path":backup}))
+            .unwrap();
+        look_up(&mut phone, 5);
+        look_up(&mut pc, 5);
+        sync(&mut pc, &mut phone, (true, true), u64::MAX).unwrap();
+        phone
+            .apply(json!({"op":"backup_read","path":backup,"replace":true}))
+            .unwrap();
+        assert_eq!(lookups(&mut phone), 601);
+        sync(&mut pc, &mut phone, (true, true), u64::MAX).unwrap();
+        assert_eq!((lookups(&mut pc), lookups(&mut phone)), (611, 611));
+        assert_eq!(sync(&mut pc, &mut phone, (true, true), u64::MAX), Some(0));
+    }
+}

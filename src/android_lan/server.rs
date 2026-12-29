@@ -219,6 +219,8 @@ fn handle_connection(
     peer_addr: String,
 ) -> io::Result<()> {
     socket.set_nonblocking(false)?;
+    // Many short messages that each wait for an answer.
+    let _ = socket.set_nodelay(true);
     socket.set_read_timeout(Some(HANDSHAKE_LIMIT))?;
     socket.set_write_timeout(Some(HANDSHAKE_LIMIT))?;
     let deadline = transport::Deadline::new(&socket, HANDSHAKE_LIMIT)?;

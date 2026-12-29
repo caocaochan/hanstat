@@ -154,17 +154,17 @@ impl Fact {
         }
         if !local {
             for scope in f.scopes() {
-                if c.prepare("SELECT 1 FROM erasures WHERE category=? AND lang=? AND scope=? AND origin=? AND through>=?")?.exists(params![f.category,f.lang,scope,f.origin,f.id])?{return Ok(false)}
+                if c.prepare_cached("SELECT 1 FROM erasures WHERE category=? AND lang=? AND scope=? AND origin=? AND through>=?")?.exists(params![f.category,f.lang,scope,f.origin,f.id])?{return Ok(false)}
             }
         }
-        c.prepare("INSERT OR IGNORE INTO sources VALUES(?,?,?)")?
+        c.prepare_cached("INSERT OR IGNORE INTO sources VALUES(?,?,?)")?
             .execute(params![f.origin, f.lang, f.source])?;
         let payload = serde_json::to_string(f)?;
-        let n=c.prepare("INSERT INTO events(origin,id,category,lang,source,kind,at_ms,observed,day,book,session,word,payload)
+        let n=c.prepare_cached("INSERT INTO events(origin,id,category,lang,source,kind,at_ms,observed,day,book,session,word,payload)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,id) DO NOTHING")?.execute(params![f.origin,f.id,f.category,f.lang,f.source,f.kind,f.at,f.observed,f.day,f.book,f.session,f.word,payload])?;
         if n != 0 && f.kind == "encounter" {
             let seq = c.last_insert_rowid();
-            let mut post = c.prepare("INSERT INTO postings VALUES(?,?,?)")?;
+            let mut post = c.prepare_cached("INSERT INTO postings VALUES(?,?,?)")?;
             for (word, offsets) in &f.extra.postings {
                 if offsets.windows(2).any(|p| p[1] < p[0]) || word.len() > 4096 {
                     return Err("Invalid postings".into());

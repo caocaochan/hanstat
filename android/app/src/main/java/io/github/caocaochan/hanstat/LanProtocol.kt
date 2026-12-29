@@ -1510,6 +1510,8 @@ internal data class LanProposal(
     val prefs: LanPeerSyncPrefs? = null,
     val prefsAt: Long = 0L,
     val review: Int = 0,
+    /** How far this phone has the reading history of the others. */
+    val progressHeld: JSONObject? = null,
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
@@ -1526,6 +1528,7 @@ internal data class LanProposal(
             if (downloadAssets.isNotEmpty()) put("download_assets", JSONArray(downloadAssets))
             if (uploadAssets.isNotEmpty()) put("upload_assets", JSONArray(uploadAssets.map(LanAssetOffer::json)))
             if (have.isNotEmpty()) put("have", JSONObject(have))
+            if (progressHeld != null) put("progress_held", progressHeld)
             if (prefs != null) put("prefs", prefs.json()).put("prefs_at", prefsAt)
         }
 }
@@ -1543,6 +1546,8 @@ internal data class LanPlan(
     /** How much of the files the computer has from a sync that broke off. */
     val have: Map<String, Long> = emptyMap(),
     val review: Int = 0,
+    /** How far the computer has the reading history of the others. Null for an older one, which gets all of it. */
+    val progressHeld: JSONObject? = null,
 )
 
 internal data class LanReceipt(
@@ -1872,6 +1877,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         optInt("progress", 0).also { require((it and proposal.progress) == it) },
         optJSONObject("have")?.let { o -> o.keys().asSequence().associateWith { o.optLong(it, 0L).coerceAtLeast(0L) } }.orEmpty(),
         optInt("review", 0).also { require((it and proposal.review) == it) },
+        optJSONObject("progress_held")?.takeIf { it.optString("device").isNotEmpty() },
     )
 }
 

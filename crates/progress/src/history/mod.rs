@@ -450,6 +450,22 @@ impl Store {
     /// The same request with the Library analysis some sections and goals need.
     /// Without it, their answer carries `need` and the client asks again.
     pub fn view(&mut self, request: Value, shelf: Option<&shelf::Shelf>) -> Result<Value> {
+        // These change one entry after the other, and SQLite keeps for each what
+        // it needs to undo it: a few pages, which took most of the time as files.
+        // Everything else can need much more, so its temporary data stays there.
+        let small = matches!(
+            request["op"].as_str(),
+            Some("receive" | "tidy" | "scan" | "event")
+        );
+        if !small {
+            return self.run(request, shelf);
+        }
+        self.0.execute_batch("PRAGMA temp_store=MEMORY")?;
+        let result = self.run(request, shelf);
+        self.0.execute_batch("PRAGMA temp_store=FILE")?;
+        result
+    }
+    fn run(&mut self, request: Value, shelf: Option<&shelf::Shelf>) -> Result<Value> {
         let behavior = match request["op"].as_str() {
             Some("lexicon")
                 if request["command"].is_object() || request["tab"] == "Achievements" =>
@@ -458,7 +474,7 @@ impl Store {
             }
             Some(
                 "lexicon" | "status" | "page" | "seen" | "cloud" | "inspect" | "membership"
-                | "preview" | "backup_write",
+                | "preview" | "backup_write" | "held" | "resume",
             ) => TransactionBehavior::Deferred,
             _ => TransactionBehavior::Immediate,
         };
@@ -491,7 +507,9 @@ impl Store {
         };
         if receiving {
             let problem = result["problem"].as_str().unwrap_or_default();
-            set(&tx, "sync_error", problem)?;
+            if meta(&tx, "sync_error")? != problem {
+                set(&tx, "sync_error", problem)?;
+            }
         }
         if writes(&tx)? != before {
             count_write(&tx)?

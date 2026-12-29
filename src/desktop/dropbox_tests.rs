@@ -161,7 +161,7 @@ pub(super) fn dropbox_sync(port: u16, prefs: PeerSyncPrefs) -> Result<DropboxSyn
         pending_delete_ids: HashSet::new(),
     };
     let client = Client::new(Arc::new(Local(port)), "refresh");
-    let outcome = sync_dropbox_with(input, &client)?;
+    let outcome = sync_dropbox_with(input, &client, &|_, _, _| ())?;
     for path in &outcome.import_paths {
         let title = path.file_stem().unwrap().to_string_lossy().into_owned();
         add_to_library(path, &title);

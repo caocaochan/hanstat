@@ -216,10 +216,12 @@ pub(super) fn page(c: &Connection, v: &Value, category: u8) -> Result<Value> {
         records: vec![],
         deletions: vec![],
     };
-    let mut stmt=c.prepare("SELECT f.seq,e.payload,f.deletion,e.origin FROM feed f LEFT JOIN events e ON e.seq=f.event WHERE f.category=?1 AND f.seq>?2 AND (?3='' OR f.lang=?3) ORDER BY f.seq LIMIT 256")?;
+    let after = p.cursor;
+    let (from, to) = given(c, v["skip_origin"].as_str().unwrap_or_default(), category)?;
+    let mut stmt=c.prepare_cached("SELECT f.seq,e.payload,f.deletion,e.origin FROM feed f LEFT JOIN events e ON e.seq=f.event WHERE f.category=?1 AND f.seq>?2 AND (?3='' OR f.lang=?3) AND NOT (f.seq>?4 AND f.seq<=?5) ORDER BY f.seq LIMIT 256")?;
     let mut size = 0;
     loop {
-        let mut rows = stmt.query(params![category, p.cursor, lang])?;
+        let mut rows = stmt.query(params![category, p.cursor, lang, from, to])?;
         let mut saw = false;
         while let Some(row) = rows.next()? {
             saw = true;
@@ -252,7 +254,176 @@ pub(super) fn page(c: &Connection, v: &Value, category: u8) -> Result<Value> {
         return Ok(json!({"done":true}));
     }
     let data = serde_json::to_string(&p)?;
-    Ok(json!({"data":data,"checksum":digest(&data),"cursor":p.cursor}))
+    let entries = p.records.len() + p.deletions.len();
+    let mut chunk =
+        json!({"data":data,"checksum":digest(&data),"cursor":p.cursor,"entries":entries});
+    // Only a page that leaves out nothing but what the receiver has made or
+    // given, and is of all languages, lets it say that it has everything up to
+    // the cursor.
+    if v["skip_origins"].is_null() && lang.is_empty() {
+        chunk["after"] = json!(after);
+        chunk["mark"] = json!(mark(c, p.cursor)?);
+    }
+    Ok(chunk)
+}
+fn held_key(origin: &str, category: u8) -> String {
+    format!("held:{origin}:{category}")
+}
+/// The last place that was given out in the feed.
+fn feed_top(c: &Connection) -> Result<i64> {
+    Ok(
+        c.prepare_cached("SELECT seq FROM sqlite_sequence WHERE name='feed'")?
+            .query_row([], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0),
+    )
+}
+fn given_key(origin: &str, category: u8) -> String {
+    format!("given:{origin}:{category}")
+}
+/// The entries of this feed after the first place and up to the second came from
+/// `origin`, whoever made them. So they don't go back to it.
+fn given(c: &Connection, origin: &str, category: u8) -> Result<(i64, i64)> {
+    let value = meta(c, &given_key(origin, category))?;
+    let ends = value.split_once('-');
+    Ok(ends
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        .unwrap_or((0, 0)))
+}
+/// Entries from `origin` were added after `from`. Only the last run of them is
+/// kept, as nearly all come in one.
+fn give(c: &Connection, origin: &str, category: u8, from: i64) -> Result<()> {
+    let to = feed_top(c)?;
+    if to == from {
+        return Ok(());
+    }
+    let (start, end) = given(c, origin, category)?;
+    let others = c
+        .prepare_cached("SELECT 1 FROM feed WHERE category=? AND seq>? AND seq<=?")?
+        .exists(params![category, end, from])?;
+    let start = if others { from } else { start };
+    set(c, &given_key(origin, category), format!("{start}-{to}"))
+}
+/// What is at a place of the feed. An old copy of the file that was put back
+/// counts on from there, and so has other entries at the same places.
+fn mark(c: &Connection, seq: i64) -> Result<String> {
+    let entry: Option<String> = c
+        .prepare_cached("SELECT coalesce(e.payload,f.deletion) FROM feed f LEFT JOIN events e ON e.seq=f.event WHERE f.seq=?")?
+        .query_row([seq], |r| r.get(0))
+        .optional()?;
+    Ok(entry
+        .map(|e| digest(e)[..16].to_owned())
+        .unwrap_or_default())
+}
+/// `cursor:mark`
+fn held_at(value: &str) -> Option<(i64, &str)> {
+    let (cursor, mark) = value.split_once(':')?;
+    Some((cursor.parse().ok()?, mark))
+}
+/// Everything of `origin`'s feed up to `cursor` is here, if it was up to `after`.
+/// One that begins again at 0 has another feed than before, or none of the old marks.
+fn hold(
+    c: &Connection,
+    origin: &str,
+    category: u8,
+    after: i64,
+    cursor: i64,
+    mark: &str,
+) -> Result<()> {
+    let key = held_key(origin, category);
+    let value = meta(c, &key)?;
+    let held = held_at(&value).map_or(0, |(n, _)| n);
+    if after == 0 || (after <= held && cursor > held) {
+        set(c, &key, format!("{cursor}:{mark}"))?;
+    }
+    Ok(())
+}
+/// How far this device has the history of each other one, for the sender to go
+/// on from. A restored or renewed history has a new name, so it starts anew.
+fn held(c: &Connection) -> Result<Value> {
+    let mut at =
+        std::collections::BTreeMap::<String, std::collections::BTreeMap<String, String>>::new();
+    let mut stmt = c.prepare("SELECT key,value FROM meta WHERE key GLOB 'held:*'")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (key, value): (String, String) = (row.get(0)?, row.get(1)?);
+        let mut parts = key.split(':').skip(1);
+        if let (Some(origin), Some(category)) = (parts.next(), parts.next()) {
+            at.entry(origin.into())
+                .or_default()
+                .insert(category.into(), value);
+        }
+    }
+    Ok(json!({"device":meta(c,"device")?,"at":at}))
+}
+/// Where to go on for a device that says what it has, and how many entries that
+/// makes. `held` comes from it, and is null for an older version.
+fn resume(c: &Connection, v: &Value) -> Result<Value> {
+    let me = meta(c, "device")?;
+    let peer = v["held"]["device"].as_str().unwrap_or_default();
+    let mask = v["mask"].as_i64().unwrap_or(15);
+    let mut total = 0;
+    let mut cursor = serde_json::Map::new();
+    for category in ["1", "2", "4", "8"] {
+        // If something else is there now, or nothing, everything goes again.
+        let n = match v["held"]["at"][&me][category].as_str().and_then(held_at) {
+            Some((n, was)) if !was.is_empty() && mark(c, n)? == was => n,
+            _ => 0,
+        };
+        cursor.insert(category.into(), n.into());
+        let number: u8 = category.parse()?;
+        if mask & i64::from(number) != 0 {
+            let (from, to) = given(c, peer, number)?;
+            total += c
+                .prepare_cached("SELECT count(*) FROM feed f LEFT JOIN events e ON e.seq=f.event WHERE f.category=? AND f.seq>?
+ AND NOT (f.seq>? AND f.seq<=?) AND coalesce(e.origin,json_extract(f.deletion,'$.origin'))!=?")?
+                .query_row(params![number, n, from, to, peer], |r| r.get::<_, i64>(0))?;
+        }
+    }
+    Ok(json!({"cursor":cursor,"total":total}))
+}
+/// How far apart the two halves of a false change can be.
+const FALSE_CHANGE_MS: i64 = 10_000;
+/// Until 2026.12.28.01 the phone could record its word lists before they were
+/// loaded: every word as gone, and a second later as back. Such a pair says
+/// nothing, but there were 55,000 entries of them for each such start. If the
+/// app was closed in between, the words came back at its next start, so of
+/// `normalize`, which is not about the words, the time doesn't count. Removes
+/// some and tells if there are `more`. It goes on from where it was, as an
+/// older version of another device can send them again.
+fn tidy(c: &Connection) -> Result<Value> {
+    const BATCH: i64 = 4096;
+    let from = meta(c, "tidied")?.parse::<i64>().unwrap_or(0);
+    let newest: i64 = c.query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
+    if from >= newest {
+        return Ok(json!({"more":false,"removed":0,"percent":100}));
+    }
+    let end: i64 = c.query_row(
+        "SELECT max(seq) FROM (SELECT seq FROM events WHERE seq>? ORDER BY seq LIMIT ?)",
+        [from, BATCH],
+        |r| r.get(0),
+    )?;
+    // By the few entries of a word: SQLite would walk back through all of the device.
+    let pairs: Vec<(i64, i64)> = c
+        .prepare_cached(
+            "SELECT b.seq,(SELECT CASE WHEN json_extract(g.payload,'$.extra.after')=''
+   AND json_extract(g.payload,'$.extra.before')=json_extract(b.payload,'$.extra.after')
+   AND json_extract(g.payload,'$.extra.display')=json_extract(b.payload,'$.extra.display') AND (g.kind='normalize' OR g.at_ms>=b.at_ms-?3) THEN g.seq END
+  FROM events g INDEXED BY by_word WHERE g.lang=b.lang AND g.word=b.word AND g.at_ms BETWEEN CASE b.kind WHEN 'normalize' THEN 0 ELSE b.at_ms-?3 END AND b.at_ms
+   AND g.origin=b.origin AND g.source=b.source AND g.id<b.id AND g.kind IN ('baseline','change','normalize')
+  ORDER BY g.id DESC LIMIT 1) gone
+ FROM events b WHERE b.seq>?1 AND b.seq<=?2 AND b.category=4 AND b.kind IN ('change','normalize') AND b.word!=''
+  AND json_extract(b.payload,'$.extra.before')='' AND json_extract(b.payload,'$.extra.after')!='' AND gone IS NOT NULL",
+        )?
+        .query_map(params![from, end, FALSE_CHANGE_MS], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut remove = c.prepare_cached("DELETE FROM events WHERE seq=?")?;
+    for (back, gone) in &pairs {
+        remove.execute([back])?;
+        remove.execute([gone])?;
+    }
+    set(c, "tidied", end)?;
+    Ok(json!({"more":end<newest,"removed":pairs.len()*2,"percent":end*100/newest}))
 }
 pub(super) fn receive(c: &Connection, v: &Value, category: u8) -> Result<Value> {
     let chunk = &v["chunk"];
@@ -272,6 +443,15 @@ pub(super) fn receive(c: &Connection, v: &Value, category: u8) -> Result<Value> 
     {
         return Err("Incompatible Progress chunk".into());
     }
+    let entries = p.records.len() + p.deletions.len();
+    if chunk["after"] == 0 {
+        // It begins anew, so it may have lost what it gave.
+        c.execute(
+            "DELETE FROM meta WHERE key=?",
+            [given_key(&p.origin, category)],
+        )?;
+    }
+    let top = feed_top(c)?;
     let mut skipped = Skipped::default();
     if c.execute(
         "INSERT OR IGNORE INTO receipts VALUES(?,?,?)",
@@ -300,7 +480,14 @@ pub(super) fn receive(c: &Connection, v: &Value, category: u8) -> Result<Value> 
             c.execute("DELETE FROM receipts WHERE checksum=?", [hash])?;
         }
     }
-    let mut ack = json!({"ack":hash,"cursor":p.cursor,"origin":p.origin});
+    give(c, &p.origin, category, top)?;
+    if skipped.count == 0
+        && let Some(after) = chunk["after"].as_i64()
+    {
+        let mark = chunk["mark"].as_str().unwrap_or_default();
+        hold(c, &p.origin, category, after, p.cursor, mark)?;
+    }
+    let mut ack = json!({"ack":hash,"cursor":p.cursor,"origin":p.origin,"entries":entries});
     if skipped.count > 0 {
         ack["skipped"] = json!(skipped.count);
         ack["problem"] = json!(skipped.first);
@@ -318,9 +505,10 @@ struct Skipped {
 impl Skipped {
     /// An error of the database itself still ends the page.
     fn each(&mut self, c: &Connection, apply: impl FnOnce() -> Result<()>) -> Result<()> {
-        c.execute_batch("SAVEPOINT entry")?;
+        let run = |sql: &str| c.prepare_cached(sql)?.execute([]).map(drop);
+        run("SAVEPOINT entry")?;
         match apply() {
-            Ok(()) => c.execute_batch("RELEASE entry")?,
+            Ok(()) => run("RELEASE entry")?,
             Err(e) if e.is::<rusqlite::Error>() => return Err(e),
             Err(e) => {
                 c.execute_batch("ROLLBACK TO entry; RELEASE entry")?;
@@ -398,6 +586,9 @@ pub(super) fn command(c: &Connection, v: &Value) -> Result<Value> {
                 json!({"cursor":cursor,"download":download,"device":device,"skip_origins":remote_writers}),
             );
         }
+        "held" => return held(c),
+        "resume" => return resume(c, v),
+        "tidy" => return tidy(c),
         "erase" => erase(c, v)?,
         "settings" => {
             // Sessions running now are no longer observed from start to end.

@@ -2,6 +2,7 @@
 //! day boundary have already been applied by the tracker. No session writes.
 pub mod char_info;
 pub mod directory;
+pub mod exchange;
 pub mod goals;
 pub mod history;
 pub mod schedule;

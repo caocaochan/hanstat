@@ -29,6 +29,17 @@ internal class ForwardPageTarget {
 /** Where a backup keeps this history. `backup::PROGRESS` in the shared code. */
 internal const val ProgressBackup = "progress.jsonl"
 
+/** Said instead of sending what is about to be removed ([ProgressHistory.tidy]). */
+internal const val ProgressNotTidy =
+    "The progress history of this phone is being cleaned up. That happens only once and can take a few minutes. It is sent with the next sync."
+
+/** What a sync shows meanwhile. [total] is 0 if an older version doesn't tell it. */
+internal fun progressMoving(sends: Boolean, done: Long, total: Long): SyncProgress {
+    val of = if (total > 0) " of ${"%,d".format(java.util.Locale.US, total)}" else ""
+    val label = "${if (sends) "Sending" else "Receiving"} progress history: ${"%,d".format(java.util.Locale.US, done)}$of entries"
+    return SyncProgress(SyncStep.Preparing, label, done, total)
+}
+
 internal class ProgressHistory(
     context: Context,
     private val stats: ReadingStatsStore,
@@ -152,6 +163,33 @@ internal class ProgressHistory(
         if (file.isFile) request(JSONObject().put("op", "backup_read").put("path", file.path).put("replace", replace))
     }
 
+    /**
+     * Removes what versions up to 2026.12.28.01 recorded by mistake: all words as gone and then as back.
+     * In small steps, so that others can write between them.
+     */
+    fun tidy(): Unit = queue { if (tidyStep() != null) tidy() }
+
+    /** IO only. The same before a sync, for a few seconds. True if all of it is done or nothing can be done now. */
+    fun tidyNow(report: (SyncProgress) -> Unit = {}): Boolean {
+        val end = android.os.SystemClock.elapsedRealtime() + 5_000L
+        while (true) {
+            val percent = runCatching { tidyStep() }.getOrNull() ?: return true
+            report(SyncProgress(SyncStep.Preparing, "Cleaning up progress history, only this once: $percent%", percent, 100L))
+            if (android.os.SystemClock.elapsedRealtime() > end) return false
+        }
+    }
+
+    /** How many percent are done, or null if all of it is. */
+    private fun tidyStep(): Long? =
+        JSONObject(request(JSONObject().put("op", "tidy"))).let { if (it.optBoolean("more")) it.getLong("percent") else null }
+
+    /** IO only. How far this phone has the history of the other devices. */
+    fun held(): JSONObject = JSONObject(request(JSONObject().put("op", "held")))
+
+    /** IO only. Where to go on for a device that has [held], and the `total` of entries that makes. */
+    fun resume(held: JSONObject?, mask: Int = 15): JSONObject =
+        JSONObject(request(JSONObject().put("op", "resume").put("held", held ?: JSONObject.NULL).put("mask", mask)))
+
     var goalVersion by androidx.compose.runtime.mutableIntStateOf(0)
         private set
 
@@ -176,9 +214,16 @@ internal class ProgressHistory(
             if (skipOrigins != null && skipOrigins.length() > 0) put("skip_origins", skipOrigins)
         }))
 
-    fun syncCloud(dropbox: io.github.caocaochan.hanstat.readerbridge.Dropbox, mask: Int): List<String> {
+    fun syncCloud(
+        dropbox: io.github.caocaochan.hanstat.readerbridge.Dropbox,
+        mask: Int,
+        report: (SyncProgress) -> Unit,
+    ): List<String> {
         drain()
-        return syncPages(mask, dropbox.list("/progress-v1", false).map { it.path }, { dropbox.get(it, 1048576u) }, dropbox::put)
+        // Files in the cloud stay there, so nothing that is about to be removed.
+        val tidy = tidyNow(report)
+        return syncPages(mask, dropbox.list("/progress-v1", false).map { it.path }, { dropbox.get(it, 1048576u) }, dropbox::put, tidy, report) +
+            listOfNotNull(ProgressNotTidy.takeIf { !tidy })
     }
 
     /** Returns what was left out. One damaged page doesn't stop the others. */
@@ -187,6 +232,8 @@ internal class ProgressHistory(
         paths: List<String>,
         download: (String) -> ByteArray,
         upload: (String, ByteArray) -> Unit,
+        send: Boolean = true,
+        report: (SyncProgress) -> Unit = {},
     ): List<String> {
         val folder = "/progress-v1"
         val names = paths.map { it.substringAfterLast('/') }
@@ -194,21 +241,35 @@ internal class ProgressHistory(
         val downloads = manifest.getJSONArray("download")
         val failed = PageProblems()
         var inARow = 0
-        for (i in 0 until downloads.length()) {
-            val ack = failed.page {
-                val name = downloads.getString(i)
-                val chunk = JSONObject(download("$folder/$name").decodeToString())
-                require(name.endsWith("-" + chunk.getString("checksum") + ".json")) { "Progress file mismatch" }
-                receive(name.substringBefore('-').toInt(), chunk)
-            }
-            if (ack != null) failed.skipped(ack)
-            inARow = if (ack == null) inARow + 1 else 0
-            // Not the pages, but the connection or the storage.
-            if (inARow == 5) break
+        // Each file is small, so most of the time goes by waiting for Dropbox.
+        val threads = Executors.newFixedThreadPool(PagesAtOnce)
+        val fetched = (0 until downloads.length()).map(downloads::getString).chunked(PagesAtOnce).asSequence().flatMap { names ->
+            names.map { name -> name to threads.submit<ByteArray> { download("$folder/$name") } }
         }
+        try {
+            for ((i, file) in fetched.withIndex()) {
+                val (name, data) = file
+                val (done, total) = (i + 1L) to downloads.length().toLong()
+                report(SyncProgress(SyncStep.Preparing, "Receiving progress history: file $done of $total", done, total))
+                val ack = failed.page {
+                    val chunk = JSONObject(
+                        try { data.get() } catch (e: java.util.concurrent.ExecutionException) { throw (e.cause as? Exception) ?: e }.decodeToString(),
+                    )
+                    require(name.endsWith("-" + chunk.getString("checksum") + ".json")) { "Progress file mismatch" }
+                    receive(name.substringBefore('-').toInt(), chunk)
+                }
+                if (ack != null) failed.skipped(ack)
+                inARow = if (ack == null) inARow + 1 else 0
+                // Not the pages, but the connection or the storage.
+                if (inARow == 5) break
+            }
+        } finally {
+            threads.shutdown()
+        }
+        var sent = 0L
         val device = manifest.getString("device")
         val skipOrigins = manifest.optJSONArray("skip_origins")
-        for (category in listOf(1, 2, 4, 8).filter { (mask and it) != 0 }) {
+        for (category in listOf(1, 2, 4, 8).filter { send && (mask and it) != 0 }) {
             var cursor = manifest.getJSONObject("cursor").optLong(category.toString(), 0)
             while (true) {
                 val chunk = page(category, cursor, skipOrigins = skipOrigins)
@@ -216,6 +277,8 @@ internal class ProgressHistory(
                 cursor = chunk.getLong("cursor")
                 val hash = chunk.getString("checksum")
                 upload("$folder/$category-$device-$cursor-$hash.json", chunk.toString().encodeToByteArray())
+                sent += chunk.optLong("entries")
+                report(progressMoving(true, sent, 0L))
             }
         }
         return failed.told()
@@ -243,6 +306,8 @@ internal class ProgressHistory(
     private val lastVocabStamp = mutableMapOf<String, Int>()
 
     fun vocabulary(v: VocabularyState, state: AnkiDroidState, refreshed: Boolean = false) {
+        // Every word would count as gone, and as back once the lists are loaded.
+        if (v === VocabularyState.NotLoaded) return
         val stamp = clock()
         queue {
             val books = JSONObject()
@@ -323,7 +388,9 @@ internal class ProgressHistory(
     }
 }
 
-/** What could not be synced of the reading history, in one line. */
+private const val PagesAtOnce = 8
+
+/** What could not be synced of the progress history, in one line. */
 internal class PageProblems {
     private var pages = 0
     private var entries = 0
@@ -348,9 +415,9 @@ internal class PageProblems {
         val what = when {
             pages == 0 && entries == 0 -> return emptyList()
             pages == 0 -> "$entries entries"
-            entries == 0 -> "$pages pages"
-            else -> "$pages pages and $entries entries"
+            entries == 0 -> "$pages parts"
+            else -> "$pages parts and $entries entries"
         }
-        return listOf("$what of the reading history were not synced: $first")
+        return listOf("$what of the progress history were not synced: $first")
     }
 }

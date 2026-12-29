@@ -1010,14 +1010,14 @@ internal class LanSyncModel(
             pairing?.first,
             pairing?.second ?: 0L,
             prefs.reviewMask(library.review.enabled),
+            // Without it the computer sends everything, which also works.
+            if (prefs.progressMask() == 0) null else runCatching { library.history.held() }.getOrNull(),
         )
         progress(key, SyncProgress(SyncStep.Preparing, "Waiting for the computer"))
         val plan = session.confirm(proposal, errors)
         onConfirmed()
         if (plan.progress != 0) {
-            errors += session.exchangeProgress(plan.progress, library.history) { label ->
-                progress(key, SyncProgress(SyncStep.Preparing, label))
-            }
+            errors += session.exchangeProgress(plan.progress, library.history, plan.progressHeld) { progress(key, it) }
         }
         var reviewItems = 0
         var reviewMedia = 0

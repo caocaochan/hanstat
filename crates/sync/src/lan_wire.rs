@@ -143,13 +143,21 @@ pub fn read_some<T: DeserializeOwned + Default>(input: &mut impl Read) -> io::Re
     Ok(salvage::read(&next(input)?).unwrap_or_else(|_| (T::default(), 1)))
 }
 
+/// A message and its length in one piece. Written one after the other, the
+/// second waits until the other device has confirmed the first (Nagle).
+pub fn framed(message: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + message.len());
+    out.extend_from_slice(&(message.len() as u32).to_be_bytes());
+    out.extend_from_slice(message);
+    out
+}
+
 pub fn write(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     let frame = serde_json::to_vec(value).map_err(io::Error::other)?;
     if frame.len() > MAX_FRAME {
         return Err(io::Error::other("The sync message is too large."));
     }
-    output.write_all(&(frame.len() as u32).to_be_bytes())?;
-    output.write_all(&frame)?;
+    output.write_all(&framed(&frame))?;
     output.flush()
 }
 

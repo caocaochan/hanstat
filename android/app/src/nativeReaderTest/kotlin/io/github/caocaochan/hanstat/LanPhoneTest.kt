@@ -56,12 +56,14 @@ class LanPhoneTest {
             assertTrue("on for a new pair", review.prefs.dictBundles)
             assertTrue(review.dictionaries.any { it.label.contains(run1) })
             val seen = hashSetOf<SyncStep>()
+            suspend fun history() = withContext(Dispatchers.IO) { library.history.status("zh").getInt("events") }
+            val historyBefore = history()
             lan.send(
                 download = offers.map { LanChoice(it.id, file = true, shelf = true) },
                 upload = emptyList(),
                 downloadSettings = LanSettingsChoice(), uploadSettings = LanSettingsChoice(),
                 downloadSessions = false, uploadSessions = false,
-                appDark = false, rememberDesktop = true, prefs = review.prefs,
+                appDark = false, rememberDesktop = true, prefs = review.prefs.copy(progress = 15),
             )
             until("the first sync", 120) {
                 SyncJobs.current?.progress?.let { if (it.done > 0) seen.add(it.step) }
@@ -72,6 +74,7 @@ class LanPhoneTest {
             // The answers of the computer, whose checksums broke the sync up to 2026.12.28.00.
             assertTrue("${done.phone.reviewItems} flashcard entries", done.phone.reviewItems >= arg("reviews").toInt())
             assertTrue("showed how far it is", SyncStep.Receiving in seen)
+            assertTrue("${history()} entries", history() - historyBefore >= arg("history").toInt())
             assertTrue(offers.all { o -> library.books.any { it.id == o.id } })
             val big = requireNotNull(dictionary("$run1 big"))
             assertEquals(arg("bytes").toLong(), File(big, "gloss.bin").length())

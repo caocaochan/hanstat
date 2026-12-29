@@ -557,7 +557,9 @@ internal class DropboxSyncModel(
         val prefs = currentConfig.prefs
         if (prefs.progressMask() != 0) {
             dropbox.each(warnings, "The history for Progress was not synced") {
-                warnings += library.history.syncCloud(dropbox, prefs.progressMask())
+                warnings += library.history.syncCloud(dropbox, prefs.progressMask()) {
+                    SyncJobs.report(appContext, SyncJob.DropboxKey, it)
+                }
             }
         }
         var reviewSyncedItems = 0

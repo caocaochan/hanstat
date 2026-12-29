@@ -146,9 +146,9 @@ pub trait LanPipe: Send + Sync {
     fn write(&self, bytes: Vec<u8>) -> Result<(), SyncCloudError>;
 }
 
-struct Stream<'a> {
-    pipe: &'a dyn LanPipe,
-    out: Vec<u8>,
+pub(crate) struct Stream<'a> {
+    pub pipe: &'a dyn LanPipe,
+    pub out: Vec<u8>,
 }
 
 impl Read for Stream<'_> {

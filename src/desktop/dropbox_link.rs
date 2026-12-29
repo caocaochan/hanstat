@@ -189,6 +189,20 @@ pub fn dropbox_activity() -> Option<(String, Option<f32>)> {
     })
 }
 
+impl Watch {
+    /// Show what is going on, and how far it is.
+    pub fn say(&self, what: &str, done: u64, total: u64) {
+        if let Some(live) = &mut *self.live.lock().unwrap() {
+            live.set(Progress {
+                step: Step::Preparing,
+                name: what.to_owned(),
+                done,
+                total,
+            });
+        }
+    }
+}
+
 /// The turn for a Dropbox sync. Keep it until the window has what it brought.
 pub struct DropboxTurn {
     pub watch: Arc<Watch>,

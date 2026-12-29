@@ -12,6 +12,7 @@ fn cloud(files: &mut Files, db: &std::path::Path) {
     let mut store = hanstat_progress::history::Store::open(db).unwrap();
     sync_progress_pages(
         4,
+        true,
         paths,
         |v| store.apply(v).map_err(|e| e.to_string()),
         |path| Ok(snapshot[path].as_bytes().to_vec()),
@@ -23,6 +24,7 @@ fn cloud(files: &mut Files, db: &std::path::Path) {
             );
             Ok(())
         },
+        &|_, _, _| (),
     )
     .unwrap();
 }
@@ -53,6 +55,7 @@ fn damaged_history_files_are_left_out() {
     let mut got = 0;
     let told = sync_progress_pages(
         15,
+        true,
         files.keys().cloned().collect(),
         |v| {
             let received = v["op"] == "receive";
@@ -62,11 +65,12 @@ fn damaged_history_files_are_left_out() {
         },
         |path| Ok(files[path].as_bytes().to_vec()),
         |_, _| Ok(()),
+        &|_, _, _| (),
     )
     .unwrap();
     assert_eq!(got, good);
     assert_eq!(told.len(), 1);
-    assert!(told[0].starts_with("2 pages"), "{told:?}");
+    assert!(told[0].starts_with("2 parts"), "{told:?}");
 }
 
 fn adb(args: &[&str]) -> String {
@@ -1151,6 +1155,15 @@ fn lan_phone_peer() {
     };
     dictionary("d1", format!("{run} big"), BYTES);
     let cards = seed_review_cards(&root);
+    // The word history of somebody who has read for a while.
+    const HISTORY: usize = 20_000;
+    let words: Vec<_> = (0..HISTORY).map(|n| format!("{run}词{n}")).collect();
+    hanstat::progress_history::request(serde_json::json!({
+        "op":"scan","source":"test-list","lang":"zh","fold":false,
+        "clock":{"at":hanstat::android_lan_core::transport::now_ms()},
+        "groups":[{"status":"Listed","words":words}],
+    }))
+    .unwrap();
 
     let mut store = YeduStore::load();
     store.settings.review = true;
@@ -1160,7 +1173,10 @@ fn lan_phone_peer() {
         ("run", run.clone()),
         ("bytes", BYTES.to_string()),
         ("reviews", cards.to_string()),
+        ("history", HISTORY.to_string()),
     ]);
+    // Entries of history in the first sync, and in the longest one after it.
+    let mut entries = [0; 2];
     let instrument = std::thread::spawn(move || run_on_phone("LanPhoneTest#pairsAndSyncs", &args));
     let started = Instant::now();
     let (mut said, mut known, mut slowest) = (String::new(), None, Duration::ZERO);
@@ -1178,6 +1194,13 @@ fn lan_phone_peer() {
         let text = srv.status_text();
         if text != said {
             eprintln!("{:>6} ms  {text}", started.elapsed().as_millis());
+            let count = text
+                .split_once("history: ")
+                .and_then(|(_, t)| t.split(' ').next());
+            if let Some(n) = count.and_then(|n| n.replace(',', "").parse::<u64>().ok()) {
+                let longest = &mut entries[usize::from(known.is_some())];
+                *longest = n.max(*longest);
+            }
             said = text;
         }
         match (&known, srv.paired_peers().into_iter().next()) {
@@ -1197,6 +1220,11 @@ fn lan_phone_peer() {
     let output = instrument.join().unwrap();
     assert!(output.contains("OK (1 test)"), "{output}");
     assert!(root.join("shared").exists(), "the choice made on the phone");
+    eprintln!("entries of history: {entries:?}");
+    assert!(
+        entries[0] >= HISTORY as u64 && entries[1] < 1000,
+        "{entries:?}"
+    );
     assert!(srv.paired_peers().is_empty(), "unpaired on the phone");
     eprintln!("longest step on the window's thread: {slowest:?}");
     std::fs::write(root.join("passed"), []).unwrap();

@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import android.os.SystemClock
 import io.github.caocaochan.hanstat.readerbridge.DictException
+import io.github.caocaochan.hanstat.readerbridge.HistoryProgress
 import io.github.caocaochan.hanstat.readerbridge.LanPipe
 import io.github.caocaochan.hanstat.readerbridge.ReaderException
 import io.github.caocaochan.hanstat.readerbridge.ReviewSynced
@@ -9,6 +10,7 @@ import io.github.caocaochan.hanstat.readerbridge.SyncCloudException
 import io.github.caocaochan.hanstat.readerbridge.SyncFilePart
 import io.github.caocaochan.hanstat.readerbridge.SyncSink
 import io.github.caocaochan.hanstat.readerbridge.SyncSource
+import io.github.caocaochan.hanstat.readerbridge.progressSyncLan
 import io.github.caocaochan.hanstat.readerbridge.reviewSyncLan
 import io.github.caocaochan.hanstat.readerbridge.syncJoinManifest
 import io.github.caocaochan.hanstat.readerbridge.syncJoinPlan
@@ -112,6 +114,8 @@ internal class LanClient(
         } catch (failure: IOException) {
             throw LanUnreachable(failure)
         }
+        // Many short messages that each wait for an answer.
+        raw.tcpNoDelay = true
         // For the handshake too. The first list may take longer.
         raw.soTimeout = maxOf(connectTimeoutMs, 8_000)
         val trust: X509TrustManager = if (pin != null) {
@@ -281,50 +285,34 @@ internal class LanClient(
      * Exchange the pages of the reading history. What fails at this phone is returned. Books and files
      * follow on the same connection, so the messages always go on to their end.
      */
-    fun exchangeProgress(mask: Int, store: ProgressHistory, onProgress: (String) -> Unit = {}): List<String> {
-        onProgress("Syncing progress history")
-        val failed = PageProblems()
-        failed.page { store.drain() }
-        var peerOrigin = ""
-        var pages = 0L
+    fun exchangeProgress(
+        mask: Int,
+        store: ProgressHistory,
+        held: JSONObject? = null,
+        onProgress: (SyncProgress) -> Unit = {},
+    ): List<String> {
+        onProgress(SyncProgress(SyncStep.Preparing, "Syncing progress history"))
+        busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
+        runCatching { store.drain() }
+        val tidy = store.tidyNow(onProgress)
         var lastReport = 0L
-        fun tick() {
-            busyUntil = busyUntil.coerceAtLeast(SystemClock.elapsedRealtime() + BusyLimitMs)
-            pages++
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastReport >= 250L) {
+        val counter = object : HistoryProgress {
+            override fun moved(what: String, done: ULong, total: ULong) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastReport < 250L && done != total) return
                 lastReport = now
-                onProgress("Syncing progress history ($pages pages)")
+                onProgress(SyncProgress(SyncStep.Preparing, what, done.toLong(), total.toLong()))
             }
         }
-        for (category in listOf(1, 2, 4, 8).filter { (mask and it) != 0 }) {
-            while (true) {
-                val chunk = read()
-                if (chunk.optBoolean("done")) break
-                // Also for one that can't be saved: the computer goes on, and sends all of them next time.
-                val ack = failed.page { store.receive(category, chunk) } ?: JSONObject().put("ack", chunk.opt("checksum"))
-                failed.skipped(ack)
-                if (peerOrigin.isEmpty()) peerOrigin = ack.optString("origin")
-                write(ack)
-                tick()
-            }
-            var cursor = 0L
-            while (true) {
-                val chunk = failed.page { store.page(category, cursor, skipOrigin = peerOrigin) } ?: JSONObject().put("done", true)
-                write(chunk)
-                if (chunk.optBoolean("done")) break
-                read()
-                cursor = chunk.getLong("cursor")
-                tick()
-            }
-        }
-        return failed.told()
+        val told = overPipe { progressSyncLan(store.dir.path, mask.toUByte(), held?.toString().orEmpty(), tidy, it, counter) }
+        store.invalidateGoals()
+        return told + listOfNotNull(ProgressNotTidy.takeIf { !tidy })
     }
 
-    /** Exchange the review cards. Both devices run the same code for it. */
-    fun exchangeReview(mask: Int, dir: File): ReviewSynced {
+    /** Run an exchange that both devices have the same shared code for. */
+    private fun <T> overPipe(exchange: (LanPipe) -> T): T {
         var broken: IOException? = null
-        fun <T> connection(block: () -> T): T = try {
+        fun <R> connection(block: () -> R): R = try {
             block()
         } catch (failure: IOException) {
             broken = failure
@@ -343,11 +331,15 @@ internal class LanClient(
             }
         }
         return try {
-            reviewSyncLan(dir.path, mask.toUByte(), pipe)
+            exchange(pipe)
         } catch (failure: ReaderException) {
             throw broken ?: IOException(failure.message, failure)
         }
     }
+
+    /** Exchange the review cards. Both devices run the same code for it. */
+    fun exchangeReview(mask: Int, dir: File): ReviewSynced =
+        overPipe { reviewSyncLan(dir.path, mask.toUByte(), it) }
 
     /**
      * Receive the next file, or the folder of a dictionary, into [root]. A [SyncFileException] is about

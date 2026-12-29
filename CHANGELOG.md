@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.29.00] - 2026-12-29
+
+### Changed
+
+- **Syncing takes seconds instead of minutes.** Every sync over Wi-Fi sent the whole progress history in both directions, and each device got its own entries back. Now each device says what it already has and gets only what is new, and nothing goes back to where it came from. The first sync after the update still sends everything once, and so does every sync as long as one of the two devices has an older version.
+- **The first sync is faster too.** Saving the history takes about a third of the time on the computer, several parts are on their way at once, and with Dropbox a new device fetches the history files eight at a time.
+- **Sync shows how far it is.** *Syncing progress history (202 pages)* is now *Sending progress history: 3,072 of 20,000 entries*, with a bar that fills.
+
+### Fixed
+
+- **Android recorded that all known words were gone and then back**, up to twice at each start, because the lists were compared before they were loaded. That made the progress history many times larger than it should be, and syncs slower with every start. It no longer happens. No word was lost: the lists themselves were right.
+- **A one-time clean-up removes these false entries** on the computer and the phone. It runs in the background after the update and can take a few minutes. A sync shows it as *Cleaning up progress history, only this once*; if it takes longer, everything else is synced and the history follows with the next sync. Your words, reading times, lookups and goals stay as they are.
+- **Android: a word file that can't be read is kept.** The next change replaced it with a nearly empty one before. Now it is set aside first, and new versions are written completely before they take the place of the old one.
+
 ## [2026.12.28.01] - 2026-12-28
 
 ### Added

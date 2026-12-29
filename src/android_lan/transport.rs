@@ -924,6 +924,13 @@ fn run_exchange(
             known(a.key(), &wire::asset_stamp(a));
         }
         plan.have = have;
+        if plan.progress != 0 {
+            // Without it the phone sends everything, which also works.
+            plan.progress_held = crate::progress_history::request(serde_json::json!({"op":"held"}))
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+        }
         wire::write_parts(stream, plan.clone())?;
     } else {
         write_frame(stream, &plan)?;
@@ -934,22 +941,28 @@ fn run_exchange(
     if plan.progress != 0 {
         step(Step::Preparing, "Syncing progress history", 0, 0);
         working(stream, new, "preparing", crate::progress_history::flush)?;
+        let tidy = crate::progress_history::tidy_first(
+            || working(stream, new, "preparing", crate::progress_history::tidy_step),
+            |what, done, total| step(Step::Preparing, what, done, total),
+        )?;
+        if !tidy {
+            errors.push(crate::progress_history::NOT_TIDY.to_owned());
+        }
         let mut history = crate::progress_history::Session::open().map_err(|e| e.to_string());
-        let problems = exchange_progress(
+        let problems = hanstat_progress::exchange::exchange(
             stream,
+            true,
             plan.progress,
+            &proposal.progress_held,
+            tidy,
             |v| {
                 let history = history.as_mut().map_err(|e| e.clone())?;
                 history.request(v).map_err(|e| e.to_string())
             },
-            |pages| {
-                if due() {
-                    step(
-                        Step::Preparing,
-                        &format!("Syncing progress history ({pages} pages)"),
-                        0,
-                        0,
-                    );
+            |sends, done, total| {
+                if due() || done == total {
+                    let what = hanstat_progress::exchange::moving(sends, done, total);
+                    step(Step::Preparing, &what, done, total);
                 }
             },
         )?;
@@ -1732,103 +1745,6 @@ fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io
     Ok(())
 }
 
-/// Exchange the pages of the reading history. What fails at this computer is
-/// returned. Only a broken connection is an error: books and files follow.
-fn exchange_progress(
-    stream: &mut (impl Read + Write),
-    mask: u8,
-    mut apply: impl FnMut(serde_json::Value) -> Result<serde_json::Value, String>,
-    mut on_page: impl FnMut(u64),
-) -> io::Result<Vec<String>> {
-    use serde_json::{Value, json};
-    let mut peer_origin: Option<String> = None;
-    let mut pages = 0u64;
-    let mut failed = PageProblems::default();
-    for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
-        let mut cursor = 0;
-        loop {
-            let mut req = json!({"op":"page","cursor":cursor,"category":category});
-            if let Some(o) = &peer_origin {
-                req["skip_origin"] = json!(o);
-            }
-            let page = apply(req).unwrap_or_else(|e| {
-                failed.add(1, &e);
-                json!({"done":true})
-            });
-            write_frame(stream, &page)?;
-            if page["done"] == true {
-                break;
-            }
-            wire::read_some::<Value>(stream)?;
-            pages += 1;
-            on_page(pages);
-            // A page without one is the last: the phone still waits for "done".
-            cursor = page["cursor"].as_i64().unwrap_or(i64::MAX);
-        }
-        loop {
-            let (chunk, _): (Value, _) = wire::read_some(stream)?;
-            if chunk["done"] == true {
-                break;
-            }
-            let checksum = chunk["checksum"].clone();
-            let ack = match apply(json!({"op":"receive","chunk":chunk,"category":category})) {
-                Ok(ack) => ack,
-                Err(e) => {
-                    failed.add(1, &e);
-                    // The phone goes on with the next one. All are sent again next time.
-                    json!({"ack": checksum})
-                }
-            };
-            failed.skipped(&ack);
-            if peer_origin.is_none()
-                && let Some(o) = ack["origin"].as_str().filter(|s| !s.is_empty())
-            {
-                peer_origin = Some(o.to_owned());
-            }
-            write_frame(stream, &ack)?;
-            pages += 1;
-            on_page(pages);
-        }
-    }
-    Ok(failed.told())
-}
-
-/// What could not be synced of the reading history, in one line.
-#[derive(Default)]
-pub struct PageProblems {
-    pages: usize,
-    entries: usize,
-    first: String,
-}
-
-impl PageProblems {
-    pub fn add(&mut self, pages: usize, why: &str) {
-        self.pages += pages;
-        if self.first.is_empty() {
-            self.first = why.to_owned();
-        }
-    }
-
-    /// The entries that were left out of a page that is saved.
-    pub fn skipped(&mut self, ack: &serde_json::Value) {
-        self.entries += ack["skipped"].as_u64().unwrap_or(0) as usize;
-        self.add(0, ack["problem"].as_str().unwrap_or_default());
-    }
-
-    pub fn told(self) -> Vec<String> {
-        let what = match (self.pages, self.entries) {
-            (0, 0) => return Vec::new(),
-            (0, n) => format!("{n} entries"),
-            (n, 0) => format!("{n} pages"),
-            (p, e) => format!("{p} pages and {e} entries"),
-        };
-        vec![format!(
-            "{what} of the reading history were not synced: {}",
-            self.first
-        )]
-    }
-}
-
 #[test]
 fn review_lan_exchange_with_two_stores_and_legacy_peer() {
     use hanstat_review::day::Today;
@@ -2015,11 +1931,14 @@ fn progress_lan_retries_with_real_frames_and_independent_stores() {
     }
     let mut wire = Wire::default();
     let exchange = |wire: &mut Wire, mask, store: &mut Store| {
-        exchange_progress(
+        hanstat_progress::exchange::exchange(
             wire,
+            true,
             mask,
+            &Default::default(),
+            true,
             |v| store.apply(v).map_err(|e| e.to_string()),
-            |_| {},
+            |_, _, _| {},
         )
     };
     exchange(&mut wire, 0, &mut desktop).unwrap();
@@ -2036,9 +1955,18 @@ fn progress_lan_retries_with_real_frames_and_independent_stores() {
         write_frame(&mut broken.incoming, &v).unwrap();
     }
     broken.incoming.set_position(0);
-    let told = exchange_progress(&mut broken, 4, |_| Err("no space".to_owned()), |_| {}).unwrap();
+    let told = hanstat_progress::exchange::exchange(
+        &mut broken,
+        true,
+        4,
+        &Default::default(),
+        true,
+        |_| Err("no space".to_owned()),
+        |_, _, _| {},
+    )
+    .unwrap();
     assert_eq!(told.len(), 1);
-    assert!(told[0].starts_with("2 pages") && told[0].ends_with("no space"));
+    assert!(told[0].starts_with("2 parts") && told[0].ends_with("no space"));
     assert_eq!(
         read_frame::<Value>(&mut broken.incoming).unwrap()["next"],
         1
@@ -2060,7 +1988,10 @@ fn progress_lan_retries_with_real_frames_and_independent_stores() {
         wire.incoming.set_position(0);
         assert!(exchange(&mut wire, 4, &mut desktop).unwrap().is_empty());
         let mut frames = io::Cursor::new(wire.outgoing);
-        assert_eq!(read_frame::<Value>(&mut frames).unwrap(), data);
+        let mut sent = read_frame::<Value>(&mut frames).unwrap();
+        assert!(sent["total"].take().as_u64() > Some(0));
+        sent.as_object_mut().unwrap().remove("total");
+        assert_eq!(sent, data);
         assert_eq!(read_frame::<Value>(&mut frames).unwrap()["done"], true);
         assert_eq!(
             read_frame::<Value>(&mut frames).unwrap()["ack"],
@@ -2097,8 +2028,7 @@ pub fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Resul
     if bytes.len() > lan::MAX_FRAME {
         return Err(io::Error::other("Sync message exceeds the transfer limit."));
     }
-    output.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    output.write_all(&bytes)?;
+    output.write_all(&wire::framed(&bytes))?;
     output.flush()
 }
 

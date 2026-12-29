@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -297,7 +298,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.IO) { savedWordsStore.exportCsv(bookId) }
     var dictionaries by mutableStateOf<List<InstalledDictionary>>(emptyList())
         private set
-    var vocabulary by mutableStateOf(VocabularyState())
+    // By identity, so that an empty one that was loaded replaces [VocabularyState.NotLoaded] too.
+    var vocabulary by mutableStateOf(VocabularyState.NotLoaded, referentialEqualityPolicy())
         private set
     var vocabVersion by mutableIntStateOf(0)
         private set
@@ -561,6 +563,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         history.hour = trackerSettings.dayStartHour
         history.cutter = { book -> matcherInstance?.let { chineseCutterFor(book, it) } }
         history.queue { history.status() }
+        history.tidy()
         runLibraryTask(null) {
             // Phase 1: fast Home-critical state (books, places, today/all-time stats, prefs)
             // so Home renders immediately without waiting on Anki IPC, DictionaryEngine, or VocabMatcher.
@@ -710,6 +713,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.azureVoices = loaded.azureVoices
             this.duChineseAccount = loaded.duAccount
             synchronized(vocabLock) { matcherInstance = loaded.matcher }
+            if (reviewKnownByLang.isNotEmpty()) viewModelScope.launch { refreshAnkiWords() }
             // On existing installs that predated the setup wizard, pre-seed promptedLanguages
             // with every language the user already has books or vocabulary in so only genuinely
             // new languages trigger the New-Language mini-wizard later.
@@ -817,6 +821,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val next = VocabMatcher(vocab.toSnapshotInput(effectiveSnap, skipHapax = hapax))
         if (!anki.syncing) history.vocabulary(vocab, anki.copy(snapshot = snapshot))
         synchronized(vocabLock) {
+            // Begun before the words were loaded: it must not take the place of the real one.
+            if (vocab === VocabularyState.NotLoaded && vocabulary !== vocab) return matcherInstance ?: next
             matcherInstance = next
             analysisCacheKey = null
             analysisCacheSession = null

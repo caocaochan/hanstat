@@ -260,3 +260,192 @@ fn progress_devices_agree_however_pages_arrive() -> Result<()> {
     assert!(met.iter().all(|n| *n > 40), "{met:?}");
     Ok(())
 }
+
+/// One sync over the network as `transport::exchange_progress` does it, in one
+/// direction. Returns how many pages were sent.
+fn sync_once(from: &mut Store, to: &mut Store) -> Result<usize> {
+    let held = to.apply(json!({"op":"held"}))?;
+    let start = from.apply(json!({"op":"resume","held":&held}))?;
+    let (mut pages, mut entries) = (0, 0);
+    for category in [1u8, 2, 4, 8] {
+        let mut cursor = start["cursor"][category.to_string()].clone();
+        loop {
+            let p = from.apply(json!({"op":"page","category":category,"cursor":cursor,"skip_origin":held["device"]}))?;
+            if p["done"] == true {
+                break;
+            }
+            cursor = p["cursor"].clone();
+            entries += p["entries"].as_u64().unwrap();
+            let ack = to.apply(json!({"op":"receive","category":category,"chunk":&p}))?;
+            assert_eq!(ack["entries"], p["entries"]);
+            pages += 1;
+        }
+    }
+    assert_eq!(start["total"], entries, "what is shown while they are sent");
+    Ok(pages)
+}
+fn lookups(db: &Store) -> i64 {
+    db.0.query_row("SELECT count(*) FROM events WHERE kind='lookup'", [], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+fn look_up(db: &mut Store, times: i64) {
+    for i in 0..times {
+        let at = i64::from(DAY) * 86_400_000 + i;
+        db.apply(json!({"op":"event","kind":"lookup","lang":"zh","word":"明","clock":{"at":at}}))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_sync_sends_only_what_is_new() -> Result<()> {
+    let open = || Store::open(Path::new(":memory:"));
+    let (mut a, mut b, mut c) = (open()?, open()?, open()?);
+    look_up(&mut a, 600);
+    look_up(&mut c, 5);
+    assert_eq!(sync_once(&mut c, &mut a)?, 1);
+    assert_eq!(sync_once(&mut a, &mut b)?, 3);
+    assert_eq!(sync_once(&mut a, &mut b)?, 0);
+    // Nothing goes back to A, neither its own nor what it had from C.
+    assert_eq!(sync_once(&mut b, &mut a)?, 0);
+    // What B has from others does, also between two runs from A.
+    let mut other = open()?;
+    look_up(&mut other, 2);
+    assert_eq!(sync_once(&mut other, &mut b)?, 1);
+    look_up(&mut c, 1);
+    sync_once(&mut c, &mut a)?;
+    sync_once(&mut a, &mut b)?;
+    sync_once(&mut b, &mut a)?;
+    assert_eq!((lookups(&a), lookups(&b)), (608, 608));
+    assert_eq!(sync_once(&mut b, &mut a)?, 0);
+    look_up(&mut a, 1);
+    assert_eq!(sync_once(&mut a, &mut b)?, 1);
+    assert_eq!((lookups(&a), lookups(&b)), (609, 609));
+
+    // A page after a missing one doesn't count, so the next sync fills the gap.
+    let mut d = open()?;
+    let first = a.apply(json!({"op":"page","category":4,"cursor":0}))?;
+    let second = a.apply(json!({"op":"page","category":4,"cursor":first["cursor"]}))?;
+    d.apply(json!({"op":"receive","category":4,"chunk":second}))?;
+    assert_eq!(d.apply(json!({"op":"held"}))?["at"], json!({}));
+    sync_once(&mut a, &mut d)?;
+    assert_eq!(lookups(&d), 609);
+    assert_eq!(sync_once(&mut a, &mut d)?, 0);
+
+    // A page of the cloud leaves out what others have sent there themselves.
+    let mut e = open()?;
+    let p = a.apply(json!({"op":"page","category":4,"cursor":0,"skip_origins":["c"]}))?;
+    e.apply(json!({"op":"receive","category":4,"chunk":p}))?;
+    assert_eq!(e.apply(json!({"op":"held"}))?["at"], json!({}));
+
+    // More than there is belongs to another history. Then all is sent.
+    let me = a.apply(json!({"op":"held"}))?["device"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = a.apply(
+        json!({"op":"resume","held":{"device":"x","at":{(me):{"4":"9999999:0123456789abcdef"}}}}),
+    )?;
+    assert_eq!(r["cursor"]["4"], 0);
+    // An older version says nothing.
+    assert_eq!(a.apply(json!({"op":"resume"}))?["cursor"]["4"], 0);
+    Ok(())
+}
+
+#[test]
+fn a_false_change_of_the_word_lists_is_removed() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    let scan = |db: &mut Store, at: i64, fold: bool, words: &[&str]| {
+        let at = i64::from(DAY) * 86_400_000 + at;
+        db.apply(
+            json!({"op":"scan","source":"manual","lang":"zh","fold":fold,"clock":{"at":at},
+            "groups":[{"status":"Listed","words":words}]}),
+        )
+        .map(drop)
+    };
+    let tidy = |db: &mut Store| -> Result<i64> {
+        let mut removed = 0;
+        loop {
+            let r = db.apply(json!({"op":"tidy"}))?;
+            removed += r["removed"].as_i64().unwrap();
+            if r["more"] != true {
+                return Ok(removed);
+            }
+        }
+    };
+    let many: Vec<String> = (0..3000).map(|i| format!("词{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    scan(&mut db, 0, false, &many)?;
+    let state = |db: &Store| {
+        ["events", "daily", "words", "membership"].map(|t| {
+            db.0.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        })
+    };
+    let before = state(&db);
+    for n in 1..4 {
+        scan(&mut db, n * 100_000, true, &[])?;
+        scan(&mut db, n * 100_000 + 800, false, &many)?;
+    }
+    assert_eq!(state(&db)[0], 21_000);
+    assert_eq!(tidy(&mut db)?, 18_000);
+    assert_eq!(state(&db), before);
+    assert_eq!(tidy(&mut db)?, 0);
+    // The app was closed before its lists were loaded, until the next day.
+    scan(&mut db, 700_000, true, &[])?;
+    assert_eq!(tidy(&mut db)?, 0);
+    scan(&mut db, 86_000_000, false, &many)?;
+    assert_eq!(tidy(&mut db)?, 6000);
+    assert_eq!(state(&db), before);
+    // A word taken off the list and put back later is a change.
+    scan(&mut db, 86_100_000, false, &many[1..])?;
+    scan(&mut db, 86_160_000, false, &many)?;
+    assert_eq!(tidy(&mut db)?, 0);
+    assert_eq!(state(&db)[0], before[0] + 2);
+    // What is new after the newest ones were removed still goes out.
+    let mut other = Store::open(Path::new(":memory:"))?;
+    sync_once(&mut db, &mut other)?;
+    scan(&mut db, 86_200_000, true, &[])?;
+    scan(&mut db, 86_200_800, false, &many)?;
+    sync_once(&mut db, &mut other)?;
+    assert_eq!((tidy(&mut db)?, tidy(&mut other)?), (6000, 6000));
+    // The entry up to which it had them is gone. So all are sent, but only once.
+    assert!(sync_once(&mut db, &mut other)? > 1);
+    assert_eq!(sync_once(&mut db, &mut other)?, 0);
+    assert_eq!(state(&other)[0], state(&db)[0]);
+    look_up(&mut db, 1);
+    assert_eq!((sync_once(&mut db, &mut other)?, lookups(&other)), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn an_old_history_file_that_was_put_back_leaves_nothing_out() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (file, old) = (dir.path().join("a.sqlite"), dir.path().join("old.sqlite"));
+    let open = |name: &str| Store::open(&dir.path().join(name));
+    let (mut b, mut c, mut d) = (open("b")?, open("c")?, open("d")?);
+    look_up(&mut c, 300);
+    look_up(&mut d, 700);
+    let mut a = Store::open(&file)?;
+    sync_once(&mut c, &mut a)?;
+    a.0.execute("VACUUM INTO ?", [old.to_str().unwrap()])?;
+    look_up(&mut c, 300);
+    sync_once(&mut c, &mut a)?;
+    sync_once(&mut a, &mut b)?;
+    assert_eq!(lookups(&b), 600);
+    drop(a);
+    // It has the same name, and soon more entries than before, but other ones.
+    let mut a = Store::open(&old)?;
+    sync_once(&mut d, &mut a)?;
+    sync_once(&mut a, &mut b)?;
+    assert_eq!(lookups(&b), 1300);
+    assert_eq!(sync_once(&mut a, &mut b)?, 0);
+    // What it has lost comes back as well.
+    sync_once(&mut b, &mut a)?;
+    assert_eq!(lookups(&a), 1300);
+    assert_eq!(sync_once(&mut b, &mut a)?, 0);
+    Ok(())
+}

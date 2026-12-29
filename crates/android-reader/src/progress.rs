@@ -163,6 +163,46 @@ pub fn progress_history(directory: String, request: String) -> Result<String, Re
     })
 }
 
+/// Shows how far the history of a sync is.
+#[uniffi::export(with_foreign)]
+pub trait HistoryProgress: Send + Sync {
+    fn moved(&self, what: String, done: u64, total: u64);
+}
+
+/// The phone's side of the history with a computer. `held` is what the computer
+/// says it has, empty for an older one. Returns what was left out. An error: the
+/// connection is broken. The entries never pass through Kotlin, where the long
+/// texts took most of the time.
+#[uniffi::export]
+pub fn progress_sync_lan(
+    directory: String,
+    mask: u8,
+    held: String,
+    send: bool,
+    pipe: std::sync::Arc<dyn crate::review_sync::LanPipe>,
+    progress: std::sync::Arc<dyn HistoryProgress>,
+) -> Result<Vec<String>, ReaderError> {
+    use hanstat_progress::exchange::{exchange, moving};
+    let held = serde_json::from_str(&held).unwrap_or_default();
+    let mut stream = crate::review_sync::Stream {
+        pipe: &*pipe,
+        out: Vec::new(),
+    };
+    exchange(
+        &mut stream,
+        false,
+        mask,
+        &held,
+        send,
+        |v| {
+            with_store(&directory, move |store| store.apply(v).map_err(error))
+                .map_err(|e| e.to_string())
+        },
+        |sends, done, total| progress.moved(moving(sends, done, total), done, total),
+    )
+    .map_err(error)
+}
+
 /// A pinned number of words leads the Overview, as on the desktop.
 #[uniffi::export]
 pub fn progress_lead(board: String, goals: String) -> Result<String, ReaderError> {

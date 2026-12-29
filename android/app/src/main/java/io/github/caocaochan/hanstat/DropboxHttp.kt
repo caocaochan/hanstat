@@ -15,15 +15,18 @@ import kotlinx.coroutines.Job
 
 /** The network for the shared Dropbox client, for as long as [job] is active. */
 internal class DropboxHttp(val job: Job, private val report: (SyncProgress) -> Unit = {}) : DropboxHost {
-    @Volatile
-    private var open: (() -> Unit)? = null
+    /** What ends each running request. Small files are fetched several at once. */
+    private val open = java.util.concurrent.ConcurrentHashMap<Any, () -> Unit>()
 
-    override fun post(url: String, headers: List<DropboxHeader>, body: ByteArray, seconds: UInt, max: ULong): DropboxAnswer = try {
-        send(url, headers.associate { it.name to it.value }, body, seconds.toLong(), max.toLong()) { open = it }
-    } catch (failure: Exception) {
-        throw SyncCloudException.Failed(failure.message ?: failure.javaClass.simpleName)
-    } finally {
-        open = null
+    override fun post(url: String, headers: List<DropboxHeader>, body: ByteArray, seconds: UInt, max: ULong): DropboxAnswer {
+        val request = Any()
+        try {
+            return send(url, headers.associate { it.name to it.value }, body, seconds.toLong(), max.toLong()) { open[request] = it }
+        } catch (failure: Exception) {
+            throw SyncCloudException.Failed(failure.message ?: failure.javaClass.simpleName)
+        } finally {
+            open.remove(request)
+        }
     }
 
     override fun cancelled(): Boolean = !job.isActive
@@ -31,9 +34,9 @@ internal class DropboxHttp(val job: Job, private val report: (SyncProgress) -> U
     override fun progress(sends: Boolean, what: String, done: ULong, total: ULong) =
         report(SyncProgress(if (sends) SyncStep.Sending else SyncStep.Receiving, what, done.toLong(), total.toLong()))
 
-    /** End the running request. Not on the main thread. */
+    /** End the running requests. Not on the main thread. */
     fun close() {
-        runCatching { open?.invoke() }
+        open.values.forEach { end -> runCatching(end) }
     }
 
     companion object {

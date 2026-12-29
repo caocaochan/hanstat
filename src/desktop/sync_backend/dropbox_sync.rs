@@ -181,26 +181,47 @@ pub(super) fn sync_review_cloud(
     )
 }
 
-pub(super) fn sync_progress_cloud(client: &Client, mask: u8) -> Result<Vec<String>, String> {
-    hanstat::progress_history::flush();
+pub(super) fn sync_progress_cloud(
+    client: &Client,
+    mask: u8,
+    say: Say,
+) -> Result<Vec<String>, String> {
+    use hanstat::progress_history as history;
+    history::flush();
+    // Files in the cloud stay there, so nothing that is about to be removed.
+    let tidy = history::tidy_first(|| client.check().map(|_| history::tidy_step()), say)?;
     let paths = client.list("/progress-v1")?;
     let mut session = hanstat::progress_history::Session::open().map_err(|e| e.to_string())?;
-    sync_progress_pages(
+    let mut left_out = sync_progress_pages(
         mask,
+        tidy,
         paths.into_iter().map(|f| f.path).collect(),
         |v| session.request(v).map_err(|e| e.to_string()),
         |path| client.get(path, 1 << 20),
         |path, bytes| client.put(path, bytes),
-    )
+        say,
+    )?;
+    if !tidy {
+        left_out.push(history::NOT_TIDY.to_owned());
+    }
+    Ok(left_out)
 }
+
+/// Shows what is going on, and how much is done of how much.
+pub(super) type Say<'a> = &'a dyn Fn(&str, u64, u64);
+/// Files of the history that are on their way at once. Each is small, so most
+/// of the time goes by waiting for Dropbox.
+const PAGES_AT_ONCE: usize = 8;
 
 /// Returns what was left out. One damaged page doesn't stop the others.
 pub(super) fn sync_progress_pages(
     mask: u8,
+    send: bool,
     paths: Vec<String>,
     mut request: impl FnMut(serde_json::Value) -> Result<serde_json::Value, String>,
-    mut download: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    download: impl Fn(&str) -> Result<Vec<u8>, String> + Sync,
     mut upload: impl FnMut(&str, &[u8]) -> Result<(), String>,
+    say: Say,
 ) -> Result<Vec<String>, String> {
     use serde_json::{Value, json};
     const DIR: &str = "/progress-v1";
@@ -209,16 +230,39 @@ pub(super) fn sync_progress_pages(
         .filter_map(|path| path.rsplit('/').next())
         .collect::<Vec<_>>();
     let manifest = request(json!({"op":"cloud","mask":mask,"names":names}))?;
-    let mut failed = hanstat::android_lan_core::transport::PageProblems::default();
+    let mut failed = hanstat_progress::exchange::PageProblems::default();
     let mut in_a_row = 0;
-    for name in manifest["download"]
+    let names: Vec<_> = manifest["download"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
-        let mut receive = || -> Result<Value, String> {
-            let data = download(&format!("{DIR}/{name}"))?;
+        .collect();
+    let mut done = 0;
+    let fetched = names.chunks(PAGES_AT_ONCE).flat_map(|names| {
+        std::thread::scope(|threads| {
+            let download = &download;
+            let all: Vec<_> = names
+                .iter()
+                .map(|name| threads.spawn(move || download(&format!("{DIR}/{name}"))))
+                .collect();
+            let data = all.into_iter().map(|t| {
+                t.join()
+                    .unwrap_or_else(|_| Err("The download stopped.".into()))
+            });
+            names.iter().copied().zip(data).collect::<Vec<_>>()
+        })
+    });
+    for (name, data) in fetched {
+        done += 1;
+        let (n, of) = (done, names.len() as u64);
+        say(
+            &format!("Receiving progress history: file {n} of {of}"),
+            n,
+            of,
+        );
+        let receive = || -> Result<Value, String> {
+            let data = data?;
             let chunk: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
             let hash = chunk["checksum"].as_str().ok_or("Missing checksum")?;
             if !name.ends_with(&format!("-{hash}.json")) {
@@ -244,8 +288,9 @@ pub(super) fn sync_progress_pages(
         }
     }
     let id = manifest["device"].as_str().ok_or("Missing device")?;
+    let mut sent = 0;
     let skip_origins = manifest["skip_origins"].clone();
-    for category in [1u8, 2, 4, 8].into_iter().filter(|n| mask & n != 0) {
+    for category in [1u8, 2, 4, 8].into_iter().filter(|n| send && mask & n != 0) {
         let mut cursor = manifest["cursor"][category.to_string()]
             .as_i64()
             .unwrap_or_default();
@@ -262,6 +307,8 @@ pub(super) fn sync_progress_pages(
                 &format!("{DIR}/{category}-{id}-{cursor}-{hash}.json"),
                 page.to_string().as_bytes(),
             )?;
+            sent += page["entries"].as_u64().unwrap_or(0);
+            say(&hanstat_progress::exchange::moving(true, sent, 0), 0, 0);
         }
     }
     Ok(failed.told())
@@ -333,7 +380,10 @@ pub fn sync_dropbox_now_blocking(
 ) -> Result<DropboxSyncOutcome, SyncFailure> {
     let run = || {
         let (client, token) = signed_in(Arc::clone(&turn.watch))?;
-        let mut outcome = sync_dropbox_with(input, &client).map_err(|text| SyncFailure {
+        let mut outcome = sync_dropbox_with(input, &client, &|what, done, total| {
+            turn.watch.say(what, done, total)
+        })
+        .map_err(|text| SyncFailure {
             // Everything after the end fails, the last error says little.
             text: client.ended().map_or(text, |e| e.text().to_owned()),
             end: client.ended(),
@@ -378,6 +428,7 @@ impl From<String> for SyncFailure {
 pub(super) fn sync_dropbox_with(
     mut input: DropboxSyncInput,
     client: &Client,
+    say: Say,
 ) -> Result<DropboxSyncOutcome, String> {
     let _ = reading_stats::deduplicate_sessions_once();
     let device_id = DesktopIdentity::id()?;
@@ -387,7 +438,7 @@ pub(super) fn sync_dropbox_with(
     let mut prefs = input.prefs;
     let mut pre_warnings: Vec<String> = Vec::new();
     if prefs.progress_mask() != 0 {
-        match sync_progress_cloud(client, prefs.progress_mask()) {
+        match sync_progress_cloud(client, prefs.progress_mask(), say) {
             Ok(problems) => pre_warnings.extend(problems),
             Err(e) => {
                 client.check()?;

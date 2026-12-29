@@ -241,15 +241,18 @@ mod tests {
         );
         live.set(Progress {
             step: Step::Preparing,
-            name: "Syncing progress history (12 pages)".into(),
+            name: "Sending progress history: 512 of 20,000 entries".into(),
             done: 0,
             total: 0,
         });
-        assert_eq!(live.text("Phone"), "Syncing progress history (12 pages)…");
+        assert_eq!(
+            live.text("Phone"),
+            "Sending progress history: 512 of 20,000 entries…"
+        );
         live.heard = Some(Instant::now() - std::time::Duration::from_secs(15));
         assert_eq!(
             live.text("Phone"),
-            "Syncing progress history (12 pages)… · nothing has moved for 15 s"
+            "Sending progress history: 512 of 20,000 entries… · nothing has moved for 15 s"
         );
     }
 

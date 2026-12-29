@@ -890,6 +890,7 @@ fn store() -> MutexGuard<'static, Store> {
         }
         if s.broken.is_none() {
             crate::progress_history::reconcile(None);
+            crate::progress_history::tidy_later();
         }
     }
     s

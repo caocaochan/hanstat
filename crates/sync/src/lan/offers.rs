@@ -398,6 +398,23 @@ pub(super) fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+/// How far a device has the reading history of the others, so that they send
+/// only what is new. An older version says nothing and gets all of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct HistoryHeld {
+    /// The name of its own history, which is not sent back to it.
+    pub device: String,
+    /// By the name of a history and the category.
+    pub at: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl HistoryHeld {
+    pub fn is_empty(&self) -> bool {
+        self.device.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Proposal {
@@ -428,6 +445,8 @@ pub struct Proposal {
     /// How much of a requested file the phone already has.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub have: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "HistoryHeld::is_empty")]
+    pub progress_held: HistoryHeld,
     /// When pairing: the choices from the review.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefs: Option<PeerSyncPrefs>,
@@ -460,6 +479,8 @@ pub struct TransferPlan {
     /// How much of an accepted file the computer already has.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub have: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "HistoryHeld::is_empty")]
+    pub progress_held: HistoryHeld,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
