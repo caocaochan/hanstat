@@ -1,0 +1,85 @@
+name: Flatpak
+
+# Packages the Linux app. release.yml publishes once all platforms have passed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  version:
+    name: Version
+    uses: ./.github/workflows/version.yml
+
+  # The Linux release: flatpak/io.github.caocaochan.hanstat.yml built in the
+  # GNOME 51 SDK (freedesktop-sdk 26.08 underneath) into an unsigned OSTree
+  # repo. For a release, release.yml signs and pushes it to caocaochan/yedu-flatpak (GitHub Pages) and produces
+  # hanstat.flatpakref for the GitHub release.
+  flatpak:
+    name: Flatpak
+    needs: version
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+
+      # The image's runtimes sit in a lower overlayfs layer, where flatpak
+      # can't update them in place ("Invalid cross-device link", after which
+      # flatpak-builder segfaults) once Flathub has a newer SDK than the
+      # image. A copy lives in the writable layer; updating here also shows
+      # any failure as its own step.
+      - name: Make the preinstalled runtimes updatable
+        run: |
+          # The system installation, where the image installed the runtimes.
+          dir=$(flatpak --installations | head -n 1)
+          echo "Copying $dir into the writable layer"
+          cp -a "$dir" "$dir.copy"
+          rm -rf "$dir"
+          mv "$dir.copy" "$dir"
+
+      # Some Flathub CDN snapshots have missing objects or deltas. Only the
+      # runner's remote URL changes on retry, so Flatpak still verifies signatures.
+      - name: Install Flatpak SDK dependencies
+        run: |
+          install_sdk() {
+            "$@" flatpak update --system --noninteractive -y &&
+              "$@" flatpak install --system --noninteractive -y \
+                flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
+          }
+          if ! install_sdk timeout --kill-after=10s 3m; then
+            echo "Retrying the SDK setup with the SJTU Flathub mirror"
+            flatpak remote-modify --system --url=https://mirror.sjtu.edu.cn/flathub flathub
+            install_sdk timeout --kill-after=10s 12m
+          fi
+
+      - name: Build Flatpak
+        run: |
+          flatpak-builder --force-clean \
+            --disable-rofiles-fuse --default-branch=stable --repo=repo \
+            build flatpak/io.github.caocaochan.hanstat.yml
+          ostree refs --repo=repo
+          ostree rev-parse --repo=repo app/io.github.caocaochan.hanstat/x86_64/stable
+
+      - name: Archive Flatpak build repo
+        if: needs.version.outputs.release == 'true'
+        run: tar -cf flatpak-build-repo.tar -C repo .
+
+      - uses: actions/upload-artifact@v7
+        if: needs.version.outputs.release == 'true'
+        with:
+          name: flatpak-build-repo
+          path: flatpak-build-repo.tar
+          if-no-files-found: error
+          # It has to be there still when the last platform is done.
+          retention-days: 14

@@ -60,7 +60,7 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 
 private val APK = if (BuildConfig.EREADER_BUILD) "yedu-ereader.apk" else "yedu-android.apk"
-// Releases carry one APK per ABI (see .github/workflows/ci.yml); prefer yedu-android*.apk
+// Releases carry one APK per ABI (see .github/workflows/android.yml); prefer yedu-android*.apk
 // and fall back to legacy hanstat-android*.apk during the rename transition.
 private val apkCandidatesForAbi: Map<String, List<String>> = if (BuildConfig.EREADER_BUILD) {
     mapOf(

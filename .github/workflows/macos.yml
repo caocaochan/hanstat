@@ -1,0 +1,76 @@
+name: macOS
+
+# Tests and packages the macOS app. GitHub is often short of macOS runners and
+# drops a job that gets none within 15 minutes; restart.yml then starts this again.
+# release.yml publishes once all platforms have passed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Models are downloaded (pinned + SHA-256 verified) by the tests on first use.
+  HANSTAT_MODEL_DIR: ${{ github.workspace }}/.models
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-latest # Apple Silicon
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache segmentation models
+        uses: actions/cache@v6
+        with:
+          path: .models
+          key: models-${{ runner.os }}-${{ hashFiles('src/models.rs') }}
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Test review crate
+        run: cargo test --release --locked -p hanstat-review --lib --tests
+
+      - name: Korean morphology with Kiwi
+        run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+
+      # Nobody runs the app on a Mac before a release: this is the only check
+      # that the JJWXC sign-in window opens there.
+      - name: JJWXC page helper
+        run: cargo test --release --locked --test jjwxc_helper -- --ignored
+
+      - name: Build
+        run: cargo build --release --locked --bins
+
+      # hanstat.app as hanstat-aarch64-apple-darwin.zip, the asset the
+      # in-app updater looks for on macOS.
+      - name: Package
+        run: |
+          sh macos/bundle.sh dist
+          unzip -l dist/hanstat-aarch64-apple-darwin.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hanstat-aarch64-apple-darwin
+          path: dist/hanstat-aarch64-apple-darwin.zip*
+          if-no-files-found: error
+          retention-days: 14

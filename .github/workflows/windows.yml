@@ -1,0 +1,99 @@
+name: Windows
+
+# Tests and packages the Windows app. release.yml publishes once all platforms have passed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Models are downloaded (pinned + SHA-256 verified) by the tests on first use.
+  HANSTAT_MODEL_DIR: ${{ github.workspace }}/.models
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      # opusic-sys builds libopus with CMake's Ninja generator whenever ninja
+      # is on PATH, and on the runner that run picked up lib.exe from an MSVC
+      # version no longer installed (2026-11-24: cl.exe 14.52, lib.exe 14.51).
+      # Without ninja, CMake uses the Visual Studio generator, which finds
+      # its own toolset. A libopus build directory restored from the cache
+      # that was configured for Ninja is removed: CMake won't switch an
+      # existing build directory to another generator.
+      - name: Keep Ninja off PATH
+        shell: pwsh
+        run: |
+          Get-Command ninja -All -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.Source -Force }
+          Get-ChildItem target -Recurse -Filter CMakeCache.txt -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'opusic-sys' -and (Select-String -Path $_.FullName -Pattern 'CMAKE_GENERATOR:INTERNAL=Ninja' -Quiet) } |
+            ForEach-Object { "Removing $($_.DirectoryName)"; Remove-Item $_.DirectoryName -Recurse -Force }
+
+      - name: Cache segmentation models
+        uses: actions/cache@v6
+        with:
+          path: .models
+          key: models-${{ runner.os }}-${{ hashFiles('src/models.rs') }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Test shared reading core and comics
+        run: cargo test --release --locked -p hanstat-reading-core -p hanstat-sync -p hanstat-stats -p hanstat-progress -p hanstat-media -p hanstat-comics -p hanstat-ocr -p hanstat-review
+
+      - name: Korean morphology with Kiwi
+        run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+
+      - name: Build
+        run: cargo build --release --locked --bins
+
+      - name: Package
+        shell: pwsh
+        run: |
+          # Fixed names, no version: .../releases/latest/download/<name>.zip is
+          # a permanent link, and a manual update is "replace the hanstat
+          # folder". The in-app updater looks for exactly this asset name.
+          $name = "hanstat-x86_64-pc-windows-msvc"
+          $dir = "hanstat"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/hanstat.exe, target/release/hanstat-cli.exe, README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $dir
+          Copy-Item data/OpenCC-LICENSE.txt "$dir/LICENSE-OpenCC-data.txt"
+          Copy-Item data/HSK-LICENSE.txt "$dir/LICENSE-HSK-data.txt"
+          Copy-Item data/CEDICT-LICENSE.txt "$dir/LICENSE-CEDICT-data.txt"
+          Copy-Item data/Korean-curriculum-LICENSE.txt, data/Kiwi-NOTICE.txt, data/Duru-catalogue-NOTICE.txt, data/JLPT-LICENSE.txt, data/Jiten-LICENSE.txt, data/Kanji-LICENSE.txt, data/Sudachi-NOTICE.txt, data/EDRDG-NOTICE.txt, data/European-vocab-LICENSE.txt, data/Comics-NOTICE.txt, data/Review-NOTICE.txt, data/Strokes-NOTICE.txt $dir
+          Copy-Item assets/fonts/LXGWWenKai-LICENSE.txt "$dir/LICENSE-LXGWWenKai-font.txt"
+          Compress-Archive -Path $dir -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hanstat-x86_64-pc-windows-msvc
+          path: hanstat-x86_64-pc-windows-msvc.zip*
+          if-no-files-found: error
+          retention-days: 14

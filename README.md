@@ -1,6 +1,10 @@
 # 夜读
 
-[![CI](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml)
+[![Windows](https://github.com/caocaochan/hanstat/actions/workflows/windows.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/windows.yml)
+[![macOS](https://github.com/caocaochan/hanstat/actions/workflows/macos.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/macos.yml)
+[![Linux](https://github.com/caocaochan/hanstat/actions/workflows/linux.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/linux.yml)
+[![Android](https://github.com/caocaochan/hanstat/actions/workflows/android.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/android.yml)
+[![Flatpak](https://github.com/caocaochan/hanstat/actions/workflows/flatpak.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/flatpak.yml)
 [![Release](https://img.shields.io/github/v/release/caocaochan/hanstat)](https://github.com/caocaochan/hanstat/releases/latest)
 
 **夜读** (*Yedu*, "night reading") is an ebook reader and book-difficulty analyser for Chinese, Korean, Japanese, English, German, French, and Spanish learners. Drop in `.epub` or `.txt` books to see how hard they are for you, read with pop-up dictionaries and Anki, and track your reading across devices.
@@ -23,7 +27,7 @@
 ## Download
 
 - **Windows:** Download [`hanstat-x86_64-pc-windows-msvc.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-x86_64-pc-windows-msvc.zip), unzip it, and run `hanstat.exe`. *(SmartScreen may ask you to confirm the first run.)*
-- **macOS (Apple Silicon):** Download [`hanstat-aarch64-apple-darwin.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-aarch64-apple-darwin.zip), unzip it, and move `hanstat.app` to Applications. *(On first launch, allow it under **System Settings → Privacy & Security → Open Anyway**.)* The macOS file can follow a while after the others; until then this link gives an error, and the [previous releases](https://github.com/caocaochan/hanstat/releases) have the last one.
+- **macOS (Apple Silicon):** Download [`hanstat-aarch64-apple-darwin.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-aarch64-apple-darwin.zip), unzip it, and move `hanstat.app` to Applications. *(On first launch, allow it under **System Settings → Privacy & Security → Open Anyway**.)*
 - **Linux:** Download [`hanstat.flatpakref`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat.flatpakref) and open it in your software centre, or run `flatpak install --user https://caocaochan.github.io/yedu-flatpak/hanstat.flatpakref`.
 - **Android & E-Ink:** Download [`hanstat-android.apk`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-android.apk) for phones and tablets, or [`yedu-ereader.apk`](https://github.com/caocaochan/hanstat/releases/latest/download/yedu-ereader.apk) for E-Ink devices. *(Other Android builds are on the [Releases](https://github.com/caocaochan/hanstat/releases/latest) page.)*
 

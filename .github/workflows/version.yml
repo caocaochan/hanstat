@@ -1,0 +1,58 @@
+name: Version
+
+# The tag of the version in Cargo.toml, and whether it is to be released: on a
+# push to main, if it has no tag yet. Used by the other workflows.
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: A commit that was pushed to main. Without it, the one that started the workflow.
+        type: string
+        default: ''
+    outputs:
+      tag:
+        value: ${{ jobs.version.outputs.tag }}
+      release:
+        value: ${{ jobs.version.outputs.release }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.rel.outputs.tag }}
+      release: ${{ steps.rel.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Decide whether to release
+        id: rel
+        shell: pwsh
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          # Releases are yyyy.mm.dd.nn (nn = 00, 01, … for releases on the same
+          # day: two digits, as GitHub orders a day's releases by tag name as
+          # text, which put .10 between .2 and .1). Cargo.toml can't hold
+          # leading zeros, so it has yyyy.Mdd.n (2026.1115.0 -> 2026.11.15.00);
+          # src/update.rs decodes and formats it the same way.
+          $v = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'hanstat').version
+          if ($v -notmatch '^(\d{4})\.(\d{3,4})\.(\d+)$') { throw "Cargo.toml version $v is not yyyy.Mdd.n" }
+          $md = [int]$Matches[2]
+          $tag = '{0}.{1:D2}.{2:D2}.{3:D2}' -f $Matches[1], [int][math]::Floor($md / 100), ($md % 100), [int]$Matches[3]
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          if (-not $env:SHA -and ('${{ github.event_name }}' -ne 'push' -or '${{ github.ref }}' -ne 'refs/heads/main')) {
+            "release=false" >> $env:GITHUB_OUTPUT
+          } elseif (git ls-remote --tags origin "refs/tags/$tag") {
+            "Version $tag is already released; bump Cargo.toml to publish a new release."
+            "release=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "Releasing $tag."
+            "release=true" >> $env:GITHUB_OUTPUT
+          }

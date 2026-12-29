@@ -1,0 +1,73 @@
+name: Linux
+
+# Tests the app on Linux. flatpak.yml packages it. release.yml publishes once all platforms have passed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Models are downloaded (pinned + SHA-256 verified) by the tests on first use.
+  HANSTAT_MODEL_DIR: ${{ github.workspace }}/.models
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # cpal (the reader's read-aloud) links ALSA; the JJWXC page helper
+      # (src/jjwxc/web_gtk.rs) and the pages of the Comics section
+      # (src/web_page/gtk.rs) link WebKitGTK 6.0 and GTK 4; the first is
+      # tested under Xvfb.
+      - name: ALSA, WebKitGTK, udev, and GPUI Vulkan/Wayland/X11 headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev libwebkitgtk-6.0-dev libgtk-4-dev xvfb libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libxcursor-dev libxi-dev clang
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache segmentation models
+        uses: actions/cache@v6
+        with:
+          path: .models
+          key: models-${{ runner.os }}-${{ hashFiles('src/models.rs') }}
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Test review crate
+        run: cargo test --release --locked -p hanstat-review --lib --tests
+
+      - name: Korean morphology with Kiwi
+        run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+
+      # The JJWXC page helper (WebKitGTK 6.0) over its protocol, on a virtual
+      # display. Ubuntu's AppArmor stops the unprivileged user namespaces
+      # WebKit's bubblewrap sandbox needs; allow them rather than turn the
+      # sandbox off, so the sandboxed path is the one tested.
+      - name: JJWXC page helper
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a cargo test --release --locked --test jjwxc_helper -- --ignored
+
+      # Web pages of the Comics section, drawn by WebKitGTK for the compositor
+      # in the app; no display.
+      - name: Web pages in the window
+        run: cargo test --release --locked --test web_page -- --ignored

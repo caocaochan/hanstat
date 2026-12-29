@@ -1,0 +1,181 @@
+name: Release
+
+# Runs each time a platform is done with a push to main. Once all of them have
+# passed for a commit whose Cargo.toml version has no tag yet, it updates the
+# Flatpak OSTree repository (caocaochan/yedu-flatpak), tags yyyy.mm.dd.nn and
+# creates a GitHub release with the Windows/macOS zips, hanstat.flatpakref and
+# the signed Android APKs. A platform that failed is re-run on its own, and
+# restart.yml does that for one that got no runner; either starts this again.
+# Pushes that don't bump the version are tested only.
+
+on:
+  workflow_run:
+    workflows: [Windows, macOS, Linux, Android, Flatpak]
+    types: [completed]
+  # From restart.yml: what a workflow's own token starts may not trigger
+  # workflow_run. By hand it does the same: nothing, unless all have passed.
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The full id of the commit to release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ inputs.sha || github.event.workflow_run.head_sha }}
+
+env:
+  # What was built. This workflow itself runs on the newest commit of main.
+  SHA: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  version:
+    name: Version
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success')
+    uses: ./.github/workflows/version.yml
+    with:
+      sha: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+
+  ready:
+    name: All platforms passed
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.runs.outputs.ready }}
+      windows: ${{ steps.runs.outputs.windows }}
+      macos: ${{ steps.runs.outputs.macos }}
+      android: ${{ steps.runs.outputs.android }}
+      flatpak: ${{ steps.runs.outputs.flatpak }}
+    steps:
+      - name: Look at the platforms
+        id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ready=true
+          for platform in windows macos linux android flatpak; do
+            run=$(gh api "repos/$GH_REPO/actions/workflows/$platform.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.id) \(.status) \(.conclusion)"')
+            read -r id status conclusion <<< "$run"
+            echo "$platform: $status $conclusion"
+            echo "$platform=$id" >> "$GITHUB_OUTPUT"
+            if [ "$status $conclusion" != "completed success" ]; then ready=false; fi
+          done
+          # A platform that is re-run late must not put an old version in front
+          # of a newer one. Tags sort as text.
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [[ ! "$TAG" > "$latest" ]]; then
+            echo "$latest is released already: not releasing $TAG."
+            ready=false
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+  publish-flatpak:
+    name: Publish Flatpak repo
+    needs: [version, ready]
+    if: needs.ready.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: flatpak-build-repo
+          path: build-repo-artifact
+          run-id: ${{ needs.ready.outputs.flatpak }}
+          github-token: ${{ github.token }}
+
+      - name: Install Flatpak repo tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak ostree gnupg openssh-client
+
+      - name: Publish to Flatpak repository
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+          FLATPAK_DEPLOY_KEY: ${{ secrets.FLATPAK_DEPLOY_KEY }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir -p build-repo
+          tar -xf build-repo-artifact/flatpak-build-repo.tar -C build-repo
+          bash flatpak/publish-repo.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hanstat-flatpakref
+          path: dist/hanstat.flatpakref
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish release
+    needs: [version, ready, publish-flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      # Creating the release (and its tag).
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: hanstat-flatpakref
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: hanstat-x86_64-pc-windows-msvc
+          path: dist
+          run-id: ${{ needs.ready.outputs.windows }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: hanstat-aarch64-apple-darwin
+          path: dist
+          run-id: ${{ needs.ready.outputs.macos }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: hanstat-android
+          path: dist
+          run-id: ${{ needs.ready.outputs.android }}
+          github-token: ${{ github.token }}
+
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.version.outputs.tag }}"
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($ver))\]").LineNumber
+          if (-not $start) { throw "No CHANGELOG.md section for $ver" }
+          $rest = $lines[$start..($lines.Count - 1)]
+          $end = ($rest | Select-String -Pattern '^## \[' | Select-Object -First 1).LineNumber
+          $body = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          $body | Out-File -Encoding utf8 notes.md
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ needs.version.outputs.tag }}"
+          # Creates the tag on the tested commit.
+          gh release create $tag (Get-ChildItem dist -File).FullName `
+            --target "$env:SHA" --title "夜读 $tag" --notes-file notes.md
