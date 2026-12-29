@@ -1,10 +1,36 @@
 package io.github.caocaochan.hanstat
 
+import android.content.Intent
+import android.graphics.Bitmap
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.caocaochan.hanstat.readerbridge.ScriptTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.random.Random
@@ -45,6 +71,106 @@ class EInkPagesTest {
         val blocks = rows(3, 100) + PageBlock(300, 340, "Refresh", heading = true) + rows(2, 100, from = 340)
         val pages = breakPages(blocks, emptyList(), 540, 380, 6)
         assertEquals(listOf(0, 300), pages.map { it.start })
+    }
+
+    @Test
+    fun aTitleGoesWithTheControlBelowIt() {
+        fun title(top: Int) = PageBlock(top, top + 40, "Size", title = true)
+        val above = rows(3, 100)
+        fun starts(blocks: List<PageBlock>, height: Int = 380) = breakPages(blocks, emptyList(), blocks.last().bottom, height, 0).map { it.start }
+        assertEquals(listOf(0, 300), starts(above + title(300) + rows(2, 100, from = 340)))
+        // Lines that are all bold, as in a table, are no titles of each other.
+        assertEquals(listOf(0, 380), starts(above + title(300) + title(340) + title(380) + title(420)))
+        // The heading above a title goes along.
+        assertEquals(listOf(0, 260), starts(rows(2, 100) + PageBlock(200, 260) + PageBlock(260, 300, heading = true) + title(300) + rows(2, 100, from = 340)))
+        // A name and its value on one line, but not a line that holds a control.
+        val value = PageBlock(300, 338, "3 min", title = true)
+        assertTrue(joinBlocks(listOf(title(300), value), 5, 100).single().title)
+        assertEquals(false, joinBlocks(listOf(title(300), PageBlock(300, 348, row = true)), 5, 100).single().title)
+    }
+
+    /** Lays settings out as the e-reader edition does and cuts them for screens of every height. Keeps pictures of the worst one. */
+    @Test
+    fun settingsStayWithTheirNames() {
+        assumeTrue(BuildConfig.EREADER_BUILD)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val settings = @Composable {
+            EInkAppearanceTabs(
+                ReaderLayout(), {}, BookLanguage.Simplified, {}, null,
+                { ReaderScriptSection(ScriptTarget.TRADITIONAL, false, false, false, {}, {}) }, 3, {}, {},
+            )
+            PageSection("Others") {
+                for (i in 1..4) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("Pause $i", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text("$i min", style = MaterialTheme.typography.labelLarge)
+                    }
+                    YeduSlider(rememberSyncedSliderState(i.toFloat(), 1f..60f), {})
+                    Text("Slot $i", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilterChip(true, {}, { Text("Chip $i") }) }
+                }
+            }
+        }
+        fun show(scale: Float, content: @Composable () -> Unit) {
+            inst.runOnMainSync {
+                activity.setContent {
+                    YeduTheme(einkSettings = EInkSettings(), uiScale = scale) {
+                        Box(Modifier.fillMaxSize().background(LocalYedu.current.base).safeDrawingPadding()) { content() }
+                    }
+                }
+            }
+            inst.waitForIdleSync()
+            Thread.sleep(700)
+        }
+        fun picture(name: String) {
+            val file = java.io.File(inst.targetContext.getExternalFilesDir(null), "pages/$name.png").apply { parentFile!!.mkdirs() }
+            file.outputStream().use { inst.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        try {
+            for (scale in listOf(1f, 1.5f)) {
+                show(scale) {
+                    Column(Modifier.semantics { set(PagerKey, 1) }.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalInPages provides true) { settings() }
+                    }
+                }
+                var marks: PageMarks? = null
+                val dp = activity.resources.displayMetrics.density * scale
+                inst.runOnMainSync {
+                    val root = composeRoot(activity.window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode
+                    marks = readPageMarks(findPager(root, 1)!!, 5000, 0, (5 * dp).toInt(), (40 * dp).toInt())
+                }
+                val blocks = marks!!.blocks
+                val script = blocks.single { it.label == "Script" }
+                assertTrue("$blocks", script.row && blocks.none { it.label == "台 秘 了解" })
+                val content = blocks.last().bottom
+                for (height in blocks.maxOf { it.bottom - it.top } + (60 * dp).toInt()..(1200 * dp).toInt() step 5) {
+                    val pages = breakPages(blocks, marks!!.tabs, content, height, 0)
+                    assertEquals(1, pages.count { script.top >= it.start && script.bottom <= it.end })
+                    for (at in blocks.indices.drop(1)) {
+                        val (name, control) = blocks[at - 1] to blocks[at]
+                        if (name.label?.startsWith("Pause") != true && name.label?.startsWith("Slot") != true) continue
+                        assertTrue("$name is no title, or $control no control", name.title && control.row)
+                        assertEquals("$name at $height", 1, pages.count { name.top >= it.start && control.bottom <= it.end })
+                    }
+                }
+                // As high as the title of Script and its button, so that the choice below would be cut off.
+                show(scale) {
+                    Box(Modifier.height(((script.top + script.bottom * 2) / 3 / dp).dp + 62.dp)) { PagedColumn(Modifier.fillMaxSize()) { settings() } }
+                }
+                picture("script-$scale-1")
+                inst.runOnMainSync { PageKeys.dispatch(null, null, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_DOWN)) }
+                Thread.sleep(700)
+                picture("script-$scale-2")
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun composeRoot(view: View): RootForTest? {
+        if (view is RootForTest) return view
+        return (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { composeRoot(group.getChildAt(it)) } }
     }
 
     @Test

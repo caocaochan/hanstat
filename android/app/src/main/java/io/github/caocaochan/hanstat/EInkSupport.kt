@@ -1260,60 +1260,16 @@ internal fun BooxHardwareControls(
             lightState?.let { fl ->
                 HorizontalDivider(color = p.border)
                 Text("Boox frontlight", style = MaterialTheme.typography.titleSmall, color = p.text)
+                val done = { lightState = BooxPlatform.readFrontLight(context, caps) }
                 if (fl.isCtm) {
                     if (fl.coldMaxIndex > 0) {
-                        var coldDraft by remember(fl.coldIndex) { mutableIntStateOf(fl.coldIndex) }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Symbol(Glyph.Brightness, p.text, size = 16)
-                            Text("Cold light ($coldDraft / ${fl.coldMaxIndex})", style = MaterialTheme.typography.bodySmall, color = p.muted)
-                        }
-                        YeduSlider(
-                            state = rememberSyncedSliderState(coldDraft.toFloat(), 0f..fl.coldMaxIndex.toFloat()),
-                            onValueChange = {
-                                val next = it.roundToInt().coerceIn(0, fl.coldMaxIndex)
-                                if (next != coldDraft) {
-                                    coldDraft = next
-                                    BooxPlatform.setColdLightIndex(context, caps, next)
-                                }
-                            },
-                            onValueChangeFinished = { lightState = BooxPlatform.readFrontLight(context, caps) },
-                        )
+                        LightSlider("Cold light", Glyph.Brightness, fl.coldIndex, 0..fl.coldMaxIndex, done) { BooxPlatform.setColdLightIndex(context, caps, it) }
                     }
                     if (fl.warmMaxIndex > 0) {
-                        var warmDraft by remember(fl.warmIndex) { mutableIntStateOf(fl.warmIndex) }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Symbol(Glyph.Warmth, p.text, size = 16)
-                            Text("Warm light ($warmDraft / ${fl.warmMaxIndex})", style = MaterialTheme.typography.bodySmall, color = p.muted)
-                        }
-                        YeduSlider(
-                            state = rememberSyncedSliderState(warmDraft.toFloat(), 0f..fl.warmMaxIndex.toFloat()),
-                            onValueChange = {
-                                val next = it.roundToInt().coerceIn(0, fl.warmMaxIndex)
-                                if (next != warmDraft) {
-                                    warmDraft = next
-                                    BooxPlatform.setWarmLightIndex(context, caps, next)
-                                }
-                            },
-                            onValueChangeFinished = { lightState = BooxPlatform.readFrontLight(context, caps) },
-                        )
+                        LightSlider("Warm light", Glyph.Warmth, fl.warmIndex, 0..fl.warmMaxIndex, done) { BooxPlatform.setWarmLightIndex(context, caps, it) }
                     }
                 } else if (fl.singleMax > fl.singleMin) {
-                    var briDraft by remember(fl.singleBrightness) { mutableIntStateOf(fl.singleBrightness) }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Symbol(Glyph.Brightness, p.text, size = 16)
-                        Text("Brightness ($briDraft / ${fl.singleMax})", style = MaterialTheme.typography.bodySmall, color = p.muted)
-                    }
-                    YeduSlider(
-                        state = rememberSyncedSliderState(briDraft.toFloat(), fl.singleMin.toFloat()..fl.singleMax.toFloat()),
-                        onValueChange = {
-                            val next = it.roundToInt().coerceIn(fl.singleMin, fl.singleMax)
-                            if (next != briDraft) {
-                                briDraft = next
-                                BooxPlatform.setSingleBrightness(context, caps, next)
-                            }
-                        },
-                        onValueChangeFinished = { lightState = BooxPlatform.readFrontLight(context, caps) },
-                    )
+                    LightSlider("Brightness", Glyph.Brightness, fl.singleBrightness, fl.singleMin..fl.singleMax, done) { BooxPlatform.setSingleBrightness(context, caps, it) }
                 }
             }
         }
@@ -1322,6 +1278,31 @@ internal fun BooxHardwareControls(
             "Tip: On Boox OS 4+, per-app optimization is controlled in Boox's swipe-down EinkWise menu. Leave Boox's system Bold Font off when using Yedu's 0–30 Bold enhancement to avoid double-bolding.",
             color = p.muted,
             style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+/** One light of a Boox: its name and level, with the slider below. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LightSlider(name: String, glyph: Glyph, level: Int, range: IntRange, onDone: () -> Unit, onSet: (Int) -> Unit) {
+    val p = LocalYedu.current
+    var draft by remember(level) { mutableIntStateOf(level) }
+    Column(Modifier.fillMaxWidth().pageRow(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Symbol(glyph, p.text, size = 16)
+            Text("$name ($draft / ${range.last})", style = MaterialTheme.typography.bodySmall, color = p.muted)
+        }
+        YeduSlider(
+            state = rememberSyncedSliderState(draft.toFloat(), range.first.toFloat()..range.last.toFloat()),
+            onValueChange = {
+                val next = it.roundToInt().coerceIn(range)
+                if (next != draft) {
+                    draft = next
+                    onSet(next)
+                }
+            },
+            onValueChangeFinished = onDone,
         )
     }
 }

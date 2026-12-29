@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -73,41 +74,43 @@ internal fun ReaderScriptSection(
     onOfficial: (Boolean) -> Unit,
 ) {
     val p = LocalYedu.current
-    Text("Script", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedButton(
-            onClick = onToggle,
-            enabled = !busy,
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(0.dp),
-            border = BorderStroke(if (shown) 2.dp else 1.dp, if (shown) p.accent else p.muted.copy(alpha = 0.5f)),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = if (shown) p.accent.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent,
-                contentColor = if (shown) p.accent else MaterialTheme.colorScheme.onSurface,
-            ),
-            modifier = Modifier.size(width = 52.dp, height = 44.dp),
+    Column(Modifier.fillMaxWidth().pageRow(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Script", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(target.glyph(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            OutlinedButton(
+                onClick = onToggle,
+                enabled = !busy,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(0.dp),
+                border = BorderStroke(if (shown) 2.dp else 1.dp, if (shown) p.accent else p.muted.copy(alpha = 0.5f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (shown) p.accent.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = if (shown) p.accent else MaterialTheme.colorScheme.onSurface,
+                ),
+                modifier = Modifier.size(width = 52.dp, height = 44.dp),
+            ) {
+                Text(target.glyph(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            Text(
+                when {
+                    busy -> "Converting the whole book…"
+                    shown -> "Showing ${target.scriptName()}. Tap again for the original."
+                    else -> "Show this book in ${target.scriptName()}."
+                },
+                color = p.muted,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
         }
-        Text(
-            when {
-                busy -> "Converting the whole book…"
-                shown -> "Showing ${target.scriptName()}. Tap again for the original."
-                else -> "Show this book in ${target.scriptName()}."
-            },
-            color = p.muted,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-    }
-    if (target == ScriptTarget.TRADITIONAL) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !official, onClick = { onOfficial(false) }, label = { Text("台 秘 了解") })
-            FilterChip(selected = official, onClick = { onOfficial(true) }, label = { Text("臺 祕 瞭解") })
+        if (target == ScriptTarget.TRADITIONAL) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !official, onClick = { onOfficial(false) }, label = { Text("台 秘 了解") })
+                FilterChip(selected = official, onClick = { onOfficial(true) }, label = { Text("臺 祕 瞭解") })
+            }
         }
     }
 }

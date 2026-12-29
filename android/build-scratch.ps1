@@ -9,14 +9,17 @@ android\build-scratch.ps1                                  # build only
 android\build-scratch.ps1 -Install                         # and install both on the phone
 android\build-scratch.ps1 -Test HistorySyncTest            # and run a test class
 android\build-scratch.ps1 -Test 'LanPhoneTest#pairsAndSyncs' -NoBuild
+android\build-scratch.ps1 -EReader -Test EInkPagesTest     # the same with the e-reader edition
 #>
 param(
     [switch]$Install,
     [string]$Test,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$EReader
 )
 $ErrorActionPreference = 'Stop'
-$scratch = 'io.github.caocaochan.hanstat.scratch'
+$edition = $EReader ? 'Ereader' : 'Standard'
+$scratch = $EReader ? 'io.github.caocaochan.hanstat.ereader.scratch' : 'io.github.caocaochan.hanstat.scratch'
 
 $env:JAVA_HOME = @(
     'C:\Program Files\Android\Android Studio\jbr'
@@ -37,7 +40,7 @@ foreach ($needed in $adb, "$env:ANDROID_USER_HOME\debug.keystore", $env:CARGO_TA
 if (-not $NoBuild) {
     Push-Location $PSScriptRoot
     try {
-        & .\gradlew.bat '-Pyedu.scratch' ':app:assembleStandardDebug' ':app:assembleStandardDebugAndroidTest' '--console=plain'
+        & .\gradlew.bat '-Pyedu.scratch' ":app:assemble${edition}Debug" ":app:assemble${edition}DebugAndroidTest" '--console=plain'
         if ($LASTEXITCODE) { throw "The build failed ($LASTEXITCODE)." }
     } finally {
         Pop-Location
@@ -45,7 +48,7 @@ if (-not $NoBuild) {
 }
 
 # Packages of an earlier build can be of the preview app, whose data must stay.
-$packages = foreach ($part in @{ dir = 'standard\debug'; id = $scratch }, @{ dir = 'androidTest\standard\debug'; id = "$scratch.test" }) {
+$packages = foreach ($part in @{ dir = "$edition\debug"; id = $scratch }, @{ dir = "androidTest\$edition\debug"; id = "$scratch.test" }) {
     $dir = "$PSScriptRoot\app\build\outputs\apk\$($part.dir)"
     $about = Get-Content "$dir\output-metadata.json" -Raw | ConvertFrom-Json
     if ($about.applicationId -cne $part.id) {

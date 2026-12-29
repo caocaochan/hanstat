@@ -2702,12 +2702,14 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
     }
     if (m.shuffle) {
         var step by remember { mutableFloatStateOf(shuffleStep(m.every).toFloat()) }
-        Text(shuffleLabel(shuffleMinutes(step.toInt())), color = p.muted, style = MaterialTheme.typography.bodySmall)
-        YeduSlider(
-            state = rememberSyncedSliderState(step, 0f..(SHUFFLE_STEPS - 1).toFloat()),
-            onValueChange = { step = it.roundToInt().toFloat() },
-            onValueChangeFinished = { save(m.copy(every = shuffleMinutes(step.toInt()))) },
-        )
+        Column(Modifier.fillMaxWidth().pageRow(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(shuffleLabel(shuffleMinutes(step.toInt())), color = p.muted, style = MaterialTheme.typography.bodySmall)
+            YeduSlider(
+                state = rememberSyncedSliderState(step, 0f..(SHUFFLE_STEPS - 1).toFloat()),
+                onValueChange = { step = it.roundToInt().toFloat() },
+                onValueChangeFinished = { save(m.copy(every = shuffleMinutes(step.toInt()))) },
+            )
+        }
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {

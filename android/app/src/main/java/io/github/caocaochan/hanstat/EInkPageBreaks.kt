@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import kotlin.math.max
 import kotlin.math.min
 
@@ -17,6 +18,8 @@ internal data class PageBlock(
     val label: String? = null,
     /** Stays with what follows it. */
     val heading: Boolean = false,
+    /** Looks like the name of something. Stays with a row right after it, but not with another text. */
+    val title: Boolean = false,
     /** A row by itself: a break is allowed right at its edge, also without a gap. */
     val row: Boolean = false,
     /** Being typed in: its page is shown. */
@@ -44,6 +47,8 @@ internal fun joinBlocks(found: List<PageBlock>, closePx: Int, pictureGapPx: Int)
                 bottom = max(last.bottom, next.bottom),
                 label = last.label ?: next.label,
                 heading = beside(last, next) && (last.heading || next.heading),
+                // A name and its value; with a control beside it, it is a row of its own.
+                title = beside(last, next) && (last.title || next.title) && !last.row && !next.row,
                 row = last.row || next.row,
                 editing = last.editing || next.editing,
             )
@@ -68,13 +73,18 @@ internal fun withFrames(blocks: List<PageBlock>, frames: List<IntRange>): List<P
     return out
 }
 
+/** [next] would begin a page. A heading or a title at the foot of the page before goes with it, but the block at [from] stays. */
+private fun withTitles(blocks: List<PageBlock>, from: Int, next: Int): Int {
+    var at = next
+    while (at - 1 > from && (blocks[at - 1].heading || blocks[at - 1].title && (blocks[at].row || blocks[at].heading))) at--
+    return at
+}
+
 /** The first of [blocks] from [from] on that no longer fits when the page begins at [start]. */
 private fun firstBeyond(blocks: List<PageBlock>, from: Int, until: Int, start: Int, height: Int): Int {
     var next = from
     while (next < until && blocks[next].bottom - start <= height) next++
-    // A heading alone at the foot of a page goes with its rows.
-    if (next < until) while (next - 1 > from && blocks[next - 1].heading) next--
-    return next
+    return if (next < until) withTitles(blocks, from, next) else next
 }
 
 /** The middle of the gap: there cards end and begin, whose frames the tree doesn't tell. */
@@ -137,8 +147,7 @@ internal fun visibleCut(blocks: List<PageBlock>, height: Int): Int {
     val from = shown.indexOfFirst { it.top >= 0 }.let { if (it < 0) shown.size else it }
     val beyond = shown.indexOfFirst { it.bottom > height }
     if (beyond < 0) return height
-    var cut = beyond
-    while (cut - 1 > from && shown[cut - 1].heading) cut--
+    val cut = withTitles(shown, from, beyond)
     if (shown[cut].top <= 0) return height
     val end = if (cut > 0 && shown[cut - 1].bottom <= height) between(shown[cut - 1], shown[cut]) else shown[cut].top
     return min(end, height)
@@ -201,7 +210,9 @@ internal fun readPageMarks(pager: SemanticsNode, viewportPx: Int, offset: Int, c
                     )
                 }
             } else {
-                found += PageBlock(top, top + height, label, heading)
+                // Titles and labels are bold here, descriptions never are.
+                val bold = (layout?.layoutInput?.style?.fontWeight ?: FontWeight.Normal) >= FontWeight.SemiBold
+                found += PageBlock(top, top + height, label, heading, title = bold)
             }
             return
         }
