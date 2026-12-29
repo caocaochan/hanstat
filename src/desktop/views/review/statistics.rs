@@ -495,7 +495,9 @@ fn activity_card(
         let lead = s
             .calendar
             .first()
-            .map(|d| (hanstat::reading_stats::weekday(d.day) as i32 - ws as i32).rem_euclid(7) as usize)
+            .map(|d| {
+                (hanstat::reading_stats::weekday(d.day) as i32 - ws as i32).rem_euclid(7) as usize
+            })
             .unwrap_or(0);
         let mut padded: Vec<Option<&_>> = vec![None; lead];
         padded.extend(s.calendar.iter().map(Some));
@@ -538,12 +540,7 @@ fn activity_card(
                 }
             }
         }
-        let mut wd_col = div()
-            .w(px(wd_w))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(gap));
+        let mut wd_col = div().w(px(wd_w)).flex_none().flex().flex_col().gap(px(gap));
         for r in 0..7 {
             wd_col = wd_col.child(
                 div()
@@ -554,7 +551,11 @@ fn activity_card(
                     .pr(px(4.0))
                     .text_size(rems(9.5 / 16.0))
                     .text_color(th.muted)
-                    .child(if r % 2 == 0 { WD_SHORT[(ws + r) % 7] } else { "" }),
+                    .child(if r % 2 == 0 {
+                        WD_SHORT[(ws + r) % 7]
+                    } else {
+                        ""
+                    }),
             );
         }
 
@@ -607,7 +608,14 @@ fn activity_card(
             .flex_col()
             .gap(px(4.0))
             .child(month_row)
-            .child(div().flex().items_start().gap(px(4.0)).child(wd_col).child(grid))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(4.0))
+                    .child(wd_col)
+                    .child(grid),
+            )
             .into_any_element()
     };
 
@@ -675,9 +683,18 @@ fn coming_up_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Contex
             let y_top = y_top.max(1.0) as f32;
             let ticks: Vec<(f32, String)> = raw_ticks
                 .into_iter()
-                .map(|t| ((t as f32 / y_top).clamp(0.0, 1.0), fmt_int(t.round() as u64)))
+                .map(|t| {
+                    (
+                        (t as f32 / y_top).clamp(0.0, 1.0),
+                        fmt_int(t.round() as u64),
+                    )
+                })
                 .collect();
-            let wide_tick = ticks.iter().map(|(_, l)| l.chars().count()).max().unwrap_or(1) as f32;
+            let wide_tick = ticks
+                .iter()
+                .map(|(_, l)| l.chars().count())
+                .max()
+                .unwrap_or(1) as f32;
             let y_w = (wide_tick * 7.2 * th.ui_scale + 6.0).max(28.0);
             let chart_h = 124.0 * th.ui_scale;
             let grid_c = with_alpha(th.surface1, 0.55);
@@ -725,29 +742,30 @@ fn coming_up_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Contex
                 let frac = (n as f32 / y_top).clamp(0.0, 1.0);
                 let day = s.day + i as i32;
                 let bar_h = if n == 0 { 0.02 } else { frac.max(0.05) };
-                let mut bar = div()
-                    .id(("coming-bar", i))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .tooltip(rich_tip(
-                        if i == 0 { "Today".into() } else { date(day) },
-                        vec![many(n, "card")],
-                        None,
-                        th.dark,
-                    ))
-                    .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
-                        if n == 0 {
-                            with_alpha(th.surface2, 0.5)
-                        } else if i == 0 {
-                            th.mauve
-                        } else {
-                            with_alpha(th.mauve, 0.72)
-                        },
-                    ));
+                let mut bar =
+                    div()
+                        .id(("coming-bar", i))
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_end()
+                        .tooltip(rich_tip(
+                            if i == 0 { "Today".into() } else { date(day) },
+                            vec![many(n, "card")],
+                            None,
+                            th.dark,
+                        ))
+                        .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
+                            if n == 0 {
+                                with_alpha(th.surface2, 0.5)
+                            } else if i == 0 {
+                                th.mauve
+                            } else {
+                                with_alpha(th.mauve, 0.72)
+                            },
+                        ));
                 if peak_idx == Some(i) {
                     bar = bar.child(
                         div()
@@ -1114,9 +1132,18 @@ fn hours_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Context<Ye
         let y_top = y_top.max(1.0) as f32;
         let ticks: Vec<(f32, String)> = raw_ticks
             .into_iter()
-            .map(|t| ((t as f32 / y_top).clamp(0.0, 1.0), fmt_int(t.round() as u64)))
+            .map(|t| {
+                (
+                    (t as f32 / y_top).clamp(0.0, 1.0),
+                    fmt_int(t.round() as u64),
+                )
+            })
             .collect();
-        let wide_tick = ticks.iter().map(|(_, l)| l.chars().count()).max().unwrap_or(1) as f32;
+        let wide_tick = ticks
+            .iter()
+            .map(|(_, l)| l.chars().count())
+            .max()
+            .unwrap_or(1) as f32;
         let y_w = (wide_tick * 7.2 * th.ui_scale + 6.0).max(28.0);
         let chart_h = 116.0 * th.ui_scale;
         let grid_c = with_alpha(th.surface1, 0.55);
@@ -1171,27 +1198,28 @@ fn hours_card(app: &YeduApp, s: &Statistics, th: &YeduTheme, cx: &mut Context<Ye
             if !pct_line.is_empty() {
                 lines.push(pct_line);
             }
-            let mut bar = div()
-                .id(("hour-bar", h))
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .items_end()
-                .tooltip(rich_tip(
-                    format!("{h:02}:00–{h:02}:59"),
-                    lines,
-                    None,
-                    th.dark,
-                ))
-                .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
-                    if k.all == 0 {
-                        with_alpha(th.surface2, 0.5)
-                    } else {
-                        with_alpha(th.teal, 0.78)
-                    },
-                ));
+            let mut bar =
+                div()
+                    .id(("hour-bar", h))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_end()
+                    .tooltip(rich_tip(
+                        format!("{h:02}:00–{h:02}:59"),
+                        lines,
+                        None,
+                        th.dark,
+                    ))
+                    .child(div().w_full().h(relative(bar_h)).rounded_t(px(3.0)).bg(
+                        if k.all == 0 {
+                            with_alpha(th.surface2, 0.5)
+                        } else {
+                            with_alpha(th.teal, 0.78)
+                        },
+                    ));
             if peak_idx == Some(h) {
                 bar = bar.child(
                     div()

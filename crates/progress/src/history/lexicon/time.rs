@@ -380,7 +380,8 @@ pub(super) fn period_with(kind: &str, day: i32, week_start: usize) -> (i32, i32)
             (first(y), first(y + 1) - 1)
         }
         _ => {
-            let off = (crate::schedule::weekday(day) as i32 - (week_start % 7) as i32).rem_euclid(7);
+            let off =
+                (crate::schedule::weekday(day) as i32 - (week_start % 7) as i32).rem_euclid(7);
             let first = day - off;
             (first, first + 6)
         }

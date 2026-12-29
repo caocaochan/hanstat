@@ -560,6 +560,7 @@ read-aloud|Read aloud|Select speech engines, voices and audio generation options
 -|Start counting reading time|Start with the book or wait for manual activation.
 -|Pause timer after idle|Set how long the timer waits after your last interaction.
 -|New day starts at|Set the local hour when daily reading totals roll over.
+-|Week starts on|Choose the first day of the week across statistics, calendars and weekly views.|Synced across devices.
 -|Daily reading goal|Adjust the target for minutes, characters and listening.
 -|Count listening toward reading speed|Include narrated text and listening time in the speed calculation.
 -|Reading session summary popup|Show a summary when a reading session ends.

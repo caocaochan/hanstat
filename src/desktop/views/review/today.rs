@@ -1151,12 +1151,7 @@ fn activity(s: &Summary, width: f32, th: &YeduTheme, cx: &mut Context<YeduApp>) 
             }
         }
     }
-    let mut wd_col = div()
-        .w(px(wd_w))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(gap));
+    let mut wd_col = div().w(px(wd_w)).flex_none().flex().flex_col().gap(px(gap));
     for r in 0..7 {
         wd_col = wd_col.child(
             div()
@@ -1167,7 +1162,11 @@ fn activity(s: &Summary, width: f32, th: &YeduTheme, cx: &mut Context<YeduApp>) 
                 .pr(px(4.0))
                 .text_size(rems(9.5 / 16.0))
                 .text_color(th.muted)
-                .child(if r % 2 == 0 { WD_SHORT[(ws + r) % 7] } else { "" }),
+                .child(if r % 2 == 0 {
+                    WD_SHORT[(ws + r) % 7]
+                } else {
+                    ""
+                }),
         );
     }
 
@@ -1206,12 +1205,14 @@ fn activity(s: &Summary, width: f32, th: &YeduTheme, cx: &mut Context<YeduApp>) 
         }
         grid = grid.child(col);
     }
-    let grid = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(month_row)
-        .child(div().flex().items_start().gap(px(4.0)).child(wd_col).child(grid));
+    let grid = div().flex().flex_col().gap(px(4.0)).child(month_row).child(
+        div()
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .child(wd_col)
+            .child(grid),
+    );
     let legend = div()
         .flex()
         .items_center()

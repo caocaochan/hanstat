@@ -754,41 +754,45 @@ impl YeduApp {
         let parent_for_add_word_submit = cx.entity().downgrade();
         let parent_for_add_word_clear = cx.entity().downgrade();
         let add_word_input = cx.new(|cx| {
-            TextInput::new("Search or add (comma or newline separated)…", Some(Icon::Find), cx)
-                .on_change(move |_, _, cx| {
-                    let _ = parent_for_add_word_change.update(cx, |_, cx| cx.notify());
-                })
-                .on_submit(move |val, _, cx| {
-                    let terms = crate::views::vocab_modal::parse_batch_terms(val);
-                    if terms.is_empty() {
-                        return;
-                    }
-                    let added = parent_for_add_word_submit
-                        .update(cx, |app, cx| match app.vocab_page {
-                            VocabPage::Manual => {
-                                let unknown = app.vocab_ui.manual_tab
-                                    == crate::views::vocab_modal::ManualSubTab::Unknown;
-                                app.add_vocab_manual_words_batch(&terms, app.vocab_lang, unknown, cx)
-                                    > 0
-                            }
-                            VocabPage::Names => {
-                                app.add_vocab_names_batch(&terms, app.vocab_lang, cx) > 0
-                            }
-                            _ => false,
-                        })
-                        .unwrap_or(false);
-                    if added {
-                        let parent_c = parent_for_add_word_clear.clone();
-                        cx.spawn(async move |inp, cx| {
-                            let _ = inp.update(cx, |inp, cx| {
-                                inp.set_value("");
-                                cx.notify();
-                            });
-                            let _ = parent_c.update(cx, |_, cx| cx.notify());
-                        })
-                        .detach();
-                    }
-                })
+            TextInput::new(
+                "Search or add (comma or newline separated)…",
+                Some(Icon::Find),
+                cx,
+            )
+            .on_change(move |_, _, cx| {
+                let _ = parent_for_add_word_change.update(cx, |_, cx| cx.notify());
+            })
+            .on_submit(move |val, _, cx| {
+                let terms = crate::views::vocab_modal::parse_batch_terms(val);
+                if terms.is_empty() {
+                    return;
+                }
+                let added = parent_for_add_word_submit
+                    .update(cx, |app, cx| match app.vocab_page {
+                        VocabPage::Manual => {
+                            let unknown = app.vocab_ui.manual_tab
+                                == crate::views::vocab_modal::ManualSubTab::Unknown;
+                            app.add_vocab_manual_words_batch(&terms, app.vocab_lang, unknown, cx)
+                                > 0
+                        }
+                        VocabPage::Names => {
+                            app.add_vocab_names_batch(&terms, app.vocab_lang, cx) > 0
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                if added {
+                    let parent_c = parent_for_add_word_clear.clone();
+                    cx.spawn(async move |inp, cx| {
+                        let _ = inp.update(cx, |inp, cx| {
+                            inp.set_value("");
+                            cx.notify();
+                        });
+                        let _ = parent_c.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+            })
         });
         let lib_new_col_input = cx.new(|cx| TextInput::new("New column (e.g. Genre)…", None, cx));
         let lib_filter_input = cx.new(|cx| TextInput::new("Value, min..max, or days…", None, cx));

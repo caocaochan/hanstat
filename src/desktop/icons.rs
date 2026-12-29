@@ -402,7 +402,10 @@ mod tests {
 
     #[test]
     fn save_word_active_uses_filled_cutout_paths() {
-        let inactive = ReedAssets.load(Icon::SaveWord.path(false)).unwrap().unwrap();
+        let inactive = ReedAssets
+            .load(Icon::SaveWord.path(false))
+            .unwrap()
+            .unwrap();
         let active = ReedAssets.load(Icon::SaveWord.path(true)).unwrap().unwrap();
         let inactive_svg = std::str::from_utf8(&inactive).unwrap();
         let active_svg = std::str::from_utf8(&active).unwrap();

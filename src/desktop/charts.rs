@@ -147,7 +147,9 @@ pub fn activity_heatmap_interactive(
     let ws = (week_start_day % 7) as usize;
     let lead = days
         .first()
-        .map(|d| (hanstat::reading_stats::weekday(d.day_num) as i32 - ws as i32).rem_euclid(7) as usize)
+        .map(|d| {
+            (hanstat::reading_stats::weekday(d.day_num) as i32 - ws as i32).rem_euclid(7) as usize
+        })
         .unwrap_or(0);
     let total_slots = lead + days.len();
     let weeks = total_slots.div_ceil(7).max(1);
@@ -315,7 +317,14 @@ pub fn activity_heatmap_interactive(
         .flex_col()
         .gap(px(6.0))
         .child(month_row)
-        .child(div().flex().items_start().gap(px(4.0)).child(wd_col).child(grid))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(4.0))
+                .child(wd_col)
+                .child(grid),
+        )
         .child(div().flex().justify_end().pt(px(2.0)).child(legend))
 }
 
@@ -639,11 +648,7 @@ pub fn bar_chart_interactive(
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(if item.value <= 0.0 {
-                        th.muted
-                    } else {
-                        th.text
-                    })
+                    .text_color(if item.value <= 0.0 { th.muted } else { th.text })
                     .child(val_txt),
             );
         }
@@ -2196,7 +2201,12 @@ pub fn speed_trend_chart(
     let y_top = y_top.max(1.0);
     let tick_fracs: Vec<(f32, String)> = raw_ticks
         .into_iter()
-        .map(|t| ((t / y_top).clamp(0.0, 1.0) as f32, format!("{:.0}", t.round())))
+        .map(|t| {
+            (
+                (t / y_top).clamp(0.0, 1.0) as f32,
+                format!("{:.0}", t.round()),
+            )
+        })
         .collect();
     let norm_pts: Vec<(f32, f32)> = points
         .iter()
@@ -2221,103 +2231,96 @@ pub fn speed_trend_chart(
     let plot_h = (height_px - pad_t - pad_b).max(20.0);
 
     let grid_fracs: Vec<f32> = tick_fracs.iter().map(|(f, _)| *f).collect();
-    let mut root = div()
-        .relative()
-        .w_full()
-        .h(px(height_px))
-        .child(
-            canvas(
-                move |bounds, _, _| bounds,
-                move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-                    let ox: f32 = bounds.origin.x.into();
-                    let oy: f32 = bounds.origin.y.into();
-                    let w: f32 = bounds.size.width.into();
-                    let h: f32 = bounds.size.height.into();
-                    let pw = (w - pad_l - pad_r).max(10.0);
-                    let ph = (h - pad_t - pad_b).max(10.0);
+    let mut root = div().relative().w_full().h(px(height_px)).child(
+        canvas(
+            move |bounds, _, _| bounds,
+            move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                let ox: f32 = bounds.origin.x.into();
+                let oy: f32 = bounds.origin.y.into();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                let pw = (w - pad_l - pad_r).max(10.0);
+                let ph = (h - pad_t - pad_b).max(10.0);
 
-                    for &pct in &grid_fracs {
-                        let y = oy + pad_t + ph * (1.0 - pct);
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(ox + pad_l), px(y)), size(px(pw), px(1.0))),
-                            grid_c,
-                        ));
+                for &pct in &grid_fracs {
+                    let y = oy + pad_t + ph * (1.0 - pct);
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(ox + pad_l), px(y)), size(px(pw), px(1.0))),
+                        grid_c,
+                    ));
+                }
+
+                // Dashed average line
+                let ay = oy + pad_t + ph * (1.0 - avg_ny);
+                let mut dash = PathBuilder::stroke(px(1.2)).dash_array(&[px(5.0), px(4.0)]);
+                dash.move_to(point(px(ox + pad_l), px(ay)));
+                dash.line_to(point(px(ox + pad_l + pw), px(ay)));
+                if let Ok(path) = dash.build() {
+                    window.paint_path(path, avg_c);
+                }
+
+                if norm_pts.len() < 2 {
+                    return;
+                }
+                let screen_pts: Vec<Point<Pixels>> = norm_pts
+                    .iter()
+                    .map(|&(nx, ny)| {
+                        point(px(ox + pad_l + nx * pw), px(oy + pad_t + (1.0 - ny) * ph))
+                    })
+                    .collect();
+
+                let mut area = PathBuilder::fill();
+                let base_y = px(oy + pad_t + ph);
+                area.move_to(point(screen_pts[0].x, base_y));
+                for &pt in &screen_pts {
+                    area.line_to(pt);
+                }
+                area.line_to(point(screen_pts[screen_pts.len() - 1].x, base_y));
+                area.close();
+                if let Ok(path) = area.build() {
+                    window.paint_path(path, fill_c);
+                }
+
+                let mut stroke = PathBuilder::stroke(px(2.2));
+                for (i, &pt) in screen_pts.iter().enumerate() {
+                    if i == 0 {
+                        stroke.move_to(pt);
+                    } else {
+                        stroke.line_to(pt);
                     }
+                }
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, line_color);
+                }
 
-                    // Dashed average line
-                    let ay = oy + pad_t + ph * (1.0 - avg_ny);
-                    let mut dash = PathBuilder::stroke(px(1.2)).dash_array(&[px(5.0), px(4.0)]);
-                    dash.move_to(point(px(ox + pad_l), px(ay)));
-                    dash.line_to(point(px(ox + pad_l + pw), px(ay)));
-                    if let Ok(path) = dash.build() {
-                        window.paint_path(path, avg_c);
-                    }
-
-                    if norm_pts.len() < 2 {
-                        return;
-                    }
-                    let screen_pts: Vec<Point<Pixels>> = norm_pts
-                        .iter()
-                        .map(|&(nx, ny)| {
-                            point(
-                                px(ox + pad_l + nx * pw),
-                                px(oy + pad_t + (1.0 - ny) * ph),
-                            )
-                        })
-                        .collect();
-
-                    let mut area = PathBuilder::fill();
-                    let base_y = px(oy + pad_t + ph);
-                    area.move_to(point(screen_pts[0].x, base_y));
+                if screen_pts.len() <= 45 {
                     for &pt in &screen_pts {
-                        area.line_to(pt);
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(pt.x - px(3.5), pt.y - px(3.5)),
+                                    size(px(7.0), px(7.0)),
+                                ),
+                                dot_ring,
+                            )
+                            .corner_radii(px(3.5)),
+                        );
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(pt.x - px(2.5), pt.y - px(2.5)),
+                                    size(px(5.0), px(5.0)),
+                                ),
+                                line_color,
+                            )
+                            .corner_radii(px(2.5)),
+                        );
                     }
-                    area.line_to(point(screen_pts[screen_pts.len() - 1].x, base_y));
-                    area.close();
-                    if let Ok(path) = area.build() {
-                        window.paint_path(path, fill_c);
-                    }
-
-                    let mut stroke = PathBuilder::stroke(px(2.2));
-                    for (i, &pt) in screen_pts.iter().enumerate() {
-                        if i == 0 {
-                            stroke.move_to(pt);
-                        } else {
-                            stroke.line_to(pt);
-                        }
-                    }
-                    if let Ok(path) = stroke.build() {
-                        window.paint_path(path, line_color);
-                    }
-
-                    if screen_pts.len() <= 45 {
-                        for &pt in &screen_pts {
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(
-                                        point(pt.x - px(3.5), pt.y - px(3.5)),
-                                        size(px(7.0), px(7.0)),
-                                    ),
-                                    dot_ring,
-                                )
-                                .corner_radii(px(3.5)),
-                            );
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(
-                                        point(pt.x - px(2.5), pt.y - px(2.5)),
-                                        size(px(5.0), px(5.0)),
-                                    ),
-                                    line_color,
-                                )
-                                .corner_radii(px(2.5)),
-                            );
-                        }
-                    }
-                },
-            )
-            .size_full(),
-        );
+                }
+            },
+        )
+        .size_full(),
+    );
 
     // Y-axis ticks
     for (frac, lbl) in &tick_fracs {

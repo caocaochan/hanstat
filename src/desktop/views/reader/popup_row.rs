@@ -1854,7 +1854,11 @@ mod tests {
     use super::{Lang, popup_spoken_text};
     use crate::dict_popup::PopupGroup;
 
-    fn sample_group(headword: &str, raw_reading: &str, reading_tones: Vec<(&str, u8)>) -> PopupGroup {
+    fn sample_group(
+        headword: &str,
+        raw_reading: &str,
+        reading_tones: Vec<(&str, u8)>,
+    ) -> PopupGroup {
         PopupGroup {
             headword: headword.to_owned(),
             book_word: headword.to_owned(),

@@ -1,14 +1,27 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.30.00] - 2026-12-30
 
 ### Added
 
-- **E-reader: open the last book on start.** A new toggle in E-Ink settings (off by default) goes straight to the reader at the book and page where you left off when the app starts.
+- **Reader presets**, on the computer, Android and the e-reader edition. Save named sets of font, size, spacing, layout and optional colour theme, switch between them, update a preset from your current settings, tag presets by device and pin a preset to a specific book. Presets and book links sync over Wi-Fi and Dropbox and are included in backups.
+- **Pronounce word in the dictionary popup**, on the computer, Android and the e-reader edition. Tap the speaker button beside a word to hear it with your chosen Read aloud voice (using the kana reading for Japanese). It can also be hidden under popup controls.
+- **E-reader edition: Read aloud.** Books and looked-up words can now be read aloud on e-readers, using Device TTS or Azure Speech from Voice settings.
+- **E-reader edition: open the last book on start.** A new toggle in E-Ink settings (off by default) goes straight to the reader at the book and page where you left off when the app starts.
+- **Statistics and charts:** choose which day the week starts on (synced across devices and used in statistics, calendars and weekly views), pick a *Custom* date range in reading statistics, and switch reading charts between *Time* and *Characters* (or words). Charts across Reading, Progress, Book and Review now show clearer axis and value labels.
+
+### Changed
+
+- **Vocabulary lists on the computer and Android.** Known, Saved and Names views now use scrollable lists instead of large walls of word chips, with sorting, bulk selection and undo.
+- **Android: fullscreen reader bars fade in and out as overlays** without shifting or reflowing the page text, in both books and comics.
+- **Filled active bookmark icons.** Saving a word and bookmarking a page now fill their icons so active bookmarks stand out clearly, especially on black-and-white e-ink screens.
 
 ### Fixed
 
 - **Android: writing-style ratings from the computer counted too much or too little in a book's difficulty.** The weight was applied twice. Difficulty now matches the computer, also after the weight is changed there, and a phone no longer sends the computer a weight of its own.
+- **Korean: names already known to Kiwi** can now be added as user words without error, and editing Korean names refreshes book analysis straight away. Libraries are analysed again once after the update.
+- **E-reader edition: exact page counts in the dictionary popup.** The approximate `~` prefix is gone and dictionary headings stay together with their definitions.
+- **Progress: *See all* jumps and loading.** *See all* buttons now jump straight to the matching list instead of the top of the screen, expanding rows no longer reloads the whole tab, and overlapping loads no longer race on the computer or Android.
 
 ## [2026.12.29.02] - 2026-12-29
 

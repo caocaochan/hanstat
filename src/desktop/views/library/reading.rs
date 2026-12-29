@@ -373,7 +373,11 @@ pub(super) fn render_reading_activity_stats(
                         let wd_name = wd[rs::weekday(dn) as usize];
                         let lbl = if span_days <= 7 {
                             format!("{wd_name} {day_of_m}")
-                        } else if span_days <= 14 || i == 0 || i + 1 == span_days as usize || i % 5 == 0 {
+                        } else if span_days <= 14
+                            || i == 0
+                            || i + 1 == span_days as usize
+                            || i % 5 == 0
+                        {
                             format!("{day_of_m} {}", MONTHS_SHORT[(m - 1).clamp(0, 11) as usize])
                         } else {
                             String::new()
@@ -381,7 +385,11 @@ pub(super) fn render_reading_activity_stats(
                         BarItem {
                             label: SharedString::from(lbl),
                             value: val,
-                            color: if dn == summary.today { th.mauve } else { th.blue },
+                            color: if dn == summary.today {
+                                th.mauve
+                            } else {
+                                th.blue
+                            },
                             tooltip_title: Some(format!(
                                 "{wd_name}, {} {day_of_m}, {y}",
                                 MONTHS_SHORT[(m - 1).clamp(0, 11) as usize]
@@ -604,8 +612,10 @@ pub(super) fn render_reading_activity_stats(
                             segmented_item("ru-custom", "Custom", unit == ReadingUnit::Custom, th)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let today = this.store.summary.today;
-                                    let ws = rs::with(|st| st.settings.week_start_day.min(6)) as i32;
-                                    let def_from = today - (rs::weekday(today) as i32 - ws).rem_euclid(7);
+                                    let ws =
+                                        rs::with(|st| st.settings.week_start_day.min(6)) as i32;
+                                    let def_from =
+                                        today - (rs::weekday(today) as i32 - ws).rem_euclid(7);
                                     let from = this.reading_custom_from.unwrap_or(def_from);
                                     let to = this.reading_custom_to.unwrap_or(today).max(from);
                                     this.reading_custom_from = Some(from);
@@ -694,33 +704,44 @@ pub(super) fn render_reading_activity_stats(
                                         .h(th.sz(28.0))
                                         .px(th.sz(9.0))
                                         .text_size(gpui::rems(12.0 / 16.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.reading_unit == ReadingUnit::Custom {
-                                                let today = this.store.summary.today;
-                                                let from = this.reading_custom_from.unwrap_or(today - 6);
-                                                let to = this.reading_custom_to.unwrap_or(today).max(from);
-                                                let span = (to - from).max(0);
-                                                let nf = today - span;
-                                                this.reading_custom_from = Some(nf);
-                                                this.reading_custom_to = Some(today);
-                                                this.reading_custom_error = None;
-                                                let fs = rs::date(nf);
-                                                let ts = rs::date(today);
-                                                this.reading_custom_from_input
-                                                    .update(cx, |i, cx| {
-                                                        i.set_value(fs);
-                                                        cx.notify();
-                                                    });
-                                                this.reading_custom_to_input
-                                                    .update(cx, |i, cx| {
-                                                        i.set_value(ts);
-                                                        cx.notify();
-                                                    });
-                                            } else {
-                                                this.reading_anchor_day = None;
-                                            }
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                if this.reading_unit == ReadingUnit::Custom {
+                                                    let today = this.store.summary.today;
+                                                    let from = this
+                                                        .reading_custom_from
+                                                        .unwrap_or(today - 6);
+                                                    let to = this
+                                                        .reading_custom_to
+                                                        .unwrap_or(today)
+                                                        .max(from);
+                                                    let span = (to - from).max(0);
+                                                    let nf = today - span;
+                                                    this.reading_custom_from = Some(nf);
+                                                    this.reading_custom_to = Some(today);
+                                                    this.reading_custom_error = None;
+                                                    let fs = rs::date(nf);
+                                                    let ts = rs::date(today);
+                                                    this.reading_custom_from_input.update(
+                                                        cx,
+                                                        |i, cx| {
+                                                            i.set_value(fs);
+                                                            cx.notify();
+                                                        },
+                                                    );
+                                                    this.reading_custom_to_input.update(
+                                                        cx,
+                                                        |i, cx| {
+                                                            i.set_value(ts);
+                                                            cx.notify();
+                                                        },
+                                                    );
+                                                } else {
+                                                    this.reading_anchor_day = None;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
                                 },
                             ),
@@ -1135,12 +1156,12 @@ pub(super) fn render_reading_activity_stats(
     }
 
     let custom_picker_row = if unit == ReadingUnit::Custom {
-        let from_in = app
-            .reading_custom_from_input
-            .update(cx, |i, cx| i.render_with_theme(th, window, cx).into_any_element());
-        let to_in = app
-            .reading_custom_to_input
-            .update(cx, |i, cx| i.render_with_theme(th, window, cx).into_any_element());
+        let from_in = app.reading_custom_from_input.update(cx, |i, cx| {
+            i.render_with_theme(th, window, cx).into_any_element()
+        });
+        let to_in = app.reading_custom_to_input.update(cx, |i, cx| {
+            i.render_with_theme(th, window, cx).into_any_element()
+        });
         let err_msg = app.reading_custom_error.clone();
         Some(
             div()
@@ -1180,13 +1201,27 @@ pub(super) fn render_reading_activity_stats(
                             .px(th.sz(12.0))
                             .text_size(gpui::rems(12.0 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let raw_a = this.reading_custom_from_input.read(cx).value.trim().to_owned();
-                                let raw_b = this.reading_custom_to_input.read(cx).value.trim().to_owned();
+                                let raw_a = this
+                                    .reading_custom_from_input
+                                    .read(cx)
+                                    .value
+                                    .trim()
+                                    .to_owned();
+                                let raw_b = this
+                                    .reading_custom_to_input
+                                    .read(cx)
+                                    .value
+                                    .trim()
+                                    .to_owned();
                                 let parse_ymd = |s: &str| -> Result<i32, &'static str> {
                                     let d = s
                                         .parse::<jiff::civil::Date>()
                                         .map_err(|_| "Enter valid YYYY-MM-DD dates.")?;
-                                    let day = rs::days_from_civil(d.year() as i64, d.month() as i64, d.day() as i64) as i32;
+                                    let day = rs::days_from_civil(
+                                        d.year() as i64,
+                                        d.month() as i64,
+                                        d.day() as i64,
+                                    ) as i32;
                                     if d.year() < 1900 || rs::date(day) != s {
                                         return Err("Enter valid YYYY-MM-DD dates.");
                                     }
@@ -1202,8 +1237,9 @@ pub(super) fn render_reading_activity_stats(
                                         this.reading_custom_error = None;
                                     }
                                     (Ok(_), Ok(_)) => {
-                                        this.reading_custom_error =
-                                            Some("Start date must be on or before end date.".to_owned());
+                                        this.reading_custom_error = Some(
+                                            "Start date must be on or before end date.".to_owned(),
+                                        );
                                     }
                                     (Err(e), _) | (_, Err(e)) => {
                                         this.reading_custom_error = Some(e.to_owned());
@@ -1338,8 +1374,7 @@ pub(super) fn render_reading_activity_stats(
             },
         )
         .when(speed_pts.len() >= 2, |root| {
-            let avg_cpm =
-                speed_pts.iter().map(|p| p.cpm).sum::<f64>() / speed_pts.len() as f64;
+            let avg_cpm = speed_pts.iter().map(|p| p.cpm).sum::<f64>() / speed_pts.len() as f64;
             let peak_cpm = speed_pts.iter().map(|p| p.cpm).fold(0.0f64, f64::max);
             let unit_lbl = match counted_in {
                 CountUnit::Syllables => "syl/min",
@@ -1378,12 +1413,7 @@ pub(super) fn render_reading_activity_stats(
                             ),
                     )
                     .child(speed_trend_chart(
-                        &speed_pts,
-                        avg_cpm,
-                        unit_lbl,
-                        162.0,
-                        th.teal,
-                        th,
+                        &speed_pts, avg_cpm, unit_lbl, 162.0, th.teal, th,
                     )),
             )
         })

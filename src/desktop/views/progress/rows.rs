@@ -517,11 +517,18 @@ fn calendar(
         }
         grid = grid.child(column)
     }
-    let ws = r["week_start"].as_u64().map(|n| (n as usize).min(6)).unwrap_or(0);
+    let ws = r["week_start"]
+        .as_u64()
+        .map(|n| (n as usize).min(6))
+        .unwrap_or(0);
     let wd_full = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let names = (0..7)
         .map(|row_i| {
-            let lbl = if row_i % 2 == 0 { wd_full[(ws + row_i) % 7] } else { "" };
+            let lbl = if row_i % 2 == 0 {
+                wd_full[(ws + row_i) % 7]
+            } else {
+                ""
+            };
             small(lbl).h(px(SIDE)).flex().items_center()
         })
         .collect::<Vec<_>>();

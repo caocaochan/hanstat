@@ -563,7 +563,11 @@ fn change(x: &Ctx, s: &Scope, log: &Log, now: i64, as_units: bool) -> Option<(i6
         _ => format!("vs {}", between(a, b, x.today)),
     };
     let prev = log.sum(a, b);
-    let delta = if as_units { now - prev.units } else { now - prev.ms };
+    let delta = if as_units {
+        now - prev.units
+    } else {
+        now - prev.ms
+    };
     Some((delta, what))
 }
 fn signed(ms: i64) -> String {
@@ -598,7 +602,14 @@ fn tone_units(n: i64) -> &'static str {
         std::cmp::Ordering::Less => "red",
     }
 }
-fn columns(x: &Ctx, log: &Log, kind: &str, parts: &[(i32, i32)], at: usize, as_units: bool) -> Value {
+fn columns(
+    x: &Ctx,
+    log: &Log,
+    kind: &str,
+    parts: &[(i32, i32)],
+    at: usize,
+    as_units: bool,
+) -> Value {
     let few = parts.len() <= 7;
     if as_units {
         let unit = x.l.spec().count_unit;
@@ -729,7 +740,11 @@ pub(super) fn overview(x: &Ctx) -> Result<Value> {
         "sub":format!("{} · {}",if s.listening{"Reading and listening"}else{"Reading only"},plural(active,"active day")),
         "choice":[button("Chart",json!({"ov_table":null}),chart),button("Table",json!({"ov_table":true}),!chart)]});
     if let Some((n, what)) = change(x, &s, &log, if text { now.units } else { now.ms }, text) {
-        top["right"] = json!(if text { signed_units(n, unit) } else { signed(n) });
+        top["right"] = json!(if text {
+            signed_units(n, unit)
+        } else {
+            signed(n)
+        });
         top["tone"] = json!(if text { tone_units(n) } else { tone(n) });
         top["note"] = json!(what)
     }
@@ -757,12 +772,7 @@ pub(super) fn overview(x: &Ctx) -> Result<Value> {
         between(a, z, x.today)
     };
     let foot_sub = if text {
-        format!(
-            "{} {} · {}",
-            count(d.units as u64),
-            unit.plural(),
-            hm(d.ms)
-        )
+        format!("{} {} · {}", count(d.units as u64), unit.plural(), hm(d.ms))
     } else {
         format!("{} · {}", hm(d.ms), plural(d.sessions as usize, "session"))
     };
@@ -932,7 +942,11 @@ pub(super) fn activity(x: &Ctx) -> Result<Value> {
     let mut top = json!({"value":if text {format!("{} {}",count(now.units as u64),unit.plural())} else {hm(now.ms)},
         "sub":format!("{} · {}",if s.listening{"Reading and listening"}else{"Reading only"},plural(log.active(s.from,s.whole(x)),"active day"))});
     if let Some((n, what)) = change(x, &s, &log, if text { now.units } else { now.ms }, text) {
-        top["right"] = json!(if text { signed_units(n, unit) } else { signed(n) });
+        top["right"] = json!(if text {
+            signed_units(n, unit)
+        } else {
+            signed(n)
+        });
         top["tone"] = json!(if text { tone_units(n) } else { tone(n) });
         top["say"] = json!(what)
     }

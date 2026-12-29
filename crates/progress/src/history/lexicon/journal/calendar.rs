@@ -135,7 +135,9 @@ pub(super) fn show(x: &Ctx, f: &Facts, out: &mut Value, rows: &mut Vec<Value>) {
             board::DAY_NAMES[ws],
             board::DAY_NAMES[end_ws]
         )));
-        rows.push(json!({"grid":cells,"columns":7,"size":58,"calendar_month":true,"week_start":ws}));
+        rows.push(
+            json!({"grid":cells,"columns":7,"size":58,"calendar_month":true,"week_start":ws}),
+        );
         out["zoom"] = json!({"out":{"cal_zoom":"Year"}});
     } else {
         let start = from - board::week_offset(from, ws) as i32;

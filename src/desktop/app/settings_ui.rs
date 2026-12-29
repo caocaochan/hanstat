@@ -286,10 +286,7 @@ impl YeduApp {
         if added.len() == 1 {
             self.push_toast(format!("Added “{}” to Names & terms", added[0]), cx);
         } else {
-            self.push_toast(
-                format!("Added {} names to Names & terms", added.len()),
-                cx,
-            );
+            self.push_toast(format!("Added {} names to Names & terms", added.len()), cx);
         }
         added.len()
     }
