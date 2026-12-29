@@ -1219,87 +1219,97 @@ pub(super) fn render_anki_decks_and_fields(
             .w_full()
             .h(px(list_h))
             .child(
-                gpui::uniform_list(
-                    "set-anki-decks-list",
-                    shown_decks,
-                    move |range, _win, _cx| {
-                        range
-                            .map(|idx| {
-                                let (i, d, on) = &rows[idx];
-                                let d_clone = d.clone();
-                                let ent = ent_decks.clone();
-                                let th_r = th_d;
-                                let hover_bg = th_r.hover_fill;
-                                div()
-                                    .id(("set-anki-deck", *i))
-                                    .w_full()
-                                    .h(px(row_h))
-                                    .px(px(10.0))
-                                    .rounded(px(6.0))
-                                    .bg(if *on {
-                                        with_alpha(th_r.mauve, if th_r.dark { 0.14 } else { 0.10 })
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .on_click(move |_, _, cx| {
-                                        let d_c = d_clone.clone();
-                                        ent.update(cx, |this, cx| {
-                                            edit_anki_source(this, cx, |s| {
-                                                let on = s.deck_selected(&d_c);
-                                                s.set_deck(&d_c, !on);
+                crate::components::bind_nested_uniform_list_scroll(
+                    gpui::uniform_list(
+                        "set-anki-decks-list",
+                        shown_decks,
+                        move |range, _win, _cx| {
+                            range
+                                .map(|idx| {
+                                    let (i, d, on) = &rows[idx];
+                                    let d_clone = d.clone();
+                                    let ent = ent_decks.clone();
+                                    let th_r = th_d;
+                                    let hover_bg = th_r.hover_fill;
+                                    div()
+                                        .id(("set-anki-deck", *i))
+                                        .w_full()
+                                        .h(px(row_h))
+                                        .px(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(if *on {
+                                            with_alpha(
+                                                th_r.mauve,
+                                                if th_r.dark { 0.14 } else { 0.10 },
+                                            )
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .on_click(move |_, _, cx| {
+                                            let d_c = d_clone.clone();
+                                            ent.update(cx, |this, cx| {
+                                                edit_anki_source(this, cx, |s| {
+                                                    let on = s.deck_selected(&d_c);
+                                                    s.set_deck(&d_c, !on);
+                                                });
                                             });
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .size(px(15.0))
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(if *on {
-                                                th_r.mauve
-                                            } else {
-                                                th_r.surface2
-                                            })
-                                            .bg(if *on {
-                                                th_r.mauve
-                                            } else {
-                                                gpui::transparent_black()
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(*on, |c| {
-                                                c.child(icon(
-                                                    Icon::Confirm,
-                                                    10.0,
-                                                    false,
-                                                    th_r.on_accent,
-                                                ))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(th_r.sz(12.5))
-                                            .font_weight(if *on {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if *on { th_r.text } else { th_r.subtext1 })
-                                            .truncate()
-                                            .child(d.name.clone()),
-                                    )
-                                    .into_any_element()
-                            })
-                            .collect()
-                    },
+                                        })
+                                        .child(
+                                            div()
+                                                .size(px(15.0))
+                                                .rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(if *on {
+                                                    th_r.mauve
+                                                } else {
+                                                    th_r.surface2
+                                                })
+                                                .bg(if *on {
+                                                    th_r.mauve
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(*on, |c| {
+                                                    c.child(icon(
+                                                        Icon::Confirm,
+                                                        10.0,
+                                                        false,
+                                                        th_r.on_accent,
+                                                    ))
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(th_r.sz(12.5))
+                                                .font_weight(if *on {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(if *on {
+                                                    th_r.text
+                                                } else {
+                                                    th_r.subtext1
+                                                })
+                                                .truncate()
+                                                .child(d.name.clone()),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect()
+                        },
+                    ),
+                    app.nested_list_scroll("set-anki-decks-list"),
                 )
                 .size_full(),
             )
@@ -1322,84 +1332,94 @@ pub(super) fn render_anki_decks_and_fields(
             .w_full()
             .h(px(list_h))
             .child(
-                gpui::uniform_list(
-                    "set-anki-models-list",
-                    shown_models,
-                    move |range, _win, _cx| {
-                        range
-                            .map(|idx| {
-                                let (ni, nt, fields) = &rows[idx];
-                                let th_r = th_m;
-                                let mut f_chips = div()
-                                    .id(("set-anki-nt-fields", *ni))
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .overflow_x_scroll();
-                                for (fi, (field, on)) in fields.iter().enumerate() {
-                                    let nt_clone = nt.clone();
-                                    let f_clone = field.clone();
-                                    let ent = ent_models.clone();
-                                    f_chips = f_chips.child(
-                                        button(
-                                            ("set-anki-ntf", (*ni) * 100 + fi),
-                                            field.clone(),
-                                            if *on { Some(Icon::Confirm) } else { None },
-                                            if *on {
-                                                ButtonVariant::Primary
-                                            } else {
-                                                ButtonVariant::Secondary
-                                            },
-                                            false,
-                                            &th_r,
-                                        )
-                                        .flex_none()
-                                        .h(th_r.sz(24.0))
-                                        .px(px(8.0))
-                                        .text_size(th_r.sz(11.0))
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                let nt_c = nt_clone.clone();
-                                                let f_c = f_clone.clone();
-                                                ent.update(cx, |this, cx| {
-                                                    edit_anki_source(this, cx, |s| {
-                                                        let on = s.field_selected(&nt_c, &f_c);
-                                                        s.set_field(&nt_c, &f_c, !on);
+                crate::components::bind_nested_uniform_list_scroll(
+                    gpui::uniform_list(
+                        "set-anki-models-list",
+                        shown_models,
+                        move |range, _win, _cx| {
+                            range
+                                .map(|idx| {
+                                    let (ni, nt, fields) = &rows[idx];
+                                    let th_r = th_m;
+                                    let mut f_chips = div()
+                                        .id(("set-anki-nt-fields", *ni))
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .overflow_x_scroll()
+                                        // Sideways only with a sideways wheel (or Shift), and then only this row.
+                                        .on_scroll_wheel(|ev, window, cx| {
+                                            let by = ev.delta.pixel_delta(window.line_height());
+                                            if by.x.abs() > by.y.abs() {
+                                                cx.stop_propagation();
+                                            }
+                                        });
+                                    f_chips.style().restrict_scroll_to_axis = Some(true);
+                                    for (fi, (field, on)) in fields.iter().enumerate() {
+                                        let nt_clone = nt.clone();
+                                        let f_clone = field.clone();
+                                        let ent = ent_models.clone();
+                                        f_chips =
+                                            f_chips.child(
+                                                button(
+                                                    ("set-anki-ntf", (*ni) * 100 + fi),
+                                                    field.clone(),
+                                                    if *on { Some(Icon::Confirm) } else { None },
+                                                    if *on {
+                                                        ButtonVariant::Primary
+                                                    } else {
+                                                        ButtonVariant::Secondary
+                                                    },
+                                                    false,
+                                                    &th_r,
+                                                )
+                                                .flex_none()
+                                                .h(th_r.sz(24.0))
+                                                .px(px(8.0))
+                                                .text_size(th_r.sz(11.0))
+                                                .on_click(move |_, _, cx| {
+                                                    let nt_c = nt_clone.clone();
+                                                    let f_c = f_clone.clone();
+                                                    ent.update(cx, |this, cx| {
+                                                        edit_anki_source(this, cx, |s| {
+                                                            let on = s.field_selected(&nt_c, &f_c);
+                                                            s.set_field(&nt_c, &f_c, !on);
+                                                        });
                                                     });
-                                                });
-                                            },
-                                        ),
-                                    );
-                                }
-                                div()
-                                    .w_full()
-                                    .h(px(row_h))
-                                    .pb(px(8.0))
-                                    .child(
-                                        div()
-                                            .size_full()
-                                            .p(px(10.0))
-                                            .rounded(px(8.0))
-                                            .bg(th_r.mantle)
-                                            .flex()
-                                            .flex_col()
-                                            .justify_between()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_size(th_r.sz(12.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(th_r.text)
-                                                    .truncate()
-                                                    .child(nt.name.clone()),
-                                            )
-                                            .child(f_chips),
-                                    )
-                                    .into_any_element()
-                            })
-                            .collect()
-                    },
+                                                }),
+                                            );
+                                    }
+                                    div()
+                                        .w_full()
+                                        .h(px(row_h))
+                                        .pb(px(8.0))
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .p(px(10.0))
+                                                .rounded(px(8.0))
+                                                .bg(th_r.mantle)
+                                                .flex()
+                                                .flex_col()
+                                                .justify_between()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(th_r.sz(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(th_r.text)
+                                                        .truncate()
+                                                        .child(nt.name.clone()),
+                                                )
+                                                .child(f_chips),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect()
+                        },
+                    ),
+                    app.nested_list_scroll("set-anki-models-list"),
                 )
                 .size_full(),
             )

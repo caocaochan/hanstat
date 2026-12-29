@@ -6,6 +6,7 @@
 
 - **Boox: the screen flashed black when you tapped a word.** Opening the dictionary switched the Boox to its fast refresh mode, which clears the whole screen. The dictionary now keeps the refresh mode you read with. The setting *In menus and lookup* is now *In menus*.
 - **E-reader edition: *Script* in the reader's settings was split over two pages.** It stays together now. The names of other settings no longer stand alone at the foot of a page either, such as the display contrast and light of a Boox.
+- **Settings → Anki → Decks & fields on the computer: scrolling a list also scrolled the page.** The wheel now moves only the list of decks or note types, until its end is reached. It no longer pushes the fields of a note type sideways; hold Shift for that.
 
 ## [2026.12.29.00] - 2026-12-29
 
