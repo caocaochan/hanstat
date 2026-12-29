@@ -153,6 +153,7 @@ pub fn reset_portable_profile_for_replace(
         let _ = std::fs::remove_dir_all(&saved_items_dir);
     }
     let _ = crate::theme::save_custom_themes(&[]);
+    let _ = crate::presets::ReaderPresetsStore::clear_all();
     store.known = hanstat::known::Settings::default();
     let _ = store.known.save();
     store.plan_settings = hanstat::plan::Settings::default();

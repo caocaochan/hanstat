@@ -340,6 +340,31 @@ private fun ReaderDefaultSettings(
         onTapToToggle = onTapToToggle,
         title = "Default reading appearance",
         onFonts = { fonts = true },
+        presets = {
+            val onApplyPreset: (ReaderPreset, List<String>) -> Unit = { preset, _ ->
+                val (next, _) = applyPresetToAndroidDisplay(context, preset, display, applyFonts = false)
+                display = next
+                store.saveLayout(next.layout)
+                store.saveTheme(next)
+                onDefaultVertical(next.layout.vertical)
+                onDefaultsChanged()
+            }
+            if (BuildConfig.EREADER_BUILD) {
+                EInkPresetsContent(
+                    display = display,
+                    language = null,
+                    bookId = null,
+                    onApplyGlobal = onApplyPreset,
+                )
+            } else {
+                ReaderPresetsStrip(
+                    display = display,
+                    language = null,
+                    bookId = null,
+                    onApplyGlobal = onApplyPreset,
+                )
+            }
+        },
     )
     if (fonts) {
         YeduSheet(

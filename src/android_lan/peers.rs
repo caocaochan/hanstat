@@ -189,7 +189,7 @@ pub struct PairedPeer {
     pub revoked: bool,
 }
 
-pub const PEERS_CONFIG_VERSION: u32 = 3;
+pub const PEERS_CONFIG_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct StoredPeers {

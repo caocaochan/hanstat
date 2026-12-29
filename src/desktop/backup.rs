@@ -557,6 +557,7 @@ impl YeduApp {
                 }
                 self.saved_words = crate::saved_words::words().unwrap_or_default();
                 self.custom_themes = crate::theme::load_custom_themes();
+                self.reload_reader_presets(cx);
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
                 self.dict_engine.reload();
                 self.trigger_library_recompute(cx);
@@ -645,6 +646,7 @@ impl YeduApp {
                 }
                 self.saved_words = crate::saved_words::words().unwrap_or_default();
                 self.custom_themes = crate::theme::load_custom_themes();
+                self.reload_reader_presets(cx);
                 self.bookmarks = crate::reader_state::BookmarksStore::load();
                 self.trigger_library_recompute(cx);
                 self.reload_comics(None, cx);

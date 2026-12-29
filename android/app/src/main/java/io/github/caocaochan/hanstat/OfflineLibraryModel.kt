@@ -5976,6 +5976,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             history.reconcile()
             vocabStore.clearAll()
             tombstonesStore.clear()
+            ReaderPresetStore(appContext).clearAll()
         }
         // A backup from before languages had their own decks: take its one choice and divide that.
         val theirAnki = incomingProfile.optJSONObject("settings")?.optJSONObject("anki_config")
@@ -6166,6 +6167,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else null
         val goalHistoryJson = if (choice.goalHistory) problems.read("goal history") { exportGoalHistorySyncJson() } else null
         val customThemesJson = if (choice.customThemes) problems.read("custom themes") { exportCustomThemesSyncJson() } else null
+        val readerPresetsJson = if (choice.readerPresets) problems.read("reader presets") { ReaderPresetStore(appContext).exportSyncJson() } else null
         val cataloguesJson = if (choice.catalogues) problems.read("catalogues") { exportCataloguesSyncJson() } else null
         val ankiConfigJson = if (choice.ankiSettings) problems.read("anki settings") { exportAnkiConfigSyncJson(syncTs["anki_config"] ?: 0L) } else null
         val readerPrefsJson = if (choice.readerPrefs) problems.read("reader prefs") { exportReaderPrefsSyncJson(current, syncTs["reader_prefs"] ?: 0L) } else null
@@ -6199,6 +6201,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             hiddenRecentJson = hiddenRecentJson,
             goalHistoryJson = goalHistoryJson,
             customThemesJson = customThemesJson,
+            readerPresetsJson = readerPresetsJson,
             cataloguesJson = cataloguesJson,
             ankiConfigJson = ankiConfigJson,
             popupSettingsJson = popupSettingsJson,
@@ -6612,6 +6615,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 appliedCustomThemes = true
             }
         }
+        var appliedReaderPresets = false
+        problems.attempt("reader presets") {
+            if (choice.readerPresets && incoming.readerPresetsJson != null) {
+                val changed = withContext(Dispatchers.IO) { ReaderPresetStore(appContext).mergeSyncJson(incoming.readerPresetsJson) }
+                if (changed) displayChanged = true
+                appliedReaderPresets = true
+            }
+        }
         var appliedPopupSettings = false
         problems.attempt("popup settings") {
             if (choice.popupSettings && incoming.popupSettingsJson != null) {
@@ -6893,6 +6904,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             hiddenRecent = appliedHiddenRecent,
             goalHistory = appliedGoalHistory,
             customThemes = appliedCustomThemes,
+            readerPresets = appliedReaderPresets,
             catalogues = appliedCatalogues,
             ankiSettings = appliedAnkiSettings,
             popupSettings = appliedPopupSettings,

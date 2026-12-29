@@ -73,7 +73,8 @@ internal fun OfflineReader(
     val current = opened
     if (current != null) {
         var position by remember(current) { mutableStateOf(current.start) }
-        val activeDisplay = remember(display, current, defaultVertical, displayVersion) {
+        val presetVersion = ReaderPresetStore.version
+        val activeDisplay = remember(display, current, defaultVertical, displayVersion, presetVersion) {
             display.get(defaultVertical)
         }
         read(current.session, position, { position = it }, { anchor, progress, immediate ->

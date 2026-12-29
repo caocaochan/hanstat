@@ -1565,3 +1565,121 @@ fn mixed_version_sync_preserves_indonesian_entries_from_older_peer() {
     assert_eq!(merged_vocab.langs["id"].marked, vec!["membaca", "buku"]);
     assert_eq!(merged_vocab.marked_zh, vec!["书"]);
 }
+
+#[test]
+fn reader_presets_sync_lww_tombstones_per_book_and_ereader_roundtrip() {
+    use hanstat_reading_core::presets::{
+        BookPresetMark, PresetDevice, PresetLayout, PresetLayoutMode, PresetScriptFonts,
+        PresetTheme, PresetTypography, ReaderPreset,
+    };
+    let book_id = "ab".repeat(32);
+    let novel = ReaderPreset {
+        id: "preset-novel".into(),
+        name: "Night Novel".into(),
+        device: Some(PresetDevice::Desktop),
+        fonts: Some(PresetScriptFonts {
+            script: "ja".into(),
+            serif: Some("Shippori Mincho".into()),
+            sans: None,
+            kai: None,
+            body_weight: Some(400),
+        }),
+        typography: PresetTypography {
+            font_size: 20,
+            line_spacing_hundredths: 180,
+            ..Default::default()
+        },
+        layout: PresetLayout {
+            mode: PresetLayoutMode::Vertical,
+            ..Default::default()
+        },
+        theme: Some(PresetTheme {
+            id: "catppuccin-mocha".into(),
+            follow_app_theme: false,
+        }),
+        order: 0,
+        updated_at: 1000,
+    };
+
+    let mut desktop = ReaderPresetsSync {
+        presets: vec![novel.clone()],
+        deleted: BTreeMap::new(),
+        book_presets: BTreeMap::from([(
+            book_id.clone(),
+            BookPresetMark {
+                preset_id: Some("preset-novel".into()),
+                at: 1000,
+            },
+        )]),
+    };
+
+    // Validate & round-trip inside PortableSettings
+    let mut ps = PortableSettings {
+        reader_presets: Some(desktop.clone()),
+        ..Default::default()
+    };
+    assert!(validate_settings(&ps).is_ok());
+    assert!(clean_settings(&mut ps).is_empty());
+    let wire = serde_json::to_string(&ps).unwrap();
+    let decoded: PortableSettings = serde_json::from_str(&wire).unwrap();
+    assert_eq!(decoded.reader_presets, Some(desktop.clone()));
+
+    // E-Reader receives preset, updates font size while preserving Desktop's theme verbatim!
+    let mut ereader = ReaderPresetsSync::default();
+    assert!(ereader.merge(&desktop));
+    assert_eq!(ereader.presets.len(), 1);
+    assert_eq!(
+        ereader
+            .book_presets
+            .get(&book_id)
+            .and_then(|m| m.preset_id.as_deref()),
+        Some("preset-novel")
+    );
+    ereader.presets[0].typography.font_size = 24;
+    ereader.presets[0].updated_at = 2000;
+    // E-Reader keeps `theme` untouched on update:
+    assert_eq!(
+        ereader.presets[0].theme.as_ref().map(|t| t.id.as_str()),
+        Some("catppuccin-mocha")
+    );
+
+    // Syncing back updates Desktop's font size and retains the colour theme.
+    assert!(desktop.merge(&ereader));
+    assert_eq!(desktop.presets[0].typography.font_size, 24);
+    assert_eq!(
+        desktop.presets[0].theme.as_ref().map(|t| t.id.as_str()),
+        Some("catppuccin-mocha")
+    );
+
+    // Clearing per-book assignment on E-Reader propagates LWW `None` to Desktop.
+    ereader.book_presets.insert(
+        book_id.clone(),
+        BookPresetMark {
+            preset_id: None,
+            at: 2500,
+        },
+    );
+    assert!(desktop.merge(&ereader));
+    assert_eq!(
+        desktop
+            .book_presets
+            .get(&book_id)
+            .and_then(|m| m.preset_id.as_deref()),
+        None
+    );
+
+    // Deletion tombstone wins over older preset, and a newer edit resurrects it.
+    ereader.presets.clear();
+    ereader.deleted.insert("preset-novel".into(), 3000);
+    assert!(desktop.merge(&ereader));
+    assert!(desktop.presets.is_empty());
+
+    let mut resurrected = novel;
+    resurrected.updated_at = 4000;
+    let inc = ReaderPresetsSync {
+        presets: vec![resurrected],
+        ..Default::default()
+    };
+    assert!(desktop.merge(&inc));
+    assert_eq!(desktop.presets.len(), 1);
+}

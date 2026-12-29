@@ -200,6 +200,15 @@ fn fit(s: &mut PortableSettings) {
     if let Some(t) = &mut s.custom_themes {
         keep_newest(&mut t.deleted, MAX_CUSTOM_THEMES * 4, |at| *at);
     }
+    if let Some(rp) = &mut s.reader_presets {
+        use hanstat_reading_core::presets::{MAX_BOOK_PRESET_LINKS, MAX_READER_PRESETS};
+        if rp.presets.len() > MAX_READER_PRESETS {
+            rp.presets.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
+            rp.presets.truncate(MAX_READER_PRESETS);
+        }
+        keep_newest(&mut rp.deleted, MAX_READER_PRESETS * 4, |at| *at);
+        keep_newest(&mut rp.book_presets, MAX_BOOK_PRESET_LINKS, |m| m.at);
+    }
     if let Some(w) = &mut s.saved_words {
         if w.items.len() > MAX_SAVED_WORDS {
             w.items.sort_by_key(|i| std::cmp::Reverse(i.updated_at));
@@ -278,6 +287,7 @@ pub fn clean_settings(s: &mut PortableSettings) -> Vec<String> {
             hidden_recent,
             goal_history,
             custom_themes,
+            reader_presets,
             catalogues,
             anki_config,
             popup_settings,

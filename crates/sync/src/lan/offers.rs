@@ -527,6 +527,7 @@ impl SettingsChoice {
             hidden_recent: false,
             goal_history: false,
             custom_themes: false,
+            reader_presets: false,
             catalogues: false,
             saved_words: false,
             comics: false,

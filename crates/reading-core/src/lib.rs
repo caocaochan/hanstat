@@ -30,6 +30,7 @@ pub mod lastingtales;
 pub mod mascot;
 pub mod pinyin;
 pub mod position;
+pub mod presets;
 pub mod quote;
 pub mod reminders;
 pub mod salvage;

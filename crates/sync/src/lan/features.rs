@@ -727,6 +727,115 @@ impl CustomThemesSync {
     }
 }
 
+/// Synced user-created reader settings presets and per-book preset assignments.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ReaderPresetsSync {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<hanstat_reading_core::presets::ReaderPreset>,
+    /// Deletion tombstones: preset_id -> Unix ms when deleted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted: BTreeMap<String, u64>,
+    /// Per-book preset bindings: book SHA-256 id -> BookPresetMark (LWW by `at`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub book_presets: BTreeMap<String, hanstat_reading_core::presets::BookPresetMark>,
+}
+
+impl ReaderPresetsSync {
+    pub fn any(&self) -> bool {
+        !self.presets.is_empty() || !self.deleted.is_empty() || !self.book_presets.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        use hanstat_reading_core::presets::{
+            MAX_BOOK_PRESET_LINKS, MAX_READER_PRESETS, sanitize_preset, sort_presets,
+        };
+        let mut changed = false;
+
+        for (id, &ts) in &incoming.deleted {
+            let clean = id.trim();
+            if clean.is_empty()
+                || clean.len() > 64
+                || clean.chars().any(char::is_control)
+                || ts == 0
+            {
+                continue;
+            }
+            let e = self.deleted.entry(clean.to_owned()).or_insert(0);
+            if ts > *e {
+                *e = ts;
+                changed = true;
+            }
+        }
+
+        let before = self.presets.len();
+        self.presets.retain(|p| {
+            !self
+                .deleted
+                .get(&p.id)
+                .copied()
+                .is_some_and(|del| del > 0 && del >= p.updated_at)
+        });
+        if self.presets.len() != before {
+            changed = true;
+        }
+
+        for raw_inc in incoming.presets.iter().take(MAX_READER_PRESETS) {
+            let mut inc = raw_inc.clone();
+            sanitize_preset(&mut inc);
+            if inc.id.is_empty() || inc.name.is_empty() {
+                continue;
+            }
+            if self
+                .deleted
+                .get(&inc.id)
+                .copied()
+                .is_some_and(|del| del > 0 && del >= inc.updated_at)
+            {
+                continue;
+            }
+            if let Some(cur) = self.presets.iter_mut().find(|p| p.id == inc.id) {
+                if inc.updated_at > cur.updated_at && *cur != inc {
+                    *cur = inc;
+                    changed = true;
+                }
+            } else if self.presets.len() < MAX_READER_PRESETS {
+                self.presets.push(inc);
+                changed = true;
+            }
+        }
+
+        for (book_id, mark) in &incoming.book_presets {
+            if !is_book_id(book_id) || mark.at == 0 {
+                continue;
+            }
+            let mut clean_mark = mark.clone();
+            if let Some(pid) = &mut clean_mark.preset_id {
+                let t = pid.trim();
+                if t.is_empty() || t.len() > 64 || t.chars().any(char::is_control) {
+                    clean_mark.preset_id = None;
+                } else {
+                    *pid = t.to_owned();
+                }
+            }
+            if let Some(cur) = self.book_presets.get_mut(book_id) {
+                if clean_mark.at > cur.at && *cur != clean_mark {
+                    *cur = clean_mark;
+                    changed = true;
+                }
+            } else if self.book_presets.len() < MAX_BOOK_PRESET_LINKS {
+                self.book_presets.insert(book_id.clone(), clean_mark);
+                changed = true;
+            }
+        }
+
+        if changed {
+            sort_presets(&mut self.presets);
+        }
+        changed
+    }
+}
+
 /// Canonical catalogue edition entry (DuChinese / JJWXC / Slow Chinese / Duru)
 /// used to deterministically auto-merge independently downloaded editions.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

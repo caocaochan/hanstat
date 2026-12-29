@@ -1233,6 +1233,11 @@ fn run_exchange(
             .custom_themes
             .then_some(proposal.upload_settings.custom_themes)
             .flatten(),
+        reader_presets: plan
+            .upload_settings
+            .reader_presets
+            .then_some(proposal.upload_settings.reader_presets)
+            .flatten(),
         catalogues: plan
             .upload_settings
             .catalogues

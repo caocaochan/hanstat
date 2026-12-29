@@ -614,12 +614,18 @@ internal class ReaderDefaultsStore(context: Context) {
 
 /** Reading appearance belongs to a book even when its encoding is changed. */
 internal class ReaderDisplayStore(context: Context, id: String) {
+    private val appContext = context.applicationContext
+    private val bookId = id
     private val preferences = context.getSharedPreferences("reader_display_$id", Context.MODE_PRIVATE)
     private val globalDefaults = ReaderDefaultsStore(context)
 
     fun get(defaultVertical: Boolean): ReaderDisplay {
         val base = globalDefaults.get()
         val defaults = base.copy(layout = base.layout.copy(vertical = defaultVertical))
+        val boundPreset = ReaderPresetStore(appContext).bookPreset(bookId)
+        if (boundPreset != null) {
+            return applyPresetToAndroidDisplay(appContext, boundPreset, defaults, applyFonts = false).first
+        }
         fun <T : Enum<T>> enumValue(key: String, values: List<T>, default: T): T {
             val saved = preferences.getString(key, null)
             return values.firstOrNull { it.name == saved } ?: default
@@ -746,8 +752,16 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putString("ink", display.ink)
             if (display.customColors == null) remove("custom_colors") else putString("custom_colors", display.customColors.toJson().toString())
         }
-        globalDefaults.saveLayout(display.layout)
-        globalDefaults.saveTheme(display)
+        // When a per-book preset is assigned to this book, tweaks stay scoped to this book
+        // (and trigger Modified -> Update / Save new) instead of clobbering global defaults.
+        if (ReaderPresetStore(appContext).bookPresetId(bookId) == null) {
+            globalDefaults.saveLayout(display.layout)
+            globalDefaults.saveTheme(display)
+        }
+    }
+
+    fun clearPerBookOverrides() {
+        preferences.edit { clear() }
     }
 }
 
@@ -931,13 +945,16 @@ internal fun ReadingAppearancePanel(
     onEinkBoldEnhancement: ((Int) -> Unit)? = null,
     /** E-reader edition: the row that opens the marking of words. */
     einkMarking: @Composable () -> Unit = {},
+    /** Presets strip (Standard) or Presets tab content (E-Reader). */
+    presets: (@Composable () -> Unit)? = null,
 ) {
     if (BuildConfig.EREADER_BUILD) {
-        EInkAppearanceTabs(layout, onLayout, language, onFonts, onVnSettings, afterModes, einkBoldEnhancement, onEinkBoldEnhancement, einkMarking)
+        EInkAppearanceTabs(layout, onLayout, language, onFonts, onVnSettings, afterModes, einkBoldEnhancement, onEinkBoldEnhancement, einkMarking, presets)
         return
     }
     val p = LocalYedu.current
     SectionHeading(title)
+    presets?.invoke()
     var showFineLayout by rememberSaveable { mutableStateOf(false) }
     val size = remember(layout.fontSize) { SliderState(layout.fontSize, steps = 87, trackRange = ReaderTextSizes) }
     NumericSliderHeader(
@@ -1511,7 +1528,7 @@ private fun RowScope.ThemeSwatch(
 }
 
 @Composable
-private fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+internal fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     val p = LocalYedu.current
     Row(
         Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)

@@ -804,6 +804,20 @@ pub(super) fn merge_desktop_custom_themes(
     Ok(true)
 }
 
+pub(super) fn export_desktop_reader_presets() -> lan::ReaderPresetsSync {
+    crate::presets::ReaderPresetsStore::load().data
+}
+
+pub(super) fn merge_desktop_reader_presets(
+    incoming: &lan::ReaderPresetsSync,
+) -> Result<bool, String> {
+    if !incoming.any() {
+        return Ok(false);
+    }
+    let mut store = crate::presets::ReaderPresetsStore::load();
+    store.merge_sync(incoming)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct ReadingPlanMarksFile {

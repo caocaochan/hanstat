@@ -861,6 +861,7 @@ internal data class LanPeerSyncPrefs(
     val goalHistory: Boolean = true,
     val progress: Int = 0,
     val customThemes: Boolean = true,
+    val readerPresets: Boolean = true,
     val catalogues: Boolean = true,
     val ankiSettings: Boolean = true,
     val popupSettings: Boolean = true,
@@ -914,6 +915,9 @@ internal data class LanPeerSyncPrefs(
                 userDictOverrides = true,
             )
         }
+        if (fromVersion < 5) {
+            next = next.copy(readerPresets = true)
+        }
         return next
     }
 
@@ -934,6 +938,7 @@ internal data class LanPeerSyncPrefs(
         hiddenRecent = hiddenRecent,
         goalHistory = goalHistory,
         customThemes = customThemes,
+        readerPresets = readerPresets,
         catalogues = catalogues,
         ankiSettings = ankiSettings,
         popupSettings = popupSettings,
@@ -975,6 +980,7 @@ internal data class LanPeerSyncPrefs(
         .put("hidden_recent", hiddenRecent)
         .put("goal_history", goalHistory)
         .put("custom_themes", customThemes)
+        .put("reader_presets", readerPresets)
         .put("catalogues", catalogues)
         .put("anki_settings", ankiSettings)
         .put("popup_settings", popupSettings)
@@ -1023,6 +1029,7 @@ internal data class LanPeerSyncPrefs(
                 goalHistory = obj.optBoolean("goal_history", true),
                 progress = obj.optInt("progress", 0) and 15,
                 customThemes = obj.optBoolean("custom_themes", true),
+                readerPresets = obj.optBoolean("reader_presets", true),
                 catalogues = obj.optBoolean("catalogues", true),
                 ankiSettings = obj.optBoolean("anki_settings", true),
                 popupSettings = obj.optBoolean("popup_settings", true),
@@ -1078,6 +1085,7 @@ internal data class LanPortableSettings(
     val hiddenRecentJson: JSONObject? = null,
     val goalHistoryJson: JSONObject? = null,
     val customThemesJson: JSONObject? = null,
+    val readerPresetsJson: JSONObject? = null,
     val cataloguesJson: JSONObject? = null,
     val ankiConfigJson: JSONObject? = null,
     val popupSettingsJson: JSONObject? = null,
@@ -1102,7 +1110,7 @@ internal data class LanPortableSettings(
             customColumns != null || skipHapax != null || (lastingtales?.any == true) ||
             studiedLanguages != null || layoutByForm.isNotEmpty() ||
             readingPlanJson != null || analysisOverridesJson != null || hiddenRecentJson != null ||
-            goalHistoryJson != null || customThemesJson != null || cataloguesJson != null ||
+            goalHistoryJson != null || customThemesJson != null || readerPresetsJson != null || cataloguesJson != null ||
             ankiConfigJson != null || popupSettingsJson != null || readerPrefsJson != null ||
             readingSpeedsJson != null || savedWordsJson != null || comicsJson != null || mascotSoundJson != null ||
             columnLayoutJson != null || shortcutsJson != null || dictManifestJson != null ||
@@ -1127,6 +1135,7 @@ internal data class LanPortableSettings(
             hiddenRecent = hiddenRecentJson != null,
             goalHistory = goalHistoryJson != null,
             customThemes = customThemesJson != null,
+            readerPresets = readerPresetsJson != null,
             catalogues = cataloguesJson != null,
             ankiSettings = ankiConfigJson != null,
             popupSettings = popupSettingsJson != null,
@@ -1172,6 +1181,7 @@ internal data class LanPortableSettings(
             hiddenRecentJson?.let { put("hidden_recent", it) }
             goalHistoryJson?.let { put("goal_history", it) }
             customThemesJson?.let { put("custom_themes", it) }
+            readerPresetsJson?.let { put("reader_presets", it) }
             cataloguesJson?.let { put("catalogues", it) }
             ankiConfigJson?.let { put("anki_config", it) }
             popupSettingsJson?.let { put("popup_settings", it) }
@@ -1207,6 +1217,7 @@ internal data class LanSettingsChoice(
     val hiddenRecent: Boolean = false,
     val goalHistory: Boolean = false,
     val customThemes: Boolean = false,
+    val readerPresets: Boolean = false,
     val catalogues: Boolean = false,
     val ankiSettings: Boolean = false,
     val popupSettings: Boolean = false,
@@ -1226,7 +1237,7 @@ internal data class LanSettingsChoice(
     val any
         get() = direction || typography || theme || dictOrder || dictEnabled ||
             vocabulary || tracker || customColumns || skipHapax || lastingtales || studiedLanguages ||
-            readingPlan || analysisOverrides || hiddenRecent || goalHistory || customThemes ||
+            readingPlan || analysisOverrides || hiddenRecent || goalHistory || customThemes || readerPresets ||
             catalogues || ankiSettings || popupSettings || readerPrefs || readingSpeeds ||
             savedWords || comics || mascotSound || columnLayout || shortcuts || dictManifest ||
             ttsPrefs || bookStyleRatings || userDictOverrides || appAppearance
@@ -1236,7 +1247,7 @@ internal data class LanSettingsChoice(
             (if (tracker) 1 else 0) + (if (customColumns) 1 else 0) + (if (skipHapax) 1 else 0) +
             (if (lastingtales) 1 else 0) + (if (studiedLanguages) 1 else 0) +
             (if (readingPlan) 1 else 0) + (if (analysisOverrides) 1 else 0) +
-            (if (hiddenRecent) 1 else 0) + (if (goalHistory) 1 else 0) + (if (customThemes) 1 else 0) +
+            (if (hiddenRecent) 1 else 0) + (if (goalHistory) 1 else 0) + (if (customThemes) 1 else 0) + (if (readerPresets) 1 else 0) +
             (if (catalogues) 1 else 0) + (if (ankiSettings) 1 else 0) + (if (popupSettings) 1 else 0) +
             (if (readerPrefs) 1 else 0) + (if (readingSpeeds) 1 else 0) + (if (savedWords) 1 else 0) +
             (if (comics) 1 else 0) +
@@ -1248,7 +1259,7 @@ internal data class LanSettingsChoice(
     /** Whether a newer setting took the place of an older one. Lists are put together every time. */
     val replaces: Boolean get() = copy(
         vocabulary = false, customColumns = false, lastingtales = false, readingPlan = false, analysisOverrides = false,
-        hiddenRecent = false, goalHistory = false, customThemes = false, catalogues = false, savedWords = false, comics = false,
+        hiddenRecent = false, goalHistory = false, customThemes = false, readerPresets = false, catalogues = false, savedWords = false, comics = false,
         dictManifest = false, bookStyleRatings = false, userDictOverrides = false,
     ).any
 
@@ -1269,6 +1280,7 @@ internal data class LanSettingsChoice(
         hiddenRecent = hiddenRecent && other.hiddenRecent,
         goalHistory = goalHistory && other.goalHistory,
         customThemes = customThemes && other.customThemes,
+        readerPresets = readerPresets && other.readerPresets,
         catalogues = catalogues && other.catalogues,
         ankiSettings = ankiSettings && other.ankiSettings,
         popupSettings = popupSettings && other.popupSettings,
@@ -1304,6 +1316,7 @@ internal data class LanSettingsChoice(
         hiddenRecent = hiddenRecent || other.hiddenRecent,
         goalHistory = goalHistory || other.goalHistory,
         customThemes = customThemes || other.customThemes,
+        readerPresets = readerPresets || other.readerPresets,
         catalogues = catalogues || other.catalogues,
         ankiSettings = ankiSettings || other.ankiSettings,
         popupSettings = popupSettings || other.popupSettings,
@@ -1329,7 +1342,7 @@ internal data class LanSettingsChoice(
             (!lastingtales || allowed.lastingtales) && (!studiedLanguages || allowed.studiedLanguages) &&
             (!readingPlan || allowed.readingPlan) && (!analysisOverrides || allowed.analysisOverrides) &&
             (!hiddenRecent || allowed.hiddenRecent) && (!goalHistory || allowed.goalHistory) &&
-            (!customThemes || allowed.customThemes) && (!catalogues || allowed.catalogues) &&
+            (!customThemes || allowed.customThemes) && (!readerPresets || allowed.readerPresets) && (!catalogues || allowed.catalogues) &&
             (!ankiSettings || allowed.ankiSettings) && (!popupSettings || allowed.popupSettings) &&
             (!readerPrefs || allowed.readerPrefs) && (!readingSpeeds || allowed.readingSpeeds) &&
             (!savedWords || allowed.savedWords) && (!comics || allowed.comics) && (!mascotSound || allowed.mascotSound) &&
@@ -1356,6 +1369,7 @@ internal data class LanSettingsChoice(
         .put("hidden_recent", hiddenRecent)
         .put("goal_history", goalHistory)
         .put("custom_themes", customThemes)
+        .put("reader_presets", readerPresets)
         .put("catalogues", catalogues)
         .put("anki_settings", ankiSettings)
         .put("popup_settings", popupSettings)
@@ -2002,6 +2016,7 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     hiddenRecent = optBoolean("hidden_recent"),
     goalHistory = optBoolean("goal_history"),
     customThemes = optBoolean("custom_themes"),
+    readerPresets = optBoolean("reader_presets"),
     catalogues = optBoolean("catalogues"),
     ankiSettings = optBoolean("anki_settings"),
     popupSettings = optBoolean("popup_settings"),
@@ -2353,6 +2368,7 @@ internal fun JSONObject.readPortableSettings(leftOut: MutableList<String>? = nul
         hiddenRecentJson = optJSONObject("hidden_recent"),
         goalHistoryJson = optJSONObject("goal_history"),
         customThemesJson = optJSONObject("custom_themes"),
+        readerPresetsJson = optJSONObject("reader_presets"),
         cataloguesJson = optJSONObject("catalogues"),
         ankiConfigJson = optJSONObject("anki_config"),
         popupSettingsJson = optJSONObject("popup_settings"),

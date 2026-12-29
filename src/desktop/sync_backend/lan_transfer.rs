@@ -485,6 +485,12 @@ pub(super) fn build_lan_snapshot(
             offered_settings.custom_themes = Some(ct);
         }
     }
+    if prefs.reader_presets {
+        let rp = export_desktop_reader_presets();
+        if rp.any() {
+            offered_settings.reader_presets = Some(rp);
+        }
+    }
     if prefs.reading_plan {
         let book_langs: BTreeMap<String, String> = store
             .langs
@@ -788,6 +794,8 @@ pub(super) fn build_transfer_plan(
             && proposal.upload_settings.goal_history.is_some(),
         custom_themes: allowed_settings.custom_themes
             && proposal.upload_settings.custom_themes.is_some(),
+        reader_presets: allowed_settings.reader_presets
+            && proposal.upload_settings.reader_presets.is_some(),
         catalogues: allowed_settings.catalogues && proposal.upload_settings.catalogues.is_some(),
         anki_settings: take_scalar(
             "anki_config",
@@ -1453,6 +1461,19 @@ pub(super) fn apply_lan_transfer(
                     out.need_custom_themes_reload = true;
                 }
                 desktop.settings.custom_themes = true;
+            }
+            Err(e) => desktop.errors.push(e),
+        }
+    }
+    if plan.upload_settings.reader_presets
+        && let Some(ref rp) = settings.reader_presets
+    {
+        match merge_desktop_reader_presets(rp) {
+            Ok(changed) => {
+                if changed {
+                    out.need_reader_presets_reload = true;
+                }
+                desktop.settings.reader_presets = true;
             }
             Err(e) => desktop.errors.push(e),
         }

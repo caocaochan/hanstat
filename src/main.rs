@@ -66,6 +66,8 @@ mod media_controls;
 mod motion;
 #[path = "desktop/popup_select.rs"]
 mod popup_select;
+#[path = "desktop/presets.rs"]
+mod presets;
 #[path = "desktop/quote_export.rs"]
 mod quote_export;
 #[path = "desktop/reader_history.rs"]

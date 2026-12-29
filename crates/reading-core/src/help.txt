@@ -39,6 +39,7 @@ read-aloud|Read aloud from here|Start narration at the selected sentence.||read 
 translate|Translate passage|Request a translation of the current selection or sentence.|Download & Translate first downloads the required model. Copy translation copies the result.|translate sentence translate this sentence|translate
 export|Export quote|Turn the passage into an image with its source.|Select Horizontal, Vertical or Square, then Copy image or Save PNG.|quote card Export Quote Card Vertical 竖排 夜读 Seal|quote
 #Appearance
+pin|Reader presets|Save and switch between named sets of font, size, spacing, layout and optional theme settings.|Save current snapshots your active reader look; Update from current settings saves later tweaks. Pin assigns a preset to the open book, Rename & device tag edits its name or device label, and Delete preset removes it across synced devices.|presets Save current Update from current settings Rename & device tag Delete preset Use for this book
 page-layout|Layout|Choose one page, a two-page spread, scrolling, vertical text or Visual Novel mode.|Page layout changes how text flows. It preserves your place.|1 page 2 pages scroll vn
 type|Font|Pick a typeface and adjust size, weight and line spacing.|Add a font file imports a local font. Remove imported font drops that app copy.|ttf ttc otf
 -|Paragraph spacing|Change the gap between paragraphs.|Auto or clearing the value restores default spacing.

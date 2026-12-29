@@ -585,7 +585,11 @@ impl YeduApp {
 
     /// Japanese books keep a layout of their own (vertical by default);
     /// Chinese and Korean books share the one they always had.
+    /// If the open book has an assigned reader preset, that preset takes precedence.
     pub fn apply_layout_for_open_book(&mut self) {
+        if self.apply_book_preset_if_any() {
+            return;
+        }
         let want = if self.open_book_is_ja() {
             self.reader_layout_ja
         } else {

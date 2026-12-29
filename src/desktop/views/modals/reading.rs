@@ -1015,10 +1015,225 @@ pub(super) fn render_settings_reader(
         );
     }
 
+    let presets_list = app.reader_presets.presets();
+    let presets_count = presets_list.len();
+    let active_global_preset = app.reader_prefs.active_preset_id.as_deref();
+    let mut presets_card = card(th).p(px(16.0)).flex().flex_col().gap(px(10.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(kicker(
+                format!("READER PRESETS ({presets_count})"),
+                th.muted,
+            ))
+            .child(
+                button(
+                    "sr-preset-save-cur",
+                    "Save current",
+                    Some(Icon::Add),
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .h(th.sz(26.0))
+                .px(px(10.0))
+                .text_size(th.sz(12.0))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let name = format!("Preset {}", this.reader_presets.presets().len() + 1);
+                    let id = this.reader_presets.make_id(&name);
+                    let preset = hanstat_reading_core::presets::ReaderPreset {
+                        id,
+                        name,
+                        device: None,
+                        fonts: None,
+                        typography: crate::presets::capture_typography(
+                            &this.reader_prefs,
+                            this.reader_font_size,
+                            this.reader_line_height,
+                        ),
+                        layout: crate::presets::capture_layout(
+                            &this.reader_prefs,
+                            this.reader_layout,
+                        ),
+                        theme: Some(crate::presets::capture_theme(
+                            &this.reader_prefs,
+                            &this.reader_theme_id,
+                        )),
+                        order: this.reader_presets.next_order(),
+                        updated_at: 0,
+                    };
+                    if let Ok(saved) = this.reader_presets.upsert(preset) {
+                        this.reader_prefs.active_preset_id = Some(saved.id.clone());
+                        this.save_reader_prefs();
+                        this.push_toast(
+                            format!("Saved preset “{}” (rename in Reader Aa)", saved.name),
+                            cx,
+                        );
+                    }
+                    let _ = window;
+                    cx.notify();
+                })),
+            ),
+    );
+    if presets_list.is_empty() {
+        presets_card = presets_card.child(div().text_size(th.sz(12.5)).text_color(th.muted).child(
+            "No reader presets yet. Save your current defaults here or from the Reader Aa panel.",
+        ));
+    } else {
+        for (idx, preset) in presets_list.iter().enumerate() {
+            let is_active = active_global_preset == Some(preset.id.as_str());
+            let theme_name = app.preset_theme_display_name(preset);
+            let summary =
+                hanstat_reading_core::presets::preset_summary_line(preset, theme_name.as_deref());
+            let id_apply = preset.id.clone();
+            let id_up = preset.id.clone();
+            let id_down = preset.id.clone();
+            let id_dup = preset.id.clone();
+            let id_del = preset.id.clone();
+            presets_card = presets_card.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(th.surface0)
+                    .border_1()
+                    .border_color(if is_active { th.mauve } else { th.card_border })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(th.sz(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if is_active { th.mauve_ink } else { th.text })
+                                    .truncate()
+                                    .child(preset.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(th.sz(11.5))
+                                    .text_color(th.muted)
+                                    .truncate()
+                                    .child(summary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                button(
+                                    ("sr-preset-apply", idx),
+                                    if is_active { "Active" } else { "Apply" },
+                                    if is_active { Some(Icon::Confirm) } else { None },
+                                    if is_active {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(9.0))
+                                .text_size(th.sz(11.5))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.apply_preset_globally(&id_apply, cx);
+                                    },
+                                )),
+                            )
+                            .when(idx > 0, |d| {
+                                d.child(
+                                    button(
+                                        ("sr-preset-up", idx),
+                                        "",
+                                        Some(Icon::ArrowUp),
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(px(6.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.move_preset(&id_up, -1, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(idx + 1 < presets_count, |d| {
+                                d.child(
+                                    button(
+                                        ("sr-preset-dn", idx),
+                                        "",
+                                        Some(Icon::ArrowDown),
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(26.0))
+                                    .px(px(6.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.move_preset(&id_down, 1, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                button(
+                                    ("sr-preset-dup", idx),
+                                    "",
+                                    Some(Icon::Copy),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(6.0))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.duplicate_preset(&id_dup, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    ("sr-preset-del", idx),
+                                    "",
+                                    Some(Icon::Delete),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(px(6.0))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.delete_preset(&id_del, cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        }
+    }
+
     div()
         .flex()
         .flex_col()
         .gap(px(16.0))
+        .child(presets_card)
         .child(
             card(th)
                 .flex()

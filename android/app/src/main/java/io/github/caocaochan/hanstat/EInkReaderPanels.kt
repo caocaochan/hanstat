@@ -179,8 +179,15 @@ internal fun EInkAppearanceTabs(
     onBold: ((Int) -> Unit)?,
     /** The row for marking words, when a book is open. */
     marking: @Composable () -> Unit,
+    /** Named reader presets tab content (monochrome paged cards). */
+    presets: (@Composable () -> Unit)? = null,
 ) {
     fun two(value: Float) = String.format(Locale.ROOT, "%.2f", value)
+    if (presets != null) {
+        PageSection("Presets") {
+            presets()
+        }
+    }
     PageSection("Text") {
         EInkStepper("Text size", layout.fontSize, ReaderTextSizes, 1f, { "${it.roundToInt()}" }, next = ::nextTextSize) { onLayout(layout.copy(fontSize = it)) }
         if (bold != null && onBold != null) BoldEnhancementControl(bold, onBold)

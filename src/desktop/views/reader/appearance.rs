@@ -252,6 +252,14 @@ pub(super) fn render_aa_popover(
 
     let mut tab_strip = r_track()
         .child(
+            r_seg("aa-tab-presets", "Presets", active_tab == AaTab::Presets).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.reader_aa_tab = AaTab::Presets;
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
             r_seg("aa-tab-layout", "Layout", active_tab == AaTab::Layout).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.reader_aa_tab = AaTab::Layout;
@@ -338,9 +346,13 @@ pub(super) fn render_aa_popover(
                         .child(icon(Icon::Close, 13.0, false, rth.muted())),
                 ),
         )
+        .child(render_active_preset_bar(app, rth, app_th, cx))
         .child(tab_strip);
 
     match active_tab {
+        AaTab::Presets => {
+            panel = panel.child(render_presets_tab(app, window, rth, app_th, cx));
+        }
         AaTab::Layout => {
             let bb = app.bottom_bar;
             let bb_chip = |id: &'static str, lbl: &'static str, on: bool| {
@@ -2649,7 +2661,8 @@ pub(super) fn render_aa_popover(
                         ),
                 )
                 .when_some(open_bid, |d, bid| {
-                    let bid_save = bid.clone();
+                    let book_preset_name =
+                        app.reader_presets.book_preset(&bid).map(|p| p.name.clone());
                     let bid_clear = bid;
                     d.child(
                         div()
@@ -2668,13 +2681,23 @@ pub(super) fn render_aa_popover(
                                     .min_w_0()
                                     .text_size(gpui::rems(11.5 / 16.0))
                                     .text_color(rth.subtle())
-                                    .child(if has_override {
-                                        "Using custom display for this book"
+                                    .truncate()
+                                    .child(if let Some(pname) = &book_preset_name {
+                                        format!("Book preset: {pname}")
+                                    } else if has_override {
+                                        "Using custom display for this book".to_owned()
                                     } else {
-                                        "Per-book display override"
+                                        "Per-book preset".to_owned()
                                     }),
                             )
-                            .child(if has_override {
+                            .child(if book_preset_name.is_some() {
+                                r_step("rbook-ov-clear-preset", "Use global")
+                                    .h(app_th.sz(22.0))
+                                    .px(app_th.sz(7.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_book_preset(cx);
+                                    }))
+                            } else if has_override {
                                 r_step("rbook-ov-clear", "Reset")
                                     .h(app_th.sz(22.0))
                                     .px(app_th.sz(7.0))
@@ -2685,28 +2708,16 @@ pub(super) fn render_aa_popover(
                                         cx.notify();
                                     }))
                             } else {
-                                r_step("rbook-ov-save", "Save for book")
+                                r_step("rbook-ov-preset", "Assign preset…")
                                     .h(app_th.sz(22.0))
                                     .px(app_th.sz(7.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.reader_prefs.book_overrides.insert(
-                                            bid_save.clone(),
-                                            crate::reader_state::BookDisplayOverride {
-                                                size: Some(this.reader_font_size),
-                                                line_spacing: Some(this.reader_line_height),
-                                                theme: Some(this.reader_theme_id.clone()),
-                                                vertical: Some(
-                                                    this.reader_layout
-                                                        == ReaderLayoutMode::Vertical,
-                                                ),
-                                            },
-                                        );
-                                        this.save_reader_prefs();
-                                        this.push_toast(
-                                            "Saved display settings for this book only",
-                                            cx,
-                                        );
-                                        cx.notify();
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.reader_presets.presets().is_empty() {
+                                            this.open_new_preset_editor(true, window, cx);
+                                        } else {
+                                            this.reader_aa_tab = AaTab::Presets;
+                                            cx.notify();
+                                        }
                                     }))
                             }),
                     )

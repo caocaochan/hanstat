@@ -3,8 +3,9 @@ use hanstat_sync::dropbox::{self, CloudAudioPack, DeviceCloudState};
 use hanstat_sync::lan::{
     self, AnalysisOverridesSync, BookFormat, BookStyleRatingsSync, CatalogueRegistrySync,
     CustomColumnsSync, CustomThemesSync, GoalHistorySync, HiddenRecentSync, LastingTalesSync,
-    LocalSyncTombstones, LookupSync, Place, PlaceChange, ReadBookSync, ReadingPlanSync, SavedItem,
-    SavedWordsSync, SyncTombstones, UserDictOverridesSync, VocabularyConfig,
+    LocalSyncTombstones, LookupSync, Place, PlaceChange, ReadBookSync, ReaderPresetsSync,
+    ReadingPlanSync, SavedItem, SavedWordsSync, SyncTombstones, UserDictOverridesSync,
+    VocabularyConfig,
 };
 use hanstat_sync::pake::{self, ClientHandshake};
 use std::collections::BTreeMap;
@@ -574,6 +575,69 @@ pub fn sync_merge_custom_themes_json(
 }
 
 #[uniffi::export]
+pub fn sync_merge_reader_presets_json(
+    local_json: String,
+    incoming_json: String,
+) -> Result<SyncMergeJson, ReaderError> {
+    let mut local: ReaderPresetsSync = if local_json.trim().is_empty() {
+        ReaderPresetsSync::default()
+    } else {
+        serde_json::from_str(&local_json).map_err(json_err)?
+    };
+    let incoming: ReaderPresetsSync = if incoming_json.trim().is_empty() {
+        ReaderPresetsSync::default()
+    } else {
+        serde_json::from_str(&incoming_json).map_err(json_err)?
+    };
+    let changed = local.merge(&incoming);
+    let json = serde_json::to_string(&local).map_err(json_err)?;
+    Ok(SyncMergeJson { json, changed })
+}
+
+#[uniffi::export]
+pub fn reader_preset_make_id(existing_ids: Vec<String>, name: String, fallback_ts: u64) -> String {
+    let refs: Vec<&str> = existing_ids.iter().map(String::as_str).collect();
+    hanstat_reading_core::presets::make_preset_id(&refs, &name, fallback_ts)
+}
+
+#[uniffi::export]
+pub fn reader_preset_sanitize_json(preset_json: String) -> Result<String, ReaderError> {
+    let mut preset: hanstat_reading_core::presets::ReaderPreset =
+        serde_json::from_str(&preset_json).map_err(json_err)?;
+    hanstat_reading_core::presets::sanitize_preset(&mut preset);
+    serde_json::to_string(&preset).map_err(json_err)
+}
+
+#[uniffi::export]
+pub fn reader_preset_matches_json(
+    preset_json: String,
+    active_json: String,
+    ignore_theme: bool,
+) -> bool {
+    let Ok(preset) =
+        serde_json::from_str::<hanstat_reading_core::presets::ReaderPreset>(&preset_json)
+    else {
+        return false;
+    };
+    let Ok(active) =
+        serde_json::from_str::<hanstat_reading_core::presets::ActiveReaderSnapshot>(&active_json)
+    else {
+        return false;
+    };
+    hanstat_reading_core::presets::preset_matches_snapshot(&preset, &active, ignore_theme)
+}
+
+#[uniffi::export]
+pub fn reader_preset_summary(preset_json: String, theme_name: Option<String>) -> String {
+    let Ok(preset) =
+        serde_json::from_str::<hanstat_reading_core::presets::ReaderPreset>(&preset_json)
+    else {
+        return String::new();
+    };
+    hanstat_reading_core::presets::preset_summary_line(&preset, theme_name.as_deref())
+}
+
+#[uniffi::export]
 pub fn sync_merge_catalogues_json(
     local_json: String,
     incoming_json: String,
@@ -881,5 +945,31 @@ mod tests {
             macs.server_mac,
             "23e81442707bdc0954347458e0a2df459fc258256181fbb4eee487d4371deb6d"
         );
+    }
+
+    #[test]
+    fn reader_presets_uniffi_helpers_round_trip() {
+        let id = reader_preset_make_id(vec!["preset-novel".into()], "Novel".into(), 100);
+        assert_eq!(id, "preset-novel-2");
+
+        let raw = r#"{"id":"preset-novel","name":"Night Novel","typography":{"font_size":22,"line_spacing_hundredths":180,"margins_h_hundredths":100,"margins_v_hundredths":100},"layout":{"mode":"single_page"},"theme":{"id":"catppuccin-mocha","follow_app_theme":false},"updated_at":1000}"#;
+        let clean = reader_preset_sanitize_json(raw.into()).unwrap();
+        assert_eq!(
+            reader_preset_summary(clean.clone(), Some("Mocha".into())),
+            "Serif · 22 · 1.8× · 1 Pg · Mocha"
+        );
+        let active = r#"{"typography":{"font_size":22,"line_spacing_hundredths":180,"margins_h_hundredths":100,"margins_v_hundredths":100},"layout":{"mode":"single_page"},"theme":{"id":"paper","follow_app_theme":false}}"#;
+        assert!(!reader_preset_matches_json(
+            clean.clone(),
+            active.into(),
+            false
+        ));
+        assert!(reader_preset_matches_json(clean, active.into(), true));
+
+        let merged =
+            sync_merge_reader_presets_json(String::new(), format!(r#"{{"presets":[{raw}]}}"#))
+                .unwrap();
+        assert!(merged.changed);
+        assert!(merged.json.contains("preset-novel"));
     }
 }

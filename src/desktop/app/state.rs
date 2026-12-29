@@ -612,6 +612,7 @@ pub enum VocabPage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AaTab {
+    Presets,
     Layout,
     Text,
     Theme,

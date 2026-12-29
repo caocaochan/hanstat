@@ -24,7 +24,7 @@ pub const DROPBOX_SLOT: Slot = Slot {
     label: "Yedu Dropbox sync token",
 };
 
-pub const DROPBOX_CONFIG_VERSION: u32 = 4;
+pub const DROPBOX_CONFIG_VERSION: u32 = 5;
 
 /// `dropbox/config.json`.
 #[derive(Clone, Debug, Deserialize, Serialize)]

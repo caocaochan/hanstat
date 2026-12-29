@@ -305,6 +305,7 @@ impl YeduApp {
                         app.bookmarks = crate::reader_state::BookmarksStore::load();
                         app.reader_prefs = crate::reader_state::ReaderPrefs::load();
                         app.custom_themes = crate::theme::load_custom_themes();
+                        app.reader_presets = crate::presets::ReaderPresetsStore::load();
                         app.mascot_custom_lines = load_custom_lines();
                         app.dropbox_config = load_dropbox_config();
                         crate::sync_status::reload();

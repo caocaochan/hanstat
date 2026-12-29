@@ -1187,7 +1187,13 @@ impl YeduApp {
             _ => {}
         }
         let leaving_reader = self.route == Route::Reader && route != Route::Reader;
+        if leaving_reader && self.active_book_preset.is_some() {
+            self.restore_global_reader_if_backed_up();
+        }
         if route == Route::Reader && self.route != Route::Reader {
+            if self.store.open_book.is_some() {
+                self.apply_layout_for_open_book();
+            }
             self.reader_return_route = self.route;
             self.reader_bar_hovered = false;
             self.reader_timer.reset();

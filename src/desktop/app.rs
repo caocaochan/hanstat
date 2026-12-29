@@ -103,6 +103,8 @@ mod popup;
 mod popup_anki;
 #[path = "app/popup_cards.rs"]
 pub mod popup_cards;
+#[path = "app/presets_ui.rs"]
+mod presets_ui;
 #[path = "app/reader_ui.rs"]
 mod reader_ui;
 #[path = "app/reminders.rs"]
@@ -445,6 +447,14 @@ pub struct YeduApp {
     pub pending_delete_books: Option<Vec<(String, String)>>,
     pub pending_delete_all_devices: bool,
     pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
+    pub reader_presets: crate::presets::ReaderPresetsStore,
+    pub reader_global_backup: Option<crate::presets::GlobalReaderBackup>,
+    /// `(book_id, preset_id)` when the currently open book is rendering from a bound preset.
+    pub active_book_preset: Option<(String, String)>,
+    pub preset_editor: Option<crate::presets::PresetEditorDraft>,
+    pub preset_name_input: Entity<TextInput>,
+    /// `true` = filter Presets list to presets tagged `Desktop` or untagged (`All devices`).
+    pub preset_filter_desktop: bool,
     pub custom_theme_draft: crate::theme::CustomThemeSpec,
     pub custom_theme_editing_id: Option<String>,
     pub custom_theme_name_input: Entity<TextInput>,
@@ -1058,6 +1068,7 @@ impl YeduApp {
             (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
         });
         let custom_themes = crate::theme::load_custom_themes();
+        let reader_presets = crate::presets::ReaderPresetsStore::load();
         let reader_theme_id =
             resolve_saved_reader_theme_id(&reader_prefs.theme, &custom_themes, dark_mode);
         let reader_layout = match reader_prefs.extra.get("view_mode").and_then(|v| v.as_str()) {
@@ -1274,6 +1285,16 @@ impl YeduApp {
                     cx.notify();
                 });
             })
+        });
+        let parent_for_preset_submit = cx.entity().downgrade();
+        let preset_name_input = cx.new(|cx| {
+            TextInput::new("Preset name (e.g. Night Novel)…", None, cx).on_submit(
+                move |_, _, cx| {
+                    let _ = parent_for_preset_submit.update(cx, |app, cx| {
+                        app.commit_preset_editor(cx);
+                    });
+                },
+            )
         });
         let parent_for_cthex = cx.entity().downgrade();
         let custom_theme_hex_input = cx.new(|cx| {
@@ -2077,6 +2098,12 @@ impl YeduApp {
             pending_delete_books: None,
             pending_delete_all_devices: false,
             custom_themes,
+            reader_presets,
+            reader_global_backup: None,
+            active_book_preset: None,
+            preset_editor: None,
+            preset_name_input,
+            preset_filter_desktop: false,
             custom_theme_draft,
             custom_theme_editing_id: None,
             custom_theme_name_input,

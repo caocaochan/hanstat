@@ -2892,6 +2892,25 @@ internal fun ReaderScreen(
             when (activePanel) {
                 ReaderPanel.Contents, ReaderPanel.Find, ReaderPanel.VnBacklog -> Unit
                 ReaderPanel.Appearance -> {
+                    val presetBookId = book.imported?.id
+                    val currentDisplay = ReaderDisplay(layout, theme, pageColor, textColor, customColors)
+                    val applyDisplayState: (ReaderDisplay, Boolean) -> Unit = { next, saveGlobally ->
+                        layout = next.layout
+                        theme = next.theme
+                        pageColor = next.paper
+                        textColor = next.ink
+                        customColors = next.customColors
+                        if (saveGlobally) {
+                            ReaderDefaultsStore(context).let { d ->
+                                d.saveLayout(next.layout)
+                                d.saveTheme(next)
+                            }
+                            if (presetBookId != null) {
+                                ReaderDisplayStore(context, presetBookId).clearPerBookOverrides()
+                            }
+                        }
+                        onDisplay(next)
+                    }
                     ReadingAppearancePanel(
                         layout, { layout = it; saveDisplay() }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
                         language = book.language, onFonts = { panel = ReaderPanel.Fonts },
@@ -2920,6 +2939,53 @@ internal fun ReaderScreen(
                         },
                         einkMarking = {
                             ActionRow("Mark words", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }
+                        },
+                        presets = {
+                            val onApplyPresetGlobal: (ReaderPreset, List<String>) -> Unit = { preset, _ ->
+                                val store = ReaderPresetStore(context)
+                                if (presetBookId != null && store.bookPresetId(presetBookId) != null) {
+                                    store.setBookPreset(presetBookId, null)
+                                }
+                                val (next, _) = applyPresetToAndroidDisplay(context, preset, currentDisplay, applyFonts = false)
+                                applyDisplayState(next, true)
+                            }
+                            val onBindBookPreset: (ReaderPreset) -> Unit = { preset ->
+                                if (presetBookId != null) {
+                                    ReaderPresetStore(context).setBookPreset(presetBookId, preset.id)
+                                    val (next, _) = applyPresetToAndroidDisplay(context, preset, currentDisplay)
+                                    applyDisplayState(next, false)
+                                }
+                            }
+                            val onUnbindBookPreset: () -> Unit = {
+                                if (presetBookId != null) {
+                                    ReaderPresetStore(context).setBookPreset(presetBookId, null)
+                                    ReaderDisplayStore(context, presetBookId).clearPerBookOverrides()
+                                    val global = ReaderDefaultsStore(context).get()
+                                    applyDisplayState(global, false)
+                                }
+                            }
+                            if (BuildConfig.EREADER_BUILD) {
+                                EInkPresetsContent(
+                                    display = currentDisplay,
+                                    language = book.language,
+                                    bookId = presetBookId,
+                                    onApplyGlobal = onApplyPresetGlobal,
+                                    onToggleBookPreset = onBindBookPreset,
+                                    onClearBookPreset = onUnbindBookPreset,
+                                )
+                            } else {
+                                ReaderPresetsStrip(
+                                    display = currentDisplay,
+                                    language = book.language,
+                                    bookId = presetBookId,
+                                    onApplyGlobal = onApplyPresetGlobal,
+                                    onToggleBookPreset = onBindBookPreset,
+                                    onClearBookPreset = onUnbindBookPreset,
+                                    onToast = { msg ->
+                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
                         },
                     )
                     if (!BuildConfig.EREADER_BUILD) ActionRow("Vocabulary highlighting", vocabMode.label, Glyph.MarkUnknown) { panel = ReaderPanel.VocabularyHighlights }

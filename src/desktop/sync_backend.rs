@@ -96,6 +96,7 @@ pub struct LanPollOutcome {
     pub need_comics_reload: bool,
     pub need_review_reload: bool,
     pub need_custom_themes_reload: bool,
+    pub need_reader_presets_reload: bool,
     pub need_tts_reload: bool,
     pub import_paths: Vec<PathBuf>,
     pub deleted_book_ids: Vec<String>,

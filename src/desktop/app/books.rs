@@ -491,6 +491,12 @@ impl YeduApp {
     }
 
     pub(super) fn save_reader_prefs_inner(&mut self, touch_sync_ts: bool) {
+        if self.active_book_preset.is_some() {
+            // While a book-bound preset is active, in-reader tweaks live in memory
+            // (and flag the preset as Modified so the user can Update or Save as new)
+            // without overwriting global reader.json defaults.
+            return;
+        }
         let prev_theme = self.reader_prefs.theme.clone();
         let prev_size = self.reader_prefs.size;
         let prev_line = self.reader_prefs.line_spacing;

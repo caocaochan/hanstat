@@ -818,6 +818,7 @@ internal class DropboxSyncModel(
                 hiddenRecent = desired.hiddenRecent && remote.settings.hiddenRecentJson != null,
                 goalHistory = desired.goalHistory && remote.settings.goalHistoryJson != null,
                 customThemes = desired.customThemes && remote.settings.customThemesJson != null,
+                readerPresets = desired.readerPresets && remote.settings.readerPresetsJson != null,
                 catalogues = desired.catalogues && remote.settings.cataloguesJson != null,
                 ankiSettings = desired.ankiSettings && remote.settings.ankiConfigJson != null,
                 popupSettings = desired.popupSettings && remote.settings.popupSettingsJson != null,

@@ -196,6 +196,7 @@ pub const CHOICES: &[Choice] = &[
             part("direction", "Text direction"),
             part("theme", "Reader theme"),
             part("custom_themes", "Your own themes"),
+            part("reader_presets", "Reader presets"),
             part("reader_prefs", "Reader options"),
             part("tts_prefs", "Read aloud settings"),
         ],

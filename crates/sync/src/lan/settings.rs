@@ -45,6 +45,8 @@ pub struct PortableSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_themes: Option<CustomThemesSync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_presets: Option<ReaderPresetsSync>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogues: Option<CatalogueRegistrySync>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anki_config: Option<AnkiSyncConfig>,
@@ -104,6 +106,7 @@ impl PortableSettings {
             hidden_recent: self.hidden_recent.is_some(),
             goal_history: self.goal_history.is_some(),
             custom_themes: self.custom_themes.is_some(),
+            reader_presets: self.reader_presets.is_some(),
             catalogues: self.catalogues.is_some(),
             anki_settings: self.anki_config.is_some(),
             popup_settings: self.popup_settings.is_some(),
@@ -151,6 +154,10 @@ impl PortableSettings {
                 .custom_themes
                 .as_ref()
                 .is_some_and(CustomThemesSync::any)
+            || self
+                .reader_presets
+                .as_ref()
+                .is_some_and(ReaderPresetsSync::any)
             || self
                 .catalogues
                 .as_ref()
@@ -213,6 +220,8 @@ pub struct SettingsChoice {
     #[serde(default)]
     pub custom_themes: bool,
     #[serde(default)]
+    pub reader_presets: bool,
+    #[serde(default)]
     pub catalogues: bool,
     #[serde(default)]
     pub anki_settings: bool,
@@ -264,6 +273,7 @@ impl SettingsChoice {
             hidden_recent: self.hidden_recent && other.hidden_recent,
             goal_history: self.goal_history && other.goal_history,
             custom_themes: self.custom_themes && other.custom_themes,
+            reader_presets: self.reader_presets && other.reader_presets,
             catalogues: self.catalogues && other.catalogues,
             anki_settings: self.anki_settings && other.anki_settings,
             popup_settings: self.popup_settings && other.popup_settings,
@@ -299,6 +309,7 @@ impl SettingsChoice {
             || self.hidden_recent
             || self.goal_history
             || self.custom_themes
+            || self.reader_presets
             || self.catalogues
             || self.anki_settings
             || self.popup_settings
@@ -332,6 +343,7 @@ impl SettingsChoice {
             + usize::from(self.hidden_recent)
             + usize::from(self.goal_history)
             + usize::from(self.custom_themes)
+            + usize::from(self.reader_presets)
             + usize::from(self.catalogues)
             + usize::from(self.anki_settings)
             + usize::from(self.popup_settings)
@@ -366,6 +378,7 @@ impl SettingsChoice {
             && (!self.hidden_recent || allowed.hidden_recent)
             && (!self.goal_history || allowed.goal_history)
             && (!self.custom_themes || allowed.custom_themes)
+            && (!self.reader_presets || allowed.reader_presets)
             && (!self.catalogues || allowed.catalogues)
             && (!self.anki_settings || allowed.anki_settings)
             && (!self.popup_settings || allowed.popup_settings)
@@ -442,6 +455,8 @@ pub struct PeerSyncPrefs {
     #[serde(default = "default_true")]
     pub custom_themes: bool,
     #[serde(default = "default_true")]
+    pub reader_presets: bool,
+    #[serde(default = "default_true")]
     pub catalogues: bool,
     #[serde(default = "default_true")]
     pub anki_settings: bool,
@@ -513,6 +528,7 @@ impl Default for PeerSyncPrefs {
             hidden_recent: true,
             goal_history: true,
             custom_themes: true,
+            reader_presets: true,
             catalogues: true,
             anki_settings: true,
             popup_settings: true,
@@ -579,6 +595,7 @@ impl PeerSyncPrefs {
             hidden_recent: self.hidden_recent,
             goal_history: self.goal_history,
             custom_themes: self.custom_themes,
+            reader_presets: self.reader_presets,
             catalogues: self.catalogues,
             anki_settings: self.anki_settings,
             popup_settings: self.popup_settings,
@@ -658,6 +675,9 @@ impl PeerSyncPrefs {
             self.tts_prefs = true;
             self.book_style_ratings = true;
             self.user_dict_overrides = true;
+        }
+        if from_version < 5 {
+            self.reader_presets = true;
         }
     }
 }
@@ -884,6 +904,33 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
     {
         return Err("Too many custom themes in this transfer.");
     }
+    if let Some(rp) = &settings.reader_presets {
+        use hanstat_reading_core::presets::{
+            MAX_BOOK_PRESET_LINKS, MAX_READER_PRESETS, validate_preset,
+        };
+        if rp.presets.len() > MAX_READER_PRESETS
+            || rp.deleted.len() > MAX_READER_PRESETS * 4
+            || rp.book_presets.len() > MAX_BOOK_PRESET_LINKS
+        {
+            return Err("Too many reader presets in this transfer.");
+        }
+        for p in &rp.presets {
+            validate_preset(p)?;
+        }
+        if rp
+            .deleted
+            .keys()
+            .any(|k| k.trim().is_empty() || k.len() > 64 || k.chars().any(char::is_control))
+            || rp.book_presets.iter().any(|(bid, m)| {
+                !is_book_id(bid)
+                    || m.preset_id
+                        .as_ref()
+                        .is_some_and(|id| id.len() > 64 || id.chars().any(char::is_control))
+            })
+        {
+            return Err("The peer sent invalid reader preset data.");
+        }
+    }
     if let Some(sw) = &settings.saved_words
         && (sw.items.len() > MAX_SAVED_WORDS || sw.deleted.len() > MAX_SAVED_WORDS)
     {
@@ -1103,6 +1150,54 @@ pub fn sanitize_settings(settings: &mut PortableSettings) {
     }
     if let Some(themes) = &mut settings.custom_themes {
         themes.themes.truncate(MAX_CUSTOM_THEMES);
+    }
+    if let Some(rp) = &mut settings.reader_presets {
+        use hanstat_reading_core::presets::{
+            MAX_BOOK_PRESET_LINKS, MAX_READER_PRESETS, sanitize_preset,
+        };
+        for p in &mut rp.presets {
+            sanitize_preset(p);
+        }
+        rp.presets
+            .retain(|p| !p.id.is_empty() && !p.name.is_empty());
+        rp.presets.truncate(MAX_READER_PRESETS);
+        rp.deleted.retain(|k, _| {
+            !k.trim().is_empty() && k.len() <= 64 && !k.chars().any(char::is_control)
+        });
+        while rp.deleted.len() > MAX_READER_PRESETS * 4 {
+            if let Some(k) = rp
+                .deleted
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            {
+                rp.deleted.remove(&k);
+            }
+        }
+        rp.book_presets.retain(|bid, m| {
+            if !is_book_id(bid) {
+                return false;
+            }
+            if let Some(pid) = &mut m.preset_id {
+                let clean = truncate_utf8_bytes(&strip_ctrl(pid.trim(), false), 64).to_owned();
+                if clean.is_empty() {
+                    m.preset_id = None;
+                } else {
+                    *pid = clean;
+                }
+            }
+            true
+        });
+        while rp.book_presets.len() > MAX_BOOK_PRESET_LINKS {
+            if let Some(k) = rp
+                .book_presets
+                .iter()
+                .min_by_key(|(_, m)| m.at)
+                .map(|(k, _)| k.clone())
+            {
+                rp.book_presets.remove(&k);
+            }
+        }
     }
     if let Some(sw) = &mut settings.saved_words {
         sw.items.truncate(MAX_SAVED_WORDS);

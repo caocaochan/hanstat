@@ -128,6 +128,7 @@ pub struct DropboxSyncOutcome {
     pub need_bookmarks_reload: bool,
     pub need_voices_reload: bool,
     pub need_custom_themes_reload: bool,
+    pub need_reader_presets_reload: bool,
     pub need_saved_words_reload: bool,
     pub need_comics_reload: bool,
     pub need_review_reload: bool,
@@ -1375,6 +1376,13 @@ pub(super) fn sync_dropbox_with(
             outcome.need_custom_themes_reload = true;
             settings_applied = true;
         }
+        if prefs.reader_presets
+            && let Some(ref rp) = rset.reader_presets
+            && merge_desktop_reader_presets(rp).unwrap_or(false)
+        {
+            outcome.need_reader_presets_reload = true;
+            settings_applied = true;
+        }
         if prefs.reading_plan
             && let Some(ref rp) = rset.reading_plan
             && merge_desktop_reading_plan(rp, &BTreeMap::new()).unwrap_or(false)
@@ -1958,6 +1966,12 @@ pub(super) fn sync_dropbox_with(
         let ct = export_desktop_custom_themes();
         if ct.any() {
             exported_settings.custom_themes = Some(ct);
+        }
+    }
+    if prefs.reader_presets {
+        let rp = export_desktop_reader_presets();
+        if rp.any() {
+            exported_settings.reader_presets = Some(rp);
         }
     }
     if prefs.reading_plan {

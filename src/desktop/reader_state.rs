@@ -1661,6 +1661,8 @@ pub struct ReaderPrefs {
     pub theme: String,
     /// Follow the main app theme palette for Reader pages instead of a fixed theme ID.
     pub follow_app_theme: bool,
+    /// Last applied global reader preset ID (device-local UI state for Modified detection).
+    pub active_preset_id: Option<String>,
     /// Per-book display overrides (keyed by book ID).
     pub book_overrides: std::collections::BTreeMap<String, BookDisplayOverride>,
     /// Persisted Quote Export dialog options.
@@ -1724,6 +1726,7 @@ impl Default for ReaderPrefs {
             vn: crate::vn::VnSettings::default(),
             theme: "catppuccin-mocha".to_owned(),
             follow_app_theme: false,
+            active_preset_id: None,
             book_overrides: std::collections::BTreeMap::new(),
             quote_prefs: None,
             highlight_underline: false,
