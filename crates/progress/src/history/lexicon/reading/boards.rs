@@ -93,6 +93,12 @@ pub(in super::super) fn below(label: &str, mut patch: Value) -> Value {
     patch["page"] = json!(0);
     button(label, patch, false)
 }
+/// Like [`below`], and scrolls straight to the named section anchor below the page.
+pub(in super::super) fn below_at(label: &str, anchor: &str, patch: Value) -> Value {
+    let mut b = below(label, patch);
+    b["anchor"] = json!(anchor);
+    b
+}
 pub(in super::super) fn tool(icon: &str, label: &str, b: Value) -> Value {
     json!({"icon":icon,"title":label,"button":b})
 }
@@ -749,7 +755,11 @@ pub(super) fn learned(x: &Ctx, all: &learned::All, first: i32) -> Value {
         )
     };
     let (n, times, wait) = evidence(&[1], &|_| true);
-    let see = below("See credited words", json!({"met":"Credited by a book"}));
+    let see = below_at(
+        "See credited words",
+        "list",
+        json!({"met":"Credited by a book"}),
+    );
     let words = plural(n, "word");
     b.put(
         "foot",
@@ -785,7 +795,7 @@ pub(super) fn learned(x: &Ctx, all: &learned::All, first: i32) -> Value {
             evidence(&[1], &|w| !mark(w) && !anki(w)),
         ),
     ];
-    let show = |label: &str| below(label, json!({"met":"Became known"}));
+    let show = |label: &str| below_at(label, "list", json!({"met":"Became known"}));
     b.list("How they became known", show("See all"), groups.iter().filter(|g| g.2.0 > 0).map(|(icon, name, (n, times, _))|
         json!({"icon":icon,"title":name,"sub":times.map_or(String::new(),|t| format!("Median {} before",plural(t.round() as usize,"encounter"))),
             "value":plural(*n,"word"),"tone":"lavender","button":show(name)})).collect());
@@ -796,7 +806,7 @@ pub(super) fn learned(x: &Ctx, all: &learned::All, first: i32) -> Value {
             tool(
                 "cards",
                 "Words to confirm",
-                below("Words to confirm", json!({"met":"Review queue"})),
+                below_at("Words to confirm", "list", json!({"met":"Review queue"})),
             ),
             link("chart", "Word growth", "Vocabulary"),
         ],

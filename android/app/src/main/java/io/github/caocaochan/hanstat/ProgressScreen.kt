@@ -40,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +82,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -174,7 +176,10 @@ private fun Header(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: 
             }
             Hairline()
         }
-        if (x.working && !BuildConfig.EREADER_BUILD) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "Working" })
+        if (x.working) {
+            if (BuildConfig.EREADER_BUILD) Say("Loading…", 13f, p.muted, Modifier.padding(horizontal = side, vertical = 2.dp))
+            else LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = "Working" })
+        }
     }
 }
 private fun titleOf(tab: String, language: BookLanguage) =
@@ -328,13 +333,25 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
         page?.data?.obj("zoom")?.obj(if (closer) "in" else "out")?.let { x.activate(json("patch" to it)) }
         Unit
     }
-    LaunchedEffect(page) {
-        val n = page?.let { below(it, x).size } ?: 0
-        if (!x.reveal || n == 0) return@LaunchedEffect
-        x.reveal = false
-        // The list counts its new rows in the next frame. The button that hides them stays on top.
-        repeat(2) { withFrameNanos { } }
-        x.list.scrollToItem((x.list.layoutInfo.totalItemsCount - n - 1).coerceAtLeast(0))
+    val prefix = remember { intArrayOf(0) }
+    val req = x.reveal
+    LaunchedEffect(page, req) {
+        if (req == null || page == null) return@LaunchedEffect
+        val rows = below(page, x)
+        val n = rows.size
+        if (n == 0) { x.consumeReveal(req.token); return@LaunchedEffect }
+        val anchorIndex = req.anchor?.let { a -> rows.indexOfFirst { it.str("anchor") == a }.takeIf { it >= 0 } }
+        val needPrefix = if (page.board != null) 1 else 0
+        // Wait until the LazyColumn layout actually includes the expanded rows instead of guessing a frame count.
+        var tries = 0
+        while (prefix[0] < needPrefix && tries++ < 10) withFrameNanos { }
+        snapshotFlow { x.list.layoutInfo.totalItemsCount to prefix[0] }
+            .first { (total, p) -> p >= needPrefix && total >= p + n }
+        val p = prefix[0]
+        val total = x.list.layoutInfo.totalItemsCount
+        val target = if (anchorIndex != null) p + anchorIndex else (p - 1).coerceAtLeast(0)
+        x.list.scrollToItem(target.coerceIn(0, (total - 1).coerceAtLeast(0)))
+        x.consumeReveal(req.token)
     }
     Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
         PagedLazyColumn(
@@ -343,19 +360,25 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
             contentPadding = PaddingValues(start = side, end = side, top = if (local) 16.dp else 9.dp, bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            var count = 0
             // Above the page, since the button that failed may be far down.
-            if (x.message.isNotEmpty()) item("message") {
-                Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).tile(mix(p.peach, p.mantle, .13f), RoundedCornerShape(9.dp)).padding(13.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Icon("alert", p.peach, 20); Say(x.message, 14.5f, p.text, Modifier.weight(1f))
-                    Box(Modifier.clip(RoundedCornerShape(7.dp)).clickable(role = Role.Button) { x.load() }.padding(8.dp)) { Say("Try again", 14.5f, p.accentText, weight = FontWeight.Medium) }
+            if (x.message.isNotEmpty()) {
+                count++
+                item("message") {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).tile(mix(p.peach, p.mantle, .13f), RoundedCornerShape(9.dp)).padding(13.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Icon("alert", p.peach, 20); Say(x.message, 14.5f, p.text, Modifier.weight(1f))
+                        Box(Modifier.clip(RoundedCornerShape(7.dp)).clickable(role = Role.Button) { x.load(interactive = true) }.padding(8.dp)) { Say("Try again", 14.5f, p.accentText, weight = FontWeight.Medium) }
+                    }
                 }
             }
             if (page == null) {
+                prefix[0] = 0
                 if (x.message.isEmpty()) item("wait") { Waiting(x.working) }
                 return@PagedLazyColumn
             }
             val board = page.board
-            if (board != null) board(x, page, board, local, room, active)
+            if (board != null) count += board(x, page, board, local, room, active)
+            prefix[0] = count
             val rows = below(page, x)
             // A group keeps its place on the screen when it opens or closes.
             val used = HashSet<String>()
@@ -364,7 +387,8 @@ private fun Page(x: ProgressPanel, page: ProgressPage?, local: Boolean, room: Ro
     }
 }
 
-private fun LazyListScope.board(x: ProgressPanel, page: ProgressPage, board: JSONObject, local: Boolean, room: Room, active: Set<String>) {
+private fun LazyListScope.board(x: ProgressPanel, page: ProgressPage, board: JSONObject, local: Boolean, room: Room, active: Set<String>): Int {
+    var emitted = 0
     val wide = room == Room.Wide
     val key = page.tab
     @Composable
@@ -372,11 +396,11 @@ private fun LazyListScope.board(x: ProgressPanel, page: ProgressPage, board: JSO
     val calendar = key == "Calendar" && !page.day
     val month = calendar && room == Room.Phone
     // The name of the month stands above what it shows on a phone.
-    if (month) board.parts("main").firstOrNull()?.let { v -> item("$key month") { fit(0.dp) { Block(v.copy { remove("prev"); remove("next"); if (v.str("t") == "top") put("t", "head").put("title", v.str("value")).put("sub", "") }, x, true) } } }
+    if (month) board.parts("main").firstOrNull()?.let { v -> emitted++; item("$key month") { fit(0.dp) { Block(v.copy { remove("prev"); remove("next"); if (v.str("t") == "top") put("t", "head").put("title", v.str("value")).put("sub", "") }, x, true) } } }
     // The first of the filters needs no name; the others are reached through all of them.
     val plain = key == "Goals" && room == Room.Phone && x.query.str("g_filter").let { it.isEmpty() || it == "Active" } && x.menu != "scope"
-    if (board.str("plain").isNotEmpty()) item("$key plain") { fit(6.dp) { Column(verticalArrangement = Arrangement.spacedBy(13.dp)) { Say(board.str("plain"), 14f, LocalYedu.current.muted); if (room == Room.Phone) Hairline() } } }
-    else if (!plain) item("$key chips") { fit(if (month) 16.dp else 0.dp) { Chips(x, board, local, room, active) } }
+    if (board.str("plain").isNotEmpty()) { emitted++; item("$key plain") { fit(6.dp) { Column(verticalArrangement = Arrangement.spacedBy(13.dp)) { Say(board.str("plain"), 14f, LocalYedu.current.muted); if (room == Room.Phone) Hairline() } } } }
+    else if (!plain) { emitted++; item("$key chips") { fit(if (month) 16.dp else 0.dp) { Chips(x, board, local, room, active) } } }
     val form = board.parts("form")
     val goal = board.str("aside") == "goal"
     val card = board.obj("side")
@@ -405,32 +429,35 @@ private fun LazyListScope.board(x: ProgressPanel, page: ProgressPage, board: JSO
         milestone?.let { MilestoneCard(it, x) }
     }
     if (wide && (goal || card != null || milestone != null || form.isNotEmpty() && main.isNotEmpty())) {
+        emitted++
         item("$key wide") { fit {
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                 Column(Modifier.weight(1f)) { stack(if (main.isEmpty()) form else main, x, true) }
                 Column(Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) { if (main.isNotEmpty() && form.isNotEmpty()) Column { stack(form, x, false) }; aside() }
             }
         } }
-        list(x, key, list, room)
+        emitted += list(x, key, list, room)
     } else {
         // The two reports most asked for, at hand below the search.
         val quick = if (key == "Explore" && room == Room.Phone && x.query.str("find").isEmpty() && x.query.str("find_in").isEmpty()) card?.let { c ->
             json("t" to "quick", "buttons" to JSONArray(listOfNotNull(c.obj("primary")?.copy { put("label", c.str("value")) }, c.obj("secondary")))) } else null
         val all = (main + form).flatMap { if (quick != null && it.str("t") == "find") listOf(it, quick) else listOf(it) }
+        emitted += all.size
         itemsIndexed(all, { i, v -> "$key $i ${v.str("t")}" }) { i, v -> fit(if (i == 0) (if (plain) 0.dp else 16.dp) else space(all[i - 1].str("t"), v.str("t"))) { if (v.str("t") == "quick") Quick(v.parts("buttons"), x) else Block(v, x, i == 0, wide) } }
         // What the reader set for themselves stands before the books on a phone too.
-        if (goal) item("$key goal") { fit(16.dp) { GoalCard(x) } }
+        if (goal) { emitted++; item("$key goal") { fit(16.dp) { GoalCard(x) } } }
         // The chosen day belongs right below its month; pages that ask for their status first place SideCard before the list.
         val near = calendar
         val sideFirst = board.yes("side_first")
-        if (near) card?.let { item("$key side") { fit(22.dp) { DayCard(it, x) } } }
-        if (!near && sideFirst) card?.let { item("$key side") { fit(16.dp) { SideCard(it, x) } } }
-        list(x, key, list, room)
-        if (!near && !sideFirst) card?.let { item("$key side") { fit(22.dp) { SideCard(it, x) } } }
-        milestone?.let { item("$key milestone") { fit { MilestoneCard(it, x) } } }
+        if (near) card?.let { emitted++; item("$key side") { fit(22.dp) { DayCard(it, x) } } }
+        if (!near && sideFirst) card?.let { emitted++; item("$key side") { fit(16.dp) { SideCard(it, x) } } }
+        emitted += list(x, key, list, room)
+        if (!near && !sideFirst) card?.let { emitted++; item("$key side") { fit(22.dp) { SideCard(it, x) } } }
+        milestone?.let { emitted++; item("$key milestone") { fit { MilestoneCard(it, x) } } }
     }
-    links?.let { item("$key links") { fit(22.dp) { Links(it, x) } } }
-    whole(page, x)?.let { b -> item("$key whole") { fit { Outline(b, x, Modifier.fillMaxWidth()) } } }
+    links?.let { emitted++; item("$key links") { fit(22.dp) { Links(it, x) } } }
+    whole(page, x)?.let { b -> emitted++; item("$key whole") { fit { Outline(b, x, Modifier.fillMaxWidth()) } } }
+    return emitted
 }
 
 /** The parts of a page below each other. */
@@ -463,8 +490,8 @@ private fun Quick(all: List<JSONObject>, x: ProgressPanel) {
     }
 }
 
-private fun LazyListScope.list(x: ProgressPanel, key: String, list: JSONObject?, room: Room) {
-    if (list == null) return
+private fun LazyListScope.list(x: ProgressPanel, key: String, list: JSONObject?, room: Room): Int {
+    if (list == null) return 0
     val p = @Composable { LocalYedu.current }
     val all = list.parts("items")
     val more = list.obj("all")?.takeIf { it.acts() }
@@ -478,6 +505,7 @@ private fun LazyListScope.list(x: ProgressPanel, key: String, list: JSONObject?,
         if (list.str("sub").isNotEmpty()) Say(list.str("sub"), 13.5f, p().muted, Modifier.padding(bottom = 4.dp), lines = 3)
         Column { shown.forEachIndexed { i, v -> Item(v, i == shown.lastIndex, x) } }
     } }
+    return 1
 }
 
 /** Every page beside the one that is open. */

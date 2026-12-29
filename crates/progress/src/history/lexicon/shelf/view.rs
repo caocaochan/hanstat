@@ -1105,7 +1105,11 @@ pub(in super::super) fn prepare(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Re
             all.push((same, shared, j))
         }
         all.sort_by_key(|a| std::cmp::Reverse(*a));
-        rows.push(line("Books that repeat words from this list. Reading them gives contact with the words, not knowledge."));
+        let mut note = line(
+            "Books that repeat words from this list. Reading them gives contact with the words, not knowledge.",
+        );
+        note["anchor"] = json!("others");
+        rows.push(note);
         for (same, (n, tokens), j) in all.into_iter().take(10) {
             let o = &s.books[j];
             rows.push(book(
@@ -1378,9 +1382,11 @@ pub(in super::super) fn transfer(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> R
         }
     }
     others.sort_by(|a, b| (b.0, b.1).partial_cmp(&(a.0, a.1)).unwrap());
-    rows.push(line(
+    let mut helped = line(
         "Effect on other books · gains that happened, and what the words still unknown would add if learned",
-    ));
+    );
+    helped["anchor"] = json!("helped");
+    rows.push(helped);
     let board = boards::transfer(
         s,
         boards::Taught {

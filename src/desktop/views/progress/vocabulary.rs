@@ -52,8 +52,10 @@ pub(super) struct Panel {
     pub(super) made: Option<super::Revision>,
     /// The field that takes the keyboard once its page is there.
     pub(super) type_in: Option<&'static str>,
-    /// Bring the figures below the page into view once they are there.
-    reveal: bool,
+    /// Bring the figures below the page (or a named section anchor) into view once they are there.
+    reveal: std::cell::RefCell<Option<String>>,
+    /// Query of the currently running read-only load, so repeat clicks do not cancel and restart it.
+    in_flight: Option<Value>,
     /// Asked while a page was loading.
     again: bool,
     /// The picture a recap describes, as it will be saved.
@@ -659,6 +661,7 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
     }
     h.made = Some(made);
     h.reading = action.is_empty() && !h.query["command"].is_object();
+    h.in_flight = h.reading.then(|| h.query.clone());
     h.focus = None;
     h.hover.set(None);
     let mut q = h.query.clone();
@@ -817,6 +820,7 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
                 return;
             }
             h.job = None;
+            h.in_flight = None;
             if let Some(scroll) = h.coming.take() {
                 h.scroll = scroll
             }
@@ -871,10 +875,6 @@ fn load(app: &mut YeduApp, action: &str, cx: &mut Context<YeduApp>) {
                             None => live(f, cx),
                         };
                         h.inputs.insert(key.to_owned(), input);
-                    }
-                    if std::mem::take(&mut h.reveal) {
-                        // The page itself comes first, then the button that hides them.
-                        h.scroll.scroll_to_top_of_item(1)
                     }
                     let goals = data["goals"].take();
                     let changed = data["changed"] == true;
@@ -1376,11 +1376,76 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
     }
     let lang = app.progress.lang;
     let h = &mut app.progress.vocab;
+    let action = b["action"].as_str().unwrap_or_default();
+    let word_hit = b["word"].as_str().is_some_and(|w| !w.is_empty());
+    let patch_only =
+        action.is_empty() && !b["send"].is_object() && !word_hit && b["patch"].is_object();
+    let mut typed_changed = false;
+    if b["patch"].is_object() || b["send"].is_object() {
+        let leaving = b["patch"]["tab"].is_string();
+        for r in items(&h.data, "rows").iter().filter(|_| !leaving) {
+            if let Some(k) = r["input"].as_str()
+                && let Some(f) = h.inputs.get(k)
+            {
+                let now = f.read(cx).value.trim().to_owned();
+                if r["value"] != now {
+                    typed_changed = true;
+                }
+            }
+        }
+    }
+    if patch_only
+        && !typed_changed
+        && let Some(patch) = b["patch"].as_object()
+    {
+        let mut next = h.query.clone();
+        if patch.contains_key("tab") {
+            next["word"] = Value::Null;
+            next["evidence"] = Value::Null;
+            next["more"] = Value::Null;
+        }
+        for (k, val) in patch {
+            next[k] = val.clone();
+        }
+        // If an identical read-only load is already running, let it finish instead of cancelling and restarting.
+        if h.job.is_some() && h.reading && h.in_flight.as_ref() == Some(&next) {
+            if patch.get("more").is_some_and(|m| *m == true) {
+                *h.reveal.borrow_mut() = Some(b["anchor"].as_str().unwrap_or_default().to_owned());
+            }
+            return;
+        }
+        // Desktop already carries all legacy rows in `h.data`; toggling `more` alone needs no reload.
+        let same_other = |k: &str, v: &Value| {
+            k == "more"
+                || h.query[k] == *v
+                || (k == "page"
+                    && *v == json!(0)
+                    && (h.query[k].is_null() || h.query[k] == json!(0)))
+        };
+        if h.job.is_none()
+            && patch.contains_key("more")
+            && patch.iter().all(|(k, v)| same_other(k, v))
+            && h.data["board"].is_object()
+            && h.data["board"]["own"] != true
+        {
+            for (k, val) in patch {
+                h.query[k] = val.clone();
+            }
+            *h.reveal.borrow_mut() = patch
+                .get("more")
+                .is_some_and(|m| *m == true)
+                .then(|| b["anchor"].as_str().unwrap_or_default().to_owned());
+            h.focus = None;
+            cx.notify();
+            return;
+        }
+    }
     if h.job.is_some() {
         if !h.reading {
             return;
         }
         h.job = None;
+        h.in_flight = None;
         h.again = false
     }
     let book = b["book"].as_str().unwrap_or_default().to_owned();
@@ -1586,7 +1651,10 @@ pub(super) fn activate(app: &mut YeduApp, b: &Value, cx: &mut Context<YeduApp>) 
                         .pop_if(|b| b.0["tab"] == h.query["tab"] && b.0["open"] != h.query["open"]);
                     h.stop = None;
                 }
-                h.reveal = patch.get("more").is_some_and(|m| *m == true);
+                *h.reveal.borrow_mut() = patch
+                    .get("more")
+                    .is_some_and(|m| *m == true)
+                    .then(|| b["anchor"].as_str().unwrap_or_default().to_owned());
                 if patch.contains_key("day") {
                     h.side = Default::default();
                     if h.query["day"].is_null() != patch["day"].is_null() {
@@ -2002,6 +2070,7 @@ pub(super) fn panel(
     } else {
         (status, None)
     };
+    let mut child_ix = usize::from(above.is_some());
     left = left.children(above);
     // Some pages are their list: it stands below without being asked for.
     let whole = h.data["board"]["rows"] == true;
@@ -2012,6 +2081,11 @@ pub(super) fn panel(
     };
     let most = super::board::limit(space - 60., th);
     let more = (h.query["more"] == true || whole) && h.data["board"]["own"] != true;
+    let want_anchor = (h.job.is_none() && has_board && more)
+        .then(|| h.reveal.borrow_mut().take())
+        .flatten();
+    let mut more_ix = None;
+    let mut anchor_ix = None;
     if has_board {
         let page = super::board::Page::new(app, th);
         left = left.child(
@@ -2022,11 +2096,14 @@ pub(super) fn panel(
                 .max_w(most)
                 .child(page.draw(space - 60., window, cx)),
         );
+        child_ix += 1;
         if !whole
             && h.data["board"]["own"] != true
             && at > 0
             && all[..at].iter().any(|r| r["nav"] != true)
         {
+            more_ix = Some(child_ix);
+            child_ix += 1;
             left = left.child(
                 div()
                     .flex_none()
@@ -2089,6 +2166,12 @@ pub(super) fn panel(
         if i >= at {
             right = right.child(rows::draw(i, r, p, covers, th, window, cx))
         } else if (beside || !day) && (!has_board || more) {
+            if let Some(want) = want_anchor.as_deref().filter(|a| !a.is_empty())
+                && r["anchor"].as_str() == Some(want)
+            {
+                anchor_ix.get_or_insert(child_ix);
+            }
+            child_ix += 1;
             left = left.child(
                 div()
                     .flex_none()
@@ -2098,6 +2181,11 @@ pub(super) fn panel(
                     .child(rows::draw(i, r, p, covers, th, window, cx)),
             )
         }
+    }
+    if want_anchor.is_some()
+        && let Some(target) = anchor_ix.or(more_ix)
+    {
+        h.scroll.scroll_to_top_of_item(target);
     }
     let frame = div().id("vocabulary-frame").relative().size_full().flex();
     let frame = if beside {

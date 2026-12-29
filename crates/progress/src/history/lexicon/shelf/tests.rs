@@ -691,3 +691,64 @@ fn progress_shelf_added_day_only_moves_back() {
     assert_eq!(seen(Some(10)), Some(10));
     std::fs::remove_file(path).unwrap();
 }
+/// `See all` and section links on `Prepare` and `Transfer` carry matching row anchors.
+#[test]
+fn prepare_and_transfer_see_all_anchors_match_rows() -> Result<()> {
+    let mut db = Store::open(Path::new(":memory:"))?;
+    scan(&mut db, DAY, &["你"])?;
+    scan(&mut db, DAY + 8, &["你", "朋友"])?;
+    db.apply(json!({"op":"native","book":"a","lang":"zh","rows":[{"day":DAY+7,"ms":60000},{"day":DAY+9,"ms":60000}]}))?;
+    let s = shelf(&["你"]);
+    let prep = ask(
+        &mut db,
+        &s,
+        "Prepare",
+        json!({"book":"a","target":100,"others":true}),
+    )?;
+    assert_eq!(prep["board"]["list"]["all"]["anchor"], "list");
+    assert_eq!(prep["board"]["list"]["all"]["patch"]["more"], true);
+    assert!(
+        prep["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["anchor"] == "list"),
+        "Prepare should tag its paginated word list with anchor=list"
+    );
+    let others_link = prep["board"]["links"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "Read these books first")
+        .expect("Read these books first link");
+    assert_eq!(others_link["button"]["anchor"], "others");
+    assert!(
+        prep["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["anchor"] == "others"),
+        "Prepare with others=true should tag the preparatory books row with anchor=others"
+    );
+
+    let s_after = shelf(&["你", "朋友"]);
+    let transfer = ask(&mut db, &s_after, "Transfer", json!({"book":"a"}))?;
+    assert_eq!(transfer["board"]["list"]["all"]["anchor"], "helped");
+    assert!(
+        transfer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["anchor"] == "helped"),
+        "Transfer should tag its effect-on-other-books section with anchor=helped"
+    );
+    assert!(
+        transfer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["anchor"] == "list"),
+        "Transfer should tag its paginated gains list with anchor=list"
+    );
+    Ok(())
+}

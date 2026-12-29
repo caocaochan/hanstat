@@ -51,6 +51,9 @@ internal class ShownBook(
 
 internal class ProgressAnswer(val data: JSONObject, val note: String = "")
 
+/** A pending jump to the figures below a board, or to a named row anchor within them. */
+internal data class ProgressReveal(val token: Int, val anchor: String?)
+
 /** What Progress needs from the app around it. Everything here may take its time. */
 internal interface ProgressHost {
     val books: List<ShownBook>
@@ -112,8 +115,16 @@ internal class ProgressPanel(
 
     /** What was done, for a moment. */
     var toast by mutableStateOf("")
-    /** Bring the figures below the page into view once they are there. */
-    var reveal = false
+    /** Bring the figures below the page (or a named section anchor) into view once they are there. */
+    var reveal by mutableStateOf<ProgressReveal?>(null)
+        private set
+    private var revealSeq = 0
+    private var pendingReveal: String? = null
+    private var inFlightQuery: String? = null
+    private var userInitiated = false
+    fun consumeReveal(token: Int) {
+        if (reveal?.token == token) reveal = null
+    }
     var working by mutableStateOf(false)
         private set
 
@@ -174,6 +185,8 @@ internal class ProgressPanel(
         goals = null
         goalsMade = null
         note = ""
+        reveal = null
+        pendingReveal = null
         back.clear()
         fields.clear()
         pending.clear()
@@ -200,9 +213,11 @@ internal class ProgressPanel(
         busy = false
         again = false
         working = false
+        inFlightQuery = null
+        userInitiated = false
     }
 
-    fun load(action: String = "", uri: Uri? = null, top: Boolean = false, to: Pair<Int, Int>? = null) {
+    fun load(action: String = "", uri: Uri? = null, top: Boolean = false, to: Pair<Int, Int>? = null, interactive: Boolean = false) {
         if (busy) {
             if (action.isNotEmpty() && reading) {
                 cancel()
@@ -213,6 +228,8 @@ internal class ProgressPanel(
         }
         busy = true
         reading = action.isEmpty() && !query.has("command")
+        userInitiated = interactive || action.isNotEmpty() || query.has("command")
+        inFlightQuery = if (reading) query.toString() else null
         val id = ++ticket
         val q = query.copy()
         if (narrow && q.str("tab") == "Calendar" && !q.has("cal_zoom") && !q.has("restore")) q.put("cal_zoom", "Month")
@@ -227,8 +244,8 @@ internal class ProgressPanel(
         // Another page takes the place of this one before its figures are there.
         val place = listOf(q.str("tab").ifEmpty { "Overview" }, q.str("word"))
         if (place != shown) { shown = place; page = null; plain = null; menu = "" }
-        // Only a first page or a command that takes its time says that it was heard.
-        val slow = scope.launch { delay(400); if (id == ticket && (!reading || page == null)) working = true }
+        // Any load that takes its time says that it was heard.
+        val slow = scope.launch { delay(400); if (id == ticket) working = true }
         val now = host.revision
         job = scope.launch {
             try {
@@ -240,20 +257,27 @@ internal class ProgressPanel(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (id == ticket) {
+                    pendingReveal = null
                     message = e.told ?: "Could not read Progress"
-                    // The answer to a press must be in sight. A failed refresh leaves the reader where they are.
-                    if (!reading) list.requestScrollToItem(0)
+                    // The answer to a press must be in sight. A failed background refresh leaves the reader where they are.
+                    if (userInitiated) list.requestScrollToItem(0)
                 }
             }
             catch (e: OutOfMemoryError) {
                 android.util.Log.e("Progress", "Out of memory", e)
-                if (id == ticket) message = "This phone ran out of memory for this page"
+                if (id == ticket) {
+                    pendingReveal = null
+                    message = "This phone ran out of memory for this page"
+                    if (userInitiated) list.requestScrollToItem(0)
+                }
             }
             finally {
                 slow.cancel()
                 if (id == ticket) {
                     busy = false
                     working = false
+                    inFlightQuery = null
+                    userInitiated = false
                     if (again) { again = false; load() }
                 }
             }
@@ -309,7 +333,15 @@ internal class ProgressPanel(
         }
         if (told.isNotEmpty()) toast = told
         set(data)
-        if (moved || top) list.requestScrollToItem(0) else if (to != null) list.requestScrollToItem(to.first, to.second)
+        val want = pendingReveal
+        pendingReveal = null
+        if (want != null) {
+            reveal = ProgressReveal(++revealSeq, want.ifEmpty { null })
+        } else if (moved || top) {
+            list.requestScrollToItem(0)
+        } else if (to != null) {
+            list.requestScrollToItem(to.first, to.second)
+        }
         follow(data)
         if (now.ifEmpty { "Overview" } == "Overview") refreshGoals()
     }
@@ -369,7 +401,7 @@ internal class ProgressPanel(
         if (query.str(key) == to && with == null) return
         query = query.copy { put(key, to); merge(with) }
         if (busy && reading) cancel()
-        load()
+        load(interactive = true)
     }
 
     /** Whether Back stays in Progress. */
@@ -448,9 +480,41 @@ internal class ProgressPanel(
         b.str("lang").takeIf(String::isNotEmpty)?.let { code ->
             return BookLanguage.languageGroups.firstOrNull { it.dictCode == code }?.let(::speak) ?: Unit
         }
-        if (busy) { if (!reading) return; cancel() }
         val patch = b.obj("patch")
         val action = b.str("action")
+        val word = b.str("word")
+        if (patch != null && action.isEmpty() && b.obj("send") == null && word.isEmpty() && pending.isEmpty() && typed.isEmpty()) {
+            val next = query.copy {
+                if (patch.has("tab")) { remove("word"); remove("more"); remove("evidence") }
+                merge(patch)
+            }
+            // If an identical read-only load is already running, let it finish instead of cancelling and restarting.
+            if (busy && reading && inFlightQuery == next.toString()) {
+                if (patch.yes("more")) pendingReveal = b.str("anchor")
+                return
+            }
+            // If only `more` changes and rows are already loaded (or being hidden), toggle locally with no reload.
+            fun sameOther(k: String): Boolean {
+                if (k == "more") return true
+                val v = patch.opt(k)
+                val cur = query.opt(k)
+                if (k == "page" && (v as? Number)?.toInt() == 0 && (cur == null || cur == JSONObject.NULL || (cur as? Number)?.toInt() == 0)) return true
+                return cur == v
+            }
+            val current = page
+            val canLocal = !patch.yes("more") || (current?.board != null && !current.board.yes("own") && current.rows.any { !it.yes("nav") })
+            if (!busy && patch.has("more") && patch.keys().asSequence().all(::sameOther) && canLocal) {
+                query = next
+                if (patch.yes("more")) {
+                    reveal = ProgressReveal(++revealSeq, b.str("anchor").ifEmpty { null })
+                } else {
+                    reveal = null
+                    pendingReveal = null
+                }
+                return
+            }
+        }
+        if (busy) { if (!reading) return; cancel() }
         // A button pressed right after typing goes by what was typed.
         val flushed = if (pending.isNotEmpty()) pending.toMap().also { map ->
             query = query.copy { map.forEach { (k, v) -> put(k, v) } }
@@ -493,11 +557,12 @@ internal class ProgressPanel(
             "saved" -> return outside(action, tagged(b.copy { if (str("word").isEmpty()) put("word", query.str("word")) }))
             else -> return outside(action, tagged(b))
         }
-        val word = b.str("word")
         var top = false
         if (word.isNotEmpty()) {
             leave()
             // The word takes the place of an opened day. Back returns to it.
+            reveal = null
+            pendingReveal = null
             query = query.copy { put("word", word); put("tab", "Vocabulary"); put("page", 0); put("day", JSONObject.NULL); remove("more") }
             top = true
         } else if (patch != null) {
@@ -511,10 +576,11 @@ internal class ProgressPanel(
             }
             if (patch.has("day") && (query.num("day") == null) != (patch.num("day") == null)) top = true
             if (patch.has("page") && query.str("tab") == "Timeline" || patch.has("find_in") || patch.has("rm_keep") || patch.has("rm_from")) top = true
-            reveal = patch.yes("more")
+            pendingReveal = if (patch.yes("more")) b.str("anchor") else null
+            if (pendingReveal == null) reveal = null
             query = query.copy { merge(patch) }
         }
-        load(top = top)
+        load(top = top, interactive = true)
     }
 
     /** Files and repairs of the recorded history. The page says how far they are. */

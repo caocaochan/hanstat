@@ -189,8 +189,11 @@ impl Board {
             "facts":facts,"primary":primary,"secondary":secondary});
         self
     }
-    pub fn list(&mut self, title: &str, all: Value, items: Vec<Value>) -> &mut Self {
+    pub fn list(&mut self, title: &str, mut all: Value, items: Vec<Value>) -> &mut Self {
         if !items.is_empty() {
+            if all["patch"]["more"] == true && all["anchor"].is_null() {
+                all["anchor"] = json!("list");
+            }
             self.0["list"] = json!({"title":title,"all":all,"items":items})
         }
         self

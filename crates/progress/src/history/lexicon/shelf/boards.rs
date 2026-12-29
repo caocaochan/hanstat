@@ -2,7 +2,7 @@
 use super::super::{
     board::*,
     goal,
-    reading::boards::{below, change, line_of, mood, period, tool, whole},
+    reading::boards::{below, below_at, change, line_of, mood, period, tool, whole},
     ui::*,
     words::entry,
 };
@@ -732,7 +732,7 @@ pub(super) fn prepare(x: &Ctx, s: &Shelf, d: Study) -> Value {
     );
     b.links("Preparation", vec![
         tool("list", if d.early { "Most useful words first" } else { "Study in reading order" }, button("", json!({"study_order":if d.early {Value::Null} else {json!("First appearance")}}), false)),
-        tool("books", "Read these books first", below("", json!({"others":true}))),
+        tool("books", "Read these books first", below_at("", "others", json!({"others":true}))),
         link("cards", "Find relevant cards", "Mining"),
     ]);
     b.0
@@ -785,8 +785,9 @@ pub(super) fn transfer(s: &Shelf, d: Taught) -> Value {
             (*n, *j, shared.words.len(), shared.times)
         })
         .collect::<Vec<_>>();
-    let view = below(
+    let view = below_at(
         "View shared words",
+        "list",
         json!({"part":if d.confirmed>0 {"Confirmed"} else {"Credited by reading"}}),
     );
     let much = format!("{} reused", plural(reused.len(), "word"));
@@ -810,7 +811,7 @@ pub(super) fn transfer(s: &Shelf, d: Taught) -> Value {
         if all > 0 { view } else { Value::Null },
         below("Show attribution rules", json!({})),
     );
-    b.shelf("Books that benefited", below("See all", json!({})), each.iter().take(LONG).map(|(n, j, words, times)| { let o = &s.books[*j]; json!({
+    b.shelf("Books that benefited", below_at("See all", "helped", json!({})), each.iter().take(LONG).map(|(n, j, words, times)| { let o = &s.books[*j]; json!({
         "cover":o.info.id,"title":o.info.title,"plain":true,"sub":format!("{} · {}",plural(*words,"shared word"),plural(*times as usize,"occurrence")),
         "value":if *n < 0.05 {"+<0.1 pts".into()} else {points(*n)},"tone":"green","button":open(&o.info.id)}) }).collect(), 3);
     if each.is_empty() {

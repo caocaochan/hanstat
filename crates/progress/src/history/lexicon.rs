@@ -448,7 +448,7 @@ fn paginate(rows: &mut Vec<Value>, v: &Value, items: Vec<Value>) {
         2..=25 => format!("{n} results"),
         _ => format!("{n} results · page {} of {}", page + 1, n.div_ceil(25)),
     };
-    rows.push(json!({"label":label,"buttons":btns}));
+    rows.push(json!({"label":label,"buttons":btns,"anchor":"list"}));
     rows.extend(items.into_iter().skip(page * 25).take(25))
 }
 fn breakdown(ms: &[&Movement]) -> [i64; 4] {

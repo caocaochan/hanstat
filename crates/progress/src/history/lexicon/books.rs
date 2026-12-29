@@ -757,7 +757,7 @@ pub(super) fn show(x: &Ctx, s: &Shelf, rows: &mut Vec<Value>) -> Result<Value> {
                 json!({"cells":cells,"patch":{"open":format!("{to}:{}",b.id),"page":0}})
             })
             .collect::<Vec<_>>();
-        rows.push(json!({"table":{"columns":columns,"rows":lines}}));
+        rows.push(json!({"table":{"columns":columns,"rows":lines},"anchor":"list"}));
         if shown.len() > 25 {
             let mut b = vec![];
             if page > 0 {
